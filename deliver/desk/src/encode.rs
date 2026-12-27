@@ -37,7 +37,7 @@ fn create_next_file(folder: &Path) -> std::io::Result<(PathBuf, File)> {
 }
 
 /// The best JPEG that is small enough, and by how much its sides were divided.
-fn make_small_jpeg(pixels: &RgbImage) -> Result<(Vec<u8>, u32), ImageError> {
+pub(crate) fn make_small_jpeg(pixels: &RgbImage) -> Result<(Vec<u8>, u32), ImageError> {
     let (width, height) = pixels.dimensions();
     let mut shrunk = 1;
 

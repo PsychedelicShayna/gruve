@@ -9,7 +9,7 @@ publish = false
 gruve-events = { path = "../../core/events" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rustix = { version = "1", features = ["fs", "termios"] }
-x11rb = { version = "0.14", features = ["composite", "res", "shape", "xinput", "xtest"] }
+x11rb = { version = "0.14", features = ["composite", "randr", "res", "shape", "xinput", "xtest"] }
 xkeysym = "0.2"
 
 [dev-dependencies]

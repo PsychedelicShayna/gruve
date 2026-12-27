@@ -118,7 +118,7 @@ fn find_covers(
     Ok(covers)
 }
 
-fn copy_colours(
+pub(crate) fn copy_colours(
     connection: &RustConnection,
     window: u32,
     area: Area,

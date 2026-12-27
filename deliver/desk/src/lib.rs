@@ -5,6 +5,7 @@
 
 mod aim;
 mod capture;
+mod corner;
 mod encode;
 mod foreign;
 mod keyboard;
@@ -21,6 +22,7 @@ use std::sync::atomic::AtomicBool;
 
 use gruve_events::Step;
 
+pub use corner::{Corner, screen_corner};
 pub use x11::X11Desk;
 
 pub trait Desk {
