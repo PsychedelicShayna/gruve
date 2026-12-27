@@ -88,6 +88,23 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.views[-1][0].mark)
         self.assertTrue(api.closed)
 
+    async def test_replies_see_what_changed_without_including_the_following_speech(self):
+        api = Model()
+        s = self.editor(api)
+        head = "Other notes. " * 20
+        left = head + "I opened the "
+        right = " folder on the desktop."
+        raw = left + "red" + right + " Luna fix red."
+        s.update(raw, stable=True)
+        await s.task
+        self.assertEqual((await s.finish(raw + " Undo that.")).text, left + "red" + right)
+        for kind in (REACTION, REPLY):
+            data, = [d for q, d in api.reads if q is kind]
+            self.assertEqual(data["original"], left[-160:] + "red" + right)
+            self.assertEqual(data["revised"], left[-160:] + "blue" + right)
+            self.assertFalse(data["automatic"])
+            self.assertEqual(data["speech"].strip(), "Undo that.")
+
     async def test_late_quote_reverts_verified_edit(self):
         api = Model()
         s = self.editor(api)

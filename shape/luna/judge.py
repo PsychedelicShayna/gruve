@@ -23,6 +23,19 @@ def passage(frame, context):
 
 
 def reaction(frame, text):
+    # "Undo the folder color" can only be judged if the reader sees the
+    # folder. Keep both excerpts aligned around the one reversible span.
+    mark = frame.mark
+    page = frame.previous.output
+    left = page[max(0, mark.start - 160):mark.start]
+    end = mark.start + len(mark.after)
+    right = page[end:end + 160]
+    return dict(original=left + mark.before + right, revised=left + mark.after + right,
+                automatic=frame.previous.edit.kind == "repair", speech=text)
+
+
+def highlighted_word(frame, text):
+    # The deletion question needs the exact highlight, not the whole sentence.
     return dict(original=frame.mark.before, replacement=frame.mark.after,
                 automatic=frame.previous.edit.kind == "repair", speech=text)
 
@@ -140,7 +153,7 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
             reaction_ready = True
             data["reaction"] = max(reply, key=reply.get)
         if scores["address"] >= .9 and scores["remove"] >= .9:
-            resolution = await api.score(SETTING, reaction(frame, followup), DELETION)
+            resolution = await api.score(SETTING, highlighted_word(frame, followup), DELETION)
             if resolution["remove"] >= .95 and resolution["dismiss"] < .15:
                 reaction_ready = True
                 data["reaction"] = "remove"
