@@ -98,7 +98,7 @@ class Recording:
                     self.untrimmed = str(error)
             begin = getattr(provider, "begin_capture", None)
             if begin is not None:
-                begin(self.capture.raw)
+                begin(self.capture.feed)
                 cancel = getattr(provider, "cancel_capture", None)
                 if cancel is not None:
                     # Silence, shutdown or a failed stop can skip transcribe_recording.
@@ -208,7 +208,7 @@ def serve(args, provider) -> int:
         except Exception as error:
             message = str(error)
             if audio is not None:
-                message += f"; recording retained at {retained_path(audio)}"
+                message += f"; recording retained at {retained_path(finished.capture.final_path or audio)}"
             if completion_pending:
                 emit("error", type="completion", error=message, emitted_segments=emitted_segments)
             else:

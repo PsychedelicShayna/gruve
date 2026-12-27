@@ -32,7 +32,7 @@ class CaptureOptions:
         bounded("Silero threshold", self.threshold, 1, 99)
         if self.floor_db is not None:
             bounded("Level gate (dBFS)", self.floor_db, -80, -10)
-        bounded("Voice band (%)", self.band_percent, 0, 100)
+        bounded("Voice band (%)", self.band_percent, 0, 95)
         if self.max_seconds is not None:
             bounded("Recording limit (s)", self.max_seconds, 0, 1209600)
         if self.timeout is not None:
@@ -41,6 +41,11 @@ class CaptureOptions:
     @property
     def enabled(self):
         return self.detector != "off" or self.floor_db is not None or self.band_percent > 0
+
+    @property
+    def custom_gate(self):
+        return self.enabled and (self.detector != "silero" or self.threshold != 15
+                                 or self.floor_db is not None or self.band_percent > 0)
 
     @classmethod
     def defaults(cls, mode):

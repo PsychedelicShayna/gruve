@@ -78,16 +78,18 @@ class BatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.dict(
                 os.environ, GRUVE_ENGINE_SETTINGS=root, GRUVE_ENGINE_ID="xai"):
             CaptureOptions("off", max_seconds=8, timeout=42).store("xai", AFTER_STOP, root)
-            self.drive("start", "stop")
-            self.load.assert_not_called()
+            def first(*_):
+                self.load.assert_not_called()
+                CaptureOptions().store("xai", AFTER_STOP, root)
+                return "one"
+            self.provider.transcribe_recording.side_effect = first
+            self.drive("start", "stop", "start", "stop")
             self.provider.transcribe_recording.assert_called_once()
             self.assertEqual(self.provider.transcribe_recording.call_args.args[1], 42)
-            command = self.spawn.call_args.args[0]
+            command = self.spawn.call_args_list[0].args[0]
             self.assertEqual(command[command.index("--sample-count")+1], str(8*16000))
-            CaptureOptions().store("xai", AFTER_STOP, root)
-            self.drive("start", "stop")
+            self.assertNotIn("--sample-count", self.spawn.call_args_list[1].args[0])
             self.load.assert_called_once()
-            self.provider.transcribe_recording.assert_called_once()
 
     def test_level_gate_can_skip_upload_without_a_model(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(

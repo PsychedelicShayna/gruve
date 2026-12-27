@@ -17,6 +17,18 @@ from ..core import process as _  # In a test, it replaces the recorders with one
 RATE = 16000
 
 
+class _KeepOriginal:
+    """Write through to the private recovery file before testing the gates."""
+    def __init__(self, source, archive):
+        self.source, self.archive = source, archive
+
+    def read(self, size):
+        data = self.source.read(size)
+        if self.archive.write(data) != len(data):
+            raise OSError("Could not save all of the original recording")
+        return data
+
+
 class Capture:
     """Persistent disk-backed capture.
 
@@ -41,6 +53,10 @@ class Capture:
         self.received = False
         self.speech_only = speech_only
         self.gate = gate
+        # A custom gate can be too strict. Keep the original in the normal
+        # WAV archive and isolate both recognition paths from that extra audio.
+        self.feed = (self.workdir / "filtered.pcm" if speech_only and gate and gate.custom_gate
+                     else self.raw)
         self.capped = bool(max_seconds and max_seconds > 0)
         if backend == "auto":
             backend = "pw-record" if shutil.which("pw-record") else "arecord"
@@ -61,6 +77,8 @@ class Capture:
             if device:
                 command += ["--device", device]
         try:
+            if self.feed != self.raw:
+                self.feed.touch(mode=0o600, exist_ok=False)
             with self.raw.open("wb", buffering=0) as output:
                 os.fchmod(output.fileno(), 0o600)
                 self.process = subprocess.Popen(
@@ -91,8 +109,12 @@ class Capture:
     def _write_speech(self):
         try:
             from .vad import record_speech
-            with self.process.stdout as source, self.raw.open("ab", buffering=0) as output:
+            with self.process.stdout as source, self.feed.open("ab", buffering=0) as output, \
+                    contextlib.ExitStack() as stack:
                 self.received = bool(source.peek(1))
+                if self.feed != self.raw:
+                    original = stack.enter_context(self.raw.open("ab", buffering=0))
+                    source = _KeepOriginal(source, original)
                 self.gate_warning = (record_speech(source, output, self.gate) if self.gate
                                      else record_speech(source, output))
         except Exception as error:
@@ -161,7 +183,29 @@ class Capture:
             return None, 0
         if size == 0:
             raise RuntimeError("Recording contains no audio samples")
-        with wave.open(str(self.wav), "wb") as output, self.raw.open("rb") as source:
+        self._wav(self.raw, self.wav, size)
+        destination = recordings.recordings_dir() / f"{recordings.recording_stamp()}.wav"
+        os.replace(self.wav, destination)
+        self.final_path = destination
+        with contextlib.suppress(OSError):
+            self.raw.unlink()
+        recordings.prune_recordings()
+        if self.feed != self.raw:
+            kept = self.feed.stat().st_size // 2 * 2
+            if kept < size / 4:
+                amount = "all audio" if kept == 0 else f"{100 * (1 - kept / size):.0f}% of the audio"
+                warning = f"Recording gate excluded {amount}. The original WAV is saved locally."
+                self.gate_warning = " ".join(filter(None, [self.gate_warning, warning]))
+            if not kept:
+                return None, 0
+            # A whole-file fallback must use only samples the gate accepted.
+            self._wav(self.feed, self.wav, kept)
+            return self.wav, kept * 1000 // (RATE * 2)
+        return destination, size * 1000 // (RATE * 2)
+
+    @staticmethod
+    def _wav(raw, path, size):
+        with wave.open(str(path), "wb") as output, raw.open("rb") as source:
             output.setnchannels(1)
             output.setsampwidth(2)
             output.setframerate(RATE)
@@ -172,16 +216,7 @@ class Capture:
                     raise RuntimeError("Recording truncated while finalizing")
                 output.writeframesraw(chunk)
                 remaining -= len(chunk)
-        os.chmod(self.wav, 0o600)
-        destination = recordings.recordings_dir() / f"{recordings.recording_stamp()}.wav"
-        os.replace(self.wav, destination)
-        self.final_path = destination
-        try:
-            self.raw.unlink()
-        except OSError:
-            pass
-        recordings.prune_recordings()
-        return destination, size * 1000 // (RATE * 2)
+        os.chmod(path, 0o600)
 
     def close(self):
         if self.process is not None and self.process.poll() is None:
@@ -197,6 +232,9 @@ class Capture:
         if not self.keep_raw:
             with contextlib.suppress(OSError):
                 self.raw.unlink(missing_ok=True)
+        if self.feed != self.raw:
+            with contextlib.suppress(OSError):
+                self.feed.unlink(missing_ok=True)
         with contextlib.suppress(OSError):
             self.wav.unlink(missing_ok=True)
         with contextlib.suppress(OSError):

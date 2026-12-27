@@ -20,6 +20,7 @@ from .. import batch
 from ...hear import recorder, vad
 from ...hear.test_vad import Scores
 from ...core.segmentation import Segmentation
+from ...core.gates import CaptureOptions
 
 
 class GrowingFile(unittest.TestCase):
@@ -161,6 +162,77 @@ class GrowingFile(unittest.TestCase):
                 provider = main.call_args.args[0]
                 provider.preflight()
                 self.assertEqual(provider.settings, want)
+
+    def test_an_old_cutter_cannot_silently_ignore_level_pauses(self):
+        Segmentation(pause_db=-40).store("soniox")
+        with patch.object(engine.dictation, "CUTTER", Path(sys.executable)), \
+                patch.object(engine.subprocess, "run", return_value=SimpleNamespace(returncode=1)), \
+                patch.object(engine.job, "preflight") as sign_in, \
+                self.assertRaisesRegex(RuntimeError, "Rebuild"):
+            engine.Segments("soniox").preflight()
+        sign_in.assert_not_called()
+
+    @unittest.skipUnless(CUTTER.is_file(), "build the GRUVE cutter for PCM tests")
+    def test_strict_gate_keeps_the_original_separate_from_recognition(self):
+        quiet = b"\x03\x00" * (16000 * 6)
+        loud = b"\x00\x10\x00\xf0" * 8000
+        commands = []
+
+        class Workers:
+            def __init__(self, options):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *_):
+                pass
+            async def recognize(self, options, path, accept):
+                commands.append(path.stat().st_size)
+                accept("heard")
+
+        popen = subprocess.Popen
+        def fake(command, *args, **kwargs):
+            if command[0] == "pw-record":
+                return popen([sys.executable, "-c",
+                              "import sys;sys.stdout.buffer.write(open(sys.argv[1],'rb').read())",
+                              str(self.raw)], *args, **kwargs)
+            return popen(command, *args, **kwargs)
+
+        for signal, floor, expected, count in ((quiet, -40, "all audio", 0),
+                                               (quiet+loud, -40, None, 1),
+                                               (quiet+loud, -10, "pause floor", 0)):
+            with self.subTest(floor=floor, warning=expected), \
+                    patch.object(engine.job, "preflight"), patch.object(engine.job, "recognizer") as retry, \
+                    patch.object(engine.dictation, "Workers", Workers), patch.object(recorder.shutil, "which", return_value="fixture"), \
+                    patch.object(recorder.subprocess, "Popen", side_effect=fake):
+                commands.clear()
+                self.raw.write_bytes(signal)
+                Segmentation(capture=CaptureOptions("off", floor_db=-45), pause_db=floor).store("soniox")
+                provider = engine.Segments("soniox")
+                take = batch.Recording(SimpleNamespace(backend="pw-record", device=None, max_seconds=0), provider)
+                try:
+                    take.capture.process.wait(timeout=5)
+                    gated, _ = take.stop()
+                    archive = take.capture.final_path
+                    self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+                    with wave.open(str(archive), "rb") as source:
+                        self.assertEqual(source.readframes(source.getnframes()), signal)
+                    if signal == quiet:
+                        self.assertIsNone(gated)
+                        self.assertIn(expected, take.capture.gate_warning)
+                    else:
+                        self.assertNotEqual(gated, archive)
+                        with wave.open(str(gated), "rb") as source:
+                            accepted = source.readframes(source.getnframes())
+                            self.assertLess(len(accepted), len(signal))
+                            self.assertTrue(accepted.endswith(loud))
+                        provider.transcribe_recording(gated, 4, "fixture", take.cleanup, "en")
+                        self.assertIn("pause floor", take.cleanup.model_warning)
+                    self.assertEqual(len(commands), count)
+                    retry.assert_not_called()
+                finally:
+                    take.close()
+                self.assertFalse(take.capture.workdir.exists())
+                self.assertTrue(archive.exists())
 
     def test_cancel_during_final_wait_stops_queued_work_before_retry(self):
         for cause in ("timeout", "interrupt"):
