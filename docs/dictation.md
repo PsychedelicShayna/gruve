@@ -58,6 +58,24 @@ Weights live under `${XDG_DATA_HOME:-~/.local/share}/bnuuy-stt/models`. The work
 
 Parakeet and Whisper also work during recording. At each pause of a quarter second the worker transcribes what the recording would be if it ended there, and after stop it reuses that text if the audio is exactly the same. Whisper does so only up to 28 s of speech; Parakeet splits longer recordings at pauses. Nothing is delivered before stop. This uses processor time while you speak. Install `gruve-asr` again when updating the Python code: an older worker exits at the first pause, and a new one then has to load the model again after stop, so every dictation is slower than before. For that reason the old `bnuuy-asr` is not used in its place. The same happens if a worker that has started such work crashes before the text is there; a second crash is reported as an error. The engine option `--segments` reports each segment's text while recording, for callers that want to show it; the format is described in `transcribe/batch.py`.
 
+## Recording modes
+
+**After stop** sends the finished recording as a file. **[Segmented](../transcribe/dictation/README.md)** uses GRUVE's pause and length settings to send pieces to the same file model while you speak. **Streaming** opens an audio connection directly to the provider. A streaming recognizer can delay its words until stop. Delivery always waits for a confirmed final result.
+
+Use `gruve engine streaming/PROVIDER/MODEL` for a cloud stream. For example, `gruve engine streaming/soniox/stt-rt-v6` picks the provider's streaming model. `gruve engine segments-soniox` picks the GRUVE cutter and Soniox's file model.
+
+| Provider id | Streaming model ids | When words appear |
+| --- | --- | --- |
+| [soniox](https://soniox.com/docs/stt/models) | `stt-rt-v6`, `stt-rt-v5` | During recording |
+| [assemblyai](https://www.assemblyai.com/docs/streaming/select-the-speech-model) | `assemblyai-stt-3-7-realtime`, `assemblyai-stt-3-7-realtime-agent`, `universal-3-6-pro`, `universal-3-5-pro`, `universal-streaming-english`, `universal-streaming-multilingual` | During recording |
+| [xai](https://docs.grok.com/developers/rest-api-reference/inference/speech-to-text) | `grok-voice-transcribe-2.0` | During recording |
+| [openai](https://developers.openai.com/api/docs/guides/realtime-transcription) | `gpt-live-transcribe` | During recording |
+| openai | `gpt-transcribe`, `gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, `whisper-1` | On committing the recording at stop |
+
+Cloud Streaming requires Python `websockets` 15 or newer. The existing sign-ins and show-words setting apply. From start to stop the entire audio, including silence, goes to one provider connection. Providers may bill for that time and apply session limits. A connection failure leaves the archive available and suppresses delivery. GRUVE never resends the audio on a different plan automatically. Legacy options remain subject to provider access and retirement dates. An older request id can route to a replacement.
+
+The on-device Nemotron stream retains its existing id `local/nemotron-streaming-en-0.6b`. It decodes during recording and returns text at stop.
+
 ## Batch speech recognition
 
 Use `gruve engine NAME` to choose a file model. Each name starts its own engine and has its own optional configuration override. For example, an override for `assemblyai` only changes the default model's command. It does not change `assemblyai/universal-2`.

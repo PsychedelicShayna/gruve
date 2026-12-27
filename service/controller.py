@@ -156,6 +156,8 @@ class Controller:
                             self.engine_completion.set_result(obj)
                 elif obj.get('type') == 'usage':
                     await self.publish(usage=obj.get('usage', obj))
+                elif obj.get('type') == 'warning' and isinstance(obj.get('warning'), str):
+                    await self.publish(error=obj['warning'])
                 elif obj.get('state') == 'transcribing':
                     await self.capture_closed()
                 elif obj.get('state') == 'error':
