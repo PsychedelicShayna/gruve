@@ -26,7 +26,8 @@ class Capture:
     is passed, so you can talk for a week if you want to.
     """
 
-    def __init__(self, backend: str, device: str | None, max_seconds: int | None, *, speech_only=False):
+    def __init__(self, backend: str, device: str | None, max_seconds: int | None, *,
+                 speech_only=False, gate=None):
         self.workdir = recordings.recordings_dir() / f"inprogress-{uuid.uuid4().hex[:8]}"
         self.workdir.mkdir(mode=0o700, exist_ok=True)
         self.workdir.chmod(0o700)
@@ -39,6 +40,7 @@ class Capture:
         self.writer = self.write_error = self.gate_warning = None
         self.received = False
         self.speech_only = speech_only
+        self.gate = gate
         self.capped = bool(max_seconds and max_seconds > 0)
         if backend == "auto":
             backend = "pw-record" if shutil.which("pw-record") else "arecord"
@@ -91,7 +93,8 @@ class Capture:
             from .vad import record_speech
             with self.process.stdout as source, self.raw.open("ab", buffering=0) as output:
                 self.received = bool(source.peek(1))
-                self.gate_warning = record_speech(source, output)
+                self.gate_warning = (record_speech(source, output, self.gate) if self.gate
+                                     else record_speech(source, output))
         except Exception as error:
             self.write_error = error
 
