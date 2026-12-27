@@ -57,6 +57,36 @@ class DraftTests(unittest.TestCase):
         result = self.d.commit(frame, frame.propose(insert))
         self.assertEqual(result.text, "Cats.\n\n/\\_/\\\n=   =\n\nLuna add a pair. Next.")
 
+    def test_multiline_append_using_a_replacement_keeps_later_speech_off_the_last_line(self):
+        for trailing in ("", "\n", "\n\n"):
+            with self.subTest(trailing):
+                raw = "My list. Luna add two lines."
+                doc = Document()
+                frame = doc.update(raw)
+                replacement = "My list.\nFirst\nSecond" + trailing
+                edit = Edit("change", "Luna add two lines.", "My list.", replacement)
+                doc.commit(frame, frame.propose(edit))
+                combined = raw + " Back to work."
+                frame = doc.update(combined)
+                self.assertEqual(frame.text, "My list.\nFirst\nSecond" + (trailing or "\n") + "Back to work.")
+                frame = doc.update(combined + " Luna undo.")
+                undo = Edit("undo", "Luna undo.", "", "")
+                self.assertEqual(doc.commit(frame, frame.propose(undo)).text, "My list. Back to work.")
+
+    def test_multiline_replacement_in_a_sentence_preserves_the_existing_tail(self):
+        frame = Frame("The first has details. Luna expand it.")
+        edit = Edit("change", "Luna expand it.", "first", "first\nsecond\nthird")
+        self.assertEqual(frame.propose(edit).output, "The first\nsecond\nthird has details.")
+
+    def test_undo_insert_before_later_speech_restores_word_spacing(self):
+        raw = "Cats. Luna add lines."
+        frame = self.d.update(raw)
+        ins = Edit("insert", "Luna add lines.", "", "First\nSecond")
+        self.d.commit(frame, frame.propose(ins))
+        frame = self.d.update(raw + " I like them. Luna undo.")
+        undo = Edit("undo", "Luna undo.", "", "")
+        self.assertEqual(self.d.commit(frame, frame.propose(undo)).text, "Cats. I like them.")
+
     def test_remove_and_undo_at_boundaries(self):
         for word, after in (("first", "second third"), ("second", "first third"), ("third", "first second")):
             with self.subTest(word):

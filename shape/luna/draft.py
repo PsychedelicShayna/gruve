@@ -182,7 +182,13 @@ class Frame:
                     pos = len(source[:pos].rstrip(" "))
                 removed = source[pos:len(source)-len(right)]
                 return source[:pos] + right, Mark(pos, removed, "")
-            return source[:pos] + edit.replace + right, Mark(pos, edit.find, edit.replace)
+            # The writer may append a block by repeating the last sentence
+            # as an anchor, instead of using an insert at the same boundary.
+            value = edit.replace
+            if (not right and value.startswith(edit.find + "\n")
+                    and "\n" in value[len(edit.find):].strip() and not value.endswith("\n")):
+                value += "\n"
+            return source[:pos] + value + right, Mark(pos, edit.find, value)
         if edit.kind == "insert" and not edit.find and edit.replace.strip():
             value = edit.replace
             if "\n" in value.strip():
@@ -203,7 +209,13 @@ class Frame:
             m = self.mark
             if m.start > len(source) or not source.startswith(m.after, m.start):
                 raise Refused
-            return source[:m.start] + m.before + source[m.start + len(m.after):], None
+            left = source[:m.start] + m.before
+            end = m.start + len(m.after)
+            # A newline at the end of a block absorbed the leading space
+            # before later speech. Rejoin that boundary when restoring it.
+            if m.after.endswith("\n") and end == len(self.previous.output):
+                return join(left, source[end:]), None
+            return left + source[end:], None
         raise Refused
 
 
