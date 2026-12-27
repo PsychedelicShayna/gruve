@@ -146,6 +146,14 @@ pub enum Event {
     /// that the turn makes progress.
     #[serde(rename = "agent.alive")]
     AgentAlive,
+    /// NeoPi runs Bash directly. Keep only the call ID, never the command or its output.
+    #[serde(rename = "shell.started")]
+    ShellStarted { call: CallId },
+    #[serde(rename = "shell.ended")]
+    ShellEnded { call: CallId },
+    /// The pre-turn hook can act before a tool or prompt acknowledgement.
+    #[serde(rename = "window.step.offered")]
+    WindowStepOffered { prompt: PromptId },
     #[serde(rename = "new_session.done")]
     NewSessionDone { ok: bool },
     #[serde(rename = "compact.done")]
