@@ -23,6 +23,8 @@ UNIT = "gruve-number-one.service"
 HELP = """Number One • Codex trial
 
   try       Temporarily switch from the regular assistant and restore it on exit.
+  check     Test wake names locally for 60 seconds, or use check SECONDS.
+            Like try, this pauses the idle regular assistant. No orders run.
   on        Start only if the microphone is free. Ctrl+C ends the session.
   toggle    Start a trial or end this trial from the application launcher.
   status    Check readiness and follow-up state.
@@ -66,7 +68,9 @@ def active():
 
 
 def wait_for_audio(service):
-    for _ in range(200):
+    deadline = time.monotonic() + 90
+    last = None
+    while time.monotonic() < deadline:
         if service.poll() is not None:
             raise RuntimeError("The trial stopped before the microphone opened.")
         result = subprocess.run([*CONTROL, "status", "--json"], capture_output=True, timeout=3)
@@ -74,10 +78,14 @@ def wait_for_audio(service):
             status = json.loads(result.stdout)
             if status.get("listening") is None:
                 return "Talk is available. Wake words are off in the trial settings."
+            last = status["listening"]
+            if last.startswith("Local speech recognition failed"):
+                raise RuntimeError(last)
             if status.get("listener_ready") or status.get("wake_paused"):
-                return status["listening"]
+                return last
         time.sleep(.15)
-    raise RuntimeError("No microphone audio arrived. Check the selected input and the local models.")
+    detail = last or "No status arrived from the trial."
+    raise RuntimeError(f"The listener did not become ready. {detail}")
 
 
 def regular_matches():
@@ -192,15 +200,19 @@ def finish_child(child, grace):
         tell("A trial process had to be stopped forcibly. Its last entry may be missing.")
 
 
-def run_trial(switch):
+def run_trial(switch, check_seconds=None):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     with (runtime / "gruve-codex-trial.lock").open("a") as lock, ExitStack() as recovery:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if active():
             raise RuntimeError("Codex is already on.")
-        if not os.environ.get("DISPLAY") or not shutil.which("npi-nightly"):
+        checking = check_seconds is not None
+        if not checking and (not os.environ.get("DISPLAY") or not shutil.which("npi-nightly")):
             raise RuntimeError("Start Number One on your X11 desktop with npi-nightly available.")
-        for name in ("gruve-converse", "gruve-listen", "gruve-overlay"):
+        programs = ["gruve-converse", "gruve-listen"]
+        if not checking:
+            programs.append("gruve-overlay")
+        for name in programs:
             if not os.access(HERE / name, os.X_OK):
                 raise RuntimeError(f"The trial is missing {name}.")
         service = None
@@ -228,6 +240,9 @@ def run_trial(switch):
                 pause_regular(runtime, recovery)
             if ending:
                 return 0
+            if checking:
+                service = subprocess.Popen([*CONTROL, "check", str(check_seconds)], start_new_session=True)
+                return until_exit()
             service = subprocess.Popen([*CONTROL, "on"], start_new_session=True)
             for _ in range(120):
                 if ending or service.poll() is not None:
@@ -261,6 +276,13 @@ def main(args):
         args = ["off"]
     if args in (["try"], ["on"], ["toggle"]):
         return run_trial(args != ["on"])
+    if args[0] == "check":
+        if len(args) > 2 or len(args) == 2 and not args[1].isdecimal():
+            raise RuntimeError("Use check or check SECONDS.")
+        seconds = 60 if len(args) == 1 else int(args[1])
+        if not 1 <= seconds <= 86400:
+            raise RuntimeError("Choose between 1 and 86400 seconds.")
+        return run_trial(True, check_seconds=seconds)
     if args[0] not in {"off", "stop", "say", "talk", "status", "events", "kept"}:
         raise RuntimeError(HELP)
     os.execv(PROGRAM, [*CONTROL, *args])

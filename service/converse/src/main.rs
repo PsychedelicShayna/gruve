@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use anyhow::bail;
 use clap::{Parser, Subcommand};
-use gruve_converse::{Client, EarlierOrder, Folders, Next, Status, Story, read_line, run};
+use gruve_converse::{
+    Client, EarlierOrder, Folders, Next, Status, Story, check_wake, read_line, run,
+};
 use gruve_events::{Command, EarState, Event, KeptWhy, Problem, UttId};
 use jiff::tz::TimeZone;
 
@@ -40,6 +42,12 @@ enum Action {
     },
     /// Switch conversations on, in this terminal, until Ctrl+C or `off`
     On,
+    /// Count wake names locally without starting an assistant or sending orders
+    Check {
+        /// Listening time after the microphone is ready
+        #[arg(default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        seconds: u64,
+    },
     /// Switch them off
     Off,
     /// Show where things stand
@@ -257,18 +265,23 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
     if let Some(name) = profile {
         folders = folders.profile(&name)?;
     }
-    if let Action::On = action {
+    if matches!(action, Action::On | Action::Check { .. }) {
         // Two, so that the assistant is still heard while the disk is slow.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
-        return runtime.block_on(run(&folders));
+        return match action {
+            Action::Check { seconds } => {
+                runtime.block_on(check_wake(&folders, Duration::from_secs(seconds)))
+            }
+            _ => runtime.block_on(run(&folders)),
+        };
     }
 
     let mut client = Client::connect(&folders.socket())?;
     match action {
-        Action::On | Action::Window { .. } => unreachable!("handled above"),
+        Action::Check { .. } | Action::On | Action::Window { .. } => unreachable!("handled above"),
         Action::Off => {
             client.end()?;
             writeln!(stdout(), "Conversations are off.")?;

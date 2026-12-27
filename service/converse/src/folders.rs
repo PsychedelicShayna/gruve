@@ -90,6 +90,11 @@ impl Folders {
         make_private_folder(&self.empty())
     }
 
+    /// A listener check has no conversation, saved audio, or state directory.
+    pub(crate) fn create_runtime(&self) -> anyhow::Result<()> {
+        make_private_folder(&self.runtime)
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("converse.sock")
     }

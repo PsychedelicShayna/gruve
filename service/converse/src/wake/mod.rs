@@ -1,6 +1,7 @@
 //! Decide locally which complete words are for the assistant. Idle speech stays
 //! behind this boundary, including while a result is in flight or a key is pressed.
 
+pub(crate) mod check;
 mod glance;
 mod sequence;
 #[cfg(test)]
@@ -161,6 +162,10 @@ impl HandsFree {
             || self.speaking
             || self.playing != Some(false)
             || ms < self.quiet_after
+    }
+
+    fn clear(&self, piece: &Piece, now: u64, witness: Witness) -> bool {
+        !piece.blocked && !self.blocked(now) && piece.end.is_some() && witness == Witness::Clear
     }
 
     /// Events emitted by the machine are observed too. In particular its voice
@@ -397,10 +402,14 @@ impl HandsFree {
             .iter()
             .any(|name| {
                 text.match_indices(name).any(|(at, found)| {
+                    let before = text[..at].trim_end();
                     let rest = text[at + found.len()..].trim_start();
                     ["stop", "please stop", "cancel"]
                         .iter()
                         .any(|cmd| rest.starts_with(cmd))
+                        || ["stop", "cancel", "stop talking", "stop speaking"]
+                            .iter()
+                            .any(|cmd| before.ends_with(cmd))
                 })
             });
     }
@@ -477,7 +486,7 @@ impl HandsFree {
                     && *witness == Witness::Clear
                     && !self.dictating
                     && self.playing == Some(false)
-                    && let Some((_, order)) = words::address(text)
+                    && let Some((_, order)) = words::final_address(text, false)
                     && matches!(
                         words::plain(order).as_str(),
                         "stop" | "please stop" | "stop talking" | "stop speaking" | "cancel"
@@ -485,12 +494,10 @@ impl HandsFree {
                 {
                     self.interrupt = true;
                 }
-                if !piece.blocked && asleep && !self.blocked(at.mono_ms) {
-                    if *witness == Witness::Clear && piece.end.is_some() {
-                        self.accept(piece, text, at);
-                    } else {
-                        self.missed_piece(at.mono_ms);
-                    }
+                if asleep && self.clear(&piece, at.mono_ms, *witness) {
+                    self.accept(piece, text, at);
+                } else if !piece.blocked && asleep && !self.blocked(at.mono_ms) {
+                    self.missed_piece(at.mono_ms);
                 }
             }
             Event::TextFailed { seg, .. } => {
@@ -507,7 +514,7 @@ impl HandsFree {
     }
 
     fn accept(&mut self, piece: Piece, text: &str, at: Moment) {
-        let call = words::address(text);
+        let call = words::final_address(text, piece.reply.is_some());
         let order = call.map_or(text.trim(), |(_, rest)| rest);
         let words = words::plain(order);
         if words.is_empty() && call.is_none() {
@@ -515,7 +522,14 @@ impl HandsFree {
         }
         let cancel = matches!(
             words.as_str(),
-            "stop" | "cancel" | "cancel that" | "never mind" | "go to sleep"
+            "stop"
+                | "please stop"
+                | "stop talking"
+                | "stop speaking"
+                | "cancel"
+                | "cancel that"
+                | "never mind"
+                | "go to sleep"
         );
         if cancel
             && (call.is_some() || self.busy || self.pending.is_some() || piece.reply.is_some())
@@ -706,9 +720,8 @@ pub fn local_decision(ask: AskId, text: &str, silence_ms: u32) -> Event {
         "what did you do",
         "what happened",
         "what went wrong",
-        "why did",
-        "why didn",
-        "why not",
+        "why",
+        "how so",
         "how did",
     ]
     .iter()

@@ -533,6 +533,20 @@ fn a_misheard_end_can_close_an_empty_window_but_never_send_a_sequence() {
 }
 
 #[test]
+fn an_idle_mention_cannot_open_a_turn_but_a_reply_can_end_in_a_name() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Why is that, Number One?", 50);
+    assert!(wake.ready_order(2_000, false).is_none());
+    wake.observe(&report(State::Complete), at(3_000));
+    say(&mut wake, 2, "Why is that, Number One?", 3_500);
+    let order = wake.ready_order(6_000, false).unwrap();
+    assert_eq!(order.text, "Why is that");
+    assert_eq!(order.began, Began::Wake(Phrase::NumberOne));
+    say(&mut wake, 3, "Stop, computer.", 8_000);
+    assert_eq!(wake.ready_order(10_000, false).unwrap().text, "Stop.");
+}
+
+#[test]
 fn while_speaking_only_a_named_stop_can_get_through() {
     let mut wake = listener();
     wake.reading("Let me describe the computer.");
@@ -544,9 +558,14 @@ fn while_speaking_only_a_named_stop_can_get_through() {
     say(&mut wake, 4, "Number one, stop.", 6_000);
     assert!(wake.take_interrupt());
     assert!(!wake.take_interrupt());
+    say(&mut wake, 7, "Stop, computer.", 7_500);
+    assert!(wake.take_interrupt());
     assert!(wake.ready_order(8_000, false).is_none());
     wake.reading("You can say Number One, stop to end the answer.");
     say(&mut wake, 5, "Number one, stop.", 9_000);
+    assert!(!wake.take_interrupt());
+    wake.reading("An example is stop, Computer.");
+    say(&mut wake, 8, "Stop, Computer.", 10_500);
     assert!(!wake.take_interrupt());
     wake.reading("Going on.");
     speech(&mut wake, 6, 12_000);
