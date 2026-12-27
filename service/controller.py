@@ -381,7 +381,15 @@ class Controller:
                 return
             self.proc = None
             self.capture_active = False
-            await self.publish(state='error', connected=False, error=f'engine exited {proc.returncode}')
+            error = f'engine exited {proc.returncode}'
+            if self.delivering or not self.queue.empty():
+                # A custom process may exit during its last filter. Keep its
+                # script reservation until output drains, then report the exit.
+                self.recover_error = error
+                await self.publish(state='delivering', connected=False, error=error)
+                self.completion_task = self.task(self.finish_recording(None))
+            else:
+                await self.publish(state='error', connected=False, error=error)
 
     async def _listener_failed(self, session, error):
         async with self.lock:

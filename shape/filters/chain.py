@@ -50,7 +50,8 @@ def scripts_in_use(home, *, replacing=False):
     """Protect paths held by recordings, independently of the manifest editing lock.
 
     Readers can coexist throughout recording, transcription and delivery. The writer
-    holds an exclusive lock on the profile directory only for the final rename.
+    holds an exclusive lock on the profile directory for replacement, rename
+    or removal, never while the user reviews the proposed changes.
     """
     fd = os.open(home.root, os.O_RDONLY | os.O_DIRECTORY)
     try:

@@ -147,6 +147,43 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         with chain.scripts_in_use(self.home, replacing=True):
             pass
 
+    async def test_failed_custom_listener_reserves_scripts_only_until_the_last_phrase(self):
+        # An unbuffered process can disappear while a filter is still running.
+        listener = """import sys, socket, time
+from pathlib import Path
+sock = socket.socket(socket.AF_UNIX)
+sock.connect(sys.argv[1])
+while not Path(sys.argv[2]).exists():
+    time.sleep(.01)
+raise SystemExit(7)
+"""
+        c = self.controller
+        c.config["engines"]["custom"] = dict(protocol="process", connect_timeout=2,
+                argv=[sys.executable, "-c", listener, "{socket}", str(self.root/"exit")])
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def filtered(phrase):
+            started.set()
+            await release.wait()
+
+        await self.call("engine", name="custom")
+        await self.call("start")
+        with patch.object(c, "_deliver", filtered):
+            try:
+                await c.accept("waiting")
+                await asyncio.wait_for(started.wait(), 2)
+                self.ready("exit")
+                await self.until(lambda: not c.capture_active)
+                with self.assertRaisesRegex(ValueError, "Dictation started"), chain.scripts_in_use(self.home, replacing=True):
+                    self.fail("released before pending phrase")
+            finally:
+                release.set()
+            await asyncio.wait_for(c.queue.join(), 2)
+            await self.until(lambda: c.state["state"] == "error")
+        with chain.scripts_in_use(self.home, replacing=True):
+            pass
+        self.assertIn("exited 7", c.state["error"])
+
     async def test_failed_engine_keeps_the_mic_reserved_through_group_shutdown(self):
         await self.record("first")
         await self.begin("explode")

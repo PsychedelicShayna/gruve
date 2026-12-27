@@ -167,6 +167,19 @@ class FilterManagerTest(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.home.active_preset))
         self.error.assert_not_called()
 
+    def test_pending_recordings_keep_executable_paths_during_rename_and_delete(self):
+        self.home.select_preset("chain")
+        with filters.chain.scripts_in_use(self.home):
+            self.manage(2, 5, name="replacement")
+            self.assertIn("Dictation started", self.error.call_args.args[0])
+            self.error.reset_mock()
+            self.manage(2, 6, 1)
+            self.assertIn("Dictation started", self.error.call_args.args[0])
+        self.assertTrue(self.first.is_file())
+        self.assertEqual(self.home.preset(), "chain")
+        self.manage(2, 5, name="replacement")
+        self.assertEqual(self.home.preset(), "replacement")
+
     def test_names_cannot_escape_clobber_or_change_action_semantics(self):
         broken = self.home.presets / 'broken'
         broken.symlink_to(self.root / 'missing')

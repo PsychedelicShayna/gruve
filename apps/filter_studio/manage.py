@@ -20,7 +20,8 @@ def _delete(home, path):
         return
     with chain.lock(home):
         chain.check_unreferenced(home, path.name)
-        remove_filter(home, path, original, active, selected)
+        with chain.scripts_in_use(home, replacing=True):
+            remove_filter(home, path, original, active, selected)
 
 
 def _launch(directory, *command):
