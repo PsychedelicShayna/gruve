@@ -1,6 +1,6 @@
 'use strict';
 
-function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
+function nodeAuthor({ api, h, button, row, code, highlight, error, dirty, update }) {
   const post = (action, data) => api('POST', '/api/chat/' + action, data || {});
   const model = h('input', { class: 'in', placeholder: 'Default model', list: 'pyModels', 'aria-label': 'Model or role' });
   const models = h('datalist', { id: 'pyModels' });
@@ -10,8 +10,10 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
   const message = h('textarea', { rows: 4, placeholder: 'Describe what the node should do…', 'aria-label': 'Message' });
   const send = button('Send', submit, true);
   const stop = button('Stop', () => end(false));
-  const conflict = h('div', { class: 'pyConflict', hidden: true }, 'Your edits differ from the agent’s draft. ',
-    button('Keep mine', () => resolve(false)), button('Use agent draft', () => resolve(true)));
+  const proposal = h('pre', { class: 'pyProposal', hidden: true, tabindex: '0', 'aria-label': 'Agent draft preview' });
+  const mine = button('Keep mine', () => resolve(false));
+  const theirs = button('Use agent draft', () => resolve(true));
+  const conflict = h('div', { class: 'pyConflict', hidden: true }, 'Your edits are in the editor. Compare them with the draft above.', row(mine, theirs));
   const files = h('input', { type: 'file', multiple: true, 'aria-label': 'Attach text files' });
   const search = h('input', { type: 'search', class: 'in', placeholder: 'Find a preset prompt' });
   const prompts = h('div', { class: 'pyPrompts' });
@@ -30,18 +32,30 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
     refs.open = false;
     summary.textContent = 'References';
   }
-  const panel = h('aside', { class: 'pyChat' }, row('Model or role', model, models), log, conflict, refs, message, row(status, stop, send));
-  let chat, cursor, working, baseline, incoming, turn, loadingModels;
-  function state(active) {
+  const panel = h('aside', { class: 'pyChat' }, row('Model or role', model, models), log, proposal, conflict, refs, message, row(status, stop, send));
+  let chat, cursor, working, baseline, incoming, turn, loadingModels, lastAccepted;
+  const activity = { write_node: 'Writing draft…', read_reference: 'Reading reference…', try_node: 'Trying sample…' };
+  function state(active, task) {
     working = active;
-    status.textContent = active ? 'Working…' : chat ? 'Ready' : 'New conversation';
+    status.textContent = active ? activity[task] || 'Working…' : !conflict.hidden ? 'Review draft' : chat ? 'Ready' : 'New conversation';
     model.disabled = active;
-    send.disabled = active || !conflict.hidden;
+    mine.disabled = theirs.disabled = active;
     stop.disabled = !active || !chat;
+    if (!active && conflict.hidden) showProposal();
+    update();
+  }
+  function showProposal(text) {
+    proposal.hidden = text === undefined;
+    proposal.textContent = text || '';
+    if (conflict.hidden) proposal.scrollTop = proposal.scrollHeight;
   }
   function resolve(accept) {
-    if (accept) { code.value = incoming; highlight(); }
-    baseline = incoming;
+    if (accept) {
+      code.value = incoming;
+      lastAccepted = baseline = code.value;
+      highlight();
+    }
+    showProposal();
     conflict.hidden = true;
     state(working);
   }
@@ -54,6 +68,7 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
       log.replaceChildren(h('p', {}, 'I can read GRUVE source, nodes and prompts, edit this draft and try samples. Only you can save it.'));
       message.value = '';
       conflict.hidden = true;
+      lastAccepted = null;
       state(false);
     } else log.append(h('p', {}, 'Conversation stopped.'));
     if (key) post('stop', { chat: key }).catch(showError);
@@ -94,11 +109,16 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
         if (event.source !== undefined) {
           incoming = event.source;
           if (code.value === baseline) resolve(true);
-          else conflict.hidden = false;
+          else if (code.value !== incoming) {
+            conflict.hidden = false;
+            showProposal(incoming);
+            proposal.scrollTop = 0;
+          } else resolve(false);
         }
       }
+      if (conflict.hidden && result.preview) showProposal(result.preview);
       if (result.events.length) log.scrollTop = log.scrollHeight;
-      state(result.working);
+      state(result.working, result.activity);
       if (result.ended) end(false);
       if (working) setTimeout(() => poll(key), 300);
     } catch (err) { if (key === chat) { showError(err); end(false); } }
@@ -107,7 +127,7 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
     const text = message.value;
     if (!text.trim()) return;
     const source = code.value;
-    baseline = dirty() ? null : source;
+    baseline = !dirty() || lastAccepted === source ? source : null;
     state(true);
     error.textContent = '';
     try {
@@ -128,5 +148,10 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty }) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send.click(); }
   };
   window.addEventListener('pagehide', () => { if (chat) end(false); });
-  return { panel, reset, close: () => end(true), get working() { return working; } };
+  return {
+    panel, reset, close: () => end(true),
+    setBusy(busy) { send.disabled = busy || working || !conflict.hidden; },
+    get working() { return working; },
+    get blocked() { return working || !conflict.hidden; }
+  };
 }

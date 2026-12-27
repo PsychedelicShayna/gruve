@@ -3,6 +3,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import tempfile
@@ -94,6 +95,23 @@ def prompts(home):
                   and not path.name.startswith('.'))
 
 
+def _draft_prefix(arguments):
+    """Read just the complete characters of an unfinished write_node JSON string."""
+    match = re.match(r'^\s*\{\s*"source"\s*:\s*"', arguments)
+    if not match:
+        return ''
+    value = arguments[match.end() - 1:]
+    try:
+        return json.JSONDecoder().raw_decode(value)[0]
+    except ValueError:
+        # A delta can end mid-escape, including in a \uXXXX pair. Wait for
+        # more data if a string cannot be completed at this boundary.
+        try:
+            return json.loads(value + '"')
+        except ValueError:
+            return ''
+
+
 def _frames(stream):
     chunks = bytearray()
     for line in stream:
@@ -103,6 +121,8 @@ def _frames(stream):
             continue  # Native dependencies sometimes print startup notices.
         if frame['type'] == 'rpc_chunk':
             chunks.extend(base64.b64decode(frame['data']))
+            if len(chunks) > 16 * 1024 * 1024:
+                raise ValueError('NeoPi sent an oversized message')
             if frame['index'] + 1 < frame['count']:
                 continue
             frame = json.loads(chunks)
@@ -119,6 +139,8 @@ class Chat:
         self.model = model.strip() or default_model(roles(self.folder.name))
         config.write_text(SETTINGS)
         self.events = []
+        self.activity = ''
+        self.writing = ''
         self.working = False
         self.ready = False
         self.lock = threading.Lock()
@@ -141,6 +163,7 @@ class Chat:
         with self.lock:
             if self.working:
                 raise ValueError('Wait for the current turn or stop it first')
+            self.activity = self.writing = ''
             self.path.write_text(source, encoding='utf-8')
             self.working = True
             self.message = message
@@ -153,10 +176,27 @@ class Chat:
         with self.lock:
             working = self.working
             return {'events': self.events[cursor:], 'working': working,
+                    'activity': self.activity if working else '',
+                    'preview': _draft_prefix(self.writing) if working else '',
                     'ended': self.process.poll() is not None}
+
+    def _progress(self, update):
+        index = update.get('contentIndex', -1)
+        parts = update.get('partial', {}).get('content', [])
+        if not 0 <= index < len(parts):
+            return
+        name = parts[index].get('name')
+        with self.lock:
+            self.activity = name
+            if update['type'] == 'toolcall_start':
+                self.writing = ''
+            if name == 'write_node' and len(self.writing) < 512 * 1024:
+                self.writing += update.get('delta', '')
 
     def _call(self, frame):
         name, args = frame['toolName'], frame['arguments']
+        self.activity = name
+        self.writing = ''
         error = False
         try:
             if name == 'read_reference':
@@ -178,6 +218,7 @@ class Chat:
             self.events.append({'error': result})
         self._send('host_tool_result', id=frame['id'], isError=error,
                    result={'content': [{'type': 'text', 'text': result}]})
+        self.activity = ''
 
     def _listen(self):
         try:
@@ -207,6 +248,8 @@ class Chat:
                     if update.get('type') == 'text_delta':
                         self.events.append({'text': update['delta']})
                         streaming = True
+                    elif update.get('type') in ('toolcall_start', 'toolcall_delta'):
+                        self._progress(update)
                 elif kind == 'message_end' and f['message']['role'] == 'assistant':
                     message = f['message']
                     if not streaming:
@@ -269,11 +312,14 @@ class Conversations:
                     key = secrets.token_urlsafe(16)
                     self.chats[key] = Chat(self.home, body.get('model', ''))
                 chat = self.chats[key]
-                if chat.process.poll() is not None:
-                    chat.close()
-                    self.chats.pop(key)
-                    raise ValueError('NeoPi exited. Start a new conversation.')
-                chat.prompt(body['source'], message)
+                try:
+                    if chat.process.poll() is not None:
+                        raise ValueError('NeoPi exited. Start a new conversation.')
+                    chat.prompt(body['source'], message)
+                except (OSError, KeyError, TypeError, ValueError):
+                    if not body.get('chat') or chat.process.poll() is not None:
+                        self.chats.pop(key).close()
+                    raise
                 return {'chat': key, 'model': chat.model}
             if action == 'stop':
                 self.chats.pop(key).close()

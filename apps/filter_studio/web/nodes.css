@@ -26,6 +26,7 @@
 .pyLog .pyUser{padding:10px 14px;border-left:2px solid var(--tf);background:var(--tf-d)}
 .pyChat textarea{resize:vertical;border:1px solid var(--line3);background:var(--bg);border-radius:8px;padding:12px}
 .pyChat [role=status]{margin-right:auto;color:var(--flow)}
+.pyProposal{min-height:72px;max-height:34%;margin:0;padding:10px;background:var(--bg);color:var(--ink);border:1px solid var(--line3);border-radius:8px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere}
 .pyConflict{color:var(--warn)}
 .pyConflict button{margin:6px 4px 0 0;color:var(--ink)}
 .pyRefs{color:var(--ink2);max-height:40%;overflow:auto}

@@ -14,7 +14,6 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
   const state = h('span');
   const save = button('Save node', publish, true);
   const add = button('Add to chain', () => {
-    if (author.working) { error.textContent = 'Stop the agent before adding the node.'; return; }
     dialog.close();
     addStage(stage);
   });
@@ -23,13 +22,13 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
   const dirty = () => code.value !== original || (!stage && name.value !== '');
   function discard() {
     if (author.working) error.textContent = 'Stop the agent before leaving this draft.';
-    return !busy && !author.working && (!dirty() || confirm('Discard unsaved Python edits?'));
+    return !busy && !author.working && ((!dirty() && !author.blocked) || confirm('Discard unsaved Python edits?'));
   }
   const row = (...kids) => h('div', { class: 'pyRow' }, kids);
-  const author = nodeAuthor({ api, h, button, row, code, highlight, error, dirty: () => code.value !== original });
+  const author = nodeAuthor({ api, h, button, row, code, highlight, error, dirty: () => code.value !== original, update });
   dialog.onclose = author.close;
+  const create = button('New', () => choose(null));
   const clone = button('Clone', () => {
-    if (author.working) return;
     author.reset();
     name.value = (name.value || 'node.py').replace(/\.py$/, '') + '-copy.py';
     stage = null;
@@ -42,15 +41,17 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
     h('div', { class: 'pyCode' }, paint, code),
     row(run, 'Python runs locally. Review before running or saving.'),
     h('div', { class: 'pySamples' }, h('label', {}, 'Sample text', sample), h('label', {}, 'Output', output)));
-  dialog.append(row(h('strong', {}, 'Python Node'), list, button('New', () => choose(null)), clone,
+  dialog.append(row(h('strong', {}, 'Python Node'), list, create, clone,
     button('Close', () => { if (discard()) dialog.close(); })), error, h('div', { class: 'pyBody' }, editor, author.panel));
   document.body.append(dialog);
 
   function update() {
     name.readOnly = !!stage;
-    save.disabled = busy || !dirty();
-    add.disabled = busy || !stage || dirty();
-    clone.disabled = list.disabled = run.disabled = busy;
+    author.setBusy(busy);
+    const blocked = busy || author.blocked;
+    save.disabled = blocked || !dirty();
+    add.disabled = blocked || !stage || dirty();
+    clone.disabled = list.disabled = create.disabled = run.disabled = blocked;
     state.textContent = dirty() ? 'Unsaved' : stage ? 'Saved' : 'New draft';
   }
   function highlight() {
@@ -74,7 +75,7 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
   name.oninput = update;
   dialog.oncancel = e => { if (!discard()) e.preventDefault(); };
   window.addEventListener('beforeunload', e => {
-    if (dialog.open && dirty()) { e.preventDefault(); e.returnValue = ''; }
+    if (dialog.open && (dirty() || author.blocked)) { e.preventDefault(); e.returnValue = ''; }
   });
   dialog.onkeydown = e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save.click(); }

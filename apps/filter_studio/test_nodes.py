@@ -1,5 +1,6 @@
 import asyncio
 import http.client
+import json
 import os
 import tempfile
 import threading
@@ -112,6 +113,48 @@ for line in sys.stdin:
             self.assertIn({'source': 'changed'}, result['events'])
             self.assertEqual((self.home.presets / 'saved.py').read_text(), nodes.STARTER)
             conversations.request('stop', {'chat': key})
+
+    def test_only_write_node_can_preview_a_draft_and_it_does_not_publish(self):
+        chat = author.Chat.__new__(author.Chat)
+        chat.lock = threading.Lock()
+        chat.working = True
+        chat.events = []
+        chat.process = unittest.mock.Mock()
+        chat.process.poll.return_value = None
+        chat.path = self.home.root / 'draft.py'
+        chat.path.write_text(nodes.STARTER)
+        source = '#!/usr/bin/env python3\nprint("mañana")\n'
+
+        def stream(name, delta='', start=False):
+            chat._progress({'type': 'toolcall_start' if start else 'toolcall_delta', 'contentIndex': 1,
+                            'partial': {'content': [{}, {'name': name}]}, 'delta': delta})
+            return chat.poll(0)
+
+        stream('read_reference', start=True)
+        self.assertFalse(stream('read_reference', json.dumps({'source': source}))['preview'])
+        stream('write_node', start=True)
+        partial = json.dumps({'source': source})[:-2]
+        for character in partial:
+            status = stream('write_node', character)
+            self.assertEqual(status['activity'], 'write_node')
+            self.assertTrue(source.startswith(status['preview']))
+        self.assertEqual(status['preview'], source)
+        self.assertEqual(stream('write_node', '"}')['preview'], source)
+        self.assertEqual(chat.path.read_text(), nodes.STARTER)
+        self.assertEqual(chat.events, [])
+        chat.working = False
+        self.assertFalse(chat.poll(0)['preview'])
+
+    def test_aborted_first_request_releases_its_process(self):
+        conversations = author.Conversations(self.home)
+        with patch.object(author, 'Chat') as factory:
+            process = factory.return_value
+            process.process.poll.return_value = None
+            process.prompt.side_effect = BrokenPipeError
+            with self.assertRaises(BrokenPipeError):
+                conversations.request('send', {'source': '', 'message': 'edit'})
+            process.close.assert_called_once()
+            self.assertFalse(conversations.chats)
 
     def test_foreign_pages_cannot_start_agents_or_run_code(self):
         with studio.Studio(self.home, 'demo') as server:
