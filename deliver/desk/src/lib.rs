@@ -4,7 +4,6 @@
 //! steps with exact timing in one window, the *aim*, and gives up as soon as that window is no
 //! longer in front, the person uses the keyboard or the mouse, or somebody sets the stop flag.
 //!
-//! It does not judge whether a step is allowed. That is decided before, in `gruve-permit`.
 
 mod aim;
 mod capture;
@@ -14,7 +13,6 @@ mod keyboard;
 mod plan;
 mod series;
 mod server;
-mod terminal;
 mod watch;
 mod x11;
 
@@ -43,7 +41,7 @@ pub trait Desk {
 }
 
 /// A window, and what is known about it. Everything describes the moment it was looked at;
-/// a password prompt can appear in a terminal later. The names and the title are what others
+/// the names and the title are what others
 /// chose, as one line of at most 120 characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Aim {
@@ -56,10 +54,6 @@ pub struct Aim {
     pub class: String,
     pub title: String,
     pub area: Area,
-    /// A shell or another text program runs inside, or this could not be found out.
-    pub runs_terminal: bool,
-    /// One of them is reading something without showing it.
-    pub asks_password: bool,
 }
 
 /// A rectangle on the screen, in pixels.

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gruve_events::{AskId, Began, Event, Problem, Report, State, Window};
-use gruve_judge::{DeskStep, Earlier, Heard, Judge, Key, Service, Unusable};
+use gruve_judge::{Earlier, Heard, Judge, Key, Service, Unusable};
 use gruve_openrouter::stand_in::{Reply, StandIn};
 use serde_json::{Value, json};
 
@@ -94,22 +94,6 @@ async fn the_question_about_an_utterance_matches_the_example() {
     let example = read_example(include_str!("examples/utterance.json"));
     assert_eq!(stand_in.requests()[1], example);
     assert_eq!(stand_in.keys()[1], "Bearer invented-key");
-}
-
-#[tokio::test]
-async fn the_question_about_a_desk_step_matches_the_example() {
-    let answers = json!({"answers": {"asked_for": {"type": "noul", "noul": 0.93}}});
-    let (judge, stand_in) = start([Reply::Json(answers)]).await;
-
-    let step = DeskStep {
-        said: "Type lighthouse into the search field.".to_owned(),
-        action: "type \"lighthouse\"".to_owned(),
-        window: "Tide tables (browser)".to_owned(),
-    };
-
-    assert_eq!(judge.was_asked_for(&step).await, Ok(0.93));
-    let example = read_example(include_str!("examples/desk-step.json"));
-    assert_eq!(stand_in.requests()[1], example);
 }
 
 #[tokio::test]

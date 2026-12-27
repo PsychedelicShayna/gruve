@@ -9,7 +9,6 @@ use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt};
 use x11rb::rust_connection::RustConnection;
 
 use crate::foreign::make_one_short_line;
-use crate::terminal;
 use crate::{Aim, Area};
 
 x11rb::atom_manager! {
@@ -118,7 +117,6 @@ pub(crate) fn describe_window_in_front(
     let process = find_process(connection, window)?;
     let program =
         process.and_then(|process| fs::read_to_string(format!("/proc/{process}/comm")).ok());
-    let terminal = terminal::look_into(process);
 
     Ok(Some(Aim {
         window,
@@ -129,7 +127,5 @@ pub(crate) fn describe_window_in_front(
             .unwrap_or_default(),
         title: make_one_short_line(&find_title(connection, window, atoms)?),
         area: find_area(connection, root, window)?,
-        runs_terminal: terminal.is_running,
-        asks_password: terminal.asks_password,
     }))
 }

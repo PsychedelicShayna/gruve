@@ -56,8 +56,6 @@ impl Desk for Desktop {
                 width: 800,
                 height: 600,
             },
-            runs_terminal: false,
-            asks_password: false,
         })
     }
 

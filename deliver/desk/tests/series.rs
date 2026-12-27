@@ -430,9 +430,8 @@ fn no_input_device_is_added() {
     assert!(!window.is_anything_held());
 }
 
-// Not in `terminals.rs`: a program that has started a terminal counts as one.
 #[test]
-fn an_ordinary_window_is_no_terminal() {
+fn the_aim_identifies_the_window_and_its_owner() {
     let display = PrivateDisplay::start();
     let _window = display.open_window("Page", 0);
 
@@ -440,5 +439,4 @@ fn an_ordinary_window_is_no_terminal() {
 
     assert_eq!(aim.class, "Page");
     assert_eq!(aim.process, Some(std::process::id()));
-    assert!(!aim.runs_terminal && !aim.asks_password);
 }
