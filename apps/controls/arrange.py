@@ -14,11 +14,17 @@ TOOLS = {
 
 
 def title(stage):
+    if stage["type"] == "luna":
+        return "Luna · " + ("Preview" if stage["mode"] == "preview" else "Apply")
     return stage["name"] if "name" in stage else TOOLS[stage["type"]][0]
 
 
 def detail(stage):
     kind = stage["type"]
+    if kind == "luna":
+        options = "Commands and spelling" if stage["repairs"] else "Commands"
+        history = "Recent context · 60 s" if stage["context"] else "Current recording only"
+        return f"OpenAI · {options} · {history}"
     if kind == "file":
         return "Python script" if stage["name"].endswith(".py") else "Executable"
     if kind == "preset":
@@ -75,6 +81,10 @@ class Draft:
             return
         if any(self.action(step) for step in steps[:-1]):
             raise ValueError("Only one action can run. It must be the last step.")
+        if any(s["type"] == "luna" for s in steps[1:]):
+            raise ValueError("Luna belongs at the start of the pipeline.")
+        if steps and steps[0]["type"] == "luna" and self.action(steps[-1]):
+            raise ValueError("Remove Luna before adding a final action.")
         self.undo_stack.append((self.steps, index))
         self.undo_stack = self.undo_stack[-64:]
         self.redo_stack.clear()

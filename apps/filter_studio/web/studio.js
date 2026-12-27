@@ -85,6 +85,8 @@ const inField = t => t instanceof Element && !!t.closest('input,textarea,select,
 
 /* ───────────── the step vocabulary ───────────── */
 const T = {
+  luna: { title: 'Luna · OpenAI', glyph: '☾', desc: 'Edits while you dictate',
+    says: 'Uses OpenAI on recorded speech text. Change its settings in GRUVE’s native pipeline timeline. No requests are sent from this studio.' },
   trim: { title: 'Trim', icon: 'trim', desc: 'Remove spaces and line breaks at both ends',
     says: 'Removes spaces and line breaks from both ends of the text.' },
   spaces: { title: 'Collapse spaces', icon: 'spaces', desc: 'One space between words, none at the ends',
@@ -160,6 +162,7 @@ function kindEl(d, cls = '') {
 }
 function metaOf(s) {
   switch (s.type) {
+    case 'luna': return summary(s);
     case 'trim': return 'Both ends';
     case 'spaces': return 'Single spaces, trimmed';
     case 'upper': case 'lower': return 'Every letter';
@@ -175,6 +178,7 @@ function metaOf(s) {
 }
 function summary(s) {
   switch (s.type) {
+    case 'luna': return [s.mode === 'apply' ? 'Apply edits' : 'Preview only', s.repairs ? 'Commands and spelling' : 'Commands', s.context ? '60 s context' : 'One recording'].join(' · ');
     case 'replace': return s.find ? (s.replace ? `“${visible(s.find)}” with “${visible(s.replace)}”` : `delete “${visible(s.find)}”`) : 'nothing to find';
     case 'prefix': case 'suffix': return s.text ? `“${visible(s.text)}”` : 'no text';
     case 'file': return isAction(s) ? 'endpoint script' : 'script';
@@ -214,6 +218,8 @@ function issuesOf() {
   const add = (lvl, it, i, text, detail) => list.push({ lvl, id: it && it.id, i, text, detail });
   S.items.forEach((it, i) => {
     const s = it.s, d = describe(s);
+    if (s.type === 'luna' && i !== 0) add('e', it, i, 'Luna must run first', 'Move Luna to the start of the timeline.');
+    if (s.type === 'luna' && actionIndex() >= 0) add('e', it, i, 'Luna requires text delivery', 'Remove the final action or Luna.');
     for (const f of PARAMS[s.type] || []) {
       if (s[f].length > MAXSTR) add('e', it, i, `${d.title}: text is too long`, 'Keep it under 16,384 characters.');
       if (s[f].includes('\0')) add('e', it, i, `${d.title}: text contains a null character`, 'Remove it before saving.');
