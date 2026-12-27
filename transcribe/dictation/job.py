@@ -60,8 +60,11 @@ def serve(provider, language, source, output):
                 return
             with contextlib.ExitStack() as cleanup:
                 path = Path(json.loads(line))
-                words = provider.transcribe_recording(path, 20, key, cleanup, language, **kwargs)
-                print(json.dumps(words), file=output, flush=True)
+                timeout = 120 if link is None else 20
+                words = provider.transcribe_recording(path, timeout, key, cleanup, language, **kwargs)
+                warning = getattr(cleanup, "model_warning", None)
+                print(json.dumps({"text": words, "warning": warning} if warning else words),
+                      file=output, flush=True)
             print("ready", file=output, flush=True)
 
 

@@ -61,12 +61,19 @@ class Workers:
                 worker.stdin.write((json.dumps(str(path)) + "\n").encode())
                 await worker.stdin.drain()
                 words = json.loads(await worker.stdout.readline())
+                if isinstance(words, dict) and isinstance(words.get("warning"), str):
+                    warn = getattr(options, "warn", None)
+                    if warn:
+                        warn(words["warning"])
+                    else:
+                        print(words["warning"], file=sys.stderr)
+                    words = words.get("text")
                 if not isinstance(words, str):
                     raise ValueError("Invalid response")
                 accept(words)
                 accepted = True
             # Remote deletion runs after the answer reaches the preview.
-            async with asyncio.timeout(8):
+            async with asyncio.timeout(20):
                 if await worker.stdout.readline() != b"ready\n":
                     raise ValueError("Missing cleanup acknowledgement")
         except BaseException as error:
