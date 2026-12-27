@@ -185,8 +185,13 @@ impl Conversation {
         self.wake.enabled = enabled;
     }
 
-    pub(crate) fn set_display(&mut self, display: Option<String>) {
+    pub(crate) fn set_desktop(
+        &mut self,
+        display: Option<String>,
+        meter_active: Arc<std::sync::atomic::AtomicBool>,
+    ) {
         self.wake.display = display;
+        self.wake.meter_active = meter_active;
     }
 
     pub(crate) fn set_screen(&mut self, screen: Screen) {

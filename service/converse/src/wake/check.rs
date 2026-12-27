@@ -17,7 +17,7 @@ use crate::handle::{Arrived, Input};
 use crate::hearing::Hearing;
 use crate::listener::{Listener, Report};
 use crate::service::take_lock;
-use crate::{Folders, Handle, follow_players, launch_listener, players};
+use crate::{Folders, Handle, launch_listener, players};
 
 #[derive(Default, Debug, PartialEq)]
 struct Counts {
@@ -88,12 +88,17 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
         "Unlock the desktop before checking the microphone."
     );
     follow_dictation(&folders.dictation(), handle)?;
-    let _players = players::begin(Some(follow_players(false)), sender.downgrade(), clock)
-        .context("cannot tell when this PC is playing audio")?;
     let mut wake = HandsFree {
         enabled: true,
         ..Default::default()
     };
+    wake.screen(screen, clock.now_ms());
+    let _players = players::begin(
+        Some(players::for_wake(false, wake.meter_active.clone())),
+        sender.downgrade(),
+        clock,
+    )
+    .context("cannot tell when this PC is playing audio")?;
     let mut hearing = Hearing::default();
     let mut counts = Counts::default();
     let mut listener = Listener::new(

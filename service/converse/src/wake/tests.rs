@@ -120,6 +120,24 @@ fn unknown_or_echo_never_wakes_and_cancels_any_partial_command() {
 }
 
 #[test]
+fn the_playback_meter_is_off_during_dictation_and_on_a_locked_desktop() {
+    let mut wake = listener();
+    let meter = wake.meter_active.clone();
+    assert!(!meter.load(Ordering::Acquire));
+    wake.screen(Screen::Available, 0);
+    assert!(meter.load(Ordering::Acquire));
+    wake.observe(&Event::Dictation { active: true }, at(300));
+    assert!(!meter.load(Ordering::Acquire));
+    wake.screen(Screen::Locked, 1_000);
+    wake.observe(&Event::Dictation { active: false }, at(1_200));
+    assert!(!meter.load(Ordering::Acquire));
+    wake.screen(Screen::Available, 5_000);
+    assert!(meter.load(Ordering::Acquire));
+    wake.screen(Screen::Unavailable, 6_000);
+    assert!(!meter.load(Ordering::Acquire));
+}
+
+#[test]
 fn neither_side_of_a_session_change_can_leave_an_order_for_later() {
     for paused in [Screen::Locked, Screen::Unavailable] {
         let mut wake = listener();

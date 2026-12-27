@@ -2,6 +2,8 @@
 //! speaks.
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use gruve_events::{Effect, Event};
 use gruve_media::Media;
@@ -43,6 +45,10 @@ fn guard(players: Box<dyn Players>, may_pause: bool) -> Box<dyn Players> {
 
 pub fn follow_players(may_pause: bool) -> FollowPlayers {
     Box::new(move |tell| Ok(guard(Box::new(Media::open(tell)?), may_pause)))
+}
+
+pub(crate) fn for_wake(may_pause: bool, active: Arc<AtomicBool>) -> FollowPlayers {
+    Box::new(move |tell| Ok(guard(Box::new(Media::for_wake(tell, active)?), may_pause)))
 }
 
 /// Nothing if there is nobody to follow. Then nobody knows whether this PC plays something.

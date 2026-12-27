@@ -33,6 +33,8 @@ HELP = """Number One • Codex trial
 
 Say “Number One” or “Computer” followed by your order. This assistant can run
 Bash commands as you without confirmation. Use it in a trusted room.
+Wake detection checks other programs’ playback locally for silence.
+It keeps no playback samples. Accepted orders go to the selected model.
 """
 
 

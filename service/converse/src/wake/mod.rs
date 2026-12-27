@@ -9,6 +9,8 @@ mod tests;
 mod words;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gruve_events::{AskId, Began, Command, EarState, Ending, Event, SegId, State, Window, Witness};
 use gruve_session::Screen;
@@ -76,6 +78,7 @@ pub struct HandsFree {
     pub ready: bool,
     pub loading: bool,
     pub display: Option<String>,
+    pub meter_active: Arc<AtomicBool>,
     screen: Screen,
     pub dictating: bool,
     pub playing: Option<bool>,
@@ -101,6 +104,10 @@ impl HandsFree {
     /// Cancel both sides of the lock boundary, including recognition that
     /// might come back after the microphone has reopened.
     pub fn screen(&mut self, screen: Screen, now: u64) {
+        self.meter_active.store(
+            screen == Screen::Available && !self.dictating,
+            Ordering::Release,
+        );
         if screen == self.screen {
             return;
         }
@@ -163,6 +170,10 @@ impl HandsFree {
             }
             Event::Dictation { active } => {
                 self.dictating = *active;
+                self.meter_active.store(
+                    self.screen == Screen::Available && !self.dictating,
+                    Ordering::Release,
+                );
                 self.cancel();
                 self.quiet_after = now + TAIL_MS;
             }

@@ -176,10 +176,16 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
         Some(voice) => speaker.with_voice(Box::new(voice)),
         None => speaker,
     };
+    let meter_active = Arc::default();
+    let players = if choices.wake_words {
+        crate::players::for_wake(choices.pause_media, Arc::clone(&meter_active))
+    } else {
+        follow_players(choices.pause_media)
+    };
     let helpers = Helpers {
         desktop: find_desktop(folders),
         scouts: Some(scouts),
-        players: Some(follow_players(choices.pause_media)),
+        players: Some(players),
     };
     let (mut conversation, handle) = Conversation::new(
         journal, launcher, microphone, repairer, helpers, speaker, earlier,
@@ -188,7 +194,7 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
 
     conversation.set_wake_words(choices.wake_words);
     if choices.wake_words {
-        conversation.set_display(std::env::var("DISPLAY").ok());
+        conversation.set_desktop(std::env::var("DISPLAY").ok(), meter_active);
         let reports = handle.clone();
         let initial = gruve_session::watch(move |screen| reports.screen_changed(screen))
             .unwrap_or_else(|why| {
