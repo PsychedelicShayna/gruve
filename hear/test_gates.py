@@ -57,6 +57,19 @@ class GateTest(unittest.TestCase):
         self.assertIn("without trimming", warning)
 
     @unittest.skipUnless(vad.CUTTER.is_file(), "build gruve-segments for the Earshot detector")
+    def test_earshot_resets_on_a_gap_without_restarting_the_worker(self):
+        gate = vad.FrameGate(CaptureOptions("earshot", floor_db=-48))
+        self.addCleanup(gate.close)
+        gate.accepts(tone(500))
+        worker = gate.earshot
+        for _ in range(100):
+            self.assertFalse(gate.accepts(tone(0)))
+        self.assertTrue(gate.reset)
+        gate.accepts(tone(500))
+        self.assertIs(gate.earshot, worker)
+        self.assertFalse(gate.reset)
+
+    @unittest.skipUnless(vad.CUTTER.is_file(), "build gruve-segments for the Earshot detector")
     def test_earshot_silence_speech_and_release(self):
         options = CaptureOptions("earshot")
         with patch.object(vad, "load_session") as load:

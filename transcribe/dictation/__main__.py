@@ -159,7 +159,7 @@ async def capture(options, directory, draft, stop, submit):
     level = getattr(options, "pause_db", None)
     pause = [] if level is None else ["--level-db", str(level)]
     cutter = await asyncio.create_subprocess_exec(
-        CUTTER, str(options.soft), str(options.hard), *pause, cwd=directory,
+        CUTTER, *pause, str(options.soft), str(options.hard), cwd=directory,
         stdin=PIPE, stdout=PIPE, start_new_session=True)
     if options.wav:
         source = asyncio.create_task(feed_wave(options.wav, cutter.stdin, stop, options.realtime))

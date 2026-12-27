@@ -82,6 +82,7 @@ class FrameGate:
         self.inputs = _inputs(np)
         self.rejected = 0
         self.earshot = None
+        self.reset = False
         self.session = session
         if options.detector == "silero" and session is None:
             self.session = load_session()
@@ -99,10 +100,12 @@ class FrameGate:
     def _earshot(self, pcm):
         if self.earshot is None:
             self.earshot = subprocess.Popen(
-                [CUTTER, "--detect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                [CUTTER, "--detect-v1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, bufsize=0)
         proc = self.earshot
-        if (proc.stdin.write(pcm.tobytes().ljust(FRAME * 2, b"\0")) != FRAME * 2
+        packet = bytes([self.reset]) + pcm.tobytes().ljust(FRAME * 2, b"\0")
+        self.reset = False
+        if (proc.stdin.write(packet) != len(packet)
                 or not select.select([proc.stdout], [], [], 1)[0]):
             raise RuntimeError("Earshot did not answer")
         reply = proc.stdout.read(1)
@@ -120,7 +123,7 @@ class FrameGate:
             self.rejected += 1
             if self.rejected == 16:  # Forget stale context after half a second.
                 self.inputs = _inputs(self.np)
-                self.close()
+                self.reset = True
             return False
         self.rejected = 0
         if self.options.detector == "off":

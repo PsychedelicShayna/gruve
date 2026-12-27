@@ -192,14 +192,20 @@ impl VoiceDetector for Level {
 fn detect(
     mut source: impl Read,
     mut output: impl Write,
-    mut detector: impl VoiceDetector,
+    mut detector: impl VoiceDetector + Default,
 ) -> Result<()> {
     let mut pcm = [0; 4 * FRAME_SIZE];
+    let mut header = [0];
     loop {
-        if source.read(&mut pcm[..1])? == 0 {
+        if source.read(&mut header)? == 0 {
             return Ok(());
         }
-        source.read_exact(&mut pcm[1..])?;
+        match header[0] {
+            0 => {}
+            1 => detector = Default::default(),
+            _ => return Err("invalid detector command".into()),
+        }
+        source.read_exact(&mut pcm)?;
         let mut speech = false;
         for half in pcm.chunks_exact(2 * FRAME_SIZE) {
             let frame = std::array::from_fn(|i| i16::from_le_bytes([half[2 * i], half[2 * i + 1]]));
@@ -213,27 +219,39 @@ fn detect(
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let first = args.next().ok_or("missing soft limit")?;
-    if first == "--detect" {
+    if first == "--features" {
+        println!("detect-v1 level-db");
+        return Ok(());
+    }
+    if first == "--detect-v1" {
         return detect(io::stdin().lock(), io::stdout().lock(), Earshot::default());
     }
-    let soft = first.parse()?;
+    let (db, soft) = if first == "--level-db" {
+        let level = args.next().ok_or("missing level")?.parse()?;
+        (
+            Some(level),
+            args.next().ok_or("missing soft limit")?.parse()?,
+        )
+    } else {
+        (None, first.parse()?)
+    };
     let hard = args.next().ok_or("missing hard limit")?.parse()?;
+    if args.next().is_some() {
+        return Err("unexpected cutter arguments".into());
+    }
     let limits = Limits::seconds(soft, hard)?;
     let dir = Path::new(".");
     let input = io::stdin().lock();
-    match args.next().as_deref() {
+    match db {
         None => record(dir, input, Earshot::default(), limits),
-        Some("--level-db") => {
-            let db = args.next().ok_or("missing level")?.parse()?;
-            record(dir, input, Level::new(db)?, limits)
-        }
-        _ => Err("unknown pause detector".into()),
+        Some(db) => record(dir, input, Level::new(db)?, limits),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[derive(Default)]
     struct Scripted;
     impl VoiceDetector for Scripted {
         fn is_speech(&mut self, frame: &[i16; FRAME_SIZE]) -> bool {
@@ -253,9 +271,10 @@ mod tests {
 
     #[test]
     fn either_half_can_mark_the_whole_frame() -> Result<()> {
-        let mut frames = [0_u8; 12 * FRAME_SIZE];
-        frames[0] = 1;
-        frames[10 * FRAME_SIZE] = 1;
+        let mut frames = [0_u8; 12 * FRAME_SIZE + 3];
+        frames[1] = 1;
+        frames[4 * FRAME_SIZE + 1] = 1; // reset
+        frames[10 * FRAME_SIZE + 3] = 1;
         let mut result = Vec::new();
         detect(frames.as_slice(), &mut result, Scripted)?;
         assert_eq!(result, [1, 0, 1]);

@@ -4,6 +4,7 @@ import contextlib
 from dataclasses import replace
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -15,6 +16,25 @@ from ..follow import FollowingProvider
 from . import __main__ as dictation, job
 from .compose import MissingSegments
 from ..retries import retry_paused
+
+
+def _check_cutter():
+    try:
+        reply = subprocess.run([dictation.CUTTER, "--features"], input=b"", capture_output=True, timeout=2)
+        if reply.returncode == 0 and b"level-db" in reply.stdout.split():
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    raise RuntimeError("Level pauses need a matching gruve-segments. Rebuild hear/segments in release mode.")
+
+
+def _uncovered(events, total):
+    """Number of samples outside all requested spans, accounting for overlap."""
+    end = covered = 0
+    for entry in sorted(events, key=lambda event: event["from"]):
+        covered += max(0, entry["to"] - max(entry["from"], end))
+        end = max(end, entry["to"])
+    return max(0, total - covered)
 
 
 class Segments(FollowingProvider):
@@ -31,20 +51,37 @@ class Segments(FollowingProvider):
                                 **self.overrides)
         self.capture_options = self.settings.options
         self.SPEECH_ONLY = self.settings.speech_only
+        if self.settings.pause_db is not None:
+            _check_cutter()
         self.pause_clock = retry_paused if self.provider != "local" else None
         return job.preflight(self.provider, self.model, self.language)
 
     async def recognize(self, session, emit):
         root = state_home() / "gruve" / "dictation"
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        spans = []
+
+        def progress(event):
+            if event.get("state") == "pending":
+                spans.append(event)
+            emit(event)
+
+        def ready(text):
+            if self.settings.pause_db is not None:
+                missed = _uncovered(spans, session.source.tell() // 2)
+                if missed and (not spans or missed >= 1600):
+                    session.warn(f"The pause floor skipped {missed / 16000:.1f} s. Check the local WAV for quiet words.")
+            session.ready(text)
+
         options = SimpleNamespace(provider=self.provider, model=self.model, language=self.language,
                                   soft=self.settings.soft, hard=self.settings.hard, pause_db=self.settings.pause_db,
                                   wav=None, events=True,
-                                  feed=session.feed, ready=session.ready, warn=session.warn, aborted=session.aborted)
+                                  feed=session.feed, ready=ready, warn=session.warn, aborted=session.aborted)
         with tempfile.TemporaryDirectory(dir=root, ignore_cleanup_errors=True) as directory:
             async with dictation.Workers(options) as workers:
                 return await dictation.dictate(options, Path(directory).resolve(), session.stop,
-                                                emit, workers.recognize)
+                                                progress if self.settings.pause_db is not None else emit,
+                                                workers.recognize)
 
     def transcribe_recording(self, path, timeout, key, cleanup, language):
         try:
