@@ -228,6 +228,33 @@ fn short_reply_requires_a_follow_up_and_checks_its_onset() {
 }
 
 #[test]
+fn a_yes_or_no_does_not_release_the_result_we_asked_it_to_hold() {
+    for state in [State::Yes, State::No] {
+        let mut wake = listener();
+        wake.observe(&report(State::Holding), at(0));
+        let held = Event::Held {
+            report: Some(Report {
+                state: State::Holding,
+                note: String::new(),
+            }),
+        };
+        wake.observe(&held, at(1));
+        say(&mut wake, 1, "Do you have the thread?", 500);
+        assert!(wake.ready_order(2_000, false).is_some());
+        wake.observe(&report(state), at(3_000));
+        say(&mut wake, 2, "Please read the first reply aloud.", 15_000);
+        let order = wake.ready_order(17_000, false).unwrap();
+        assert_eq!(order.began, Began::Window(Window::Long));
+        assert_eq!(order.text, "Please read the first reply aloud.");
+
+        wake.observe(&Event::Held { report: None }, at(18_000));
+        wake.observe(&report(state), at(19_000));
+        say(&mut wake, 3, "Ordinary background chatter.", 20_000);
+        assert!(wake.ready_order(22_000, false).is_none());
+    }
+}
+
+#[test]
 fn stop_discards_the_pending_order_instead_of_appending_to_it() {
     let mut wake = listener();
     say(&mut wake, 1, "Number one, delete the", 0);
@@ -540,5 +567,9 @@ fn local_endings_respect_incomplete_phrases_and_requested_explanations() {
     assert_eq!(decision("Close the editor.", 900), (0.0, 0.5));
     assert_eq!(decision("Close the editor.", 3000), (1.0, 0.5));
     assert_eq!(decision("Please elaborate.", 0), (1.0, 1.0));
+    assert_eq!(
+        decision("Please read the first reply aloud.", 0),
+        (1.0, 1.0)
+    );
     assert_eq!(decision("Explainable AI.", 0), (1.0, 0.5));
 }

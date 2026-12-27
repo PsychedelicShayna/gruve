@@ -87,6 +87,7 @@ pub struct HandsFree {
     interrupt: bool,
     quiet_after: u64,
     busy: bool,
+    holding_result: bool,
     pieces: BTreeMap<SegId, Piece>,
     pending: Option<Order>,
     sequence: Option<Mode>,
@@ -208,9 +209,15 @@ impl HandsFree {
                 ..
             } => self.cancel(),
             Event::RunOpen { open } => self.busy = *open,
+            Event::Held { report } => {
+                self.holding_result = report.as_ref().is_some_and(|r| r.state == State::Holding);
+            }
             Event::ReportSeen { report, .. } if !self.dictating && !self.paused() => {
                 let kind = match report.state {
                     State::Holding | State::NeedsInput | State::Unclear => Window::Long,
+                    // A quick check like “Do you have it?” leaves the result
+                    // in hand. The next instruction can still be free-form.
+                    State::Yes | State::No if self.holding_result => Window::Long,
                     State::Complete | State::Yes | State::No | State::Declined | State::Failed => {
                         Window::Short
                     }
@@ -703,27 +710,30 @@ impl HandsFree {
 pub fn local_decision(ask: AskId, text: &str, silence_ms: u32) -> Event {
     let plain = words::plain(text);
     let spoken = plain.strip_prefix("please ").unwrap_or(&plain);
-    let explain = [
-        "explain",
-        "elaborate",
-        "tell me",
-        "read aloud",
-        "read it",
-        "say that again",
-        "what did you do",
-        "what happened",
-        "what went wrong",
-        "why",
-        "how so",
-        "how did",
-    ]
-    .iter()
-    .any(|start| {
-        spoken == *start
-            || spoken
-                .strip_prefix(start)
-                .is_some_and(|s| s.starts_with(' '))
-    });
+    let read_aloud = spoken.starts_with("read ")
+        && (spoken.ends_with(" aloud") || spoken.ends_with(" out loud"));
+    let explain = read_aloud
+        || [
+            "explain",
+            "elaborate",
+            "tell me",
+            "read aloud",
+            "read it",
+            "say that again",
+            "what did you do",
+            "what happened",
+            "what went wrong",
+            "why",
+            "how so",
+            "how did",
+        ]
+        .iter()
+        .any(|start| {
+            spoken == *start
+                || spoken
+                    .strip_prefix(start)
+                    .is_some_and(|s| s.starts_with(' '))
+        });
     let pause = words::silence_ms(&plain);
     let complete = !plain.is_empty() && (pause <= 1_200 || u64::from(silence_ms) >= pause);
     Event::JudgeAnswer {

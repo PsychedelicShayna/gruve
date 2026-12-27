@@ -68,6 +68,8 @@ Some browsers keep streaming silence after you press pause. With wake words enab
 
 When you start speaking, the service looks up the focused window locally. On i3, a complete direct request such as “Full-screen this window,” “Restore this window,” or “Move the current window to workspace 3” can run through Bash as the NeoPi turn starts. It checks the original window and owner, uses explicit i3 targets and verifies the result. A move leaves you on the current workspace. Say “Computer, switch to that workspace” to follow it.
 
+While a result is on hold, a yes or no answer keeps the thirty-second reply window open. For example, ask “Do you have the thread?” and then “Please read the first reply aloud.” You only need to use the name again if you wait too long.
+
 For a sequence, say the direction first, then pause between steps.
 
 - “Number One, listen to all the instructions first.” Pause after each part. The panel shows the unsent draft. Say “Drop the last part” or “Scratch that” on its own to remove the last part, as often as needed. Say “End sequence” or “That’s all” on its own to send the remaining instructions in one order with the window from the beginning. Current event subscribers can see drafts. GRUVE keeps them out of the journal and event replay.
