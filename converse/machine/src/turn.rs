@@ -86,6 +86,8 @@ pub(crate) struct Turn {
     pub(crate) fresh_failed: bool,
     /// The event for which it was last asked to open.
     pub(crate) fresh_seq: Option<u64>,
+    /// Only the answer to this request can release queued orders.
+    pub(crate) compact_seq: Option<u64>,
     pub(crate) prompts: Vec<Prompted>,
     pub(crate) order: Option<CurrentOrder>,
 
@@ -397,6 +399,7 @@ impl Machine {
     }
 
     pub(crate) fn agent_did_not_start(&mut self, problem: Problem) {
+        self.forget_compaction();
         self.row("T3");
         self.clear_timer(Timer::Start);
         self.turn.agent = AgentState::Down;
@@ -1047,6 +1050,7 @@ impl Machine {
     }
 
     pub(crate) fn agent_is_down(&mut self, problem: Problem) {
+        self.forget_compaction();
         match self.turn.agent {
             AgentState::Down => return,
             AgentState::Starting => return self.agent_did_not_start(problem),

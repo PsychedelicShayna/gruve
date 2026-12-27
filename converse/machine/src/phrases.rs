@@ -44,6 +44,13 @@ const COMMANDS: &[(&[&str], Command)] = &[
     (&["try", "again"], Command::TryAgain),
     (&["send", "it"], Command::TryAgain),
     (FRESH, Command::Fresh),
+    (&["compact", "yourself"], Command::Compact),
+    (&["please", "compact", "yourself"], Command::Compact),
+    (
+        &["please", "compact", "this", "conversation"],
+        Command::Compact,
+    ),
+    (&["compact", "this", "conversation"], Command::Compact),
     (&["explain"], Command::Explain),
     (&["why"], Command::Explain),
     (&["yes"], Command::Approve),

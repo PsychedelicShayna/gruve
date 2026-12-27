@@ -274,6 +274,7 @@ fn belongs_to(event: &Event) -> Home {
         | Event::AgentAlive
         | Event::NewSessionWanted
         | Event::NewSessionDone { .. }
+        | Event::CompactDone { .. }
         | Event::WorkerBegan { .. }
         | Event::DeskAskGone { .. }
         | Event::VoiceFirst { .. }

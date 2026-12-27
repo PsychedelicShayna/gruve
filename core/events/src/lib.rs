@@ -14,7 +14,7 @@ mod stream;
 mod words;
 
 pub use effect::{Clock, Effect};
-pub use event::{Event, Tool};
+pub use event::{Compaction, Event, Tool};
 pub use ids::{AskId, CallId, PromptId, SegId, SpeechId, UttId, WorkerId};
 pub use prompting::{Aloud, News, OrderFacts, Prompting};
 pub use stream::{

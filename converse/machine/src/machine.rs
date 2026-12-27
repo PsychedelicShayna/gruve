@@ -265,6 +265,7 @@ impl Machine {
     pub(crate) fn obey(&mut self, command: Command) {
         match command {
             Command::Stop => self.stop_everything(),
+            Command::Compact => self.compact(),
             Command::NeverMind => self.never_mind(),
             Command::TryAgain => self.try_again(),
             Command::Fresh => {
@@ -300,6 +301,7 @@ impl Machine {
             Timer::Silent => self.turn_went_silent(),
             Timer::Tick => self.tick(),
             Timer::NewSession => self.fresh_conversation_failed(),
+            Timer::Compact => self.compact_timed_out(),
             Timer::FirstAudio(speech) | Timer::VoiceStall(speech) => {
                 self.voice_failed(speech, Problem::Timeout)
             }
@@ -393,6 +395,7 @@ impl Machine {
             Event::AgentRetry { delay_ms, usage } => self.agent_retries(*delay_ms, *usage),
             Event::AgentAlive => self.agent_is_alive(),
             Event::NewSessionDone { ok } => self.fresh_conversation_done(*ok),
+            Event::CompactDone { result } => self.compact_done(*result),
             Event::ReportSeen { call, report } => self.report_seen(call, report),
             Event::ToolCall { call, tool } => self.tool_called(call, tool),
 

@@ -77,6 +77,7 @@ pub enum Effect {
     AbortRetry,
     ProbeAgent,
     NewSession,
+    Compact,
     AnswerTool {
         call: CallId,
         text: String,
@@ -142,7 +143,8 @@ impl Effect {
     /// Every effect is listed, so that a new one cannot be forgotten here.
     pub fn leaves_machine(&self) -> bool {
         match self {
-            Effect::AskJudge { .. }
+            Effect::Compact
+            | Effect::AskJudge { .. }
             | Effect::Shape { .. }
             | Effect::Prompt { .. }
             | Effect::StartWorker { .. }

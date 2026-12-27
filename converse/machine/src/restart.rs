@@ -1,6 +1,8 @@
 //! Ending things on purpose: stop, and a fresh conversation.
 
-use gruve_events::{Cue, Effect, Event, News, Problem, State, Timer};
+use std::time::Duration;
+
+use gruve_events::{Compaction, Cue, Effect, Event, News, Problem, State, Timer};
 
 use crate::Machine;
 use crate::attempts::Origin;
@@ -57,7 +59,59 @@ impl Machine {
         self.turn.fresh_failed = false;
     }
 
+    pub(crate) fn compact(&mut self) {
+        if self.turn.is_open()
+            || self.turn.compact_seq.is_some()
+            || self.turn.fresh != Fresh::NotWanted
+            || !self.turn.prompts.is_empty()
+            || self.utterances.any_unsent()
+        {
+            self.play(Cue::Say(State::No));
+            self.notify("Finish the current turn before compacting.");
+            return;
+        }
+        if self.turn.agent == AgentState::Down {
+            self.wake_agent();
+        }
+        self.turn.compact_seq = Some(self.seq);
+        self.play(Cue::Say(State::Received));
+        self.notify("Summarising this conversation.");
+        self.act(Effect::Compact);
+        self.start_timer(Timer::Compact, Duration::from_secs(180));
+    }
+
+    pub(crate) fn forget_compaction(&mut self) {
+        if self.turn.compact_seq.take().is_some() {
+            self.clear_timer(Timer::Compact);
+        }
+    }
+
+    pub(crate) fn compact_done(&mut self, result: Compaction) {
+        if self.turn.compact_seq.is_none() || self.cause != self.turn.compact_seq {
+            return;
+        }
+        self.forget_compaction();
+        let (state, note) = match result {
+            Compaction::Summarised => (
+                State::Complete,
+                "Conversation summarised. You can continue.",
+            ),
+            Compaction::Unneeded => (State::No, "There is nothing to compact yet."),
+            Compaction::Failed => (State::Failed, "NeoPi could not compact this conversation."),
+        };
+        self.notify(note);
+        self.play(Cue::Say(state));
+    }
+
+    pub(crate) fn compact_timed_out(&mut self) {
+        self.forget_compaction();
+        self.turn.agent = AgentState::Down;
+        self.notify("NeoPi did not confirm whether the conversation was compacted.");
+        self.play(Cue::Say(State::Failed));
+    }
+
     pub(crate) fn stop_everything(&mut self) {
+        self.forget_compaction();
         self.row("T24");
         self.forget_speech();
         // It may even be busy with something that nobody waits for any more.
@@ -79,6 +133,7 @@ impl Machine {
     }
 
     pub(crate) fn start_fresh_conversation(&mut self) {
+        self.forget_compaction();
         self.row("T25");
         // The words that asked for it can be gone when GRUVE restarts, but not this.
         self.emit(Event::NewSessionWanted);
