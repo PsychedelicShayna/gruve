@@ -60,6 +60,9 @@ pub enum Errand {
     Probe {
         cause: u64,
     },
+    Compact {
+        cause: u64,
+    },
     NewSession {
         cause: u64,
     },
@@ -73,7 +76,10 @@ pub enum Errand {
 
 impl Errand {
     fn begins_something_new(&self) -> bool {
-        matches!(self, Errand::Prompt { .. } | Errand::NewSession { .. })
+        matches!(
+            self,
+            Errand::Prompt { .. } | Errand::NewSession { .. } | Errand::Compact { .. }
+        )
     }
 }
 
@@ -171,6 +177,7 @@ async fn run_errand(
         Errand::AbortRetry => assistant.abort_retry().await,
         Errand::Probe { cause } => assistant.probe(cause).await,
         Errand::NewSession { cause } => assistant.new_session(cause).await,
+        Errand::Compact { cause } => assistant.compact(cause).await,
         Errand::Answer { call, text, error } => assistant.answer(&call, &text, error).await,
         Errand::Stop => assistant.stop().await,
     }
@@ -384,8 +391,9 @@ impl Attendant {
                 self.stops_under_way += 1;
                 self.stopped_by = Some(Instant::now() + STOP_LIMIT);
                 // A prompt that was not sent yet is stopped by never sending it.
-                self.held_back
-                    .retain(|errand| !matches!(errand, Errand::Prompt { .. }));
+                self.held_back.retain(|errand| {
+                    !matches!(errand, Errand::Prompt { .. } | Errand::Compact { .. })
+                });
             }
             _ => {}
         }
@@ -474,8 +482,9 @@ async fn run_program(
 
     let mut attendant = Attendant::new(assistant, unsent, reporter);
     let end = tokio::select! {
-        Err(end) = attendant.attend(errands) => end,
+        biased;
         () = replaced.notified() => return end_assistant(attendant.assistant).await,
+        Err(end) = attendant.attend(errands) => end,
     };
     attendant.tell_unclear_end();
     let Attendant {
@@ -576,6 +585,17 @@ impl Agent {
         if self.program.is_none() {
             self.start(cause);
             self.warming = true;
+        }
+    }
+
+    /// Invalidate replies now. The next launch joins this task before opening
+    /// the same conversation, even if the old process is slow to exit.
+    pub fn retire(&mut self) {
+        self.programs += 1;
+        self.warming = false;
+        self.is_down = true;
+        if let Some(program) = &self.program {
+            program.replaced.notify_one();
         }
     }
 

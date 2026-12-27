@@ -9,7 +9,7 @@ use common::{
     room::Room,
     run,
 };
-use gruve_events::{Began, Command, EarState, Event, Phrase, Window};
+use gruve_events::{Began, Command, Compaction, EarState, Event, Phrase, Window};
 use gruve_journal::Journal;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
@@ -177,4 +177,64 @@ async fn collection_stays_private_until_an_explicit_end() {
     assert_eq!(agent.prompts.len(), 1);
     assert!(agent.prompts[0].contains("Open the picture. Look at the top left."));
     assert!(!agent.prompts[0].contains("listen first"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_a_slow_summary_then_accept_one_order_in_the_same_session() {
+    let (mut world, _room, _music, agent) = setup().await;
+    agent.lock().unwrap().holds_compaction = true;
+    world.type_in("Compact yourself.").await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(agent.lock().unwrap().compactions, 1);
+    world
+        .tell(Event::User {
+            command: Command::Stop,
+        })
+        .await;
+    world.type_in("Explain the result.").await;
+    sleep(Duration::from_secs(3)).await;
+    let events = world.settle().await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.event, Event::CompactDone { .. }))
+    );
+    let script = agent.lock().unwrap();
+    assert_eq!(script.programs, 2);
+    assert_eq!(script.fresh_conversations, 0);
+    assert_eq!(script.prompts.len(), 1);
+    assert!(script.prompts[0].contains("Explain the result."));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_spoken_compaction_stays_in_the_same_session_and_skips_the_chat() {
+    let (mut world, room, _, agent) = setup().await;
+    room.say("Number one. Compact yourself.").await;
+    let events = world.settle().await;
+    assert!(events.iter().any(|e| matches!(
+        e.event,
+        Event::CompactDone {
+            result: Compaction::Summarised
+        }
+    )));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.event, Event::Notice { text, .. } if text.contains("summarised")))
+    );
+    {
+        let session = agent.lock().unwrap();
+        assert_eq!(session.compactions, 1);
+        assert_eq!(session.fresh_conversations, 0);
+        assert!(session.prompts.is_empty());
+    }
+    world.type_in("Please compact yourself.").await;
+    world.settle().await;
+    assert_eq!(agent.lock().unwrap().compactions, 2);
+    world.type_in("Do not compact yourself.").await;
+    world.settle().await;
+    let session = agent.lock().unwrap();
+    assert_eq!(session.programs, 1);
+    assert_eq!(session.compactions, 2);
+    assert_eq!(session.prompts.len(), 1);
 }

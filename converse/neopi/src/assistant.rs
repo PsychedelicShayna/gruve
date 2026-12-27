@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 
 use anyhow::{Context, ensure};
-use gruve_events::{CallId, Event, Problem, PromptId};
+use gruve_events::{CallId, Compaction, Event, Problem, PromptId};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -115,6 +115,13 @@ impl Assistant {
             .await
     }
 
+    /// Summarise the current session through the very same RPC connection.
+    pub async fn compact(&mut self, cause: u64) -> anyhow::Result<()> {
+        self.neopi
+            .send(&json!({"id": name_command("compact", cause), "type": "compact"}))
+            .await
+    }
+
     /// Forgets the conversation. The tools stay.
     pub async fn new_session(&mut self, cause: u64) -> anyhow::Result<()> {
         self.neopi
@@ -154,7 +161,7 @@ impl Assistant {
                 Ok(frame) => {
                     self.events
                         .extend(self.listener.read(&frame, Instant::now()));
-                    self.read_new_session(&frame);
+                    self.read_session_response(&frame);
                 }
                 Err(why) => {
                     self.ended = Some(format!("{why:#}"));
@@ -181,12 +188,28 @@ impl Assistant {
 
     /// A new session is done when its file is noted. If GRUVE stopped before that, the next
     /// start would bring the old conversation back.
-    fn read_new_session(&mut self, frame: &Value) {
+    fn read_session_response(&mut self, frame: &Value) {
+        if frame["type"] != "response" {
+            return;
+        }
         let Some((kind, cause)) = find_command(frame) else {
             return;
         };
 
         let events = match kind {
+            "compact" => {
+                let error = frame["error"].as_str().unwrap_or("").to_ascii_lowercase();
+                let result = if frame["success"] == true {
+                    Compaction::Summarised
+                } else if error.contains("nothing to compact")
+                    || error.contains("already compacted")
+                {
+                    Compaction::Unneeded
+                } else {
+                    Compaction::Failed
+                };
+                vec![Event::CompactDone { result }]
+            }
             "new_session" => {
                 self.is_session_new =
                     frame["success"] == true && frame["data"]["cancelled"] != true;

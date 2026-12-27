@@ -81,6 +81,10 @@ To try this alongside an existing installation, build `gruve-converse`, `gruve-l
 
 For another name, pass `--profile NAME` before the command. Profiles use `$XDG_CONFIG_HOME/gruve/converse/NAME.toml`, `$XDG_STATE_HOME/gruve/converse/profiles/NAME/` and `$XDG_RUNTIME_DIR/gruve/profiles/NAME/` with the usual XDG defaults. They share the single service lock and the dictation connection.
 
+### Summarise the current conversation
+
+Say “Number One, compact yourself” between turns. The service asks that same NeoPi session for a summary through RPC. It reports if there is nothing to summarise or the request fails. Orders that arrive during compaction wait for the result. This can use your model provider. It preserves the service’s history. “Fresh conversation” starts a different session.
+
 ## Computer control
 
 The main assistant uses NeoPi’s Bash and read tools. **Commands run with your account’s access to files, programs and the desktop, without per-command approval.** Only enable this on a computer where you want to grant that access. The prompt asks it to clarify an ambiguous destructive instruction. This is guidance to a model and cannot guarantee how it will act.

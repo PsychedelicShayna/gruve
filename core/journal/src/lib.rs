@@ -277,6 +277,7 @@ fn belongs_to(event: &Event) -> Home {
         | Event::WindowStepOffered { .. }
         | Event::NewSessionWanted
         | Event::NewSessionDone { .. }
+        | Event::CompactDone { .. }
         | Event::WorkerBegan { .. }
         | Event::DeskAskGone { .. }
         | Event::VoiceFirst { .. }

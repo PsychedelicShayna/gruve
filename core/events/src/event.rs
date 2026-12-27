@@ -7,6 +7,15 @@ use crate::{
     Purpose, Refused, Report, Rest, SegId, SpeechId, Stage, Step, Timer, UttId, Witness, WorkerId,
 };
 
+/// What NeoPi reported about a request to shorten its current context.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Compaction {
+    Summarised,
+    Unneeded,
+    Failed,
+}
+
 /// A call of one of GRUVE's tools by the assistant.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +156,8 @@ pub enum Event {
     WindowStepOffered { prompt: PromptId },
     #[serde(rename = "new_session.done")]
     NewSessionDone { ok: bool },
+    #[serde(rename = "compact.done")]
+    CompactDone { result: Compaction },
     /// A complete `report` call seen in the stream, before the agent runs it.
     #[serde(rename = "report.seen")]
     ReportSeen { call: CallId, report: Report },

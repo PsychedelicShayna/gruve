@@ -218,6 +218,9 @@ impl Machine {
     /// order may join a running turn. News waits for the end, so that a report in between is not
     /// mistaken for an answer to it.
     pub(crate) fn deliver(&mut self) {
+        if self.turn.compact_seq.is_some() {
+            return;
+        }
         let order = self
             .utterances
             .find_sending()

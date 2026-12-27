@@ -77,6 +77,11 @@ pub enum Effect {
     AbortRetry,
     ProbeAgent,
     NewSession,
+    Compact {
+        request: u64,
+    },
+    /// Retire the program holding the compact RPC before reusing the session.
+    CancelCompact,
     AnswerTool {
         call: CallId,
         text: String,
@@ -142,7 +147,8 @@ impl Effect {
     /// Every effect is listed, so that a new one cannot be forgotten here.
     pub fn leaves_machine(&self) -> bool {
         match self {
-            Effect::AskJudge { .. }
+            Effect::Compact { .. }
+            | Effect::AskJudge { .. }
             | Effect::Shape { .. }
             | Effect::Prompt { .. }
             | Effect::StartWorker { .. }
@@ -160,6 +166,7 @@ impl Effect {
             | Effect::CancelJudge { .. }
             | Effect::StartAgent
             | Effect::StopAgent
+            | Effect::CancelCompact
             | Effect::AbortRetry
             | Effect::ProbeAgent
             | Effect::NewSession
