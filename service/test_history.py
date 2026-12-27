@@ -1,0 +1,49 @@
+import concurrent.futures
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from .history import History, LIMIT
+
+
+class HistoryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.history = History(Path(tmp.name) / "state" / "selection.json")
+
+    def test_delayed_result_retains_recording_order_and_exact_versions(self):
+        h = self.history
+        self.assertEqual(h.recent(), [])
+        second = h.start(20, "soniox", "terra", "two")
+        first = h.start(10, "openai", None, "Wrong\n☽")
+        h.update(first, "Waiting", "Right\n☽\n")
+        h.update(first, "Delivered")
+        self.assertEqual([r["id"] for r in h.recent()], [second, first])
+        self.assertEqual(h.path.stat().st_mode & 0o777, 0o600)
+        with patch("gruve.deliver.desktop.copy_clipboard") as copy:
+            h.copy(first)
+            copy.assert_called_once_with("Right\n☽\n")
+            h.copy(first, raw=True)
+            copy.assert_called_with("Wrong\n☽")
+            h.clear()
+            h.update(second, "Delivered", "Coming back")
+            self.assertEqual(h.recent(), [])
+            with self.assertRaisesRegex(ValueError, "no longer"):
+                h.copy(first)
+            self.assertEqual(copy.call_count, 2)
+
+    def test_concurrent_writers_and_retention(self):
+        h = self.history
+        with concurrent.futures.ThreadPoolExecutor(4) as group:
+            list(group.map(lambda i: h.start(i, "xai", None, str(i)), range(LIMIT+3)))
+        self.assertEqual([r["started"] for r in h.recent()], list(range(LIMIT+2, 2, -1)))
+
+    def test_broken_file_is_never_silently_overwritten(self):
+        h = self.history
+        h.path.parent.mkdir()
+        h.path.write_text("malformed")
+        with self.assertRaises(ValueError):
+            h.start(50, "xai", None, "speech")
+        self.assertEqual(h.path.read_text(), "malformed")
