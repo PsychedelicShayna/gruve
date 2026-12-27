@@ -73,7 +73,7 @@ class WireFormats(unittest.TestCase):
         stream = Grok("grok-voice-transcribe-2.0", "en")
         for start, text, final in ((0, "tie", False), (0, "time", True), (0, "Time", True),
                                    (1, "", False), (1.1, "Time", True)):
-            stream.update(dict(type="transcript.partial", start=start, text=text, is_final=final))
+            stream.update(dict(type="transcript.partial", start=start, duration=.8, text=text, is_final=final))
         self.assertEqual(stream.text, "Time Time")
         self.assertTrue(stream.update({"type": "transcript.done", "text": ""}))
         self.assertEqual(stream.text, "Time Time")
@@ -104,6 +104,23 @@ class WireFormats(unittest.TestCase):
             else:
                 with self.assertRaises(ProtocolError):
                     stream.update(event)
+
+    def test_grok_without_word_times_requires_unambiguous_chunk_coverage(self):
+        for start in (0, .05, .6):
+            with self.subTest(start=start):
+                stream = Grok("grok-voice-transcribe-2.0", "en")
+                chunk = dict(type="transcript.partial", start=0, text="Go", is_final=True)
+                with self.assertRaises(ProtocolError):
+                    stream.update(chunk)
+                stream.update(dict(chunk, duration=.6))
+                final = dict(chunk, text="Go home.", start=start, duration=2, speech_final=True)
+                if start == .05:
+                    with self.assertRaisesRegex(ProtocolError, "Ambiguous"):
+                        stream.update(final)
+                else:
+                    stream.update(final)
+                    self.assertTrue(stream.update({"type": "transcript.done", "text": ""}))
+                    self.assertEqual(stream.text, "Go home." if start == 0 else "Go Go home.")
 
     def test_grok_uses_audio_positions_for_a_nonempty_flush(self):
         for first, expected in ((1, "Go Go home"), (0, "Go home"), (.2, None), (None, None)):

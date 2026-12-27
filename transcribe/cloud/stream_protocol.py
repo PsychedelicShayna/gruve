@@ -146,20 +146,28 @@ class Grok(Stream):
             # results. Use time ranges so deliberate repetition survives.
             if event.get("is_final") is True:
                 span = self.word_range(event)
-                if event.get("speech_final") is True:
+                utterance = event.get("speech_final") is True
+                if utterance or not span:
                     duration = event.get("duration")
-                    if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+                    if (type(duration) not in (int, float) or not math.isfinite(duration)
+                            or duration < 0 or (part and duration == 0)):
                         raise ProtocolError("Invalid Grok duration")
                     end = round(start + duration, 6)
+                    # Words may be absent. Only a revision covering the whole
+                    # known audio interval can then replace this chunk.
+                    span = span or (start, end)
+                if utterance:
                     for previous in tuple(self.parts):
+                        previous_text, earlier = self.parts[previous]
                         if start <= previous < end:
+                            if previous_text and earlier[1] > max(end, span[1]):
+                                raise ProtocolError("Ambiguous Grok utterance boundary")
                             del self.parts[previous]
                         elif previous < start:
                             # Utterance boundaries can move slightly when
                             # the recognizer revises its first chunk.
-                            _, earlier = self.parts[previous]
-                            if earlier and earlier[1] > start:
-                                if span and span[0] <= earlier[0] and earlier[1] <= span[1]:
+                            if previous_text and earlier[1] > start:
+                                if span[0] <= earlier[0] and earlier[1] <= span[1]:
                                     del self.parts[previous]
                                 else:
                                     raise ProtocolError("Ambiguous Grok utterance boundary")
