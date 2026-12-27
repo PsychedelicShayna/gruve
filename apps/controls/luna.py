@@ -15,6 +15,15 @@ SAMPLE = "I opened the red folder on the desktop."
 REQUEST = "Luna, change red to blue. Thank you."
 
 
+def capture_details(engine, protocols):
+    """Match engine_spec precedence. A custom launcher may lack interim words."""
+    if engine in protocols:
+        return None, protocols[engine] == "process"
+    if engine == "parakeet-classic" and "parakeet" in protocols:
+        return None, protocols["parakeet"] == "process"
+    return RECOGNITION.get(engine), engine in ("parakeet", "parakeet-classic")
+
+
 class Settings(Page):
     title = "Filter Studio   /   Luna"
     width_hint = 746
@@ -78,9 +87,9 @@ class Settings(Page):
         self.effect.setText("Keep the original words, including instructions. Show the proposed changes on screen."
                             if preview else "Use the edited words. History keeps the original. Later filters still run.")
         engine = self.session.data.get("engine")
-        route = RECOGNITION.get(engine)
+        route, listener = capture_details(engine, self.shell.protocols)
         words = (self.home.root / "show-words").exists()
-        if engine in ("parakeet", "parakeet-classic") or self.shell.protocols.get(engine) == "process":
+        if listener:
             timing = "Unavailable for the phrase listener"
             detail = "Choose an on-demand recording mode to use Luna."
         elif preview and not words:
@@ -88,6 +97,9 @@ class Settings(Page):
             detail = "Without an overlay, Preview skips the model. Change this in Overlay settings."
         elif not engine:
             timing, detail = "Recorder offline", "You can still try a text example or save this step."
+        elif not route:
+            timing = "Custom recognizer   ·   After stop"
+            detail = "Luna checks the final transcript. Interim words depend on the custom launcher."
         elif route and route.words_during_capture:
             timing = f"{route.label}   ·   While speaking and at stop"
             detail = ("Say “Luna” for feedback. Streaming revisions do not identify when you spoke each word."

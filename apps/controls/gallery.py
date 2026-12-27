@@ -55,6 +55,8 @@ class Gallery(Page):
         self.options.blockSignals(True)
         self.options.clear()
         def priority(item):
+            if terms == ["luna"] and item[1].stage["type"] == "luna":
+                return -1  # The installed vim-luna action is a different feature.
             name = title(item[1].stage).casefold()
             return 0 if name == " ".join(terms) else 1 if all(w in name for w in terms) else 2
 

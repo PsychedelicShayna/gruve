@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QApplication
 
 from .arrange import Draft, TOOLS, detail, luna_defaults, title
 from .gallery import Fields, Gallery
-from .luna import Settings
+from .luna import Settings, capture_details
 from .pipelines import delivery_name, listener_busy
 from .recognize import MODES, Recognize, preferences
 from .results import duration, single
@@ -13,7 +13,7 @@ from .theme import Button, GOLD, MINT, MUTED, SKY, caption, label, line, note, p
 from .tracks import Track, Tracks, VIOLET
 from .ui import Page
 from ..filter_studio import nodes
-from ...core.engines import AFTER_STOP, SEGMENTED, PROVIDERS, RECOGNITION
+from ...core.engines import AFTER_STOP, SEGMENTED, PROVIDERS
 from ...hear.envelope import checked
 from ...shape.filters import chain
 from ...shape.filters.stages import Luna
@@ -242,7 +242,8 @@ class Timeline(Page):
     def redraw(self, key):
         draft = self.draft
         self.last_engine = self.session.data.get("engine")
-        self.route = route = RECOGNITION.get(self.last_engine)
+        route, listener = capture_details(self.last_engine, self.shell.protocols)
+        self.route = route
         provider = PROVIDERS[route.provider] if route else self.last_engine or "Service offline"
         mode = route.mode if route else "Custom" if self.last_engine else "Offline"
         mic, self.gates = "Microphone", "The recorder uses the selected engine’s capture settings."
@@ -262,14 +263,13 @@ class Timeline(Page):
             except (ValueError, OSError) as exc:
                 self.gates = str(exc)
         self.words = (self.home.root / "show-words").exists() and bool(route and route.words_during_capture)
-        default = "process" if self.last_engine == "parakeet-classic" else None
-        self.per_phrase = (self.last_engine != "parakeet" and
-                           self.shell.protocols.get(self.last_engine, default) == "process")
+        self.per_phrase = listener and self.last_engine != "parakeet"
         processing = "phrase" if self.per_phrase else "after"
-        when = "segments" if mode == SEGMENTED else "after" if mode == AFTER_STOP else "during"
+        after = mode == AFTER_STOP or (not route and not listener)
+        when = "segments" if mode == SEGMENTED else "after" if after else "during"
         state = "Words as you speak" if self.words else "Preview off"
         if not (route and route.words_during_capture):
-            state = "No interim words"
+            state = "Depends on launcher" if not route and self.last_engine else "No interim words"
         lanes = [
             Track("capture", "Capture", mic, "Microphone", "audio", MINT),
             Track("recognition", "Recognize", f"{provider} · {mode}", mode, when, SKY),
@@ -281,7 +281,7 @@ class Timeline(Page):
                 live = route and route.words_during_capture
                 timing = "Check as you speak" if live else "Check final words"
                 when = "editing" if live else "after"
-                if self.per_phrase or self.last_engine == "parakeet":
+                if listener:
                     timing, when = "Unavailable for listener", "off"
                 elif step["mode"] == "preview" and not (self.home.root / "show-words").exists():
                     timing, when = "Enable word display", "off"

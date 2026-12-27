@@ -75,8 +75,6 @@ class Draft:
             return self.steps[0]
 
     def entries(self):
-        yield Entry(luna_defaults(), "Speech editing", "OpenAI · Ask Luna to edit as you speak. "
-                    "Try an example, then choose Preview or Apply.")
         for kind, group in (("file", "In this pipeline"), ("preset", "Library")):
             for row in self.doc[kind+"s"]:
                 stage = {"type": kind, "name": row["name"]}
@@ -86,6 +84,8 @@ class Draft:
                 yield Entry(stage, group, item, action)
         for kind, (_, description, fields) in TOOLS.items():
             yield Entry({"type": kind, **fields}, "Built-in", description)
+        yield Entry(luna_defaults(), "Speech editing", "OpenAI · Ask Luna to edit as you speak. "
+                    "Try an example, then choose Preview or Apply.")
 
     def change(self, steps, index):
         if steps == self.steps:

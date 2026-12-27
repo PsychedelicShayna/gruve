@@ -164,12 +164,34 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual([score(n) for n in (0, .001, .01, .99, .999, 1)],
                          ["0%", "<1%", "1%", "99%", ">99%", "100%"])
 
+    def test_luna_timing_obeys_custom_protocol_including_the_classic_alias(self):
+        t = self.timeline
+        t.add(dict(type="luna", mode="apply", repairs=False, context=False))
+        for engine, overrides, listener in (
+                ("parakeet", {}, True), ("parakeet-classic", {}, True),
+                ("parakeet", {"parakeet":"jsonl"}, False),
+                ("parakeet-classic", {"parakeet":"jsonl"}, False),
+                ("parakeet-classic", {"parakeet":"jsonl", "parakeet-classic":"process"}, True),
+                ("segments-soniox", {"segments-soniox":"jsonl"}, False),
+                ("segments-soniox", {"segments-soniox":"process"}, True)):
+            with self.subTest(engine=engine, overrides=overrides):
+                self.shell.protocols = overrides
+                self.session.data["engine"] = engine
+                t.redraw(0)
+                when = t.chart.currentItem().data(Qt.UserRole).when
+                self.assertEqual(when, "off" if listener else "after")
+                t.luna.click()
+                form = self.shell.current
+                self.assertIn("Unavailable" if listener else "After stop", form.timing.text())
+                self.shell.back()
+
     def test_luna_gallery_never_inserts_a_second_step_or_bypasses_an_action(self):
         t = self.timeline
         for _ in range(2):
             t.gallery.click()
             gallery = self.shell.current
             gallery.search.setText("Luna")
+            self.assertEqual(gallery.choice.stage["type"], "luna")
             self.assertTrue(gallery.add.isEnabled())
             gallery.add.click()
             form = self.shell.current

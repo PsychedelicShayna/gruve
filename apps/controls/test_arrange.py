@@ -40,6 +40,7 @@ class DraftTests(TestCase):
 
     def test_luna_always_first_and_incompatible_with_actions(self):
         d = self.draft
+        self.assertEqual(next(d.entries()).stage, {"type": "file", "name": "words.py"})
         step = next(e.stage for e in d.entries() if e.stage["type"] == "luna")
         self.assertEqual(step, dict(type="luna", mode="preview", repairs=False, context=False))
         self.assertEqual(d.add(step, 0), 0)
