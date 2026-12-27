@@ -131,7 +131,7 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
       if (stage && !confirm('Replace ' + stage.name + ' in every chain that uses it, including active chains?')) return;
       const result = await post('save', { revision: revision(), original, stage: stage || null, source,
         name: filename.endsWith('.py') ? filename : filename + '.py' });
-      saved(result.doc);
+      saved(result.doc, result.changed);
       if (!stage) options([...choices, result.stage]);
       stage = result.stage;
       original = source;

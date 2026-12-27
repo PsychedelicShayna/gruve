@@ -1392,6 +1392,9 @@ async function refresh() {
   try { fresh = normalizeDoc(await api('GET', '/api/chain')); }
   catch (err) { if (err.status === 403 || err.status === 0) sessionLost(err.message); return; }
   if (S.sheet) return;  // Opened meanwhile; it was drawn from the previous answer.
+  applyRefresh(fresh);
+}
+function applyRefresh(fresh) {
   if (fresh.revision === S.doc.revision) {
     const before = keyOf([S.doc.files, S.doc.presets, S.doc.active, S.doc.input]);
     takeLists(fresh);
@@ -1550,7 +1553,15 @@ function fatal(title, text) {
   $('boot').hidden = false;
 }
 
-const python = pythonWorkspace({ api, h, $, addStage, revision: () => S.doc.revision, saved(doc) { adopt(normalizeDoc(doc), false); renderAll(); } });
+const python = pythonWorkspace({
+  api, h, $, addStage, revision: () => S.doc.revision,
+  saved(doc, changed) {
+    const fresh = normalizeDoc(doc);
+    if (changed) return applyRefresh(fresh);
+    adopt(fresh, false);
+    renderAll();
+  },
+});
 $('python').onclick = () => python.open();
 
 async function boot() {

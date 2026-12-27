@@ -47,6 +47,23 @@ class NodeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 author.reference(self.home, path)
 
+    def test_a_stale_draft_can_only_be_saved_as_a_new_copy(self):
+        saved = self.save('saved.py')
+        original = self.home.presets / 'saved.py'
+        original.write_text(nodes.STARTER + '# external edit\n')
+        body = {'revision': saved['doc']['revision'], 'stage': saved['stage'],
+                'original': nodes.STARTER, 'source': nodes.STARTER + '# my edit\n'}
+        with self.assertRaisesRegex(ValueError, 'Clone'):
+            nodes.request(self.home, 'demo', 'save', body)
+        body.update(stage=None, name='saved.py')
+        with self.assertRaises((ValueError, FileExistsError)):
+            nodes.request(self.home, 'demo', 'save', body)
+        body['name'] = 'mine.py'
+        copy = nodes.request(self.home, 'demo', 'save', body)
+        self.assertTrue(copy['changed'])
+        self.assertEqual(original.read_text(), nodes.STARTER + '# external edit\n')
+        self.assertEqual((self.home.presets / 'mine.py').read_text(), body['source'])
+
     def test_unsaved_sample_does_not_change_active_delivery(self):
         result = self.save('clean.py', nodes.STARTER.replace('return text', 'return text.upper()'))
         chain.save(self.home, 'demo', result['doc']['revision'], [result['stage'], {'type': 'suffix', 'text': '!'}])

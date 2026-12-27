@@ -64,8 +64,9 @@ def request(home, selected, action, body):
             return {'source': _read(_path(home, selected, doc, stage))}
         if action != 'save':
             raise ValueError('Unknown node operation')
-        if body['revision'] != doc['revision']:
-            raise ValueError('Filters changed on disk. Copy your edits before reloading.')
+        changed = body['revision'] != doc['revision']
+        if stage is not None and changed:
+            raise ValueError('Filters changed on disk. Clone to save your edits under a new name.')
         source = body['source']
         if not source.startswith('#!') or 'python' not in source.partition('\n')[0]:
             raise ValueError('Start the script with #!/usr/bin/env python3')
@@ -85,7 +86,7 @@ def request(home, selected, action, body):
                 library.rename(draft, path)
             else:
                 os.replace(draft, path)
-        return {'stage': stage, 'doc': chain.load(home, selected)}
+        return {'stage': stage, 'doc': chain.load(home, selected), 'changed': changed}
 
 
 def _try(source, sample, *, isolated=False):
