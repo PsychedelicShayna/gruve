@@ -84,46 +84,52 @@ pub fn serve(window: u32, method: &str, text: &[u8]) -> Result<()> {
         return Err("could not send the paste shortcut".into());
     }
 
+    // A clipboard manager can destroy a request window at any time. A
+    // failed request never proves transfer and must not cost us ownership.
+    let transfer = |r: SelectionRequestEvent, delivered: bool| -> Result<bool> {
+        let property = if r.property == NONE {
+            r.target
+        } else {
+            r.property
+        };
+        if r.target == atoms.TARGETS {
+            let mut targets = formats.to_vec();
+            targets.push(atoms.TARGETS);
+            c.change_property32(
+                PropMode::REPLACE,
+                r.requestor,
+                property,
+                AtomEnum::ATOM,
+                &targets,
+            )?
+            .check()?;
+            notify(&c, &r, property)?;
+        } else if formats.contains(&r.target)
+            && (delivered || aim::find_process(&c, r.requestor)? == Some(pid) && active()?)
+        {
+            let kind = if r.target == atoms.TEXT {
+                atoms.UTF8_STRING
+            } else {
+                r.target
+            };
+            c.change_property8(PropMode::REPLACE, r.requestor, property, kind, text)?
+                .check()?;
+            notify(&c, &r, property)?;
+            return Ok(true);
+        } else {
+            notify(&c, &r, NONE)?;
+        }
+        Ok(false)
+    };
     let mut delivered = false;
     loop {
         match c.wait_for_event()? {
             Event::SelectionClear(_) => return Ok(()),
             Event::SelectionRequest(r) if r.selection == atoms.CLIPBOARD && r.owner == owner => {
-                let property = if r.property == NONE {
-                    r.target
-                } else {
-                    r.property
-                };
-                if r.target == atoms.TARGETS {
-                    let mut targets = formats.to_vec();
-                    targets.push(atoms.TARGETS);
-                    c.change_property32(
-                        PropMode::REPLACE,
-                        r.requestor,
-                        property,
-                        AtomEnum::ATOM,
-                        &targets,
-                    )?
-                    .check()?;
-                    notify(&c, &r, property)?;
-                } else if formats.contains(&r.target)
-                    && (delivered || aim::find_process(&c, r.requestor)? == Some(pid) && active()?)
-                {
-                    let kind = if r.target == atoms.TEXT {
-                        atoms.UTF8_STRING
-                    } else {
-                        r.target
-                    };
-                    c.change_property8(PropMode::REPLACE, r.requestor, property, kind, text)?
-                        .check()?;
-                    notify(&c, &r, property)?;
-                    if !delivered {
-                        delivered = true;
-                        writeln!(io::stdout(), "received")?;
-                        io::stdout().flush()?;
-                    }
-                } else {
-                    notify(&c, &r, NONE)?;
+                if transfer(r, delivered).unwrap_or(false) && !delivered {
+                    delivered = true;
+                    writeln!(io::stdout(), "received")?;
+                    io::stdout().flush()?;
                 }
             }
             _ => {}
