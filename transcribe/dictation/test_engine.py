@@ -21,6 +21,7 @@ from ...hear import recorder, vad
 from ...hear.test_vad import Scores
 from ...core.segmentation import Segmentation
 from ...core.gates import CaptureOptions
+from ...core.process import remember
 
 
 class GrowingFile(unittest.TestCase):
@@ -354,8 +355,8 @@ class ProcessOwnership(unittest.IsolatedAsyncioTestCase):
         # that descriptor open and would keep the reader waiting.
         child = "import time; print('child active', flush=True); time.sleep(5)"
         parent = "import subprocess, sys; subprocess.run([sys.executable, '-c', sys.argv[1]])"
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, "-c", parent, child, stdout=asyncio.subprocess.PIPE, start_new_session=True)
+        process = remember(await asyncio.create_subprocess_exec(
+            sys.executable, "-c", parent, child, stdout=asyncio.subprocess.PIPE, start_new_session=True))
         try:
             self.assertEqual(await asyncio.wait_for(process.stdout.readline(), 2), b"child active\n")
         finally:

@@ -10,6 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from ...core.paths import python_path
+from ...core.process import remember
 from ...shape.filters import chain, library
 
 STARTER = '''#!/usr/bin/env python3
@@ -146,10 +147,11 @@ def _try(source, sample, *, isolated=False, cancelled=None):
                        'runpy.run_path("node.py", run_name="__main__")']
         with subprocess.Popen(command, env=env, cwd=folder, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            remember(child)
             try:
                 out, err = _sample_io(child, sample, cancelled)
             finally:
                 if child.returncode is None:
                     with suppress(ProcessLookupError):
-                        os.killpg(child.pid, signal.SIGKILL)
+                        child.started.send_group(signal.SIGKILL)
         return {'output': out.decode(errors='replace'), 'stderr': err.decode(errors='replace'), 'exit': child.returncode}
