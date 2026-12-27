@@ -167,6 +167,16 @@ impl Work {
         }
     }
 
+    pub fn look(&self) -> Option<WindowAtStart> {
+        self.hands.as_ref().map(Hands::look)
+    }
+
+    pub fn remember(&mut self, order: UttId, target: Option<WindowAtStart>) {
+        if let (Some(hands), Some(target)) = (&mut self.hands, target) {
+            hands.remember(order, target);
+        }
+    }
+
     pub fn target(&self, order: UttId) -> Option<WindowAtStart> {
         self.hands.as_ref()?.target(order)
     }

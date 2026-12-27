@@ -322,6 +322,13 @@ impl Recordings {
         }
     }
 
+    /// No utterance will claim this private piece. Keep only the rolling
+    /// buffer needed by the microphone, never a recording of the room.
+    pub fn discard_piece(&mut self, seg: SegId) {
+        self.pieces
+            .retain(|piece| piece.seg != seg || piece.utt.is_some());
+    }
+
     pub fn has_piece(&self, seg: SegId) -> bool {
         self.pieces.iter().any(|piece| piece.seg == seg)
     }

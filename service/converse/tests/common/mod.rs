@@ -146,7 +146,7 @@ pub async fn begin_with_voice(
     run(folder, conversation, handle).await
 }
 
-async fn run(folder: TempDir, conversation: Conversation, handle: Handle) -> World {
+pub async fn run(folder: TempDir, conversation: Conversation, handle: Handle) -> World {
     let running = tokio::spawn(conversation.run());
 
     let mut events = handle.subscribe(None).await.unwrap();

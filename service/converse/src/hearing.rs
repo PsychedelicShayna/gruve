@@ -412,6 +412,12 @@ impl Hearing {
         }
     }
 
+    pub fn discard(&mut self, seg: SegId) {
+        self.numbers.retain(|_, number| *number != seg);
+        self.revisions.remove(&seg);
+        self.recordings.discard_piece(seg);
+    }
+
     pub fn note_told(&mut self, event: &Event, seq: u64) {
         match event {
             Event::SpeechEnd { seg, .. } => {

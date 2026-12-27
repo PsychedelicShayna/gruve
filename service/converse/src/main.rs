@@ -155,7 +155,10 @@ fn describe_status(status: &Status) -> String {
     let snapshot = &status.snapshot;
     let mut lines = vec![format!(
         "Conversations are on. {}",
-        describe_ear(snapshot.ear)
+        status
+            .listening
+            .as_deref()
+            .unwrap_or_else(|| describe_ear(snapshot.ear))
     )];
 
     let now = match &snapshot.held {

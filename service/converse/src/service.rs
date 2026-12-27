@@ -181,17 +181,24 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
         scouts: Some(scouts),
         players: Some(follow_players(choices.pause_media)),
     };
-    let (conversation, handle) = Conversation::new(
+    let (mut conversation, handle) = Conversation::new(
         journal, launcher, microphone, repairer, helpers, speaker, earlier,
     )
     .context("reading the journal")?;
 
+    conversation.set_wake_words(choices.wake_words);
     let listener = listen(folders.socket())?;
     tokio::spawn(serve(listener, handle.clone()));
     follow_dictation(&folders.dictation(), handle.clone()).context("following the dictation")?;
     tokio::spawn(end_on_signal(handle));
 
-    announce(WELCOME);
+    if choices.wake_words {
+        announce(
+            "Conversations are on. Wait for the listener, then say “Number One” or “Computer” followed by an order. Ctrl+C ends it.",
+        );
+    } else {
+        announce(WELCOME);
+    }
     conversation.run().await;
 
     fs::remove_file(folders.socket()).context("removing the socket")?;

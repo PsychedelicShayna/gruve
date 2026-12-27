@@ -31,6 +31,7 @@ mod status;
 mod story;
 mod stream;
 mod timers;
+mod wake;
 mod work;
 
 pub use agent::Launcher;

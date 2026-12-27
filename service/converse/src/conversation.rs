@@ -10,8 +10,8 @@ use std::io::{self, Read};
 use std::sync::{Arc, OnceLock};
 
 use gruve_events::{
-    Command, Cue, EarState, Effect, Envelope, Event, Problem, Prompting, Rest, Snapshot, SpeechId,
-    State, Timer, UttId,
+    Began, Command, Cue, EarState, Effect, Envelope, Event, Problem, Prompting, Rest, Snapshot,
+    SpeechId, State, Timer, UttId,
 };
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
@@ -31,8 +31,10 @@ use crate::repairs::{Repairer, Repairs};
 use crate::speaker::{self, HeardCue, Speaker, Told};
 use crate::stream::Stream;
 use crate::timers::{Moment, Timers};
+use crate::wake::HandsFree;
 use crate::work::{Helpers, NewJob, Work, list_orders};
 use crate::{EarlierOrder, Handle, Status};
+use gruve_steps::WindowAtStart;
 
 fn no_voice(speech: SpeechId) -> Event {
     Event::VoiceFailed {
@@ -69,8 +71,7 @@ fn gives_an_order(event: &Event) -> bool {
     )
 }
 
-/// Whether GRUVE wants to hear anything. Asleep it would only wait for its name, and for that there
-/// is nothing yet.
+/// Whether the machine needs a recording, independent of local wake detection.
 fn needs_microphone(state: EarState) -> bool {
     !matches!(state, EarState::Off | EarState::Asleep)
 }
@@ -82,6 +83,9 @@ pub struct Conversation {
     agent: Agent,
     listener: Listener,
     hearing: Hearing,
+    wake: HandsFree,
+    original: Option<WindowAtStart>,
+    shown: Option<(EarState, Option<u64>)>,
     repairs: Repairs,
     work: Work,
     /// The listener's program runs.
@@ -150,6 +154,9 @@ impl Conversation {
             listener,
             hearing: Hearing::restore(&history, recordings, |seg| journal.owner_of(seg)),
             repairs,
+            wake: HandsFree::default(),
+            original: None,
+            shown: None,
             work,
             is_listener_ready: false,
             is_listener_problem_told: false,
@@ -168,6 +175,11 @@ impl Conversation {
         Ok((conversation, handle))
     }
 
+    /// Opt in before running the service. A manual installation remains push-to-talk.
+    pub fn set_wake_words(&mut self, enabled: bool) {
+        self.wake.enabled = enabled;
+    }
+
     fn now(&self) -> Moment {
         Moment {
             mono_ms: self.clock.now_ms(),
@@ -176,11 +188,15 @@ impl Conversation {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            // The machine only knows the numbers of the events that it was given.
-            seq: self.stream.last_seq(),
-            ..self.machine.snapshot()
+        let mut snapshot = self.machine.snapshot();
+        snapshot.seq = self.stream.last_seq();
+        if snapshot.ear == EarState::Asleep
+            && let Some((state, until)) = self.wake.showing()
+        {
+            snapshot.ear = state;
+            snapshot.window_until_ms = until;
         }
+        snapshot
     }
 
     /// Everything goes on when the disk is full, but once per order the person hears of it.
@@ -243,6 +259,7 @@ impl Conversation {
             self.is_disk_problem_told = false;
         }
 
+        self.wake.observe(&event, at);
         let envelope = self.stream.number(event, cause, at);
         let saved = self.journal.append(&envelope);
         self.check_saved(saved, envelope.seq);
@@ -255,13 +272,19 @@ impl Conversation {
         if let Event::UttRest { utt, .. } = event {
             self.repairs.stop(*utt);
         }
-        if let Event::UttBegan { utt, .. } = event {
-            self.work.note_window(*utt);
+        if let Event::UttBegan { utt, began, .. } = event {
+            if matches!(began, Began::Wake(_) | Began::Window(_)) {
+                self.work.remember(*utt, self.original.take());
+            } else {
+                self.work.note_window(*utt);
+            }
         }
         match event {
             Event::Ear { state, .. } => {
                 let is_wanted = needs_microphone(*state);
-                self.listener.open(is_wanted);
+                let waiting = self.wake.enabled && *state == EarState::Asleep;
+                self.listener.open(is_wanted || waiting);
+                self.shown = None;
                 if !is_wanted {
                     self.hearing.recordings.stop();
                 }
@@ -516,10 +539,58 @@ impl Conversation {
             self.check_saved(saved, self.stream.last_seq());
         }
         for event in heard {
+            if self.wake.enabled {
+                let asleep = self.machine.snapshot().ear == EarState::Asleep;
+                let at = self.now();
+                if self.wake.listen(&event, asleep, at, || self.work.look()) {
+                    if let Event::TextSegment {
+                        seg, last: true, ..
+                    }
+                    | Event::TextFailed { seg, .. } = event
+                    {
+                        self.hearing.discard(seg);
+                    }
+                    continue;
+                }
+            }
             let cause = self.hearing.find_cause(&event);
             // Its effects can already ask about this event.
             let seq = self.take(event.clone(), cause);
             self.hearing.note_told(&event, seq);
+        }
+    }
+
+    fn service_wake(&mut self) {
+        if !self.wake.enabled || self.machine.snapshot().ear != EarState::Asleep {
+            return;
+        }
+        let now = self.now();
+        for seg in self.wake.expire(now.mono_ms) {
+            self.hearing.discard(seg);
+        }
+        if self.wake.take_cue() {
+            self.play(Cue::Listening, 0, self.stream.last_seq());
+        }
+        if let Some(order) = self
+            .wake
+            .ready_order(now.mono_ms, self.hearing.find_going_on().is_some())
+        {
+            self.original = order.target;
+            self.take(
+                Event::Addressed {
+                    began: order.began,
+                    text: order.text,
+                    from: order.from,
+                },
+                None,
+            );
+            self.original = None;
+        }
+        let showing = self.wake.showing();
+        if self.shown != showing {
+            self.shown = showing;
+            let (state, until_ms) = showing.unwrap_or((EarState::Asleep, None));
+            self.publish(Event::Ear { state, until_ms }, None, now);
         }
     }
 
@@ -555,6 +626,9 @@ impl Conversation {
             }
             listener::Report::Event(envelope) => {
                 let is_lost = matches!(envelope.event, Event::MicDown { .. });
+                if matches!(envelope.event, Event::MicUp { .. }) {
+                    self.wake.ready = true;
+                }
                 let heard = self.hearing.follow(&envelope, now_ms);
                 self.take_heard(heard);
                 if is_lost {
@@ -621,6 +695,7 @@ impl Conversation {
             Input::Event { event, number } => {
                 match event {
                     Event::Dictation { active: true } => {
+                        self.wake.observe(&event, self.now());
                         let heard = self.hearing.begin_dictation(self.clock.now_ms());
                         self.take_heard(heard);
                     }
@@ -670,6 +745,10 @@ impl Conversation {
                 let _ = status.send(Status {
                     snapshot: self.snapshot(),
                     is_waiting: self.is_waiting(),
+                    listening: self
+                        .wake
+                        .description(self.snapshot().ear)
+                        .map(str::to_owned),
                     is_disk_failing: self.is_disk_problem_told,
                     earlier: self.earlier.clone(),
                 });
@@ -726,6 +805,7 @@ impl Conversation {
                     self.fire_due_timers(self.clock.now_ms());
                 }
             }
+            self.service_wake();
         }
         if let Some(players) = &self.players {
             players.carry_out(&Effect::ResumeMedia);
