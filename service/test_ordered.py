@@ -1,0 +1,251 @@
+"""Exercise the public control socket and multiple actual engine processes."""
+import asyncio
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from .history import History
+from .ordered import OrderedController
+from .pipeline import Home
+from .test_pipeline import script
+from ..core.control import request
+
+
+ENGINE = r'''
+import json, socket, sys, time
+from pathlib import Path
+root = Path(sys.argv[2])
+speech = socket.socket(socket.AF_UNIX)
+speech.connect(sys.argv[1])
+sent = 0
+def send(**fields):
+    print(json.dumps(fields), flush=True)
+for line in sys.stdin:
+    cmd = json.loads(line)
+    if cmd["command"] == "start":
+        word = (root/"next").read_text()
+        if word == "bad":
+            send(state="error", error="start failed", id=cmd["id"])
+            continue
+        send(state="recording", id=cmd["id"])
+    elif cmd["command"] == "stop":
+        send(state="transcribing", id=cmd["id"])
+        while not (root/word).exists():
+            time.sleep(.005)
+        if word == "failure":
+            send(type="completion", state="error", error="recognition failed", emitted_segments=sent)
+            continue
+        speech.sendall((json.dumps(dict(label="speech", text=word, start_ms=0, end_ms=1))+"\n").encode())
+        sent += 1
+        send(type="completion", state="idle", emitted_segments=sent)
+        while (root/("cleanup-"+word)).exists():
+            time.sleep(.005)
+    elif cmd["command"] == "shutdown":
+        send(state="stopped", id=cmd["id"])
+        break
+'''
+
+
+class QueueTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.run_dir = self.root / "run"
+        self.file = self.root / "output"
+        self.state = self.root / "selection.json"
+        self.history = History(self.state)
+        self.home = Home(self.root/"settings")
+        self.home.ensure()
+        self.home.select_preset("none")
+        for name in ("capture", "changed"):
+            script(self.home.inputs/name,
+                   f'open({str(self.file)!r}, "a").write("{name} " + sys.stdin.read() + "\\n")')
+        self.home.select_input("capture")
+        config = {name: dict(protocol="jsonl", argv=[sys.executable, "-c", ENGINE, "{socket}", str(self.root)],
+                             connect_timeout=2, command_timeout=3)
+                  for name in ("xai", "soniox", "local/whisper-base")}
+        self.controller = OrderedController({"engines": config}, self.run_dir, self.state, self.home.root)
+        self.serving = asyncio.create_task(self.controller.serve())
+        self.addAsyncCleanup(self.done)
+        await self.until(lambda: (self.run_dir/"control.sock").exists())
+
+    async def done(self):
+        self.controller.shutdown.set()
+        await asyncio.wait_for(self.serving, 5)
+        self.assertFalse([take for take in self.controller.engines if take.proc])
+
+    async def call(self, command, **args):
+        return await asyncio.to_thread(request, self.run_dir, dict(command=command, **args), reply=6)
+
+    async def until(self, check):
+        async with asyncio.timeout(5):
+            while not check():
+                await asyncio.sleep(.01)
+
+    async def begin(self, word):
+        (self.root/"next").write_text(word)
+        status = await self.call("toggle")
+        self.assertEqual(status["state"], "recording")
+        return status
+
+    async def record(self, word):
+        await self.begin(word)
+        await self.call("toggle")
+
+    async def delivered(self):
+        await self.until(lambda: not self.controller.pending_takes)
+
+    def ready(self, *words):
+        for word in words:
+            (self.root/word).touch()
+
+    async def test_reverse_completion_mixed_engines_captures_settings_and_hides_text(self):
+        await self.record("a-long-private-phrase")
+        await self.call("engine", name="soniox")
+        self.home.select_input("changed")
+        self.ready("short")
+        await self.record("short")
+        await self.until(lambda: any(r["status"] == "Waiting" for r in self.history.recent()))
+        self.assertFalse(self.file.exists())
+        state = await self.call("status")
+        self.assertEqual([r["engine"] for r in state["queue"]], ["xai", "soniox"])
+        self.assertNotIn("short", json.dumps(state))
+        self.ready("a-long-private-phrase")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture a-long-private-phrase\nchanged short\n")
+        self.assertEqual([row["text"] for row in self.history.recent()], ["short", "a-long-private-phrase"])
+        self.assertTrue(all(row["status"] == "Delivered" for row in self.history.recent()))
+
+    async def test_filter_can_finish_while_recording_again(self):
+        script(self.home.presets/"slow", f'''
+import time, pathlib
+root=pathlib.Path({str(self.root)!r})
+text=sys.stdin.read()
+(root/"filtering").touch()
+while not (root/"release").exists(): time.sleep(.005)
+sys.stdout.write(text.upper())''')
+        self.home.select_preset("slow")
+        self.ready("first", "second", "cleanup-first")
+        await self.record("first")
+        await self.until(lambda: (self.root/"filtering").exists())
+        self.home.select_preset("none")
+        await self.begin("second")
+        self.ready("release")
+        await self.until(lambda: self.file.exists() and self.file.read_text() == "capture FIRST\n")
+        self.assertEqual((await self.call("status"))["state"], "recording")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture FIRST\ncapture second\n")
+        (self.root/"cleanup-first").unlink()
+        row = self.history.recent()[1]
+        self.assertEqual((row["raw"], row["text"]), ("first", "FIRST"))
+
+    async def test_failed_head_releases_successor_and_reports_the_failure(self):
+        await self.record("failure")
+        self.ready("ok")
+        await self.record("ok")
+        self.ready("failure")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture ok\n")
+        self.assertIn("recognition failed", (await self.call("status"))["error"])
+        self.assertEqual(len(self.history.recent()), 1)
+
+    async def test_failed_start_and_full_queue_never_overtake_or_stop_a_recording(self):
+        await self.record("first")
+        (self.root/"next").write_text("bad")
+        with self.assertRaisesRegex(RuntimeError, "start failed"):
+            await self.call("start")
+        with patch("gruve.service.ordered.MAX_PENDING", 1):
+            with self.assertRaisesRegex(RuntimeError, "queue is full"):
+                await self.call("toggle")
+        self.assertEqual(len(self.controller.pending_takes), 1)
+        self.ready("first")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture first\n")
+
+    async def test_changed_target_keeps_the_text_and_never_executes_input(self):
+        self.ready("mine")
+        with patch("gruve.service.ordered.focus", side_effect=["42", "99"]):
+            await self.record("mine")
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        row, = self.history.recent()
+        self.assertEqual(row["status"], "Not delivered")
+        self.assertEqual(row["text"], "mine")
+
+    async def test_action_waits_for_previous_take_and_has_no_history_row(self):
+        script(self.home.presets/"last.action", f'open({str(self.file)!r}, "a").write("action " + sys.stdin.read())')
+        await self.record("ordinary")
+        self.home.select_preset("last.action")
+        self.ready("command")
+        await self.record("command")
+        await self.until(lambda: "waiting" in self.controller.state["pipeline"])
+        self.assertFalse(self.file.exists())
+        self.ready("ordinary")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture ordinary\naction command")
+        self.assertEqual([r["text"] for r in self.history.recent()], ["ordinary"])
+
+    async def test_shutdown_drains_earlier_result_and_blocks_cut_off_action(self):
+        await self.record("ordinary")
+        script(self.home.presets/"last.action", f'open({str(self.file)!r}, "a").write("bad")')
+        self.home.select_preset("last.action")
+        await self.begin("command")
+        self.ready("ordinary", "command")
+        with self.assertRaisesRegex(RuntimeError, "shutdown ended"):
+            await self.call("shutdown", timeout=4)
+        await asyncio.wait_for(self.serving, 4)
+        self.assertEqual(self.file.read_text(), "capture ordinary\n")
+
+    async def test_shutdown_timeout_cancels_waiting_delivery_and_reaps_engines(self):
+        await self.record("stuck")
+        self.ready("saved")
+        await self.record("saved")
+        await self.until(lambda: any(r["status"] == "Waiting" for r in self.history.recent()))
+        with self.assertRaisesRegex(RuntimeError, "drain timed out"):
+            await self.call("shutdown", timeout=.1)
+        await asyncio.wait_for(self.serving, 4)
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["text"], "saved")
+
+    async def test_warm_local_reuse_keeps_the_announcement_count(self):
+        await self.call("engine", name="local/whisper-base")
+        self.ready("short", "again")
+        await self.record("short")
+        await self.delivered()
+        cached = self.controller.standby
+        self.assertIsNotNone(cached)
+        await self.record("again")
+        await self.delivered()
+        self.assertIs(self.controller.standby, cached)
+        self.assertEqual(self.file.read_text(), "capture short\ncapture again\n")
+        await self.call("shutdown", timeout=4)
+
+    async def test_cleanup_does_not_hold_up_next_capture_or_delivery(self):
+        self.ready("one", "two", "cleanup-one")
+        await self.record("one")
+        await self.delivered()
+        self.assertTrue(self.controller.monitors)
+        async with asyncio.timeout(3):
+            await self.record("two")
+            await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture one\ncapture two\n")
+        (self.root/"cleanup-one").unlink()
+        await self.call("shutdown", timeout=4)
+
+    async def test_duplicate_start_is_idempotent_and_stop_does_not_start_again(self):
+        await self.begin("one")
+        first = self.controller.pending_takes[0]
+        await self.call("start")
+        self.assertEqual(self.controller.pending_takes, [first])
+        await self.call("stop")
+        await self.call("stop")
+        self.assertFalse(self.controller.capture_active)
+        self.assertEqual(self.controller.pending_takes, [first])
+        self.ready("one")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture one\n")

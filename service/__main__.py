@@ -67,9 +67,9 @@ def main():
                 print(json.dumps(history.recent(), ensure_ascii=False, indent=2))
         elif args.command == 'daemon':
             import asyncio
-            from .controller import Controller
+            from .ordered import OrderedController
             home.ensure()
-            asyncio.run(Controller(load_config(args.config), args.runtime, args.state, home.root).serve())
+            asyncio.run(OrderedController(load_config(args.config), args.runtime, args.state, home.root).serve())
         elif args.command == 'subscribe':
             subscribe(args.runtime)
         elif args.command == 'configure':

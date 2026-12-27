@@ -43,7 +43,7 @@ class Home(Presets, InputMethods):
         return Pipeline(self.preset(), self.stages(), self.resolve_input())
 
 
-async def deliver(pipeline, text, publish):
+async def deliver(pipeline, text, publish, *, before_delivery=None):
     """Run the preset stages then the input method; returns a warning or None."""
     warning = None
     processed = text
@@ -51,6 +51,8 @@ async def deliver(pipeline, text, publish):
     # never turn an editing command into a paste in the focused application.
     action = pipeline.action
     for stage in pipeline.stages:
+        if stage.suffix == '.action' and before_delivery:
+            await before_delivery(processed)
         await publish(pipeline=f'processing {stage.name}')
         try:
             if isinstance(stage, Transform):
@@ -73,6 +75,8 @@ async def deliver(pipeline, text, publish):
             warning = f'{stage.name} produced no text; delivered raw transcript'
         processed = text
         break
+    if before_delivery:
+        await before_delivery(processed)
     await publish(pipeline='delivering')
     await run([str(pipeline.input_method)], processed, INPUT_TIMEOUT, cwd=pipeline.input_method.parent)
     return warning

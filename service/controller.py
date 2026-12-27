@@ -562,7 +562,7 @@ class Controller:
             return
         if any(task is not None and not task.done() for task in (self.completion_task, self.stop_ack_task)):
             raise RuntimeError('capture is closed but transcription/delivery is still busy')
-        self.home.resolve()  # A broken input method fails before microphone activation.
+        self.selected_pipeline = self.home.resolve()  # Validate before microphone activation.
         self.recording += 1
         self.session = None
         self.delivery_error = None
@@ -931,6 +931,15 @@ class Controller:
             return names[0 if step == 1 else -1]
         return names[(names.index(current) + step) % len(names)]
 
+    def toggle_stops(self):
+        return self.state['state'] in ('recording', 'connected', 'transcribing')
+
+    async def drain_recordings(self):
+        await self.queue.join()
+
+    async def close_recordings(self):
+        await self.kill()
+
     async def dispatch(self, request):
         command = request.get('command')
         if command == 'status':
@@ -965,7 +974,7 @@ class Controller:
             if (self.shutdown.is_set() or self.abandoned) and command != 'shutdown':
                 raise RuntimeError('controller is shutting down')
             if command in ('start', 'stop', 'toggle'):
-                if command == 'stop' or command == 'toggle' and self.state['state'] in ('recording', 'connected', 'transcribing'):
+                if command == 'stop' or command == 'toggle' and self.toggle_stops():
                     if self.listener is not None:
                         await self.stop()  # It watches the deadline by itself, to keep the text so far.
                     else:
@@ -999,7 +1008,7 @@ class Controller:
                                 await asyncio.shield(self.stop_ack_task)
                             if self.stop_error:
                                 raise RuntimeError(self.stop_error)
-                            await self.queue.join()
+                            await self.drain_recordings()
                             if self.completion_error or self.delivery_error:
                                 raise RuntimeError(self.completion_error or self.delivery_error)
                             if self.proc:
@@ -1091,7 +1100,8 @@ class Controller:
             await self.shutdown.wait()
         finally:
             self._abandon()
-            await self.kill()
+            # Close speech clients before waiting for the servers themselves.
+            await self.close_recordings()
             if self.answering:  # Each has its answer now, or is refused as soon as it is its turn.
                 await asyncio.wait(self.answering, timeout=2)
             for writer in tuple(self.control_clients):

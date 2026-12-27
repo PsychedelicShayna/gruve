@@ -27,6 +27,9 @@ gruve stop
 gruve toggle
 gruve status
 gruve subscribe
+gruve history            # local results, most recent recording first
+gruve history copy ID    # copy a result, add --raw to get the original words
+gruve history clear      # clear the list, including both versions
 gruve configure          # rofi: engine / input method / preset / folder
 gruve filters            # rofi: manage or author post-processing pipelines
 gruve input [NAME]       # show or select the input method
@@ -37,7 +40,13 @@ gruve shutdown
 
 Only start/toggle activate recording. `engine parakeet` (Parakeet) buffers phrases until a clean stop. `engine parakeet-classic` (Parakeet phrases) sends each phrase immediately. Both use the listener in `hear/listener/`, with the same tuning unless overridden. `connected` means the speech socket connected, not microphone readiness. Stop lets the listener transcribe everything it has recorded before draining delivery, however slow the machine is, as long as it keeps working. It is ended after 15 seconds without a new line or any processor time, or after 10 minutes; the status then says that the end may be missing. It keeps no recording. `cancel` ends it at once, also during that wait: nothing more is delivered, and text it had already sent stays in `last-transcript.txt`. On failure, validated buffered text is saved instead of automatically pasted.
 
-Batch stop acknowledges `transcribing` after microphone closure and WAV finalization, before recognition or delivery. Watch `subscribe` for `transcribing` → `delivering` → `idle` or `error`. Optional `[sounds]` start/stop argv mark capture transitions, not delivery success. Engine changes require idle or a settled error; a busy selection is rejected, never queued.
+### Queue and history
+
+Press the same toggle again as soon as capture stops. The microphone closes and the WAV is finalized before the stop acknowledgment. After stop, Segmented and Streaming each allow another recording while earlier requests or filters run. The foreground indicator follows the newest recording. `gruve status` and `gruve subscribe` include a `queue` with times, engine names and progress, without the dictation text. Optional `[sounds]` start/stop commands mark capture transitions.
+
+The service remembers the preset stages and input method selected at the start of each recording. You can change engines between recordings. Recognition and text filters run independently. Pasting, typing and terminal actions run in recording order. If a job fails, later jobs can still proceed. On X11 a change of active window or a missing window ID withholds delivery. The check cannot detect changing fields in one window. Wayland uses the focused destination at delivery. The queue holds up to eight outstanding recordings, including at most two on-device recognizers to limit memory use. The separate Parakeet listener needs an empty queue.
+
+The newest 100 dictation results are stored as plain text in `dictations.json` with owner-only permissions alongside `selection.json`. Each includes the raw and filtered text, even if delivery failed. Terminal commands are excluded. `gruve history clear` clears this list. Existing WAV archives and the independent `last-transcript.txt` recovery file have their own lifetimes. In-flight recognition can create a new entry after clearing. Queue progress is in memory and a restart never replays pending actions.
 
 ## Native local dictation
 
