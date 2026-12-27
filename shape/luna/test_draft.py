@@ -114,6 +114,11 @@ class DraftTests(unittest.TestCase):
         rev = f.propose(Edit("change", "Luna change it.", "蓝色", "红色"))
         self.assertEqual(rev.output, "红色的花。")
 
+    def test_passive_spelling_cannot_abbreviate_a_phrase_to_one_letter(self):
+        f = self.d.update("Arrival at the train station.")
+        with self.assertRaises(Refused):
+            f.propose(Edit("repair", "", "the train station", "X"))
+
     def test_repair_and_undo_leave_neighbouring_punctuation_untouched(self):
         for word in ("cloud code's", "cloud code-based", "(cloud code)", "cloud code  --"):
             with self.subTest(word):

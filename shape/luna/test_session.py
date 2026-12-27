@@ -329,6 +329,11 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([d["continuation"] for q,d in api.reads if q is LATER], [lead+end])
 
     async def test_article_change_does_not_bypass_a_failed_deletion_assessment(self):
+        for score in (.98, .1):
+            with self.subTest(score):
+                await self.guard_article_change(score)
+
+    async def guard_article_change(self, score):
         api = Model()
         api.change.update(replace="yellow")
         s = self.editor(api)
@@ -336,7 +341,7 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         s.update(raw, stable=True)
         await s.task
         api.change.update(instruction="Luna delete yellow.", find="A yellow apple", replace="An apple")
-        api.scores.update(remove=.98, dismiss=.6, complete=.98, undo=.02)
+        api.scores.update(remove=score, dismiss=.6, complete=.98, undo=.02)
         result = await s.finish(raw+" Luna delete yellow.")
         self.assertEqual(result.text, "A yellow apple. Luna delete yellow.")
         self.assertTrue(any(q is SCOPE for q,_ in api.reads))
