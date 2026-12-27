@@ -9,8 +9,8 @@ It needs PipeWire, `clang` and `libdbus` to build, and NeoPi as `npi-nightly`. I
 ```toml
 [converse]
 enabled = true
-model = "…"       # which model directs, as `npi-nightly models` lists it: provider/model
-thinking = "…"    # off, minimal, low, medium, high, xhigh or max
+model = "openai-codex/gpt-6.3-astra"  # optional, shown with its default
+thinking = "low"                    # optional reasoning level
 ```
 
 ```sh
@@ -56,11 +56,15 @@ It stays in that terminal. In another one:
 | `events` | prints everything that happens as JSON, one object per line |
 | `off` | ends it, as Ctrl+C does in the first terminal |
 
-## Exact keys
+## Controlling the computer
 
-"Press left three times" works: the assistant writes down the exact steps, and GRUVE [does them](../../converse/steps), with exact pauses and without a model between them. For now it only presses keys that look around, such as the arrows, scrolls, waits and takes pictures. Everything else is declined as a whole.
+Number One has NeoPi’s native `bash` and `read` tools, with your account’s access and no confirmation dialog. It uses commands such as `i3-msg` and `xdotool` directly. It is instructed to ask when unsure about a destructive or hard-to-undo action. This is a prompt rule, not a sandbox.
 
-- The keys go to the window that was in front when the order began, and only while it is in front. Use the talk key for such orders. If you type one with `say`, the window in front is your terminal, and there nothing is pressed.
+Use the talk key in the window you mean. The order includes its X11 id when available, even if focus moves before the assistant acts. For a typed `say` order, the foreground window may be the terminal.
+
+For [exactly timed steps](../../converse/steps), the hands worker can execute a sequence without a model between presses. These limits apply to that worker, not to shell commands:
+
+- The original window must still be in front.
 - They end as soon as you use the keyboard or the mouse yourself, or say or run `stop`.
 - It takes the X11 desktop named by `DISPLAY` in the terminal in which the service was started. Without one, the assistant is told so.
 - Pictures go to the scout if the assistant gives it a task with the steps. Otherwise nobody sees them. Either way their files are deleted as soon as the steps are done.
@@ -85,11 +89,10 @@ It has a network of its own with one guarded way out. A system that allows no un
 ## What is missing
 
 - The voice speaks English only, and there is no cloud voice yet.
-- The scout is the only worker. Nobody can click, write or build anything yet, and such jobs are refused.
 - How well a real model does the scout's work has not been tried.
 - It does not wake up when you call it. The talk key does that.
 - Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
-- While your PC plays something, it cannot tell your voice from that. To be safe, "yes" then counts only together with GRUVE's name, and an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. In silence neither is needed. A browser counts as silent only ten seconds after a pause.
+- While your PC plays something, an order can be kept instead of sent when the recogniser finds more words in the whole recording than in its pieces.
 
 Every part that does not exist answers at once and says so, so that nothing waits for it.
 
@@ -100,7 +103,7 @@ The conversation goes on where it was, whether you switched GRUVE off, it crashe
 - An order that was not finished is in `kept`, also one that you were just speaking, up to its last second. **Nothing is sent again by itself**, because the assistant can have done a part of it. `kept send` or "try again" does that, and the assistant is told that it may know the order already.
 - If you were cut off in the second sentence or later while your PC played something, sending the order keeps it again: GRUVE cannot tell whether you or your PC said the last words. Say it anew.
 - Workers and steps end with GRUVE. The assistant learns which ones with your next order.
-- A question that the assistant had asked you is still open. A question about a step on the desktop is not, and what was being read aloud ends.
+- A question that the assistant had asked you is still open. What was being read aloud ends.
 
 GRUVE's own sounds are not cut out of a recording from before the restart any more.
 

@@ -33,6 +33,7 @@ pub struct Surroundings {
 
 #[derive(Clone, Debug)]
 pub struct WindowThen {
+    pub id: u32,
     pub title: String,
     pub program: String,
 }
@@ -174,8 +175,9 @@ fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
     if let Some(window) = &surroundings.window {
         let program = make_one_line(&window.program, LINE_LIMIT);
         lines.push(format!(
-            "window then: {} ({program})",
-            quote(&window.title, LINE_LIMIT)
+            "window then: {} ({program}); X11 id: {}",
+            quote(&window.title, LINE_LIMIT),
+            window.id
         ));
     }
 

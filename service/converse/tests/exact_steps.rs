@@ -27,6 +27,7 @@ const PICTURE: &str = r#"[{"do":"picture"}]"#;
 struct Played {
     /// The number of the window in front.
     in_front: u32,
+    observed: Arc<tokio::sync::Notify>,
     /// What was done, and in which window.
     done: Vec<(u32, Vec<Step>)>,
     /// A series goes on until somebody stops it.
@@ -44,8 +45,10 @@ struct Desktop(Arc<Mutex<Played>>);
 
 impl Desk for Desktop {
     fn aim(&self) -> Option<Aim> {
+        let desktop = self.0.lock().unwrap();
+        desktop.observed.notify_one();
         Some(Aim {
-            window: self.0.lock().unwrap().in_front,
+            window: desktop.in_front,
             process: Some(1),
             program: "firefox".to_owned(),
             class: "Firefox".to_owned(),
@@ -150,6 +153,7 @@ async fn begin_at(
 async fn begin(steps: &'static str, task: &'static str) -> Scene {
     let desktop = Desktop(Arc::new(Mutex::new(Played {
         in_front: 1,
+        observed: Arc::default(),
         done: Vec::new(),
         is_slow: false,
         was_stopped: false,
@@ -219,6 +223,47 @@ fn find_rest(events: &[Envelope]) -> Rest {
         Event::UttRest { rest, .. } => rest,
         _ => unreachable!(),
     }
+}
+
+#[tokio::test]
+async fn fullscreen_uses_the_window_at_speech_start_even_after_focus_moves() {
+    const REQUEST: &str = "Full-screen this window.";
+    let mut scene = begin(PRESSES, "").await;
+    scene.script.lock().unwrap().replies = [Reply::Turn(vec![
+        Act::Report("received", ""),
+        Act::Bash(|order| {
+            assert!(order.contains(REQUEST));
+            let line = order
+                .lines()
+                .find(|line| line.starts_with("window then:"))
+                .unwrap();
+            let id: u32 = line.rsplit_once("X11 id: ").unwrap().1.parse().unwrap();
+            format!("i3-msg '[id={id}] fullscreen enable'")
+        }),
+        Act::Report("complete", "The window is full-screen."),
+    ])]
+    .into();
+    scene.desktop.0.lock().unwrap().in_front = 42731;
+    scene.room.answer_wholes([Whole::Text(REQUEST)]);
+    scene.world.tell(Event::KeyTalk { down: true }).await;
+    scene
+        .world
+        .wait_for(|event| matches!(event, Event::UttBegan { .. }))
+        .await;
+    let observed = scene.desktop.0.lock().unwrap().observed.clone();
+    tokio::time::timeout(Duration::from_secs(1), observed.notified())
+        .await
+        .unwrap();
+    scene.desktop.0.lock().unwrap().in_front = 99;
+    scene.room.say(REQUEST).await;
+    scene.world.tell(Event::KeyTalk { down: true }).await;
+    let events = scene.finish().await;
+    assert_eq!(find_rest(&events), Rest::Done);
+    assert_eq!(
+        scene.script.lock().unwrap().bash,
+        ["i3-msg '[id=42731] fullscreen enable'"]
+    );
+    assert_eq!(scene.count_series(), 0);
 }
 
 #[tokio::test]

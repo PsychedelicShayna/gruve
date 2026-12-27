@@ -52,13 +52,13 @@
         "task": {"type": "string", "description": "Complete instructions. May be empty if steps alone are the job. With stop, the reason."},
         "kind": {
           "type": "string",
-          "enum": ["scout", "hands", "builder"],
-          "description": "For a new worker. scout: searches and reads the web, and looks at pictures you have taken. hands: looks at and operates the window the person was in. builder: files and shell in one folder, only if they asked for such work."
+          "enum": ["scout", "hands"],
+          "description": "scout searches the web and examines pictures. hands executes only exact timed steps with an empty task. Use bash yourself for simple desktop orders."
         },
         "steps": {
           "type": "array",
           "maxItems": 20,
-          "description": "Exact actions in the window the person was in, done at once with exact timing before the worker begins. Pictures go to the worker. Use this whenever they gave exact keys or times.",
+          "description": "Precisely timed steps in the original window. Pictures go to the scout before its task.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -78,7 +78,6 @@
           }
         },
         "worker": {"type": "string", "description": "Continue or stop this worker, for example w1."},
-        "folder": {"type": "string", "description": "builder only: the folder they named."},
         "stop": {"type": "boolean"}
       }
     }

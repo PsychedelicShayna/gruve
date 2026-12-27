@@ -53,7 +53,7 @@ fn every_choice_the_model_is_offered_can_be_read() {
     }
 
     for kind in choices("delegate", "kind") {
-        let arguments = json!({"task": "Look.", "kind": kind, "folder": "/tmp/garden"});
+        let arguments = json!({"task": "Look.", "kind": kind});
         let tool = read_call("delegate", &arguments);
         assert!(matches!(tool, Tool::Delegate { .. }), "{tool:?}");
     }
@@ -63,7 +63,7 @@ fn every_choice_the_model_is_offered_can_be_read() {
 fn null_counts_as_missing_everywhere() {
     let arguments = json!({
         "task": "Find the article in the picture.", "kind": "scout",
-        "worker": null, "folder": null, "stop": null,
+        "worker": null, "stop": null,
         "steps": [
             {"do": "key", "key": "Left", "times": 2, "gap_ms": 100, "ms": null, "x": null},
             {"do": "key", "key": "space", "times": null, "gap_ms": null},
@@ -235,12 +235,7 @@ fn a_bad_call_is_explained() {
         (
             "delegate",
             json!({"task": "Look."}),
-            "A new worker needs a `kind`: scout, hands or builder.",
-        ),
-        (
-            "delegate",
-            json!({"task": "Tidy up.", "kind": "builder"}),
-            "A builder needs the `folder` they named.",
+            "A new worker needs a `kind`: scout or hands.",
         ),
         (
             "delegate",
