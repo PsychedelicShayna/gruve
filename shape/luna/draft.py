@@ -33,6 +33,13 @@ def unique(text, needle):
     return start
 
 
+def ends_in_list(value):
+    """Keep continuing speech out of the last item without breaking prose."""
+    lines = value.rstrip().splitlines()
+    return len(lines) >= 2 and all(
+        re.match(r"^[ \t]*(?:[-*+•]|[0-9]+[.)])[ \t]+\S", line) for line in lines[-2:])
+
+
 def join(left, right):
     """Close the gap left by a spoken instruction, preserving dictated newlines."""
     if not left:
@@ -185,8 +192,8 @@ class Frame:
             # The writer may append a block by repeating the last sentence
             # as an anchor, instead of using an insert at the same boundary.
             value = edit.replace
-            if (not right and value.startswith(edit.find + "\n")
-                    and "\n" in value[len(edit.find):].strip() and not value.endswith("\n")):
+            append = value.startswith(edit.find + "\n") and "\n" in value[len(edit.find):].strip()
+            if not right and not value.endswith("\n") and (append or ends_in_list(value)):
                 value += "\n"
             return source[:pos] + value + right, Mark(pos, edit.find, value)
         if edit.kind == "insert" and not edit.find and edit.replace.strip():
@@ -213,7 +220,11 @@ class Frame:
             end = m.start + len(m.after)
             # A newline at the end of a block absorbed the leading space
             # before later speech. Rejoin that boundary when restoring it.
-            if m.after.endswith("\n") and end == len(self.previous.output):
+            # A retained instruction also used join() at that boundary.
+            tail = self.previous.output[end:]
+            prior = self.previous.edit
+            retained = prior.retain and tail == prior.instruction.lstrip(" \t")
+            if m.after.endswith("\n") and (not tail or retained):
                 return join(left, source[end:]), None
             return left + source[end:], None
         raise Refused

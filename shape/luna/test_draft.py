@@ -87,6 +87,43 @@ class DraftTests(unittest.TestCase):
         undo = Edit("undo", "Luna undo.", "", "")
         self.assertEqual(self.d.commit(frame, frame.propose(undo)).text, "Cats. I like them.")
 
+    def test_undo_keeps_a_retained_instruction_separate_from_the_original_words(self):
+        for original in ("My list.", "My list"):
+            for kind in ("change", "insert"):
+                with self.subTest(original=original, kind=kind):
+                    doc = Document()
+                    command = "Luna add two lines and keep this command."
+                    raw = original + " " + command
+                    frame = doc.update(raw)
+                    anchor = original if kind == "change" else ""
+                    edit = Edit(kind, command, anchor, anchor + "\nFirst\nSecond", retain=True)
+                    frame = doc.commit(frame, frame.propose(edit))
+                    self.assertEqual(frame.text, original + "\nFirst\nSecond\n" + command)
+                    frame = doc.update(raw + " Back to work. Undo that.")
+                    undo = Edit("undo", "Undo that.", "", "")
+                    restored = doc.commit(frame, frame.propose(undo))
+                    self.assertEqual(restored.text, raw + " Back to work.")
+
+    def test_undo_inline_newline_before_a_retained_command_preserves_original_spacing(self):
+        frame = self.d.update("A term, please. Luna replace term.")
+        edit = Edit("change", "Luna replace term.", "term", "item\n", retain=True)
+        self.d.commit(frame, frame.propose(edit))
+        frame = self.d.update(frame.raw + " Undo that.")
+        undo = Edit("undo", "Undo that.", "", "")
+        self.assertEqual(self.d.commit(frame, frame.propose(undo)).text, "A term, please. Luna replace term.")
+
+    def test_a_list_rewrite_at_the_end_stays_separate_from_the_next_sentence(self):
+        for replacement in ("- a\n- b", "1. a\n2. b", "• a\n• b"):
+            with self.subTest(replacement=replacement):
+                frame = Frame("a, b. Luna turn this into a list. Next.")
+                edit = Edit("change", "Luna turn this into a list.", "a, b.", replacement)
+                self.assertEqual(Frame(frame.raw, frame.propose(edit)).text, replacement + "\nNext.")
+
+    def test_a_prose_rewrite_can_end_inside_a_paragraph(self):
+        frame = Frame("a, b. Luna rewrite it. Next.")
+        edit = Edit("change", "Luna rewrite it.", "a, b.", "First.\n\nSecond.")
+        self.assertEqual(Frame(frame.raw, frame.propose(edit)).text, "First.\n\nSecond. Next.")
+
     def test_remove_and_undo_at_boundaries(self):
         for word, after in (("first", "second third"), ("second", "first third"), ("third", "first second")):
             with self.subTest(word):
