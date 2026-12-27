@@ -43,6 +43,11 @@ QLabel:disabled, QCheckBox:disabled { color:#788699; }
 QComboBox QAbstractItemView, QMenu, QToolTip, QMessageBox {
     background:#1d2633; color:#eaf1ff; border:1px solid #414f61; padding:4px;
 }
+QComboBox::drop-down { border:0; width:30px; margin:3px 1px; }
+QSpinBox::up-button, QSpinBox::down-button { width:22px; border:none; background:#2e3d50; }
+QSpinBox::up-button { margin:2px 2px 1px 0; border-top-right-radius:6px; }
+QSpinBox::down-button { margin:0 2px 2px 0; border-bottom-right-radius:6px; }
+QSpinBox::up-button:hover, QSpinBox::down-button:hover { background:#425571; }
 QComboBox QAbstractItemView::item, QListWidget::item, QMenu::item { padding:6px 10px; border-radius:5px; }
 QComboBox QAbstractItemView::item:selected, QListWidget::item:selected,
 QMenu::item:selected { background:#315052; color:#cbfff0; }

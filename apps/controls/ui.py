@@ -63,9 +63,10 @@ class Page(QScrollArea):
 
 
 class Shell(QDialog):
-    def __init__(self, session):
+    def __init__(self, session, overrides=()):
         super().__init__()
         self.session = session
+        self.overrides = set(overrides)
         self.setWindowTitle("GRUVE · Voice controls")
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setObjectName("shell")
@@ -155,11 +156,14 @@ class Shell(QDialog):
         self.title.setText(page.title)
         self.back_button.setText("‹  Back" if self.stack.count() > 1 else "Esc")
         self.back_button.setAccessibleName("Back" if self.stack.count() > 1 else "Close")
+        self.fit(page)
+        self._hint()
+        page.shown()
+
+    def fit(self, page):
         rect = self.screen_area
         self.setFixedSize(min(page.width_hint, rect.width()-20), min(page.height_hint, rect.height()-32))
         self.move(rect.center() - self.rect().center())
-        self._hint()
-        page.shown()
 
     def pop(self):
         if not self.current.can_leave():
