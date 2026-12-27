@@ -10,6 +10,8 @@ from unittest.mock import patch
 from .history import History
 from .ordered import OrderedController
 from .pipeline import Home
+from .selection import settings_path, revision
+from ..core.segmentation import Segmentation
 from .test_pipeline import script
 from ..core.control import request
 
@@ -111,6 +113,50 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
     def ready(self, *words):
         for word in words:
             (self.root/word).touch()
+
+    async def test_capture_and_engine_change_share_a_lock_and_reject_stale_windows(self):
+        name = "segments-assemblyai"
+        path = settings_path(name, self.home.root)
+        configure = dict(name=name, root=str(self.home.root.resolve()), revision=None,
+                         settings=dict(soft=4, hard=9, pause_db=-40, capture=dict(threshold=27)))
+        await self.begin("first")
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            await self.call("configure", **configure)
+        self.assertFalse(path.exists())
+        await self.call("stop")
+        status = await self.call("configure", **configure)
+        self.assertEqual(status["engine"], name)
+        self.assertTrue(status["queue_start"])
+        saved = Segmentation.read("assemblyai", self.home.root)
+        self.assertEqual((saved.soft, saved.hard, saved.pause_db, saved.options.threshold), (4, 9, -40, 27))
+        with self.assertRaisesRegex(RuntimeError, "another window"):
+            await self.call("configure", **configure)
+        self.ready("first")
+        await self.delivered()
+        self.assertEqual(self.history.recent()[0]["engine"], "xai")
+
+    async def test_failed_selection_restores_audio_settings_and_protocol_limits(self):
+        name = "streaming/soniox/stt-rt-v6"
+        path = settings_path(name, self.home.root)
+        configure = dict(name=name, root=str(self.home.root.resolve()), revision=None,
+                         settings=dict(detector="silero"))
+        with self.assertRaisesRegex(RuntimeError, "uninterrupted"):
+            await self.call("configure", **configure)
+        self.assertFalse(path.exists())
+        configure["settings"] = dict(detector="off", max_seconds=12)
+        with patch.object(self.controller, "persist", side_effect=OSError("no space")):
+            with self.assertRaisesRegex(RuntimeError, "no space"):
+                await self.call("configure", **configure)
+            self.assertFalse(path.exists())
+            path.write_bytes(b"\xffbroken")
+            configure["revision"] = revision(path)
+            with self.assertRaisesRegex(RuntimeError, "no space"):
+                await self.call("configure", **configure)
+            self.assertEqual(path.read_bytes(), b"\xffbroken")
+        self.assertEqual((await self.call("status"))["engine"], "xai")
+        configure["revision"] = revision(path)
+        await self.call("configure", **configure)
+        self.assertEqual(json.loads(path.read_text())["max_seconds"], 12)
 
     async def test_reverse_completion_mixed_engines_captures_settings_and_hides_text(self):
         await self.record("a-long-private-phrase")

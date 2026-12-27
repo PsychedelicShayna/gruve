@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from ...core.paths import state_home
 from ...core.segmentation import Segmentation
 from .. import batch
-from ..follow import FollowingProvider
+from ..follow import FollowingProvider, show_words  # Also imported by the original settings menu.
 from . import __main__ as dictation, job
 from .compose import MissingSegments
 from ..retries import retry_paused

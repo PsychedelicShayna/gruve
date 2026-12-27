@@ -20,8 +20,8 @@ def save(path, text):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor, name = tempfile.mkstemp(prefix=f'.{path.name}-', dir=path.parent)  # Only its owner can read it.
     try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
-            stream.write(text)
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(text if isinstance(text, bytes) else text.encode('utf-8'))
         os.replace(name, path)
     except BaseException:
         os.unlink(name)

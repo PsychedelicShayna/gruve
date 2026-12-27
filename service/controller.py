@@ -964,7 +964,7 @@ class Controller:
             return self.state.copy()
         if command == 'cancel':
             return await self.cancel()  # Unlocked: a stop can hold the lock for minutes.
-        selecting = command in ('engine', 'engine-cycle')
+        selecting = command in ('engine', 'engine-cycle', 'configure')
         if selecting:
             if self.lock.locked():
                 raise ValueError('engine busy; stop capture before selecting an engine')
@@ -997,8 +997,14 @@ class Controller:
                 if not isinstance(name, str) or not name:
                     raise ValueError('engine requires a name')
                 self.spec(name)
+                if command == 'configure':
+                    from .selection import configure
+                    change = configure(name, self.home.root, request)
                 await self.kill()
-                self.persist(name)
+                if command == 'configure':
+                    change.commit(self.persist)
+                else:
+                    self.persist(name)
                 self.stop_error = self.completion_error = self.delivery_error = self.recover_error = None
                 self.stop_ack_task = self.completion_task = self.engine_completion = self.engine_cleanup = None
                 await self.publish(engine=name, state='idle', pipeline='idle', error=None)
