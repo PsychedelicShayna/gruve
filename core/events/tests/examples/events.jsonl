@@ -59,6 +59,9 @@
 {"v":1,"seq":59,"mono_ms":5900,"audio":94400,"cause":58,"event":{"type":"new_session.wanted"}}
 {"v":1,"seq":60,"mono_ms":6000,"audio":96000,"cause":59,"event":{"type":"voice.audible","audible":true}}
 {"v":1,"seq":61,"mono_ms":6100,"audio":97600,"cause":60,"event":{"type":"results.told"}}
-{"v":1,"seq":62,"mono_ms":6200,"audio":99200,"cause":null,"event":{"type":"addressed","began":{"wake":"number_one"},"from":72000,"text":"Full screen."}}
-{"v":1,"seq":63,"mono_ms":6300,"audio":100800,"cause":62,"event":{"type":"compact.done","result":"unneeded"}}
-{"v":1,"seq":64,"mono_ms":6400,"audio":102400,"cause":null,"event":{"type":"order.draft","from":101120,"text":"Focus the editor."}}
+{"v":1,"seq":62,"mono_ms":6200,"audio":99200,"cause":null,"event":{"type":"shell.started","call":"call_6"}}
+{"v":1,"seq":63,"mono_ms":6300,"audio":100800,"cause":62,"event":{"type":"shell.ended","call":"call_6"}}
+{"v":1,"seq":64,"mono_ms":6400,"audio":102400,"cause":null,"event":{"type":"addressed","began":{"wake":"number_one"},"from":72000,"text":"Full screen."}}
+{"v":1,"seq":65,"mono_ms":6500,"audio":104000,"cause":64,"event":{"type":"window.step.offered","prompt":2}}
+{"v":1,"seq":66,"mono_ms":6600,"audio":105600,"cause":64,"event":{"type":"compact.done","result":"unneeded"}}
+{"v":1,"seq":67,"mono_ms":6700,"audio":107200,"cause":null,"event":{"type":"order.draft","from":101120,"text":"Focus the editor."}}
