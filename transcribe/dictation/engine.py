@@ -48,19 +48,18 @@ def _skipped_sound(source, events, floor):
     # Alert on sound within 12 dB of the configured floor. Check each of
     # several positions per gap, skipping small gaps covered by the margins.
     threshold = (32768 * 10 ** ((floor - 12) / 20)) ** 2
-    remaining = 128
-    for start, end in gaps:
-        if end - start < 1600:
-            continue
-        count = min(remaining, 16, (end - start) // 512)
+    spans = [(a, b) for a, b in gaps if b - a >= 1600]
+    if len(spans) > 128:
+        spans = [spans[i * (len(spans) - 1) // 127] for i in range(128)]
+    for index, (start, end) in enumerate(spans):
+        # Share the budget across the whole take, including its last gap.
+        quota = (index + 1) * 128 // len(spans) - index * 128 // len(spans)
+        count = min(quota, 16, (end - start) // 512)
         for i in range(count):
-            at = start + (end - start - 512) * i // max(1, count - 1)
+            at = start + (end - start - 512) * (2 * i + 1) // (2 * count)
             pcm = os.pread(source.fileno(), 1024, 2 * at)
             if len(pcm) == 1024 and sum(n * n for (n,) in struct.iter_unpack("<h", pcm)) >= 512 * threshold:
                 return missed
-        remaining -= count
-        if not remaining:
-            break
     return 0
 
 

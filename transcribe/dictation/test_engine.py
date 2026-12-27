@@ -179,6 +179,12 @@ class GrowingFile(unittest.TestCase):
             with patch.object(engine.os, "pread", wraps=os.pread) as read:
                 self.assertEqual(engine._skipped_sound(source, spans, -40), 0)
                 self.assertEqual(read.call_count, 128)
+        for count in (10, 160):
+            spans = [{"from": i * 17000, "to": i * 17000 + 1000} for i in range(count)]
+            self.raw.write_bytes(bytes(2 * spans[-1]["to"]) + b"\xc8\x00" * 16000)
+            with self.raw.open("rb") as source:
+                source.seek(0, 2)
+                self.assertEqual(engine._skipped_sound(source, spans, -40), 16000 * count)
 
     def test_an_old_cutter_cannot_silently_ignore_level_pauses(self):
         Segmentation(pause_db=-40).store("soniox")
