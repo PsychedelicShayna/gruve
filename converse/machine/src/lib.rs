@@ -9,8 +9,7 @@
 //!
 //! Each part of the conversation has its own file: the order while it is spoken and afterwards,
 //! what the assistant is sent, its turn and its reports. Orders are typed, or spoken after
-//! pressing the talk key. The assistant can send workers and read texts aloud, and a step on the
-//! desktop can ask for the person's word. Waking up by voice comes later.
+//! pressing the talk key. The assistant can send workers and read texts aloud.
 
 // The tests in here use the player of the other tests, which knows the crate by its name.
 #[cfg(test)]
@@ -19,7 +18,6 @@ extern crate self as gruve_machine;
 #[path = "../tests/player/mod.rs"]
 mod player;
 
-mod asks;
 mod attempts;
 mod capture;
 mod ear;

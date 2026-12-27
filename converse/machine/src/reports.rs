@@ -54,21 +54,12 @@ impl Machine {
         if self.is_speaking() {
             return Some("They are still listening to you. End your turn.".to_owned());
         }
-        if !self.asks.open.is_empty() {
-            return Some(
-                "They have not answered the question about the desktop yet. End your turn."
-                    .to_owned(),
-            );
-        }
         None
     }
 
     /// Whether nothing speaks against "complete" but words about another matter.
     fn is_reading_something_else(&self) -> bool {
-        self.is_speaking()
-            && self.turn.is_unanswered()
-            && self.find_running_worker().is_none()
-            && self.asks.open.is_empty()
+        self.is_speaking() && self.turn.is_unanswered() && self.find_running_worker().is_none()
     }
 
     /// The closing sound would end what they are listening to. They hear it afterwards.

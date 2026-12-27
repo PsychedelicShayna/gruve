@@ -191,19 +191,6 @@ pub enum Outcome {
     TimedOut,
 }
 
-/// How much permission a desk step needs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Class {
-    /// Any live order allows it.
-    Free,
-    /// The person's words must have asked for it.
-    Named,
-    /// The person must confirm this exact step.
-    Confirm,
-    Never,
-}
-
 /// One step of a desk series, in the form the assistant writes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -259,8 +246,6 @@ pub enum Command {
     Sleep,
     Fresh,
     Explain,
-    Approve,
-    Refuse,
     Off,
     On,
 }

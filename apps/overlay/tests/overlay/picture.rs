@@ -300,11 +300,10 @@ fn nothing_changes_before_the_announced_moment() {
     }
 }
 
-/// A question keeps the status line as it is, so that only the old letters move.
+/// A notice keeps the status line as it is, so that only the old letters move.
 #[test]
 fn the_letters_of_the_line_before_announce_that_they_fade() {
-    let ask =
-        r#"{"type":"desk.ask","ask":1,"worker":null,"what":"open “Letters”","serious":false}"#;
+    let ask = r#"{"type":"notice","text":"Reading.","hint":null,"problem":null}"#;
     let ask = serde_json::from_str(ask).expect("the event is in the format of the stream");
     let (first, second) = (UttId(1), UttId(2));
     let began = |utt, from| Event::UttBegan {

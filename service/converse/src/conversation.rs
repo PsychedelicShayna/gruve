@@ -447,7 +447,7 @@ impl Conversation {
                 }
             }
             // These end or answer something that has never begun.
-            Effect::CancelJudge { .. } | Effect::AnswerAsk { .. } => {}
+            Effect::CancelJudge { .. } => {}
         }
     }
 

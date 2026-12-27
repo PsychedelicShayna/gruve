@@ -82,7 +82,6 @@ impl Machine {
     /// left running does not count.
     fn is_anything_pending(&self) -> bool {
         self.held.is_some()
-            || !self.asks.open.is_empty()
             || self.is_speaking()
             || self.is_a_worker_running()
             || self.utterances.any_open()

@@ -252,8 +252,6 @@ fn belongs_to(event: &Event) -> Home {
         | Event::ToolCall { .. }
         | Event::WorkerProgress { .. }
         | Event::WorkerDone { .. }
-        | Event::DeskAsk { .. }
-        | Event::DeskDone { .. }
         | Event::Held { .. }
         | Event::Notice { .. } => Home::LogAndWords,
         // Every event is listed, so that a new one that carries text cannot slip in here.
@@ -275,7 +273,6 @@ fn belongs_to(event: &Event) -> Home {
         | Event::NewSessionWanted
         | Event::NewSessionDone { .. }
         | Event::WorkerBegan { .. }
-        | Event::DeskAskGone { .. }
         | Event::VoiceFirst { .. }
         | Event::VoiceSentence { .. }
         | Event::VoiceEnded { .. }

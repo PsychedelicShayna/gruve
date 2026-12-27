@@ -1,17 +1,10 @@
 //! What was really said and by whom, and what GRUVE got to hear of it. The recogniser can miss
 //! words or make some up, so these are two different things.
 
-use gruve_events::{AskId, Command, Rest, SegId, UttId, Witness};
+use gruve_events::{Command, Rest, SegId, UttId, Witness};
 
 /// "Yes", "never mind" and "try again" wait so long for every answer that is still to come.
 const IN_TIME_MS: u64 = 2_000;
-
-/// The question that was the newest open one, and how many times another one had become that before.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Newest {
-    pub ask: AskId,
-    pub turn: u64,
-}
 
 /// A piece was given to the recogniser, for this event and at this time.
 pub struct Request {
@@ -32,8 +25,6 @@ pub struct Piece {
     /// Empty for a noise.
     pub words: Vec<String>,
     pub witness: Witness,
-    /// The question that was the newest open one from its beginning to its end.
-    pub asked: Option<Newest>,
     /// The event with which it began.
     pub began: u64,
     /// The last one with which it can have begun, as far as the machine can know.
@@ -139,10 +130,6 @@ impl Piece {
         for request in &mut self.requests {
             request.is_answered = true;
         }
-    }
-
-    fn is_surely_theirs(&self) -> bool {
-        self.heard.is_some() && !self.is_doubted && !self.is_over_sound
     }
 }
 
@@ -325,10 +312,6 @@ pub fn list_words(text: &str) -> Vec<String> {
     words.map(str::to_lowercase).collect()
 }
 
-fn is_named(words: &[String]) -> bool {
-    words.iter().any(|word| word == "computer")
-}
-
 /// Those of `words` that `others` does not have, counting repeated words.
 fn list_missing(words: &[String], others: &[String]) -> Vec<String> {
     let mut others = others.to_vec();
@@ -358,32 +341,37 @@ pub fn read_command(words: &[String]) -> Option<Command> {
     }
 
     let mut rest = &rest[..];
-    let mut said = Vec::new();
+    let mut said = None;
+    let mut has_no = false;
     while !rest.is_empty() {
+        if let [lead @ ("yes" | "no"), tail @ ..] = rest {
+            has_no |= *lead == "no";
+            rest = tail;
+            if rest.is_empty() {
+                return None;
+            }
+            continue;
+        }
         let (command, count) = match rest {
             ["stop", ..] => (Command::Stop, 1),
             ["cancel", "that", ..] => (Command::Stop, 2),
-            ["yes", ..] => (Command::Approve, 1),
-            ["no" | "don't", ..] => (Command::Refuse, 1),
             ["never", "mind", ..] => (Command::NeverMind, 2),
             ["try", "again", ..] => (Command::TryAgain, 2),
             ["fresh", "conversation", ..] => (Command::Fresh, 2),
-            ["go", "ahead", ..] => (Command::Approve, 2),
-            ["thank", "you", ..] if !said.is_empty() => {
+            ["thank", "you", ..] if said.is_some() => {
                 rest = &rest[2..];
                 continue;
             }
             _ => return None,
         };
-        said.push((command, rest[0]));
+        if said.is_some_and(|previous| previous != command) {
+            return None;
+        }
+        said = Some(command);
         rest = &rest[count..];
     }
 
-    let (wanted, _) = *said.last()?;
-    let can_be_there = |(command, word): &(Command, &str)| {
-        *command == wanted || *word == "yes" || (*word == "no" && wanted == Command::Stop)
-    };
-    said.iter().all(can_be_there).then_some(wanted)
+    said.filter(|wanted| !has_no || *wanted == Command::Stop)
 }
 
 /// The words with which somebody begins to say this command. Only commands that end something have
@@ -480,12 +468,6 @@ pub fn find_first_order(words: &[String]) -> Option<&[String]> {
             _ => return None,
         }
     }
-}
-
-/// Whether all of this was said while the question was the newest one, and none came in between.
-fn is_said_to(pieces: &[&Piece], ask: AskId) -> bool {
-    let first = pieces.first().and_then(|it| it.asked);
-    first.is_some_and(|it| it.ask == ask) && pieces.iter().all(|it| it.asked == first)
 }
 
 impl Hearing<'_> {
@@ -790,22 +772,6 @@ impl Hearing<'_> {
         })
     }
 
-    /// The command that the pieces make up, and the pieces in which it was said. A "thank you" or
-    /// GRUVE's name after it is no part of it.
-    fn find_in_pieces(&self) -> Option<(Command, Vec<&Piece>)> {
-        let command = read_command(&self.join_pieces()?)?;
-        let pieces = self.pieces.iter().copied();
-        let mut places: Vec<_> = pieces.filter(|it| it.has_own_words()).collect();
-        let is_courtesy = |piece: &Piece| {
-            let mut words = piece.heard.iter().flatten();
-            words.all(|word| ["thank", "you", "computer"].contains(&word.as_str()))
-        };
-        while places.last().is_some_and(|last| is_courtesy(last)) {
-            places.pop();
-        }
-        Some((command, places))
-    }
-
     /// The pieces of the person, and how often this command begins in each of them, by the answer
     /// that has it most often.
     fn count_in_pieces(&self, command: Command) -> Vec<(usize, &Piece)> {
@@ -952,14 +918,6 @@ impl Hearing<'_> {
         found
     }
 
-    /// Nobody can tell in which piece a command was said that only the whole recording has.
-    fn list_places_of(&self, command: Command) -> Vec<&Piece> {
-        match self.find_in_pieces() {
-            Some((it, places)) if it == command => places,
-            _ => self.pieces.clone(),
-        }
-    }
-
     pub fn list_commands(&self) -> Vec<Said> {
         let mut texts = self.list_texts();
         texts.extend(self.list_stops());
@@ -1053,30 +1011,6 @@ impl Hearing<'_> {
         meanings
     }
 
-    /// Whether the command was said while this question was the open one.
-    pub fn is_about(&self, command: Command, ask: AskId) -> bool {
-        is_said_to(&self.list_places_of(command), ask)
-    }
-
-    /// Whether every answer that the recogniser ever gave agrees that this was a yes, and none is
-    /// missing that could still come in time. An answer can also have only a part of the yes.
-    pub fn is_clear_yes(&self, now_ms: u64) -> bool {
-        let is_yes = |words: &[String]| read_command(words) == Some(Command::Approve);
-        let texts: Vec<_> = self.list_texts();
-        let yeses: Vec<_> = texts.iter().filter(|it| is_yes(it)).collect();
-        let agrees = |words: &[String]| {
-            let is_part = |yes: &&Vec<String>| list_missing(words, yes).is_empty();
-            is_nothing(words)
-                || is_yes(words)
-                || read_command(words).is_none() && yeses.iter().any(is_part)
-        };
-        let mut in_pieces = self.pieces.iter().flat_map(|it| &it.answers);
-        let mut passes = self.passes.iter();
-        !self.is_answer_awaited(Command::Approve, now_ms)
-            && in_pieces.all(|it| agrees(it))
-            && passes.all(|it| agrees(&self.leave_out_echo(it).unwrap_or_default()))
-    }
-
     /// Whether any answer is missing that could still come in time for this command. Each has its time
     /// from when it was asked for. It gets it anew when the words can first mean the command, and when
     /// somebody says more.
@@ -1091,63 +1025,5 @@ impl Hearing<'_> {
         let of_passes = self.passes.iter().filter(|it| it.is_unanswered());
         let mut asked = of_pieces.chain(of_passes.map(|it| it.asked_ms));
         asked.any(|it| now_ms < it.max(renewed_ms.unwrap_or(it)) + IN_TIME_MS)
-    }
-
-    /// Whether any answer had GRUVE's name.
-    pub fn has_name(&self) -> bool {
-        self.list_texts().iter().any(|it| is_named(it))
-    }
-
-    /// Whether GRUVE's name is in the yes in every way in which the recording was ever understood.
-    fn is_named_everywhere(&self) -> bool {
-        let is_named_yes =
-            |words: &[String]| is_named(words) && read_command(words) == Some(Command::Approve);
-        let texts = self.combine_answers(self.pieces.len(), &|it| it.answers.clone(), &|_| true);
-        // With a gap, nobody can tell to which words the name belonged.
-        let answers = self.pieces.iter().flat_map(|it| it.answers.iter().cloned());
-        let passes = self.passes.iter();
-        let mut answers = answers.chain(passes.filter_map(|it| self.leave_out_echo(it)));
-        let has_gap = self.pieces.iter().any(|it| it.heard.is_none());
-        if has_gap && answers.any(|it| !it.is_empty() && !is_named(&it)) {
-            return false;
-        }
-        // Whoever heard nothing at all knows nothing about it.
-        let mut texts = texts.iter().filter(|it| !it.is_empty());
-        texts.all(|it| is_named_yes(it))
-    }
-
-    /// Whether the person said yes to this question. What cannot be undone needs GRUVE's name, and
-    /// everything else needs it if this PC may have said it. The name has to be said to the same
-    /// question. Whatever follows does not matter.
-    pub fn is_yes_to(&self, ask: AskId, is_serious: bool) -> bool {
-        let allows = |words: &[String], pieces: &[&Piece]| {
-            let is_theirs = || pieces.iter().all(|it| it.is_surely_theirs());
-            // With no words in any piece, they can also have been said before the question.
-            let can_have_it =
-                |it: &&Piece| it.heard.as_ref().is_none_or(|heard| !is_nothing(heard));
-            // If every piece has its text, this PC can have said what none of them has.
-            let known: Option<Vec<_>> = pieces.iter().map(|it| it.heard.as_ref()).collect();
-            let known = known.map(|it| it.into_iter().map(Vec::len).sum::<usize>());
-            let is_from_pc = self.is_over_sound && known.is_some_and(|it| it < words.len());
-            read_command(words) == Some(Command::Approve)
-                && pieces.iter().any(can_have_it)
-                && !is_from_pc
-                && is_said_to(pieces, ask)
-                && (is_named(words) && self.is_named_everywhere() || !is_serious && is_theirs())
-        };
-        let pieces = self.pieces.iter().copied();
-        let pieces: Vec<_> = pieces.filter(|it| it.has_own_words()).collect();
-        let in_pieces = (1..=pieces.len()).any(|count| {
-            let heard = pieces[..count].iter().flat_map(|it| &it.heard);
-            allows(
-                &heard.flatten().cloned().collect::<Vec<_>>(),
-                &pieces[..count],
-            )
-        });
-        // If only the whole recording has it, it can have been any piece.
-        in_pieces
-            || self
-                .find_usable_whole()
-                .is_some_and(|it| allows(&it, &self.pieces))
     }
 }

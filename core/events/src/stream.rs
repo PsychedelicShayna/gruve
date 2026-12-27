@@ -3,8 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AskId, Began, EarState, Event, KeptWhy, Kind, Problem, Report, SegId, SpeechId, Stage, UttId,
-    WorkerId,
+    Began, EarState, Event, KeptWhy, Kind, Problem, Report, SegId, SpeechId, Stage, UttId, WorkerId,
 };
 
 /// The version of the format, the `v` of every line.
@@ -55,7 +54,6 @@ pub struct Snapshot {
     pub parked: Vec<ParkedSpeech>,
     pub kept: Vec<KeptOrder>,
     pub held: Option<Report>,
-    pub asks: Vec<OpenAsk>,
     pub workers: Vec<RunningWorker>,
     pub run_open: bool,
     pub speaking: Option<Speaking>,
@@ -91,14 +89,6 @@ pub struct KeptOrder {
     pub utt: UttId,
     pub why: KeptWhy,
     pub text: String,
-}
-
-/// A desk step that waits for the person's word.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OpenAsk {
-    pub ask: AskId,
-    pub what: String,
-    pub serious: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -77,7 +77,7 @@ struct Attempt {
     order: UttId,
     /// The event with which it was ordered.
     ordered_seq: u64,
-    /// When the person last asked for it, or allowed a step of it.
+    /// When the person last asked for it.
     renewed_ms: u64,
     /// The assistant has it for certain.
     is_confirmed: bool,
@@ -119,14 +119,6 @@ impl Attempts {
 
     pub(crate) fn forget(&mut self, attempt: PromptId) {
         self.0.remove(&attempt);
-    }
-
-    pub(crate) fn renew(&mut self, origin: &Origin, now_ms: u64) {
-        for id in origin.0.keys() {
-            if let Some(attempt) = self.0.get_mut(id) {
-                attempt.renewed_ms = now_ms;
-            }
-        }
     }
 
     pub(crate) fn take_back(&mut self, order: UttId) {
@@ -175,10 +167,6 @@ impl Attempts {
     pub(crate) fn is_any_taken_back(&self, origin: &Origin) -> bool {
         self.find_attempts(origin)
             .any(|attempt| attempt.is_taken_back)
-    }
-
-    pub(crate) fn allows(&self, origin: &Origin) -> bool {
-        self.find_attempts(origin).next().is_some() && !self.is_any_taken_back(origin)
     }
 
     pub(crate) fn may_be_for(&self, origin: &Origin, order: UttId) -> bool {

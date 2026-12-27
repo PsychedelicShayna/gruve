@@ -70,7 +70,6 @@ impl Machine {
         self.quieten_news();
         self.stop_all_workers();
         self.act(Effect::ReleaseDesk);
-        self.refuse_all_asks();
         self.attempts.take_all_back();
         self.hold(None);
         self.turn.order = None;

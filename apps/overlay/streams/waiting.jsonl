@@ -43,8 +43,6 @@
 {"v": 1, "seq": 43, "mono_ms": 12585, "audio": 201360, "cause": null, "event": {"type": "ear", "state": "open_long", "until_ms": 603000}}
 {"v": 1, "seq": 44, "mono_ms": 20285, "audio": 324560, "cause": null, "event": {"type": "ear", "state": "knocked", "until_ms": 603000}}
 {"v": 1, "seq": 45, "mono_ms": 20285, "audio": 324560, "cause": null, "event": {"type": "cue.played", "cue": "say.attention"}}
-{"v": 1, "seq": 46, "mono_ms": 23785, "audio": 380560, "cause": null, "event": {"type": "desk.ask", "ask": 2, "worker": 1, "what": "click “Reserve” in “Timetable”", "serious": true}}
-{"v": 1, "seq": 47, "mono_ms": 27285, "audio": 436560, "cause": null, "event": {"type": "desk.ask_gone", "ask": 2}}
 {"v": 1, "seq": 48, "mono_ms": 27285, "audio": 436560, "cause": null, "event": {"type": "held", "report": null}}
 {"v": 1, "seq": 49, "mono_ms": 27286, "audio": 436576, "cause": null, "event": {"type": "ear", "state": "open_short", "until_ms": 37286}}
 {"v": 1, "seq": 50, "mono_ms": 37286, "audio": 596576, "cause": null, "event": {"type": "ear", "state": "asleep", "until_ms": null}}

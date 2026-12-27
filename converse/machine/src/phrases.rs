@@ -46,12 +46,6 @@ const COMMANDS: &[(&[&str], Command)] = &[
     (FRESH, Command::Fresh),
     (&["explain"], Command::Explain),
     (&["why"], Command::Explain),
-    (&["yes"], Command::Approve),
-    (&["do", "it"], Command::Approve),
-    (&["go", "ahead"], Command::Approve),
-    (&["make", "it", "so"], Command::Approve),
-    (&["no"], Command::Refuse),
-    (&["don't"], Command::Refuse),
 ];
 
 /// What a complete utterance means to GRUVE itself.
@@ -70,17 +64,6 @@ pub(crate) enum Meaning<'a> {
 impl Meaning<'_> {
     pub(crate) fn is_command(&self, wanted: Command) -> bool {
         matches!(self, Meaning::Command { command, .. } if *command == wanted)
-    }
-
-    /// Whether it is a "yes" or "no" without GRUVE's name.
-    pub(crate) fn is_unnamed_reply(&self) -> bool {
-        matches!(
-            self,
-            Meaning::Command {
-                command: Command::Approve | Command::Refuse,
-                by_name: false,
-            }
-        )
     }
 }
 
@@ -167,12 +150,6 @@ fn ends_plainly(gap: &str) -> bool {
     let is_sign = |it: char| APOSTROPHES.contains(&it) || matches!(it, '-' | '(');
     let is_plain = |it: char| it.is_whitespace() || SEPARATORS.contains(&it) || is_sign(it);
     gap.chars().all(is_plain)
-}
-
-/// Whether a "1" in it belongs to another number, so that it can be no part of GRUVE's name.
-pub(crate) fn has_other_number(text: &str) -> bool {
-    let mut words = split_into_words(text).into_iter();
-    words.any(|word| word.plain == "1" && !word.stands_alone)
 }
 
 /// "One" is only looked for in GRUVE's name.
@@ -325,12 +302,6 @@ pub(crate) fn fits_into(text: &str, wanted: Command) -> bool {
     })
 }
 
-/// Whether anything is said, and GRUVE's name is not in it.
-pub(crate) fn is_unnamed(text: &str) -> bool {
-    let words = split_into_words(text);
-    !words.is_empty() && !has_wake_phrase(&words)
-}
-
 /// Whether any of these words is a part of this command.
 pub(crate) fn has_word_of(text: &str, wanted: Command) -> bool {
     let words = split_into_words(text);
@@ -360,11 +331,11 @@ fn is_word_of(word: &str, wanted: Command) -> bool {
     commands.any(|(phrase, _)| phrase.contains(&word))
 }
 
-/// Whether the machine waits for every answer about what was said before it obeys this. It allows,
-/// takes back or sends something, so nothing that is still to come may say otherwise.
+/// Whether the machine waits for every answer about what was said before it obeys this.
+/// It takes back or sends something, so nothing that is still to come may say otherwise.
 pub(crate) fn needs_every_answer(command: Command) -> bool {
-    use Command::{Approve, NeverMind, TryAgain};
-    matches!(command, Approve | NeverMind | TryAgain)
+    use Command::{NeverMind, TryAgain};
+    matches!(command, NeverMind | TryAgain)
 }
 
 /// The command that this text is, if it has to wait like that.
@@ -425,8 +396,7 @@ pub(crate) fn has_content(text: &str) -> bool {
     let words = split_into_words(text);
     let is_only_a_call = has_wake_phrase(&words) && find_beginnings(&words).contains(&words.len());
 
-    let is_command = matches!(understand(text), Meaning::Command { .. });
-    is_command || (!words.is_empty() && !is_only_a_call)
+    words.iter().any(|word| word.plain == "yes") || (!words.is_empty() && !is_only_a_call)
 }
 
 /// The phrase that ends an order, if the text ends with one and says something before it.
@@ -487,12 +457,6 @@ mod tests {
             ("try. Again", Command::TryAgain, false),
             ("send it, over", Command::TryAgain, false),
             ("Fresh conversation, thanks", Command::Fresh, false),
-            ("yes", Command::Approve, false),
-            ("yes, do it", Command::Approve, false),
-            ("Yes, please.", Command::Approve, false),
-            ("Number one, make it so.", Command::Approve, true),
-            ("Don’t", Command::Refuse, false),
-            ("‘Donʼt.’", Command::Refuse, false),
             ("'Stop'", Command::Stop, false),
             ("Stop, stop!", Command::Stop, false),
             ("Stop! Computer, stop. Cancel that!", Command::Stop, true),
@@ -502,15 +466,10 @@ mod tests {
             ("Stop, thank you, thanks. Stop!", Command::Stop, false),
             ("Yes, thank you. Stop!", Command::Stop, false),
             ("Stop, Computer. Will you stop?", Command::Stop, true),
-            ("No, no, no.", Command::Refuse, false),
-            ("Yes, do it, do it. Thanks.", Command::Approve, false),
             ("Computer,stop", Command::Stop, true),
             ("Never mind.", Command::NeverMind, false),
             ("Never mind. Yes, never mind!", Command::NeverMind, false),
             ("Computer, why?", Command::Explain, true),
-            ("number-one: do it", Command::Approve, true),
-            ("No. 1, do it.", Command::Approve, true),
-            ("Do it, No. 1!", Command::Approve, true),
             ("Stop, number 1", Command::Stop, true),
             ("Stop, computer.", Command::Stop, true),
         ];
@@ -583,21 +542,6 @@ mod tests {
         for text in texts {
             let is_named = matches!(understand(text), Meaning::Command { by_name: true, .. });
             assert!(!is_named, "{text}");
-        }
-        for text in [
-            "Number-1, do it.",
-            "No.1, do it.",
-            "Number 1. Do it.",
-            "Number one: do it.",
-            "Number one - do it.",
-            "'Number one', do it.",
-            "‘Number one’, do it.",
-        ] {
-            let by_name = Meaning::Command {
-                command: Command::Approve,
-                by_name: true,
-            };
-            assert_eq!(understand(text), by_name, "{text}");
         }
     }
 

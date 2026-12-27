@@ -7,7 +7,6 @@ use std::ops::Range;
 use gruve_events::{Began, Cue, EarState, Event, Problem, SegId, Stage, State, Timer, UttId};
 
 use crate::Machine;
-use crate::asks::NewestAsk;
 use crate::capture::{MissingEnd, SAMPLES_PER_MS};
 use crate::notices::{TRY_AGAIN, describe};
 
@@ -84,14 +83,10 @@ pub(crate) struct NewSpeech {
     pub(crate) noticed_seq: u64,
     /// Its first sample.
     pub(crate) from: u64,
-    /// The question that was the newest one when it began.
-    pub(crate) asked: Option<NewestAsk>,
     /// This PC made sound meanwhile.
     pub(crate) is_over_sound: bool,
     /// Perhaps they are a part of an earlier utterance than the one that gets them.
     pub(crate) is_place_unclear: bool,
-    /// Perhaps they are already meant for the dictation.
-    pub(crate) may_be_dictated: bool,
 }
 
 impl Machine {
@@ -358,24 +353,10 @@ impl Machine {
     /// This piece is a part of a later utterance than these ones. But the key can have been pressed
     /// a moment later than its sample says, and then they began before the end of these ones.
     /// Returns whether there are any.
-    fn doubt_ends_before(&mut self, seg: SegId, sample: u64, later: Option<UttId>) -> bool {
+    fn doubt_ends_before(&self, sample: u64, later: Option<UttId>) -> bool {
         let ended = self.ear.ended.iter();
         let ended = ended.take_while(|it| Some(it.utt) != later);
-        let ended = ended.filter(|it| sample < it.until);
-        let utterances: Vec<_> = ended.map(|it| it.utt).collect();
-        for utt in &utterances {
-            if let Some(spoken) = self.utterances.find_unsent_speech(*utt) {
-                spoken.maybe_its_end.push(seg);
-            }
-        }
-        !utterances.is_empty()
-    }
-
-    /// Whether this is so close before the dictation that it can already be a part of that.
-    fn may_be_dictated(&self, sample: u64) -> bool {
-        let lag = self.limits.sample_lag.as_millis() as u64 * SAMPLES_PER_MS;
-        let start = self.ear.dictated.start;
-        (start.saturating_sub(lag)..start).contains(&sample)
+        ended.into_iter().any(|it| sample < it.until)
     }
 
     /// Where the microphone can be by now. The newest sample is on its way for so long.
@@ -449,8 +430,6 @@ impl Machine {
     }
 
     pub(crate) fn speech_started(&mut self, seg: SegId, sample: u64) {
-        let asked = self.find_newest_ask();
-        let asked = asked.filter(|it| it.sample + self.count_reaction_samples() <= sample);
         let (seq, noticed_seq) = self.find_place_of(sample);
         let mut speech = NewSpeech {
             seg,
@@ -458,17 +437,15 @@ impl Machine {
             told_seq: self.seq,
             noticed_seq,
             from: sample,
-            asked,
             is_over_sound: self.ear.is_pc_playing
                 || self.is_voice_audible()
                 || sample < self.ear.sound_until,
             is_place_unclear: false,
-            may_be_dictated: self.may_be_dictated(sample),
         };
         let ended = self.find_just_ended(sample);
         let ended = ended.map(|it| (it.utt, it.is_given_up, it.seq));
         let later = ended.map(|(utt, ..)| utt);
-        speech.is_place_unclear = self.doubt_ends_before(seg, sample, later);
+        speech.is_place_unclear = self.doubt_ends_before(sample, later);
         if let Some((utt, is_given_up, ended_seq)) = ended {
             // Then they probably began before the key was pressed, and are not about what came later.
             speech.noticed_seq = speech.noticed_seq.min(ended_seq);

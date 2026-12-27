@@ -8,14 +8,14 @@ use std::cmp::Reverse;
 use std::time::Duration;
 
 use gruve_events::{
-    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, PromptId, Rest, SegId,
-    Stage, State, Timer, UttId, Words,
+    AskId, Began, Command, Cue, Effect, Ending, Event, KeptWhy, Problem, PromptId, Rest, Stage,
+    State, Timer, UttId, Words,
 };
 
 use crate::Machine;
 use crate::capture::Spoken;
 use crate::moments::{Failed, Meant, Newest, Unclear, Unconfirmed};
-use crate::notices::{SURE_TRY_AGAIN, SURE_YES, TRY_AGAIN};
+use crate::notices::{SURE_TRY_AGAIN, TRY_AGAIN};
 use crate::phrases::{Meaning, understand, wants_words};
 use crate::workers::IsCertain;
 
@@ -203,64 +203,6 @@ impl Utterances {
         unsent.find(|it| it.utt == utt)?.spoken.as_mut()
     }
 
-    /// The pieces in which nobody has heard any words. A recording that came to rest has told its own
-    /// already.
-    pub(crate) fn list_noises(&self) -> Vec<SegId> {
-        let spoken = self.open.iter().filter_map(|it| it.spoken.as_ref());
-        spoken.flat_map(Spoken::list_noises).collect()
-    }
-
-    /// Whether a later recording has words that nobody can place, and that can have been said before the
-    /// key ended this one.
-    pub(crate) fn may_later_ones_have_end_of(&self, utt: UttId) -> bool {
-        let mut open = self.open.iter();
-        let Some(spoken) = open
-            .find(|it| it.utt == utt)
-            .and_then(|it| it.spoken.as_ref())
-        else {
-            return false;
-        };
-        let kept = self.kept.iter().map(|kept| &kept.utterance);
-        let later = self.open.iter().chain(kept).filter(|it| it.utt > utt);
-        let mut later = later.filter_map(|it| it.spoken.as_ref());
-        spoken.has_lost_end || later.any(|it| spoken.may_have_end_in(it))
-    }
-
-    /// This recording is gone now, but some of its words can still be the end of an earlier one.
-    fn note_lost_ends(&mut self, gone: &Utterance) {
-        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
-        let earlier = self.open.iter_mut().chain(kept);
-        let earlier = earlier.filter(|it| it.utt < gone.utt);
-        for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
-            let later = gone.spoken.as_ref();
-            spoken.has_lost_end |= later.is_some_and(|it| spoken.may_have_end_in(it));
-        }
-    }
-
-    /// This recording has words that nobody was told of. They can have been the end of an earlier one.
-    pub(crate) fn note_lost_words(&mut self, gone: UttId) {
-        let Some(at) = self.open.iter().position(|it| it.utt == gone) else {
-            return;
-        };
-        let lost = self.open.remove(at);
-        if let Some(later) = &lost.spoken {
-            let earlier = self.open.iter_mut().filter(|it| it.utt < gone);
-            for spoken in earlier.filter_map(|it| it.spoken.as_mut()) {
-                spoken.has_lost_end |= spoken.may_have_untold_words_in(later);
-            }
-        }
-        self.open.insert(at, lost);
-    }
-
-    /// These pieces have no words that could belong to any recording.
-    pub(crate) fn forget_noises(&mut self, noises: &[SegId]) {
-        let kept = self.kept.iter_mut().map(|kept| &mut kept.utterance);
-        let spoken = self.open.iter_mut().chain(kept);
-        for spoken in spoken.filter_map(|it| it.spoken.as_mut()) {
-            spoken.maybe_its_end.retain(|it| !noises.contains(it));
-        }
-    }
-
     /// Whether it is still being recorded. Afterwards somebody has already said how it ended.
     pub(crate) fn is_collecting(&self, utt: UttId) -> bool {
         self.open
@@ -348,7 +290,6 @@ impl Machine {
         let mut utterance = self.utterances.take_open(utt)?;
         self.clear_timer(Timer::Check(utt));
         if let Some(spoken) = &mut utterance.spoken {
-            self.utterances.forget_noises(&spoken.list_noises());
             // If it is sent after all, it goes out as it is.
             spoken.shaping = None;
             // Of a recording that nobody needs any more, nothing is missing.
@@ -365,7 +306,6 @@ impl Machine {
         if rest == Rest::Empty || rest == Rest::Done && utterance.stage != Stage::Sent {
             self.moments.remove(utt);
         }
-        self.utterances.note_lost_ends(&utterance);
         self.emit(Event::UttRest { utt, rest });
         Some(utterance)
     }
@@ -407,7 +347,7 @@ impl Machine {
             };
             self.take_to_rest(utt, rest);
             if rest == Rest::Dropped {
-                self.take_permission_from(utt);
+                self.withdraw_order(utt);
             }
         }
     }
@@ -576,8 +516,7 @@ impl Machine {
         }
 
         if self.take_to_rest(utt, Rest::Dropped).is_none() {
-            if let Some(kept) = self.utterances.take_kept(utt) {
-                self.utterances.note_lost_ends(&kept.utterance);
+            if self.utterances.take_kept(utt).is_some() {
                 self.forget_end_of_dropped(utt);
             }
             self.emit(Event::UttRest {
@@ -585,7 +524,7 @@ impl Machine {
                 rest: Rest::Dropped,
             });
         }
-        self.take_permission_from(utt);
+        self.withdraw_order(utt);
         self.tell_news_alone(utt);
         if !self.utterances.any_unsent() && !self.turn.news_is_due {
             self.stop_waiting_for_start();
@@ -594,24 +533,21 @@ impl Machine {
         true
     }
 
-    /// "Yes" and "no" are commands only while a question about the desktop is open. What cannot
-    /// be undone also needs GRUVE's name, so that no stray word allows it. A command from a key or
-    /// the command line has no name, and cannot say which question it means. So far only the
-    /// assistant explains anything.
     pub(crate) fn is_command_now(&self, command: Command, by_name: bool) -> bool {
-        match (command, self.is_newest_serious()) {
-            (Command::Approve | Command::Refuse, None) | (Command::Explain, _) => false,
-            (Command::Approve | Command::Refuse, _) if self.has_assistant_asked_since() => by_name,
-            (Command::Approve, Some(true)) => by_name,
+        match command {
+            Command::Explain => false,
             // "Send it" is also what somebody answers who was asked whether to send something.
-            (Command::TryAgain, _) => by_name || !self.has_assistant_asked_since_failure(),
+            Command::TryAgain => by_name || !self.has_assistant_asked_since_failure(),
             _ => true,
         }
     }
 
     fn has_assistant_asked_since_failure(&self) -> bool {
         let failed_seq = self.find_failed().map_or(0, |it| it.since_seq());
-        self.has_assistant_asked_after(failed_seq)
+        failed_seq < self.held_seq
+            || self
+                .find_question_heard()
+                .is_some_and(|heard| failed_seq < heard)
     }
 
     /// Whether the assistant had asked last when somebody began to say this. A question that comes a
@@ -635,26 +571,6 @@ impl Machine {
             let text = "The assistant has asked something since, so it gets that as an answer.";
             self.notify_with_hint(text, SURE_TRY_AGAIN);
         }
-    }
-
-    /// Whether the step cannot be undone that the newest question is about. None if no question is open.
-    pub(crate) fn is_newest_serious(&self) -> Option<bool> {
-        self.asks.open.last().map(|newest| newest.serious)
-    }
-
-    /// Says why a "yes" or "no" without GRUVE's name did not count. The question stays open.
-    pub(crate) fn explain_missing_name(&mut self) {
-        if self.has_assistant_asked_since() {
-            let text =
-                "The assistant has asked something since. The step on the desktop still waits.";
-            self.notify_with_hint(text, SURE_YES);
-        } else if self.is_newest_serious() == Some(true) {
-            self.notify_with_hint("This cannot be undone.", SURE_YES);
-        }
-    }
-
-    pub(crate) fn explain_doubtful_yes(&mut self) {
-        self.notify_with_hint("It is not certain enough that you said that.", SURE_YES);
     }
 
     pub(crate) fn typed(&mut self, text: &str) {
@@ -684,10 +600,7 @@ impl Machine {
                 self.start_fresh_conversation();
                 self.check_typed(utt, first_order);
             }
-            meaning => {
-                if meaning.is_unnamed_reply() {
-                    self.explain_missing_name();
-                }
+            _ => {
                 self.explain_unnamed_try_again(text);
                 self.check_typed(utt, text.trim());
             }

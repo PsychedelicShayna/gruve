@@ -168,19 +168,6 @@ pub enum Event {
         /// Text for the person's ears. The assistant learns only its length and beginning.
         aloud: Option<String>,
     },
-    /// A step that needs the person's word. A `serious` step cannot be undone.
-    #[serde(rename = "desk.ask")]
-    DeskAsk {
-        ask: AskId,
-        worker: Option<WorkerId>,
-        what: String,
-        serious: bool,
-    },
-    #[serde(rename = "desk.ask_gone")]
-    DeskAskGone { ask: AskId },
-    #[serde(rename = "desk.done")]
-    DeskDone { ask: AskId, ok: bool, why: String },
-
     /// The machine publishes this when somebody asks for a fresh conversation, before anything is
     /// done about it. Everything before it belongs to the earlier one. The next order may only go
     /// out once `new_session.done` has answered an effect that came with it or later.

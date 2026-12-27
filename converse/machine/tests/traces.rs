@@ -10,7 +10,7 @@ use player::Player;
 
 const TRACES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/converse/traces");
 
-/// Rows without a number: what each report does, how a run closes, and what becomes of a question.
+/// Rows without a number: what each report does and how a run closes.
 const NAMED_ROWS: &[&str] = &[
     "report.received",
     "report.progress",
@@ -25,10 +25,6 @@ const NAMED_ROWS: &[&str] = &[
     "report.complete",
     "close.reported",
     "close.silent",
-    "ask.open",
-    "ask.answered",
-    "ask.gone",
-    "ask.failed",
 ];
 
 /// What the machine cannot do yet: speak, wake up by voice, and open windows.

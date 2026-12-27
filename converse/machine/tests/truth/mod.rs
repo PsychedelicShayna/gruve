@@ -7,9 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use gruve_events::{
-    AskId, Effect, Event, News, Problem, PromptId, Prompting, Rest, UttId, WorkerId,
-};
+use gruve_events::{Effect, Event, News, Problem, PromptId, Prompting, Rest, UttId, WorkerId};
 
 /// Exact steps need an order that is not older than this.
 const ORDER_LIVES_MS: u64 = 10 * 60 * 1000;
@@ -103,15 +101,6 @@ struct SpeechNews {
     carried_by: Option<PromptId>,
 }
 
-#[derive(Debug)]
-struct Asked {
-    worker: Option<WorkerId>,
-    /// Whom the step is really for.
-    owner: Option<PromptId>,
-    /// Whom somebody who only knows the worker can take it to be for.
-    found: Found,
-}
-
 #[derive(Default)]
 pub struct Truth {
     orders: BTreeMap<PromptId, UttId>,
@@ -144,7 +133,6 @@ pub struct Truth {
     workers: BTreeMap<WorkerId, KnownWorker>,
     /// By what the report says.
     found: BTreeMap<String, Found>,
-    asks: BTreeMap<AskId, Asked>,
     /// Whom the tool call of this moment is for.
     intent: Option<PromptId>,
     /// What each text that was to be read was about, and whether the assistant wants to know when it
@@ -152,11 +140,6 @@ pub struct Truth {
     texts: Vec<(Found, bool)>,
     speech_news: Vec<SpeechNews>,
     restarts: u64,
-}
-
-/// The question that a text is about. Every question of the test asks for something else.
-fn read_ask(what: &str) -> Option<AskId> {
-    what.rsplit(' ').next()?.parse().ok().map(AskId)
 }
 
 fn demand(holds: bool, rule: Broken) -> Result<(), Broken> {
@@ -211,20 +194,6 @@ impl Truth {
             .collect()
     }
 
-    /// Whom the assistant itself can ask for. It knows what was taken back, and only asks for that
-    /// if there can be nothing else.
-    pub fn list_askers(&self) -> Vec<Option<PromptId>> {
-        let intents = self.list_intents();
-        let is_live = |prompt: &&PromptId| !self.taken_back.contains(prompt);
-        let live: Vec<_> = intents.iter().filter(is_live).copied().map(Some).collect();
-        let is_unclear = self.is_anything_unclear() || self.may_anything_have_arrived();
-        match live.is_empty() {
-            true if is_unclear => vec![None],
-            true => intents.into_iter().map(Some).collect(),
-            false => live,
-        }
-    }
-
     /// A doubt only lasts until the answer to that prompt is there.
     fn is_anything_unclear(&self) -> bool {
         let mut sent = self.sent.values().filter(|sent| sent.is_in_mind());
@@ -273,15 +242,6 @@ impl Truth {
         }
     }
 
-    /// Whom a step of the worker can be for.
-    pub fn list_owners(&self, worker: WorkerId) -> Vec<Option<PromptId>> {
-        self.jobs
-            .iter()
-            .filter(|job| job.worker == worker)
-            .map(|job| job.owner)
-            .collect()
-    }
-
     // What happens
 
     pub fn intend(&mut self, intent: Option<PromptId>) {
@@ -303,27 +263,6 @@ impl Truth {
                 .collect(),
             is_for_nobody: jobs.clone().any(|job| job.is_for_nobody),
             doubts: jobs.flat_map(|job| job.doubts.clone()).collect(),
-        }
-    }
-
-    pub fn note_ask(&mut self, ask: AskId, worker: Option<WorkerId>, owner: Option<PromptId>) {
-        if self.asks.contains_key(&ask) {
-            return;
-        }
-        let found = match worker {
-            Some(worker) => self.find_jobs(worker, u64::MAX),
-            None => self.find_what_is_in_mind(),
-        };
-        let asked = Asked {
-            worker,
-            owner,
-            found,
-        };
-        self.asks.insert(ask, asked);
-        // Who asks for a step has begun with the order.
-        if worker.is_none() {
-            self.intend(owner);
-            self.note_work();
         }
     }
 
@@ -558,24 +497,18 @@ impl Truth {
 
     /// What the news is about.
     fn find_owners(&self, news: &News) -> Found {
-        let ask = match news {
+        match news {
             News::Worker {
                 report,
                 from_before: false,
                 ..
-            } => return self.found.get(report).cloned().unwrap_or_default(),
-            News::Asked { ask, .. } => Some(*ask),
-            News::Refused { what, .. } => read_ask(what),
-            News::Unreported => {
-                return Found {
-                    may_be_for: self.list_unreported(),
-                    ..Found::default()
-                };
-            }
-            _ => None,
-        };
-        let asked = ask.and_then(|ask| self.asks.get(&ask));
-        asked.map(|asked| asked.found.clone()).unwrap_or_default()
+            } => self.found.get(report).cloned().unwrap_or_default(),
+            News::Unreported => Found {
+                may_be_for: self.list_unreported(),
+                ..Found::default()
+            },
+            _ => Found::default(),
+        }
     }
 
     pub fn send(&mut self, now_ms: u64, prompt: PromptId, body: &Prompting, arrives: bool) {
@@ -786,16 +719,6 @@ impl Truth {
                 self.add_job(*worker, seq);
             }
             Effect::StopWorker { worker } => self.jobs.retain(|job| job.worker != *worker),
-            Effect::AnswerAsk { ask, allow: true } => {
-                let owner = self.asks[ask].owner;
-                demand(
-                    owner.is_none_or(|owner| !self.taken_back.contains(&owner)),
-                    "a step is allowed for an order that was taken back",
-                )?;
-                if let Some(owner) = owner {
-                    self.renewed_ms.insert(owner, now_ms);
-                }
-            }
             Effect::Emit(Event::UttRest {
                 utt,
                 rest: Rest::Dropped,
@@ -854,35 +777,6 @@ impl Truth {
             !self.jobs.iter().any(is_ours),
             "complete is heard while a worker is running",
         )
-    }
-
-    pub fn check_open_asks(&self, open: impl Iterator<Item = AskId>) -> Result<(), Broken> {
-        for ask in open {
-            let Asked { worker, owner, .. } = self.asks[&ask];
-            let is_live = |owner| !self.taken_back.contains(&owner);
-            demand(
-                owner.is_none_or(|owner| is_live(owner) || self.unplaced.contains(&owner)),
-                "a question for an order that was taken back stays open",
-            )?;
-            demand(
-                worker.is_none() || self.jobs.iter().any(|job| Some(job.worker) == worker),
-                "a question stays open although nobody waits for it",
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Being careful must not mean refusing everything.
-    pub fn check_refused_ask(&self, ask: AskId) -> Result<(), Broken> {
-        // Whether these were stopped in time is not known.
-        let mut aborted = self.aborted.iter();
-        let is_unclear = |prompt| self.unplaced.contains(prompt) || self.shifted.contains(prompt);
-        let asked = &self.asks[&ask];
-        let is_clear = asked.owner.is_some()
-            && asked.worker.is_some()
-            && self.taken_back.is_empty()
-            && !aborted.any(is_unclear);
-        demand(!is_clear, "a question is refused for no reason")
     }
 
     /// Whether the assistant has the same order twice. Then nobody can tell which of the two a
