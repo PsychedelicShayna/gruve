@@ -156,13 +156,13 @@ class OrderedController(Controller):
 
     def persist(self, name):
         super().persist(name)
+        if not self.pending_takes:
+            self.failure = self.problem = None
         if (name == self.state["engine"] and local_model(name)
                 and name not in self.config["engines"]):
             # The built-in file worker reads capture options on each start.
             return
         self.selection += 1
-        if not self.pending_takes:
-            self.failure = self.problem = None
         if self.standby:
             old, self.standby = self.standby, None
             self.monitor(self.retire(old, graceful=True))
@@ -334,7 +334,11 @@ class OrderedController(Controller):
                 take.cut_off = True
             if take.capture_active and not self.cut_off:
                 # You can move to the intended editor while dictating.
-                take.target = await focus()
+                target = await focus()
+                if (take not in self.pending_takes or not take.capture_active
+                        or take._cleanup_active or take.retirement_lock.locked()):
+                    return  # Failure or natural stop while finding the window.
+                take.target = target
             try:
                 await take.stop()
             except Exception as exc:

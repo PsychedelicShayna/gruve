@@ -444,6 +444,33 @@ sys.stdout.write(sys.stdin.read())''')
         self.assertFalse(self.file.exists())
         self.assertEqual(self.history.recent()[0]["text"], "saved")
 
+    async def test_warm_reselection_clears_a_drained_failure(self):
+        name = "local/whisper-small"
+        await self.call("engine", name=name)
+        self.controller.failure = self.controller.problem = "old failure"
+        selection = self.controller.selection
+        await self.call("engine", name=name)
+        self.assertEqual(self.controller.selection, selection)
+        self.assertIsNone(self.controller.problem)
+        self.assertIsNone(self.controller.failure)
+        await self.call("shutdown", timeout=4)
+
+    async def test_stop_rechecks_engine_cleanup_after_focus_lookup(self):
+        await self.begin("one")
+        take = self.controller.pending_takes[0]
+        async def failing():
+            take._cleanup_active = True
+            return "new-window"
+        try:
+            with patch("gruve.service.ordered.focus", failing), patch.object(take, "stop") as stop:
+                await self.call("stop")
+                stop.assert_not_called()
+        finally:
+            take._cleanup_active = False
+            self.ready("one")
+        await self.call("stop")
+        await self.delivered()
+
     async def test_opt_in_standby_preserves_one_mic_and_resets_on_selection(self):
         self.ready("allows-standby")
         await self.begin("one")
