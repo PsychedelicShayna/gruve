@@ -111,6 +111,9 @@ class PaintTrack(QStyledItemDelegate):
             for i in range(count):
                 block(p, inner+length*i/count, length/count-5, f"Part {i+1}",
                       SKY if i%2 else MINT)
+        elif lane.when == "phrase":
+            block(p, inner, length, lane.block + "  ·  Each phrase", lane.color)
+            block(p, stop+10, w-stop-21, "Last phrase if any", lane.color, dim=True)
         elif lane.when in ("audio", "during", "off", "revising"):
             block(p, inner, length, lane.block, lane.color, dim=lane.when == "off")
         else:

@@ -9,6 +9,11 @@ from .ui import Page
 from ...shape.filters.stages import Transform
 
 
+def plain(editor):
+    # Qt's toPlainText replaces non-breaking spaces with ordinary spaces.
+    return editor.document().toRawText().replace("\u2029", "\n")
+
+
 class Gallery(Page):
     title = "Filter gallery"
     width_hint = 740
@@ -101,7 +106,8 @@ class Fields(Page):
         self.body.addWidget(label(name, 22, weight=500))
         self.body.addWidget(note(description))
         self.fields = {}
-        controls = panel(self.body)
+        self.rendered = {}
+        controls = panel(self.body) if fields else None
         for field in fields:
             editor = QPlainTextEdit()
             editor.setFixedHeight(74)
@@ -112,9 +118,13 @@ class Fields(Page):
             controls.addWidget(editor)
             editor.textChanged.connect(self.preview)
             self.fields[field] = editor
+            self.rendered[field] = plain(editor)
             if self.initial is None:
                 self.initial = editor
         self.sample = QPlainTextEdit()
+        if not fields:
+            self.initial = self.sample
+            self.height_hint = 575
         self.result = QPlainTextEdit()
         self.sample.setPlainText("Please open the blue folder.")
         self.result.setReadOnly(True)
@@ -124,14 +134,16 @@ class Fields(Page):
             field.setFixedHeight(98)
             self.body.addWidget(caption(text))
             self.body.addWidget(field)
-        self.apply = Button("Use in draft", self.finish, "primary")
+        self.apply = Button("Use in draft" if fields else "Back to timeline", self.finish, "primary")
         self.error = note("", GOLD)
         self.body.addLayout(line((self.error, 1), self.apply))
         self.sample.textChanged.connect(self.preview)
         self.preview()
 
     def stage(self):
-        return {"type": self.original["type"], **{k: e.toPlainText() for k, e in self.fields.items()}}
+        current = {k: plain(e) for k, e in self.fields.items()}
+        return {"type": self.original["type"], **{
+            k: value if value != self.rendered[k] else self.original[k] for k, value in current.items()}}
 
     def preview(self):
         step = self.stage()
@@ -142,7 +154,7 @@ class Fields(Page):
             message = "Use up to 16,384 characters per field, without nulls."
         self.apply.setEnabled(not message)
         self.error.setText(message)
-        sample = self.sample.toPlainText()
+        sample = plain(self.sample)
         if message:
             result = ""
         elif len(sample) > 16384 or (step["type"] == "replace" and

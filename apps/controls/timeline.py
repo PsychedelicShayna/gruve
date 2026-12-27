@@ -28,6 +28,7 @@ class Timeline(Page):
         self.link_changed = False
         self.draft = None
         self.loading = False
+        self.load_error = ""
         self.pending = False
         self.last_engine = None
         self.heading = label(single(name, 52), 21, weight=500)
@@ -60,8 +61,8 @@ class Timeline(Page):
         inspect.addLayout(line((self.name_label, 1), self.up, self.down, self.remove, self.edit))
         self.description = note()
         inspect.addWidget(self.description)
-        self.footer = note("Changes stay here until saved. Each script runs in order on the complete text.")
-        self.body.addLayout(line((self.footer, 1), Button("Web editor  ↗", lambda: picker.studio(False, self.name), "link")))
+        self.footer = note("Changes stay here until saved.")
+        self.body.addLayout(line((self.footer, 1), Button("Web editor  ↗", self.web, "link")))
         for key, callback in (("Ctrl+S", self.save), ("Alt+Up", lambda: self.move_by(-1)),
                               ("Alt+Down", lambda: self.move_by(1)), ("Ctrl+Z", self.restore),
                               ("Ctrl+Shift+Z", lambda: self.restore(True))):
@@ -79,15 +80,19 @@ class Timeline(Page):
             button.setEnabled(False)
 
     def status(self, data):
-        if self.draft and self.shell.current is self:
+        if self.editable and self.shell.current is self:
             if data.get("engine") != self.last_engine:
                 self.redraw(self.chart.key)
             else:
                 self.controls()
 
     def results(self, *_):
-        if self.draft and self.shell.current is self:
+        if self.editable and self.shell.current is self:
             self.draw_audio()
+
+    @property
+    def editable(self):
+        return self.draft is not None and not self.loading and not self.pending
 
     def shown(self):
         super().shown()
@@ -98,25 +103,33 @@ class Timeline(Page):
             self.redraw(self.chart.key)
 
     def load(self):
+        if self.loading or self.pending:
+            return
         old_key = self.chart.key
         self.loading = True
+        self.inner.setEnabled(False)
         self.clear()
         self.reload.setEnabled(False)
         self.badge.setText("Loading…")
 
         def loaded(doc):
             self.draft = Draft(doc)
+            self.load_error = ""
             self.redraw(old_key if old_key is not None else 0 if self.draft.steps else "recognition")
 
         def failed(error):
+            self.load_error = error
             self.badge.setText("Load failed")
             self.info.setText(error)
 
         def finish():
             self.loading = False
+            self.inner.setEnabled(True)
             self.reload.setEnabled(True)
             if self.draft:
                 self.inspect()
+                if self.shell.current is self:
+                    self.chart.setFocus()
 
         self.run(lambda: chain.load(self.home, self.name), loaded, failed=failed, finally_=finish)
 
@@ -132,7 +145,7 @@ class Timeline(Page):
             "Discard this pipeline draft?", "Changes to the order and steps will be lost. Saved files stay on disk.")
 
     def save(self):
-        if not self.draft or not self.commit.isEnabled() or self.pending:
+        if not self.editable or not self.commit.isEnabled():
             return
         draft = self.draft
         if draft.terminal and not self.confirm(
@@ -159,7 +172,9 @@ class Timeline(Page):
         def finish():
             self.pending = False
             self.inner.setEnabled(True)
-            self.controls()
+            self.inspect()
+            if self.shell.current is self:
+                self.chart.setFocus()
 
         self.run(lambda: draft.save(self.home), applied, finally_=finish)
 
@@ -170,7 +185,7 @@ class Timeline(Page):
         self.chart.peaks = clip["peaks"] if clip else []
         self.chart.viewport().update()
         source = f"Levels from last dictation · {duration(clip)}. " if clip else ""
-        self.info.setText(source + "Blocks show when the current settings run. Their widths are illustrative.")
+        self.info.setText(self.load_error or source + "Blocks show when the current settings run. Their widths are illustrative.")
 
     def redraw(self, key):
         draft = self.draft
@@ -195,6 +210,8 @@ class Timeline(Page):
             except (ValueError, OSError) as exc:
                 self.gates = str(exc)
         self.words = (self.home.root / "show-words").exists() and bool(route and route.words_during_capture)
+        self.per_phrase = self.last_engine == "parakeet-classic"
+        processing = "phrase" if self.per_phrase else "after"
         when = "segments" if mode == SEGMENTED else "after" if mode == AFTER_STOP else "during"
         state = "Words as you speak" if self.words else "Preview off"
         if not (route and route.words_during_capture):
@@ -210,10 +227,11 @@ class Timeline(Page):
             kind = "Command" if action else "Python" if title(step).endswith(".py") else (
                 "Pipeline" if step["type"] == "preset" else "Script" if step["type"] == "file" else "Text")
             lanes.append(Track(index, title(step), kind, "Final action" if action else "Process text",
-                               color=GOLD if action else VIOLET, tip=detail(step)))
+                               when=processing, color=GOLD if action else VIOLET, tip=detail(step)))
         if not draft.terminal:
             self.method = delivery_name(self.home.input_method() or "Unset")
-            lanes.append(Track("delivery", "Deliver", "In recording order", self.method, color=MINT))
+            order = "Each phrase" if self.per_phrase else "In recording order"
+            lanes.append(Track("delivery", "Deliver", order, self.method, when=processing, color=MINT))
         self.draw_audio()
         self.chart.show_tracks(lanes, key, self.chart.peaks)
         height = 501 + 58*min(7, len(lanes))
@@ -224,7 +242,7 @@ class Timeline(Page):
         self.inspect()
 
     def controls(self):
-        if not self.draft or self.loading:
+        if not self.editable:
             return
         blocked = listener_busy(self.session.data)
         self.commit.setEnabled(self.draft.dirty and not blocked and not self.pending)
@@ -232,14 +250,16 @@ class Timeline(Page):
         self.redo.setEnabled(bool(self.draft.redo_stack))
         self.new.setEnabled(True)
         self.gallery.setEnabled(True)
-        self.badge.setText("Unsaved changes" if self.draft.dirty else
+        self.badge.setText("Reload failed" if self.load_error else "Unsaved changes" if self.draft.dirty else
                            "In use" if self.draft.doc["active"] else "Saved")
-        self.footer.setText("Wait for the listener to finish before saving." if blocked else
+        self.footer.setText("Each phrase can run an action immediately. A final phrase may arrive at stop."
+                            if self.per_phrase else
+                            "Wait for the listener to finish before saving." if blocked else
                             "Saving changes this pipeline everywhere it is used. Scripts run on complete text.")
 
     def inspect(self, *_):
         key, draft = self.chart.key, self.draft
-        if not draft or key is None:
+        if not self.editable or key is None:
             return
         self.controls()
         stage = isinstance(key, int)
@@ -254,7 +274,7 @@ class Timeline(Page):
             lane_title, description = title(step), detail(step)
             group = "Delivery   /   Final action" if action else f"Processing   /   Step {key+1}"
             if step["type"] in TOOLS:
-                action_text = "Edit text" if TOOLS[step["type"]][2] else ""
+                action_text = "Edit text" if TOOLS[step["type"]][2] else "Preview"
             elif step["type"] == "preset":
                 action_text = "Open pipeline"
                 description = "This step uses the saved pipeline. Editing it affects every reference."
@@ -289,7 +309,7 @@ class Timeline(Page):
         self.edit.setEnabled(bool(action_text))
 
     def open_step(self):
-        if not self.draft or not self.edit.isEnabled():
+        if not self.editable or not self.edit.isEnabled():
             return
         key = self.chart.key
         if key in ("capture", "recognition"):
@@ -308,7 +328,8 @@ class Timeline(Page):
         elif isinstance(key, int):
             step = self.draft.steps[key]
             if step["type"] in TOOLS:
-                self.shell.open(Fields, step, lambda new: self.replace(key, new))
+                draft = self.draft
+                self.shell.open(Fields, step, lambda new: self.replace(draft, key, new))
             elif step["type"] == "preset":
                 if self.draft.dirty:
                     self.shell.warn("Save this pipeline before opening a linked one.")
@@ -317,42 +338,65 @@ class Timeline(Page):
             elif step["name"].endswith(".py"):
                 self.python(step)
             else:
-                self.picker.classic()
+                if self.external():
+                    self.picker.classic()
+
+    def external(self):
+        if not self.editable:
+            return False
+        if self.draft.dirty:
+            self.shell.warn("Save or undo this draft before opening an external editor.")
+            return False
+        return True
+
+    def web(self):
+        if self.external():
+            self.picker.studio(False, self.name)
 
     def python(self, step=None):
-        self.picker.studio(True, name=self.name)
+        if self.external():
+            self.picker.studio(True, name=self.name)
 
     def add_filter(self):
-        self.shell.open(Gallery, self)
+        if self.editable:
+            self.shell.open(Gallery, self)
 
     def add(self, step):
+        if not self.editable:
+            return
+        draft = self.draft
         if step["type"] in TOOLS and TOOLS[step["type"]][2]:
-            self.shell.open(Fields, step, self.accept)
+            self.shell.open(Fields, step, lambda new: self.accept(draft, new))
         else:
-            self.accept(step)
+            self.accept(draft, step)
 
-    def accept(self, step):
+    def accept(self, draft, step):
+        if not self.editable or self.draft is not draft:
+            return
         try:
             self.redraw(self.draft.add(step, self.chart.key))
         except ValueError as exc:
             self.shell.warn(str(exc))
 
-    def replace(self, key, step):
+    def replace(self, draft, key, step):
+        if not self.editable or self.draft is not draft:
+            return
         self.draft.replace(key, step)
         self.redraw(key)
 
     def move_by(self, amount):
         key = self.chart.key
-        if isinstance(key, int) and not self.pending:
+        if isinstance(key, int) and self.editable:
             try:
                 self.redraw(self.draft.move(key, amount))
             except ValueError as exc:
                 self.shell.warn(str(exc))
 
     def drop(self):
-        self.redraw(self.draft.remove(self.chart.key))
+        if self.editable and isinstance(self.chart.key, int):
+            self.redraw(self.draft.remove(self.chart.key))
 
     def restore(self, redo=False):
-        if self.draft and not self.pending:
+        if self.editable:
             key = self.draft.undo(self.chart.key, redo=redo)
             self.redraw(key if key is not None else "recognition")
