@@ -72,7 +72,7 @@ def main():
             return 0
         if args.command == 'migrate':
             from .migrate import migrate
-            for line in migrate(apply=args.apply):
+            for line in migrate(apply=args.apply, runtime=args.runtime):
                 print(line)
             return 0
         if args.command in ('retry-pause', 'retry-resume', 'retry-status'):

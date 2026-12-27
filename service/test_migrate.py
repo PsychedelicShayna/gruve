@@ -116,6 +116,43 @@ class MigrationTests(unittest.TestCase):
         self.assertTrue(self.old.samefile(self.config))
         self.assertTrue(Home(self.config).resolve().luna)
 
+    def test_partial_installation_and_enrollment_after_rollback(self):
+        other = self.data.with_name("unused")
+        self.data.rename(other)
+        self.state.rename(self.state.with_name("unused"))
+        migrate(apply=True)
+        self.assertTrue(self.data.is_symlink())
+        self.assertTrue(self.state.is_symlink())
+        with signin.locked_store() as auth:
+            signin.save(auth, {"new": "xai"})
+        # The old client creates its directory and lock before checking.
+        self.data.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (self.data / "auth.lock").touch(mode=0o600)
+        self.assertEqual(signin.load(self.data / "auth.json"), {"new": "xai"})
+        self.assertEqual(paths.data_folder(), paths.data_home() / "gruve")
+        (self.state / "selection.json").write_text("after rollback")
+        self.assertEqual((paths.state_folder() / "selection.json").read_text(), "after rollback")
+
+    def test_terminal_daemon_on_custom_runtime(self):
+        runtime = self.old.parent / "alternate"
+        runtime.mkdir(mode=0o700)
+        controller = runtime / "controller.lock"
+        controller.touch()
+        controller.chmod(0o644)
+        with controller.open() as busy:
+            fcntl.flock(busy, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "in use"):
+                migrate(apply=True, runtime=runtime)
+        self.assertEqual(len(migrate(apply=True, runtime=runtime)), 3)
+
+    def test_linked_xdg_home_after_a_restart(self):
+        alias = self.old.parent.with_name("alias")
+        alias.symlink_to(self.old.parent)
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(alias)}):
+            self.assertEqual(len(migrate(apply=True)), 3)
+            self.assertEqual(migrate(apply=True), ["GRUVE folders are already in use."])
+            self.assertEqual(keys.load_key("anthropic"), "synthetic")
+
     def test_move_failure_returns_existing_gruve_files(self):
         with patch("os.rename", side_effect=OSError("disk full")), self.assertRaises(OSError):
             migrate(apply=True)

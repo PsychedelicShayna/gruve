@@ -8,6 +8,7 @@ may be present on both sides, including a second, partial set of keys.
 import fcntl
 import os
 import stat
+import tempfile
 from contextlib import ExitStack
 
 from ..core import paths
@@ -25,7 +26,7 @@ def _owned(path, *, directory=True, private=False):
         raise ValueError(f"Check the permissions on {path}")
 
 
-def _lock(stack, path, *, directory=False):
+def _lock(stack, path, *, directory=False, private=True):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     if directory:
         flags |= os.O_DIRECTORY
@@ -34,7 +35,7 @@ def _lock(stack, path, *, directory=False):
     fd = os.open(path, flags, 0o600)
     stack.callback(os.close, fd)
     if not directory:
-        _owned(path, directory=False, private=True)
+        _owned(path, directory=False, private=private)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -50,27 +51,32 @@ def _check_keys(folder):
 
 
 def _plan():
-    for role, home, relative in (
+    roots = (
         ("settings", paths.config_home(), "gruve"),
         ("data", paths.data_home(), "gruve"),
         ("state", paths.state_home(), "gruve/dictation"),
-    ):
+    )
+    if not any(os.path.lexists(home / paths.DICTATION) or (home / rel / _MOVING).exists()
+               for _, home, rel in roots):
+        return
+    if len({home.resolve() for _, home, _ in roots}) != len(roots):
+        raise ValueError("Use distinct XDG folders for settings, data and state")
+    for role, home, relative in roots:
         old, new = home / paths.DICTATION, home / relative
         if not home.is_absolute():
             raise ValueError("Migration requires absolute XDG paths")
         if old.is_symlink():
-            if old.resolve() != new or not new.is_dir() or new.is_symlink():
+            if old.resolve() != new.resolve() or not new.is_dir() or new.is_symlink():
                 raise ValueError(f"Unexpected compatibility link at {old}")
             if not (new / _MOVING).exists():
                 continue
-        if not os.path.lexists(old) and not (new / _MOVING).exists():
-            continue
         if new.parent != home and os.path.lexists(new.parent):
             _owned(new.parent)
         if os.path.lexists(new):
             _owned(new)
-        # An interrupted rename can leave the final alias still to be made.
-        if (new / _MOVING).exists():
+        # This also covers roots that never existed (e.g. no xAI login).
+        # A rollback must see credentials created *after* migration as well.
+        if not os.path.lexists(old) or (new / _MOVING).exists():
             if os.path.lexists(old) and not old.is_symlink():
                 raise ValueError(f"Two installations at {new} and {old}. Resolve the conflict before continuing.")
             source = new
@@ -109,10 +115,13 @@ def _move(role, old, new, source):
     marker = source / _MOVING
     if source == old:
         if not marker.exists():
-            with open(marker, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
-                stream.write(role.encode())
-                stream.flush()
-                os.fsync(stream.fileno())
+            with tempfile.TemporaryDirectory(dir=old, prefix=".moving-") as folder:
+                staged = os.path.join(folder, "ready")
+                with open(staged, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
+                    stream.write(role.encode())
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                rename(staged, marker)
         source.chmod(0o700)
         new.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with ExitStack() as revert:
@@ -129,24 +138,29 @@ def _move(role, old, new, source):
             revert.pop_all()
     if not os.path.lexists(old):
         old.symlink_to(os.path.relpath(new, old.parent), target_is_directory=True)
-    if not old.is_symlink() or old.resolve() != new:
+    if not old.is_symlink() or old.resolve() != new.resolve():
         raise ValueError(f"Another installation appeared at {old}. Kept both folders.")
     _sync(new.parent)
     _sync(old.parent)
-    (new / _MOVING).unlink()
+    (new / _MOVING).unlink(missing_ok=True)
     _sync(new)
 
 
-def migrate(*, apply=False):
+def migrate(*, apply=False, runtime=None):
     plan = list(_plan())
     if not plan:
         return ["GRUVE folders are already in use."]
     if apply:
         with ExitStack() as locks:
-            runtime = paths.runtime_folder(paths.DICTATION)
-            runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _lock(locks, runtime / "controller.lock")
+            for directory in {paths.runtime_folder(paths.DICTATION), runtime} - {None}:
+                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                # A terminal launch with umask 022 can leave a 0644 empty lock.
+                _lock(locks, directory / "controller.lock", private=False)
             for role, old, new, source in plan:
+                if source == new:
+                    new.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    _owned(new)
+                    new.chmod(0o700)
                 _lock(locks, source, directory=True)
                 if role == "data":
                     # The detached refresh worker takes these in this order.
