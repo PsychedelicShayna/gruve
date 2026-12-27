@@ -12,9 +12,7 @@ use crate::Conversation;
 /// By default NeoPi repeats a request ten times. While the connection is lost, that takes minutes
 /// in which the person hears nothing.
 ///
-/// The others can each give the assistant tools of NeoPi's own, in spite of `--no-tools`; a memory
-/// does so when it is switched on while NeoPi runs. It would also keep what the person says, add
-/// what it knows to the instructions, and can hold up the first turn.
+/// Memory can add tools, keep what the person says and delay the first turn.
 pub(crate) const SETTINGS: &str = "\
 retry:
   maxRetries: 2
@@ -47,9 +45,8 @@ impl Launch {
     pub(crate) fn command(&self) -> anyhow::Result<Command> {
         let mut command = Command::new(&self.program);
 
-        // The caller's tools are the only ones, and the caller checks what they do. NeoPi would
-        // otherwise ask somebody for permission before each call, and nobody would see it.
-        command.args(["--no-tools", "--approval-mode", "yolo"]);
+        // The person cannot see a terminal prompt. Only the main assistant gets a shell.
+        command.args(["--approval-mode", "yolo"]);
 
         match &self.conversation {
             None => {

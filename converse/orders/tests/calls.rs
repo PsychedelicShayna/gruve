@@ -53,7 +53,7 @@ fn every_choice_the_model_is_offered_can_be_read() {
     }
 
     for kind in choices("delegate", "kind") {
-        let arguments = json!({"task": "Look.", "kind": kind, "folder": "/tmp/garden"});
+        let arguments = json!({"task": "Look.", "kind": kind, "steps": [{"do": "picture"}]});
         let tool = read_call("delegate", &arguments);
         assert!(matches!(tool, Tool::Delegate { .. }), "{tool:?}");
     }
@@ -235,12 +235,17 @@ fn a_bad_call_is_explained() {
         (
             "delegate",
             json!({"task": "Look."}),
-            "A new worker needs a `kind`: scout, hands or builder.",
+            "A new worker needs a `kind`: scout or hands.",
+        ),
+        (
+            "delegate",
+            json!({"task": "Choose a key.", "kind": "hands"}),
+            "Use bash for computer work. Hands needs exact steps.",
         ),
         (
             "delegate",
             json!({"task": "Tidy up.", "kind": "builder"}),
-            "A builder needs the `folder` they named.",
+            "`kind` must be one of scout, hands.",
         ),
         (
             "delegate",
@@ -361,6 +366,9 @@ fn the_instructions_name_every_tool_and_never_mention_sound() {
     for tool in tools() {
         let name = format!("`{}`", tool["name"].as_str().unwrap());
         assert!(INSTRUCTIONS.contains(&name), "{name}");
+    }
+    for native in ["bash", "read"] {
+        assert!(INSTRUCTIONS.contains(&format!("`{native}`")));
     }
     let instructions = INSTRUCTIONS.to_lowercase();
     for word in ["sound", "beep", "bell"] {

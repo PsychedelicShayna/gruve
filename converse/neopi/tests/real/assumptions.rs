@@ -107,7 +107,9 @@ async fn only_our_tools_exist_and_they_outlive_a_session() {
         .unwrap();
     assert_eq!(state["approvalMode"], "yolo");
 
-    let ours = ["report", "speak", "delegate"].map(str::to_owned).into();
+    let ours = ["report", "speak", "delegate", "bash", "read"]
+        .map(str::to_owned)
+        .into();
     assert_eq!(offer_tools(&mut neopi, &mut requests).await, ours);
     neopi.request(json!({"type": "new_session"})).await.unwrap();
     assert_eq!(offer_tools(&mut neopi, &mut requests).await, ours);

@@ -43,7 +43,7 @@
   {
     "name": "delegate",
     "label": "delegate",
-    "description": "Give work to a worker, continue one, or stop one. Workers know nothing about this conversation, so write down everything they need: exact names, numbers, wording, and what to bring back. It returns at once; the outcome arrives later as a message.",
+    "description": "Delegate web or picture research to a scout, run exact steps, continue or stop a worker. Use bash yourself for computer control. Workers know nothing about this conversation, so write down everything they need: exact names, numbers, wording, and what to bring back. It returns at once; the outcome arrives later as a message.",
     "parameters": {
       "type": "object",
       "additionalProperties": false,
@@ -52,8 +52,8 @@
         "task": {"type": "string", "description": "Complete instructions. May be empty if steps alone are the job. With stop, the reason."},
         "kind": {
           "type": "string",
-          "enum": ["scout", "hands", "builder"],
-          "description": "For a new worker. scout: searches and reads the web, and looks at pictures you have taken. hands: looks at and operates the window the person was in. builder: files and shell in one folder, only if they asked for such work."
+          "enum": ["scout", "hands"],
+          "description": "For a new worker. scout: searches and reads the web, and looks at pictures you have taken. hands: exact steps only, with an empty task. It cannot reason or choose actions."
         },
         "steps": {
           "type": "array",
@@ -78,7 +78,6 @@
           }
         },
         "worker": {"type": "string", "description": "Continue or stop this worker, for example w1."},
-        "folder": {"type": "string", "description": "builder only: the folder they named."},
         "stop": {"type": "boolean"}
       }
     }

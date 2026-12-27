@@ -48,14 +48,29 @@ impl NeoPi {
             "there is no folder {}",
             launch.working_folder.display()
         );
-        Self::run(launch.command()?, "")
+        // --tools would prevent registering RPC host tools. Select the built-ins with
+        // NeoPi's session API and keep the extension available across new_session.
+        let folder = tempfile::tempdir().context("making room for the assistant")?;
+        let extension = folder.path().join("number-one.js");
+        fs::write(&extension, include_str!("number-one.js"))?;
+        let mut command = launch.command()?;
+        command.arg("-e").arg(extension);
+        Self::run_in(
+            command,
+            "tools:\n  xdev: false\nbash:\n  enabled: true\n",
+            folder,
+        )
     }
 
     /// Starts any NeoPi, not just the assistant's. The command brings what is special about it, and
     /// `settings` are added to GRUVE's own. They come before the person's and count for this
     /// process alone.
-    pub fn run(mut command: Command, settings: &str) -> anyhow::Result<Self> {
+    pub fn run(command: Command, settings: &str) -> anyhow::Result<Self> {
         let folder = tempfile::tempdir().context("making room for the settings")?;
+        Self::run_in(command, settings, folder)
+    }
+
+    fn run_in(mut command: Command, settings: &str, folder: TempDir) -> anyhow::Result<Self> {
         let settings_file = folder.path().join("settings.yml");
         fs::write(&settings_file, format!("{SETTINGS}{settings}"))
             .context("writing the settings")?;
@@ -108,7 +123,9 @@ impl NeoPi {
         self.request(json!({"type": "set_host_tools", "tools": tools}))
             .await?;
 
-        let state = self.check_tools(name_tools(&tools)).await?;
+        let mut wanted = name_tools(&tools);
+        wanted.extend(["bash", "read"]);
+        let state = self.check_tools(wanted).await?;
         self.choose_events(events).await?;
         Ok(state)
     }
