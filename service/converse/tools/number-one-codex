@@ -1,0 +1,218 @@
+#!/usr/bin/python3 -I
+"""Run a separate conversation on the current desktop, with a matching listener and panel."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+PROGRAM = HERE / "gruve-converse"
+CONTROL = [PROGRAM, "--profile", "codex"]
+LEGACY = Path.home() / ".local/bin/gruve-converse"
+UNIT = "gruve-number-one.service"
+HELP = """Number One • Codex trial
+
+  try       Temporarily switch from the regular assistant and restore it on exit.
+  on        Start only if the microphone is free. Ctrl+C ends the session.
+  toggle    Start a trial or end this trial from the application launcher.
+  status    Check readiness and follow-up state.
+  stop      Cancel the current order and speech.
+  off       End the trial from another terminal.
+  say TEXT  Give a typed order. Talk, events and kept are also available.
+
+Say “Number One” or “Computer” followed by your order. This assistant can run
+Bash commands as you without confirmation. Use it in a trusted room.
+"""
+
+
+def setup():
+    os.umask(0o077)
+    # The desktop launcher often has a shorter search path than a terminal.
+    local_bin = str(Path.home() / ".local/bin")
+    if local_bin not in os.get_exec_path():
+        os.environ["PATH"] = local_bin + os.pathsep + os.environ.get("PATH", os.defpath)
+    if not os.environ.get("GRUVE_LISTENER_MODELS"):
+        candidates = [
+            Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "gruve/listener/models",
+            Path.home() / ".local/share/eva-ears/models",
+        ]
+        for path in candidates:
+            if (path / "parakeet").is_dir() and (path / "vad").is_dir():
+                os.environ["GRUVE_LISTENER_MODELS"] = str(path)
+                break
+
+
+def tell(message):
+    print(message, flush=True)
+    if sys.argv[1:2] == ["toggle"] and shutil.which("notify-send"):
+        try:
+            subprocess.run(["notify-send", "Number One", message], timeout=5, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def active():
+    return subprocess.run([*CONTROL, "status"], capture_output=True, timeout=3).returncode == 0
+
+
+def wait_for_audio(service):
+    for _ in range(200):
+        if service.poll() is not None:
+            raise RuntimeError("The trial stopped before the microphone opened.")
+        result = subprocess.run([*CONTROL, "status", "--json"], capture_output=True, timeout=3)
+        if result.returncode == 0:
+            status = json.loads(result.stdout)
+            if status.get("listening") is None:
+                return "Talk is available. Wake words are off in the trial settings."
+            if status.get("listener_ready"):
+                return status["listening"]
+        time.sleep(.15)
+    raise RuntimeError("No microphone audio arrived. Check the selected input and the local models.")
+
+
+def pause_regular(runtime):
+    # Inspect and end the very same service on the very same connection. Avoid
+    # stopping another trial or taking over in the middle of a job.
+    path = runtime / "gruve/converse.sock"
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(20)
+        try:
+            conn.connect(str(path))
+        except (FileNotFoundError, ConnectionRefusedError):
+            return False
+        pid, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid() or not LEGACY.is_file() or not LEGACY.samefile(f"/proc/{pid}/exe"):
+            raise RuntimeError("Another assistant owns the microphone. End it before starting a trial.")
+        with conn.makefile("rb") as reply:
+            conn.sendall(b'{"status":true}\n')
+            status = json.loads(reply.readline(1_048_576))["status"]
+            now = status["snapshot"]
+            if (status["is_waiting"] or now["run_open"] or now["speaking"] or now["workers"]
+                    or now["utterances"] or now["ear"] not in ("off", "asleep")):
+                raise RuntimeError("The regular assistant is busy. Finish its turn first.")
+            # The socket can close a moment before the process releases its lock.
+            fd = os.pidfd_open(pid)
+            try:
+                conn.sendall(b'{"end":true}\n')
+                if reply.readline():
+                    raise RuntimeError("The regular assistant declined to end.")
+                exited = select.poll()
+                exited.register(fd, select.POLLIN)
+                exited.poll(5000)
+            finally:
+                os.close(fd)
+    return True
+
+
+def restore_regular():
+    # The normal desktop menu owns this transient unit. Restart only if this
+    # process previously paused its service. Keep the original configuration.
+    args = ["systemd-run", "--user", "--quiet", f"--unit={UNIT}"]
+    for key in ("DISPLAY", "XAUTHORITY", "I3SOCK", "PATH", "GRUVE_LISTENER_MODELS"):
+        if os.environ.get(key):
+            args.append(f"--setenv={key}={os.environ[key]}")
+    restored = subprocess.run([*args, LEGACY, "on"], capture_output=True, timeout=10)
+    for _ in range(80):
+        if subprocess.run([LEGACY, "status"], capture_output=True, timeout=2).returncode == 0:
+            tell("The regular assistant is back on.")
+            return
+        if restored.returncode:
+            break
+        time.sleep(.1)
+    raise RuntimeError("The regular assistant could not restart. Turn it on in the GRUVE menu.")
+
+
+def panel():
+    feed = subprocess.Popen([*CONTROL, "events"], stdout=subprocess.PIPE)
+    try:
+        view = subprocess.Popen([HERE / "gruve-overlay", "play", "-"], stdin=feed.stdout)
+    finally:
+        feed.stdout.close()
+    return feed, view
+
+
+def run_trial(switch):
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    with (runtime / "gruve-codex-trial.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if active():
+            raise RuntimeError("Codex is already on.")
+        if not os.environ.get("DISPLAY") or not shutil.which("npi-nightly"):
+            raise RuntimeError("Start Number One on your X11 desktop with npi-nightly available.")
+        for name in ("gruve-converse", "gruve-listen", "gruve-overlay"):
+            if not os.access(HERE / name, os.X_OK):
+                raise RuntimeError(f"The trial is missing {name}.")
+        stopped = False
+        service = None
+        children = []
+        ending = False
+
+        def end(_sig, _frame):
+            nonlocal ending
+            ending = True
+            if service and service.poll() is None:
+                service.terminate()
+
+        signal.signal(signal.SIGINT, end)
+        signal.signal(signal.SIGTERM, end)
+        try:
+            if switch:
+                stopped = pause_regular(runtime)
+            if ending:
+                return 0
+            service = subprocess.Popen([*CONTROL, "on"], start_new_session=True)
+            for _ in range(120):
+                if ending or service.poll() is not None:
+                    break
+                if active():
+                    children.extend(panel())
+                    tell(wait_for_audio(service))
+                    if children[-1].poll() is not None:
+                        tell("The overlay could not start. Voice control is still available.")
+                    return service.wait()
+                time.sleep(.1)
+            if ending:
+                return 0
+            raise RuntimeError("The trial did not start. Check settings or use try to switch assistants.")
+        finally:
+            if service and service.poll() is None:
+                service.terminate()
+                service.wait(timeout=20)
+            for child in children:
+                try:
+                    child.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    child.terminate()
+                    child.wait(timeout=3)
+            if stopped:
+                restore_regular()
+
+
+def main(args):
+    if not args or args in (["--help"], ["-h"]):
+        print(HELP)
+        return 0
+    setup()
+    if args == ["toggle"] and active():
+        args = ["off"]
+    if args in (["try"], ["on"], ["toggle"]):
+        return run_trial(args != ["on"])
+    if args[0] not in {"off", "stop", "say", "talk", "status", "events", "kept"}:
+        raise RuntimeError(HELP)
+    os.execv(PROGRAM, [*CONTROL, *args])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (RuntimeError, OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+        tell(f"Number One could not continue. {error}")
+        sys.exit(1)

@@ -1,0 +1,97 @@
+#!/usr/bin/python3 -I
+"""Install an immutable Number One build alongside GRUVE. Never start either service."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import tomllib
+
+
+def prepare_settings(config):
+    path = config / "gruve/converse/codex.toml"
+    if path.exists():
+        return
+    regular = config / "bnuuy-stt/config.toml"
+    settings = {}
+    if regular.is_file():
+        settings = tomllib.loads(regular.read_text()).get("converse", {})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x") as output:
+        print('[converse]\nenabled = true\nwake_words = true', file=output)
+        print('model = "openai-codex/gpt-6.3-astra"\nthinking = "low"', file=output)
+        for key in ("voice_model", "scout_model", "scout_model_at", "pause_media"):
+            if key in settings:
+                print(f"{key} = {json.dumps(settings[key], ensure_ascii=False)}", file=output)
+
+
+def install(directory, prefix, config):
+    os.umask(0o077)
+    launcher = Path(__file__).resolve().with_name("number-one-codex")
+    files = [launcher, *(directory / name for name in ("gruve-converse", "gruve-listen", "gruve-overlay"))]
+    digest = hashlib.sha256()
+    for file in files:
+        if not file.is_file() or not os.access(file, os.X_OK):
+            raise SystemExit(f"Missing executable {file}")
+        digest.update(file.name.encode())
+        with file.open("rb") as source:
+            digest.update(hashlib.file_digest(source, "sha256").digest())
+
+    root = prefix / "lib/number-one-codex"
+    release = root / digest.hexdigest()[:16]
+    dest = prefix / "bin" / launcher.name
+    current = root / "current"
+    target = current / launcher.name
+    desktop = prefix / "share/applications/number-one-codex.desktop"
+    if os.path.lexists(dest) and (not dest.is_symlink() or dest.readlink() != target):
+        raise SystemExit(f"Another program already owns {dest}")
+    if os.path.lexists(current) and (not current.is_symlink() or current.resolve().parent != root.resolve()):
+        raise SystemExit(f"Unrecognised installation at {current}")
+    if os.path.lexists(desktop) and (desktop.is_symlink() or "X-GRUVE-Trial=codex\n" not in desktop.read_text()):
+        raise SystemExit(f"Another application owns {desktop}")
+    if any(c in str(dest) for c in '\n\r"$\x60\\%'):
+        raise SystemExit("The installation path contains special characters for a desktop entry.")
+    root.mkdir(parents=True, exist_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    desktop.parent.mkdir(parents=True, exist_ok=True)
+    prepare_settings(config)
+    if not release.exists():
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            stage = Path(tmp) / "release"
+            stage.mkdir()
+            for file in files:
+                shutil.copyfile(file, stage / file.name)
+                (stage / file.name).chmod(0o700)
+            stage.rename(release)
+    if release.is_symlink() or any((release / f.name).read_bytes() != f.read_bytes() for f in files):
+        raise SystemExit(f"The contents of {release} have changed")
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        link = Path(tmp) / "current"
+        link.symlink_to(release.name)
+        link.replace(current)
+    if not dest.is_symlink():
+        dest.symlink_to(target)
+    desktop.write_text(f"""[Desktop Entry]
+Type=Application
+Name=Number One (Codex trial)
+Comment=Temporarily switch to hands-free voice control or end the trial
+Exec="{dest}" toggle
+Icon=audio-input-microphone
+Terminal=false
+StartupNotify=false
+Categories=Utility;Accessibility;
+X-GRUVE-Trial=codex
+""")
+    print(f"Installed {dest} from {release}. No service was changed.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binaries", type=Path, help="directory with the service, listener and overlay")
+    parser.add_argument("--prefix", type=Path, default=Path.home() / ".local")
+    parser.add_argument("--config", type=Path, default=os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    args = parser.parse_args()
+    install(args.binaries.resolve(), args.prefix.resolve(), args.config.resolve())
