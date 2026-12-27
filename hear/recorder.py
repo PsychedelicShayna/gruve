@@ -17,6 +17,12 @@ from ..core import process as _  # In a test, it replaces the recorders with one
 RATE = 16000
 
 
+def rejection_warning(kept, size):
+    if kept < size / 4:
+        amount = "all audio" if kept == 0 else f"{100 * (1 - kept / size):.0f}% of the audio"
+        return f"Recording gate excluded {amount}. The original WAV is saved locally."
+
+
 class _KeepOriginal:
     """Write through to the private recovery file before testing the gates."""
     def __init__(self, source, archive):
@@ -192,9 +198,7 @@ class Capture:
         recordings.prune_recordings()
         if self.feed != self.raw:
             kept = self.feed.stat().st_size // 2 * 2
-            if kept < size / 4:
-                amount = "all audio" if kept == 0 else f"{100 * (1 - kept / size):.0f}% of the audio"
-                warning = f"Recording gate excluded {amount}. The original WAV is saved locally."
+            if warning := rejection_warning(kept, size):
                 self.gate_warning = " ".join(filter(None, [self.gate_warning, warning]))
             if not kept:
                 return None, 0

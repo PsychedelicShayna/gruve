@@ -29,7 +29,7 @@ import signal
 import socket
 import sys
 
-from ..hear.recorder import Capture
+from ..hear.recorder import Capture, rejection_warning
 from ..hear.envelope import preview
 from ..hear.recordings import retained_path
 from ..core.engines import RECOGNITION, AFTER_STOP, STREAMING
@@ -153,6 +153,10 @@ class Recording:
             return audio
         try:
             prepared = self.scan.finish(audio)
+            if self.scan.gate.options.custom_gate:
+                removed = sum(end - start for start, end in self.scan.cuts)
+                kept = self.scan.samples - removed if prepared is not None else 0
+                self.capture.gate_warning = rejection_warning(kept, self.scan.samples)
             if self.provider is not None:
                 self.provider.pauses = self.scan.pauses()
             return prepared

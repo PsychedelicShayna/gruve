@@ -5,6 +5,7 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -28,13 +29,39 @@ def _check_cutter():
     raise RuntimeError("Level pauses need a matching gruve-segments. Rebuild hear/segments in release mode.")
 
 
-def _uncovered(events, total):
-    """Number of samples outside all requested spans, accounting for overlap."""
-    end = covered = 0
+def _gaps(events, total):
+    end = 0
     for entry in sorted(events, key=lambda event: event["from"]):
-        covered += max(0, entry["to"] - max(entry["from"], end))
+        if entry["from"] > end:
+            yield end, entry["from"]
         end = max(end, entry["to"])
-    return max(0, total - covered)
+    if end < total:
+        yield end, total
+
+
+def _skipped_sound(source, events, floor):
+    """Check up to 128 short windows. Ordinary silence between phrases is expected."""
+    gaps = list(_gaps(events, source.tell() // 2))
+    missed = sum(end - start for start, end in gaps)
+    if not events or not missed:
+        return missed
+    # Alert on sound within 12 dB of the configured floor. Check each of
+    # several positions per gap, skipping small gaps covered by the margins.
+    threshold = (32768 * 10 ** ((floor - 12) / 20)) ** 2
+    remaining = 128
+    for start, end in gaps:
+        if end - start < 1600:
+            continue
+        count = min(remaining, 16, (end - start) // 512)
+        for i in range(count):
+            at = start + (end - start - 512) * i // max(1, count - 1)
+            pcm = os.pread(source.fileno(), 1024, 2 * at)
+            if len(pcm) == 1024 and sum(n * n for (n,) in struct.iter_unpack("<h", pcm)) >= 512 * threshold:
+                return missed
+        remaining -= count
+        if not remaining:
+            break
+    return 0
 
 
 class Segments(FollowingProvider):
@@ -68,9 +95,10 @@ class Segments(FollowingProvider):
 
         def ready(text):
             if self.settings.pause_db is not None:
-                missed = _uncovered(spans, session.source.tell() // 2)
-                if missed and (not spans or missed >= 1600):
-                    session.warn(f"The pause floor skipped {missed / 16000:.1f} s. Check the local WAV for quiet words.")
+                with contextlib.suppress(OSError):
+                    missed = _skipped_sound(session.source, spans, self.settings.pause_db)
+                    if missed:
+                        session.warn(f"The pause floor skipped {missed / 16000:.1f} s. Check the local WAV for quiet words.")
             session.ready(text)
 
         options = SimpleNamespace(provider=self.provider, model=self.model, language=self.language,

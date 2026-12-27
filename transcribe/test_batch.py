@@ -97,7 +97,9 @@ class BatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.dict(
                 os.environ, GRUVE_ENGINE_SETTINGS=root, GRUVE_ENGINE_ID="soniox"):
             CaptureOptions("off", floor_db=-48).store("soniox", AFTER_STOP, root)
-            self.drive("start", "stop")
+            completed = self.drive("start", "stop")[3]
+            self.assertIn("excluded all audio", completed["warning"])
+            self.assertIn("saved locally", completed["warning"])
             self.load.assert_not_called()
             self.provider.transcribe_recording.assert_not_called()
             self.archive()
