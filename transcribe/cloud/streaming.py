@@ -34,18 +34,28 @@ async def read(socket):
     if not isinstance(event, dict):
         raise ProtocolError("Expected a provider event")
     if event.get("error_code") is not None or event.get("type") in ("error", "Error"):
-        raise ProtocolError("Provider refused the audio stream. Check the selected model and sign-in.")
+        code = event.get("error_code")
+        detail = f" (code {code})" if type(code) is int else ""
+        raise ProtocolError(f"Provider refused the audio stream{detail}. Check the model, sign-in and usage limits.")
     return event
 
 
 async def exchange(socket, protocol, session, emit, *, model):
     """Drain the sender and reader together. A peer close is never a final."""
+    closing = False
+
+    async def receive_event():
+        event = await read(socket)
+        if not closing and protocol.commit_ack and event.get("type") == protocol.commit_ack:
+            raise ProtocolError("Streaming committed audio before recording stopped")
+        return event
+
     async with asyncio.timeout(12):
         if protocol.initial:
             await socket.send(protocol.initial)
         if protocol.ready:
             while True:
-                event = await read(socket)
+                event = await receive_event()
                 if event.get("type") == protocol.ready:
                     reported = (event.get("configuration") or {}).get("speech_model")
                     if reported and reported != model:
@@ -53,7 +63,6 @@ async def exchange(socket, protocol, session, emit, *, model):
                     break
 
     samples = 0
-    closing = False
 
     def preview(text, state):
         emit({"type": "segment", "id": 1, "from": 0, "to": samples, "state": state, "text": text})
@@ -61,11 +70,18 @@ async def exchange(socket, protocol, session, emit, *, model):
     async def send():
         nonlocal samples, closing
         pending = bytearray()
+        clock = asyncio.get_running_loop().time
+        next_frame = clock()
         async for data in session.audio(FRAME):
             pending.extend(data)
             while len(pending) >= FRAME:
                 frame = bytes(pending[:FRAME])
                 del pending[:FRAME]
+                if protocol.paced:
+                    # Keep at most two frames of catch-up credit when the
+                    # connection or a send stalls. Never burst a long backlog.
+                    await asyncio.sleep(max(0, next_frame - clock()))
+                    next_frame = max(clock(), next_frame + .1)
                 samples += FRAME // 2
                 await socket.send(protocol.audio(frame))
         if len(pending) % 2:
@@ -82,7 +98,7 @@ async def exchange(socket, protocol, session, emit, *, model):
 
     async def receive():
         while True:
-            event = await read(socket)
+            event = await receive_event()
             before = protocol.text
             if protocol.update(event):
                 if not closing:
@@ -99,7 +115,8 @@ async def exchange(socket, protocol, session, emit, *, model):
         if reader in done:
             reader.result()  # Propagate a provider error even if the mic is still open.
         await sender
-        text = await asyncio.wait_for(reader, 30)
+        # Follower.finish owns the stop deadline, including a late commit.
+        text = await reader
         preview(text, "text")
         return text
     finally:
@@ -146,7 +163,14 @@ class Streaming(FollowingProvider):
             # Provider error text, headers, and websocket tracebacks are private.
             status = getattr(getattr(error, "response", None), "status_code", None)
             detail = f" (HTTP {status})" if type(status) is int else ""
+            code = getattr(getattr(error, "rcvd", None), "code", None)
+            if type(code) is int:
+                detail = f" (WebSocket {code})"
             raise RuntimeError(f"{self.model} stream failed before confirmation{detail}") from None
+
+    def capture_warning(self):
+        if self.session and self.session.done.is_set() and self.session.error:
+            return "Stream disconnected. Recording continues locally. Stop to save the audio."
 
     def transcribe_recording(self, path, timeout, key, cleanup, language):
         # Never submit the audio as a second, differently priced batch request.

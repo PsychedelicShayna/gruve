@@ -41,6 +41,8 @@ def resample(pcm):
 
 class Stream:
     initial = ready = None
+    commit_ack = None
+    paced = False
 
     def __init__(self):
         self.text = ""
@@ -83,6 +85,7 @@ class Soniox(Stream):
 
 
 class AssemblyAI(Stream):
+    paced = True
     ready = "Begin"
     end = (packet({"type": "ForceEndpoint"}), packet({"type": "Terminate"}))
 
@@ -102,13 +105,14 @@ class AssemblyAI(Stream):
             self.turns[number] = (string(event["transcript"]).strip(), event.get("end_of_turn") is True)
             self.text = " ".join(self.turns[k][0] for k in sorted(self.turns) if self.turns[k][0])
         if event.get("type") == "Termination":
-            if not all(closed for _, closed in self.turns.values()):
+            if not all(closed or not text for text, closed in self.turns.values()):
                 raise ProtocolError("AssemblyAI ended with an unfinished turn")
             return True
         return False
 
 
 class Grok(Stream):
+    paced = True
     ready = "transcript.created"
     end = (packet({"type": "audio.done"}),)
 
@@ -121,6 +125,17 @@ class Grok(Stream):
         self.parts = {}
         self.draft = ""
 
+    @staticmethod
+    def word_range(event):
+        words = event.get("words")
+        if not words:
+            return None
+        first, last = words[0]["start"], words[-1]["end"]
+        if (any(type(value) not in (int, float) or not math.isfinite(value)
+                for value in (first, last)) or not 0 <= first < last):
+            raise ProtocolError("Invalid Grok word timestamps")
+        return first, last
+
     def update(self, event):
         if event.get("type") == "transcript.partial":
             start = event["start"]
@@ -130,6 +145,7 @@ class Grok(Stream):
             # One utterance-final result can replace several chunk-final
             # results. Use time ranges so deliberate repetition survives.
             if event.get("is_final") is True:
+                span = self.word_range(event)
                 if event.get("speech_final") is True:
                     duration = event.get("duration")
                     if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
@@ -138,7 +154,16 @@ class Grok(Stream):
                     for previous in tuple(self.parts):
                         if start <= previous < end:
                             del self.parts[previous]
-                self.parts[start] = part
+                        elif previous < start:
+                            # Utterance boundaries can move slightly when
+                            # the recognizer revises its first chunk.
+                            _, earlier = self.parts[previous]
+                            if earlier and earlier[1] > start:
+                                if span and span[0] <= earlier[0] and earlier[1] <= span[1]:
+                                    del self.parts[previous]
+                                else:
+                                    raise ProtocolError("Ambiguous Grok utterance boundary")
+                self.parts[start] = part, span
                 self.draft = ""
             elif event.get("is_final") is False:
                 self.draft = part
@@ -146,14 +171,23 @@ class Grok(Stream):
                 raise ProtocolError("Grok omitted transcript state")
             self.text = " ".join(filter(None, (self.confirmed(), self.draft)))
         if event.get("type") == "transcript.done":
-            # Grok often sends an empty final frame after finalizing each
-            # utterance separately. It can also send a remaining suffix.
+            # An empty flush is common. For a nonempty flush, trust the
+            # audio positions alone. A speaker may repeat a whole phrase.
             last = string(event["text"]).strip()
             confirmed = self.confirmed()
-            if last and confirmed and not last.startswith(confirmed):
-                self.text = f"{confirmed} {last}"
-            elif last:
-                self.text = last
+            if last:
+                if confirmed:
+                    span = self.word_range(event)
+                    for start, (text, previous) in tuple(self.parts.items()):
+                        if not text:
+                            continue
+                        if not span or not previous:
+                            raise ProtocolError("Ambiguous Grok final transcript")
+                        if span[0] <= previous[0] and previous[1] <= span[1]:
+                            del self.parts[start]
+                        elif previous[1] > span[0]:
+                            raise ProtocolError("Overlapping Grok final transcript")
+                self.text = " ".join(filter(None, (self.confirmed(), last)))
             elif self.draft:
                 raise ProtocolError("Grok ended with unfinished words")
             else:
@@ -162,12 +196,13 @@ class Grok(Stream):
         return False
 
     def confirmed(self):
-        return " ".join(self.parts[k] for k in sorted(self.parts) if self.parts[k])
+        return " ".join(self.parts[k][0] for k in sorted(self.parts) if self.parts[k][0])
 
 
 class OpenAI(Stream):
     url = "wss://api.openai.com/v1/realtime?intent=transcription"
     ready = "session.updated"
+    commit_ack = "input_audio_buffer.committed"
     end = (packet({"type": "input_audio_buffer.commit"}),)
     prefix = "conversation.item.input_audio_transcription."
 
@@ -195,13 +230,13 @@ class OpenAI(Stream):
         kind = event.get("type")
         if kind == self.prefix + "failed":
             raise ProtocolError("OpenAI could not transcribe the recording")
-        if kind not in ("input_audio_buffer.committed", self.prefix + "delta", self.prefix + "completed"):
+        if kind not in (self.commit_ack, self.prefix + "delta", self.prefix + "completed"):
             return False
         item = string(event["item_id"])
         if not item or (self.item is not None and self.item != item):
             raise ProtocolError("Unexpected OpenAI transcription item")
         self.item = item
-        if kind == "input_audio_buffer.committed":
+        if kind == self.commit_ack:
             self.committed = item
         elif kind == self.prefix + "delta":
             self.text += string(event["delta"])

@@ -51,6 +51,7 @@ class Recording:
 
     def __init__(self, args, provider):
         self.key = provider.preflight()
+        self.capture_warning = getattr(provider, "capture_warning", None)
         self.scan = None
         self.untrimmed = None  # Why silence could not be removed.
         self.link = None
@@ -92,6 +93,9 @@ class Recording:
             raise
 
     def advance(self) -> None:
+        if self.capture_warning and (warning := self.capture_warning()):
+            emit("recording", type="warning", warning=warning)
+            self.capture_warning = None
         if self.link is not None:
             self.link.refresh()
         if self.scan is None:

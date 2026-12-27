@@ -4,11 +4,15 @@ import base64
 import contextlib
 import json
 import struct
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from . import streaming
+from .. import batch
 from .stream_protocol import ADAPTERS, AssemblyAI, Grok, OpenAI, ProtocolError, Soniox, resample
 from ...core.engines import RECOGNITION, STREAMING, models
 from ...service.engine_specs import engine_spec
@@ -62,6 +66,8 @@ class WireFormats(unittest.TestCase):
         stream.update(dict(type="Turn", turn_order=2, transcript="Never", end_of_turn=False))
         with self.assertRaises(ProtocolError):
             stream.update({"type": "Termination"})
+        stream.update(dict(type="Turn", turn_order=2, transcript="", end_of_turn=False))
+        self.assertTrue(stream.update({"type": "Termination"}))
 
     def test_grok_can_finalize_twice_and_finish_with_an_empty_confirmation(self):
         stream = Grok("grok-voice-transcribe-2.0", "en")
@@ -84,6 +90,35 @@ class WireFormats(unittest.TestCase):
                                text=text, is_final=True, speech_final=end))
         self.assertTrue(stream.update({"type": "transcript.done", "text": ""}))
         self.assertEqual(stream.text, "Go. A B C. Go.")
+
+    def test_grok_shifted_utterance_boundary_must_still_cover_the_chunk(self):
+        for first in (.1, .3):
+            stream = Grok("grok-voice-transcribe-2.0", "en")
+            stream.update(dict(type="transcript.partial", start=0, text="Go", is_final=True,
+                               words=[dict(start=.1, end=.6)]))
+            event = dict(type="transcript.partial", text="Go home", start=.05, duration=2,
+                         is_final=True, speech_final=True, words=[dict(start=first, end=1.9)])
+            if first == .1:
+                stream.update(event)
+                self.assertEqual(stream.text, "Go home")
+            else:
+                with self.assertRaises(ProtocolError):
+                    stream.update(event)
+
+    def test_grok_uses_audio_positions_for_a_nonempty_flush(self):
+        for first, expected in ((1, "Go Go home"), (0, "Go home"), (.2, None), (None, None)):
+            with self.subTest(first=first):
+                stream = Grok("grok-voice-transcribe-2.0", "en")
+                stream.update(dict(type="transcript.partial", start=0, text="Go", is_final=True,
+                                   words=[dict(start=.1, end=.6)]))
+                flush = dict(type="transcript.done", text="Go home",
+                             words=[dict(start=first, end=2)] if first is not None else [])
+                if expected:
+                    self.assertTrue(stream.update(flush))
+                    self.assertEqual(stream.text, expected)
+                else:
+                    with self.assertRaises(ProtocolError):
+                        stream.update(flush)
 
     def test_openai_matches_the_committed_item_and_replaces_deltas(self):
         stream = OpenAI("gpt-live-transcribe", "es")
@@ -124,6 +159,38 @@ class FakeSocket:
         return json.dumps(message)
 
 
+class Integration(unittest.TestCase):
+    def test_batch_warns_once_when_a_stream_dies_and_keeps_the_recorder(self):
+        provider = streaming.Streaming("soniox", "stt-rt-v6")
+        provider.preflight = lambda: None
+        with tempfile.TemporaryDirectory() as folder:
+            raw = Path(folder) / "audio.pcm"
+            raw.write_bytes(bytes(3200))
+            capture = Mock(raw=raw, workdir=raw.parent)
+
+            @contextlib.asynccontextmanager
+            async def disconnect(*args):
+                socket = FakeSocket()
+                socket.inbox.put_nowait(EOFError())
+                yield socket
+
+            with (patch.object(streaming, "connection", disconnect),
+                  patch.object(batch, "Capture", return_value=capture), patch.object(batch, "emit") as emit):
+                take = batch.Recording(SimpleNamespace(backend="fixture", device=None, max_seconds=0), provider)
+                try:
+                    self.assertTrue(provider.session.done.wait(3))
+                    take.advance()
+                    take.advance()
+                    emit.assert_called_once()
+                    self.assertEqual(emit.call_args.kwargs["type"], "warning")
+                    capture.close.assert_not_called()
+                    with self.assertRaisesRegex(RuntimeError, "before confirmation"):
+                        provider.transcribe_recording(raw, 5, None, take.cleanup, "en")
+                finally:
+                    take.close()
+                capture.close.assert_called_once()
+
+
 class Exchange(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.stream = Soniox("stt-rt-v6", "en")
@@ -135,6 +202,16 @@ class Exchange(unittest.IsolatedAsyncioTestCase):
         session.audio = audio
         return await asyncio.wait_for(streaming.exchange(
             self.ws, self.stream, session, self.events.append, model="stt-rt-v6"), 2)
+
+    async def test_backlog_cannot_burst_and_preserves_audio(self):
+        async def audio(block):
+            yield bytes(range(4)) * block
+
+        self.stream.paced = True
+        start = asyncio.get_running_loop().time()
+        self.assertEqual(await self.run_session(audio), "hello")
+        self.assertGreater(asyncio.get_running_loop().time() - start, .24)
+        self.assertEqual(b"".join(self.ws.sent[1:5]), bytes(range(4)) * streaming.FRAME)
 
     async def test_mic_finishes_before_provider_and_preserves_partial_packet(self):
         async def audio(block):
@@ -161,6 +238,21 @@ class Exchange(unittest.IsolatedAsyncioTestCase):
                 await self.run_session(audio)
             self.assertNotIn("private", str(result.exception))
             self.assertFalse(any(e.get("state") == "text" for e in self.events))
+
+    async def test_openai_early_commit_cannot_claim_the_rest_of_the_recording(self):
+        self.stream = OpenAI("gpt-live-transcribe", "en")
+        self.ws.inbox.put_nowait({"type": "session.updated"})
+
+        async def audio(block):
+            yield bytes(block)
+            self.ws.inbox.put_nowait(dict(type="input_audio_buffer.committed", item_id="one"))
+            await asyncio.sleep(.01)
+            yield bytes(block)
+            self.ws.inbox.put_nowait(dict(type=self.stream.prefix+"completed",
+                                           item_id="one", transcript="first part"))
+        with self.assertRaisesRegex(ProtocolError, "committed audio before"):
+            await self.run_session(audio)
+        self.assertFalse(any(e.get("state") == "text" for e in self.events))
 
     async def test_stream_error_is_sanitized_and_does_not_submit_a_file(self):
         @contextlib.asynccontextmanager
