@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from . import author, nodes, studio
 from ...service.pipeline import Home, deliver
@@ -195,6 +195,18 @@ for line in sys.stdin:
             chat.prompt.assert_called_once()
             chat.process.poll.return_value = None
             self.assertNotEqual(conversations.request('send', body)['chat'], key)
+
+    def test_stop_cleans_up_even_when_the_terminated_pipe_cannot_flush(self):
+        chat = author.Chat.__new__(author.Chat)
+        chat.cancelled = threading.Event()
+        chat.process, chat.thread, chat.errors, chat.folder = Mock(), Mock(), Mock(), Mock()
+        chat.process.stdin.close.side_effect = BrokenPipeError
+        chat.close()
+        self.assertTrue(chat.cancelled.is_set())
+        chat.thread.join.assert_called_once()
+        chat.process.stdout.close.assert_called_once()
+        chat.errors.close.assert_called_once()
+        chat.folder.cleanup.assert_called_once()
 
     def test_aborted_first_request_releases_its_process(self):
         conversations = author.Conversations(self.home)

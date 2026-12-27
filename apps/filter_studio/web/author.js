@@ -34,13 +34,14 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty, update
   }
   const panel = h('aside', { class: 'pyChat' }, row('Model or role', model, models), log, proposal, conflict, refs, message, row(status, stop, send));
   let chat, cursor, working, baseline, incoming, turn, loadingModels, lastAccepted;
+  let generation = 0;
   const activity = { write_node: 'Writing draft…', read_reference: 'Reading reference…', try_node: 'Trying sample…' };
   function state(active, task) {
     working = active;
     status.textContent = active ? activity[task] || 'Working…' : !conflict.hidden ? 'Review draft' : chat ? 'Ready' : 'New conversation';
     model.disabled = active;
     mine.disabled = theirs.disabled = active;
-    stop.disabled = !active || !chat;
+    stop.disabled = !active;
     if (!active && conflict.hidden) showProposal();
     update();
   }
@@ -60,6 +61,7 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty, update
     state(working);
   }
   function end(clear) {
+    generation++;
     const key = chat;
     chat = null;
     cursor = 0;
@@ -125,7 +127,8 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty, update
   }
   async function submit() {
     const text = message.value;
-    if (!text.trim()) return;
+    if (working || !text.trim()) return;
+    const request = generation;
     const source = code.value;
     baseline = !dirty() || lastAccepted === source ? source : null;
     state(true);
@@ -133,7 +136,13 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty, update
     try {
       const selected = [...prompts.querySelectorAll(':checked')].map(box => box.value);
       const attached = await Promise.all([...files.files].map(async file => ({ name: file.name, text: await file.text() })));
+      if (request !== generation) return;
       const result = await post('send', { chat, model: model.value.trim() || preferred, source, prompts: selected, files: attached, message: text });
+      if (request !== generation) {
+        // Stop may have happened before the new conversation had a key.
+        if (result.chat) await post('stop', { chat: result.chat });
+        return;
+      }
       if (result.ended) {
         end(false);
         error.textContent = 'NeoPi exited. Send again to start a new conversation with this message.';
@@ -147,12 +156,14 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty, update
       log.append(h('p', { class: 'pyUser', text: [text, ...selected, ...attached.map(file => file.name)].join('\n') }), turn);
       state(true);
       poll(chat);
-    } catch (err) { showError(err); state(false); }
+    } catch (err) {
+      if (request === generation) { showError(err); state(false); }
+    }
   }
   message.onkeydown = e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send.click(); }
   };
-  window.addEventListener('pagehide', () => { if (chat) end(false); });
+  window.addEventListener('pagehide', () => { if (chat || working) end(false); });
   return {
     panel, reset, close: () => end(true),
     setBusy(busy) { send.disabled = busy || working || !conflict.hidden; },

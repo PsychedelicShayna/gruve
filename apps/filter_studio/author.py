@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import tempfile
 import threading
+from contextlib import suppress
 
 from ...shape.filters import library
 from . import nodes
@@ -218,8 +219,9 @@ class Chat:
         except (KeyError, ValueError, OSError, TypeError) as exc:
             error, result = True, str(exc)
             self.events.append({'error': result})
-        self._send('host_tool_result', id=frame['id'], isError=error,
-                   result={'content': [{'type': 'text', 'text': result}]})
+        if not self.cancelled.is_set():
+            self._send('host_tool_result', id=frame['id'], isError=error,
+                       result={'content': [{'type': 'text', 'text': result}]})
         self.activity = ''
 
     def _listen(self):
@@ -280,7 +282,9 @@ class Chat:
         self.process.wait()
         if self.thread.ident is not None:
             self.thread.join()
-        self.process.stdin.close()
+        # A write can race the shutdown. A buffered close may repeat the pipe error.
+        with suppress(BrokenPipeError):
+            self.process.stdin.close()
         self.process.stdout.close()
         self.errors.close()
         self.folder.cleanup()
