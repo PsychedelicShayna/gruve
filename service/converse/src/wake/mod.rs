@@ -9,6 +9,7 @@ mod words;
 use std::collections::BTreeMap;
 
 use gruve_events::{AskId, Began, Command, EarState, Ending, Event, SegId, State, Window, Witness};
+use gruve_session::Screen;
 use gruve_steps::WindowAtStart;
 
 use crate::timers::Moment;
@@ -65,6 +66,7 @@ pub struct HandsFree {
     /// Only true after the listener has actually read from the source.
     pub ready: bool,
     pub loading: bool,
+    screen: Screen,
     decoder_failed: bool,
     pub dictating: bool,
     pub playing: Option<bool>,
@@ -83,6 +85,21 @@ pub struct HandsFree {
 }
 
 impl HandsFree {
+    pub fn paused(&self) -> bool {
+        self.enabled && self.screen != Screen::Available
+    }
+
+    /// Cancel both sides of the lock boundary, including recognition that
+    /// might come back after the microphone has reopened.
+    pub fn screen(&mut self, screen: Screen, now: u64) {
+        if screen == self.screen {
+            return;
+        }
+        self.screen = screen;
+        self.cancel();
+        self.quiet_after = now + TAIL_MS;
+    }
+
     fn cancel(&mut self) {
         self.pending = None;
         self.interrupt = false;
@@ -127,7 +144,7 @@ impl HandsFree {
     }
 
     pub fn listener_ready(&self) -> bool {
-        self.ready && !self.loading && !self.decoder_failed
+        self.ready && !self.loading && !self.decoder_failed && !self.paused()
     }
 
     fn blocked(&self, ms: u64) -> bool {
@@ -186,7 +203,7 @@ impl HandsFree {
                 ..
             } => self.cancel(),
             Event::RunOpen { open } => self.busy = *open,
-            Event::ReportSeen { report, .. } if !self.dictating => {
+            Event::ReportSeen { report, .. } if !self.dictating && !self.paused() => {
                 let kind = match report.state {
                     State::Holding | State::NeedsInput | State::Unclear => Window::Long,
                     State::Complete | State::Yes | State::No | State::Declined | State::Failed => {
@@ -218,6 +235,12 @@ impl HandsFree {
             return None;
         }
         Some(match ear {
+            _ if self.screen == Screen::Locked => {
+                "Microphone paused while the desktop is locked or inactive."
+            }
+            _ if self.screen == Screen::Unavailable => {
+                "Microphone paused. The desktop lock monitor is unavailable. Restart Number One after login."
+            }
             EarState::Off => "Waiting for the local listener.",
             _ if self.dictating => "Wake words paused during dictation.",
             _ if self.speaking => "Speaking. Say “Number One, stop” to interrupt.",
@@ -238,6 +261,9 @@ impl HandsFree {
     }
 
     pub fn showing(&self) -> Option<(EarState, Option<u64>)> {
+        if self.paused() {
+            return None;
+        }
         if let Some(pending) = &self.pending {
             return Some((EarState::Capturing, Some(pending.due)));
         }
@@ -368,6 +394,7 @@ impl HandsFree {
                         blocked,
                         interrupt_only: self.speaking
                             && !self.echo_stop
+                            && !self.paused()
                             && self.ready
                             && !self.dictating
                             && self.playing == Some(false),
@@ -401,6 +428,7 @@ impl HandsFree {
                 // Speech can finish while the final words are being decoded.
                 // Admission was fixed at onset and is revoked by cancel().
                 if piece.interrupt_only
+                    && !self.paused()
                     && !self.echo_stop
                     && asleep
                     && piece.end.is_some()

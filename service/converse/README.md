@@ -68,6 +68,8 @@ For a sequence, say the direction first, then pause between steps.
 - “Computer, execute as I speak.” A complete request like “Focus the editor” can begin at the next pause. Incomplete steps wait. For other work, including changes to files, the panel asks you to finish the sequence before sending the rest. Say “End sequence” when done.
 - “Cancel” discards anything pending. Thirty seconds of silence discards unsent steps. This cannot undo steps that have run.
 
+In hands-free mode, the service checks the local logind session. When logind reports a lock or a switch to another session, the service closes its microphone, clears pending speech and cancels the active order. It also suspends Talk. After unlocking, address it by name again. If the lock monitor disappears, restart the trial after login. A locker that does not notify logind may go undetected. This cannot undo a command already run.
+
 **Anyone the microphone picks up can give orders.** Wake names are fallible and there is no speaker identification. Use this only in a trusted room. Idle audio is decoded on this computer. Its words stay out of the journal, overlay and assistant. Accepted text is stored in conversation history and sent to the chosen model. Hands-free audio is not kept as an order recording.
 
 ### Separate desktop trial

@@ -15,6 +15,7 @@ use gruve_events::{
 };
 use gruve_journal::Journal;
 use gruve_machine::{Limits, Machine};
+use gruve_session::Screen;
 use gruve_sound::meaning;
 use tokio::sync::mpsc;
 
@@ -180,6 +181,32 @@ impl Conversation {
         self.wake.enabled = enabled;
     }
 
+    pub(crate) fn set_screen(&mut self, screen: Screen) {
+        let paused = self.wake.paused();
+        self.wake.screen(screen, self.clock.now_ms());
+        if paused == self.wake.paused() {
+            return;
+        }
+        if self.wake.paused() {
+            self.listener.open(false);
+            // Typed work can continue through an outage of the microphone.
+            // Cancellation follows the work, independently of listener health.
+            if self.is_waiting()
+                || self.snapshot().run_open
+                || needs_microphone(self.machine.snapshot().ear)
+            {
+                self.take(
+                    Event::User {
+                        command: Command::Stop,
+                    },
+                    None,
+                );
+            }
+        } else if self.is_listener_ready && self.machine.snapshot().ear != EarState::Off {
+            self.listener.open(true);
+        }
+    }
+
     fn now(&self) -> Moment {
         Moment {
             mono_ms: self.clock.now_ms(),
@@ -286,7 +313,8 @@ impl Conversation {
             Event::Ear { state, .. } => {
                 let is_wanted = needs_microphone(*state);
                 let waiting = self.wake.enabled && *state == EarState::Asleep;
-                self.listener.open(is_wanted || waiting);
+                self.listener
+                    .open(!self.wake.paused() && (is_wanted || waiting));
                 self.shown = None;
                 if !is_wanted {
                     self.hearing.recordings.stop();
@@ -760,7 +788,14 @@ impl Conversation {
         // Whoever asked may be gone by the time of the answer. Then nobody needs it.
         match input {
             Input::End => return false,
+            Input::Screen(screen) => self.set_screen(screen),
             Input::Event { event, number } => {
+                if self.wake.paused() && matches!(event, Event::KeyTalk { down: true }) {
+                    let _ = number.send(Err(
+                        "The microphone is paused. Check the desktop lock and Number One status.",
+                    ));
+                    return true;
+                }
                 match event {
                     Event::Dictation { active: true } => {
                         self.wake.observe(&event, self.now());
@@ -771,7 +806,7 @@ impl Conversation {
                     _ => {}
                 }
                 let seq = self.take(event, None);
-                let _ = number.send(seq);
+                let _ = number.send(Ok(seq));
             }
             Input::Choose { utt, send, number } => {
                 let is_kept = self.snapshot().kept.iter().any(|order| order.utt == utt);
@@ -814,6 +849,7 @@ impl Conversation {
                     snapshot: self.snapshot(),
                     is_waiting: self.is_waiting(),
                     listener_ready: self.wake.listener_ready(),
+                    wake_paused: self.wake.paused(),
                     listening: self
                         .wake
                         .description(self.snapshot().ear)

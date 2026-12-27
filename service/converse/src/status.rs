@@ -14,6 +14,9 @@ pub struct Status {
     /// Both the local recogniser and microphone are available.
     #[serde(default)]
     pub listener_ready: bool,
+    /// Hands-free control has shut the microphone while the login session is unavailable.
+    #[serde(default)]
+    pub wake_paused: bool,
     /// Something more will happen by itself, for example an answer, or giving up on it.
     pub is_waiting: bool,
     /// The disk refused something of the newest order.

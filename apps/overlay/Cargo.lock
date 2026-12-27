@@ -83,10 +83,17 @@ name = "gruve-overlay"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
- "dbus",
  "gruve-events",
+ "gruve-session",
  "serde_json",
  "x11rb",
+]
+
+[[package]]
+name = "gruve-session"
+version = "0.1.0"
+dependencies = [
+ "dbus",
 ]
 
 [[package]]

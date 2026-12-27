@@ -1,0 +1,15 @@
+[package]
+name = "gruve-session"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "Observe whether the local desktop is active and unlocked"
+publish = false
+
+[dependencies]
+dbus = "0.9.12"
+
+[features]
+vendored = ["dbus/vendored"]
+
+[workspace]

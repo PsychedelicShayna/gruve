@@ -88,11 +88,14 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                 }
             },
             Ok(Request::Tell { event }) if comes_from_a_person(&event) => {
-                let Some(seq) = handle.tell(event).await else {
-                    return Ok(());
-                };
-                write_line(&mut output, &json!({"v": VERSION, "seq": seq})).await?;
-                continue;
+                match handle.deliver(event).await {
+                    None => return Ok(()),
+                    Some(Err(why)) => why.to_owned(),
+                    Some(Ok(seq)) => {
+                        write_line(&mut output, &json!({"v": VERSION, "seq": seq})).await?;
+                        continue;
+                    }
+                }
             }
             Ok(Request::Tell { .. }) => {
                 "only typed, user, kept.chosen and key.talk can be sent here".to_owned()
