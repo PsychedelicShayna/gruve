@@ -488,6 +488,15 @@ impl HandsFree {
             });
             return;
         }
+        if let Some(order) = &self.pending {
+            if order.text == "Stop." {
+                return;
+            }
+            if order.began == Began::Window(Window::Short) && call.is_some() {
+                // A new address starts a new request with its own window target.
+                self.pending = None;
+            }
+        }
         if self.pending.is_none() {
             let began = match (call, piece.reply) {
                 (Some((phrase, _)), _) => Began::Wake(phrase),
@@ -544,6 +553,12 @@ impl HandsFree {
         }
         pending.text.push_str(order);
         let words = words::plain(&pending.text);
+        // The detector can split a single reply at a pause. A permitted opening
+        // must not admit unrelated speech before the silence timer fires.
+        if pending.began == Began::Window(Window::Short) && !words::follow_up(&words) {
+            self.cancel();
+            return;
+        }
         if self.sequence == Some(Mode::Each) && !sequence::independent(&words) {
             // Keep a fragment open for its target. For a complete but dependent
             // step, wait for the rest of the sequence and send it as a unit.
