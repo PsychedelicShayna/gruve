@@ -50,6 +50,10 @@ for i,line in enumerate(sys.stdin,1):
             while not display.displayed(self.frame):
                 await asyncio.sleep(.005)
         self.assertEqual(display.displayed(self.frame), self.raw)
+        self.assertIsNotNone(display.drawn)
+        display.show(self.frame, self.reading)
+        await asyncio.sleep(.02)
+        self.assertEqual(display.sent, 1)
         frame = self.doc.update(self.raw + " undo")
         self.assertEqual(display.displayed(frame), self.raw)
         other = self.doc.update("A new line.")

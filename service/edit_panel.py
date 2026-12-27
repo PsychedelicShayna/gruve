@@ -22,6 +22,8 @@ class Panel:
         self.first = None
         self.revision = None
         self.speech = self.seen = ""
+        self.drawn = None
+        self.last = None
         self.failed = self.ending = self.stopped = False
 
     def displayed(self, frame):
@@ -36,9 +38,14 @@ class Panel:
             self.failed = True
             self.dismiss()
             return
+        current = (frame, reading, pending, final)
+        if self.last and self.last[0] is frame and self.last[1:] == current[1:]:
+            return
+        self.last = current
         if frame.previous is not self.revision:
             self.first = None
             self.seen = ""
+            self.drawn = None
             self.revision = frame.previous
         self.speech = frame.raw
         self.ending = final
@@ -81,6 +88,7 @@ class Panel:
                 # An earlier page of this same edit is enough. Do not
                 # reinterpret speech that arrived before the receipt.
                 self.seen = self.speech
+                self.drawn = asyncio.get_running_loop().time()
 
     async def run(self):
         process = None
@@ -101,7 +109,7 @@ class Panel:
             self.failed = True
         finally:
             self.seen = self.speech = ""
-            self.latest = self.revision = None
+            self.latest = self.revision = self.last = None
             for task in tasks:
                 task.cancel()
             if process is not None:

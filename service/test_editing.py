@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from .editing import Editors
+from .edit_panel import Panel
 from .pipeline import Pipeline
 from ..shape.filters.stages import Luna
 from ..shape.luna.test_session import Model
@@ -70,6 +71,43 @@ class EditTests(unittest.IsolatedAsyncioTestCase):
         result = await editor.finish("Another final.", "3")
         self.assertEqual(result.text, "Another final.")
         self.assertTrue(all(api.closed for api in self.models))
+
+    async def test_reaction_uses_audio_onset_and_survives_a_new_recording(self):
+        # Replace only the X11 writer. Keep the actual receipt check and
+        # mark identity on the panel. All times are relative to one take.
+        self.enterContext(patch.object(Panel, "show"))
+        for streaming in (False, True):
+            editor = self.editors.begin("first", self.plan, "3", True, streaming=streaming)
+            self.addAsyncCleanup(editor.close)
+            now = asyncio.get_running_loop().time()
+            editor.began = now - 15
+
+            def update(number, state, text, at):
+                pkt = packet(number, text, state, "first")
+                pkt["segment"].update({"from": at*16000, "to": (at+1)*16000})
+                editor.update(pkt)
+
+            raw = "A red kite. Luna fix red."
+            update(1, "text", raw, 0)
+            update(2, "pending", "", 2)
+            await editor.session.task
+            panel = editor.panel
+            panel.revision = editor.session.document.frame.previous
+            panel.seen, panel.drawn = raw, now - 6
+            # The second upload completes after the mark. Its onset was
+            # before that mark, so these dictated words must survive.
+            update(2, "text", "Undo that.", 2)
+            await editor.session.task
+            self.assertEqual(editor.session.document.frame.text, "A blue kite. Undo that.")
+            self.assertEqual(len(self.models[-1].writes), 1)
+            update(3, "listening", "", 11)
+            self.begin("4")
+            self.assertTrue(panel.stopped)
+            self.models[-2].change = dict(kind="undo", instruction="Take that back.", find="", replace="")
+            update(3, "text", "Take that back.", 11)
+            final = await editor.finish(raw + " Undo that. Take that back.", "3")
+            self.assertEqual(final.text, "A blue kite. Undo that. Take that back."
+                             if streaming else "A red kite. Undo that.")
 
     async def test_context_is_one_eligible_excerpt_and_expires(self):
         for target, plan, expected in [
