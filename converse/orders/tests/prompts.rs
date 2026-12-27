@@ -35,6 +35,7 @@ fn worker_facts(number: u32, kind: Kind) -> WorkerFacts {
 fn surroundings(workers: Vec<WorkerFacts>) -> Surroundings {
     Surroundings {
         window: None,
+        screen_corner: None,
         workers,
         data_mark: "7f3a".to_owned(),
     }
@@ -420,6 +421,23 @@ fn only_a_complete_direct_window_order_offers_a_step_to_neopi() {
         assert_eq!(header(&o, &s), "window step: fullscreen 31 42");
     }
     for phrase in [
+        "Please move this window to workspace 3.",
+        "Move the current window to workspace number three!",
+        "Move the focused window to workspace three",
+    ] {
+        o.raw = phrase.into();
+        assert_eq!(header(&o, &s), "window step: workspace 31 42 3");
+    }
+    for phrase in [
+        "Move the window to workspace 3",
+        "Move this window to workspace 3, no wait, 4",
+        "Move this window to workspace 3 after saving",
+        "Move this window to workspace 3?",
+        "Move this window to workspace -1",
+        "Move this window to workspace 0",
+        "Move this window to workspace 03",
+        "Move this window to workspace 3.1",
+        "Move this window to workspace 100",
         "Please don't full-screen this window",
         "Restore this window?",
         "Full screen this window after",

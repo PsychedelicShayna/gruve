@@ -2,7 +2,7 @@
 
 mod private_display;
 
-use gruve_desk::{Desk, Picture};
+use gruve_desk::{Corner, Desk, Picture, screen_corner};
 use image::RgbImage;
 use private_display::{PrivateDisplay, TestWindow, run};
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
@@ -11,6 +11,42 @@ use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
 
 const GREEN: [u8; 3] = [0, 0xc0, 0];
 const GREY: [u8; 3] = [128, 128, 128];
+
+#[test]
+fn requesting_a_screen_corner_reads_only_that_quadrant_and_checks_focus() {
+    let display = PrivateDisplay::start();
+    let _page = display.open_window("Page", 0x00c000);
+    let aim = display.desk().aim().unwrap();
+    let mut markers = Vec::new();
+    for (corner, x, y, colour, expected) in [
+        (Corner::TopLeft, 0, 0, 0xff0000, [255u8, 0, 0]),
+        (Corner::TopRight, 640, 0, 0x0000ff, [0, 0, 255]),
+        (Corner::BottomLeft, 0, 400, 0xffff00, [255, 255, 0]),
+        (Corner::BottomRight, 640, 400, 0xff00ff, [255, 0, 255]),
+    ] {
+        let area = Rectangle {
+            x: x + 210,
+            y: y + 150,
+            width: 200,
+            height: 100,
+        };
+        markers.push(TestWindow::open_above(&display.name, colour, area));
+        let jpeg = screen_corner(&display.name, &aim, corner).unwrap();
+        assert!(jpeg.len() <= 700_000);
+        let pixels = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        assert_eq!(pixels.dimensions(), (640, 400));
+        let got = pixels.get_pixel(315, 195).0;
+        assert!(
+            got.iter().zip(expected).all(|(a, b)| a.abs_diff(b) < 6),
+            "{corner:?}: {got:?}"
+        );
+    }
+    let mut wrong = aim.clone();
+    wrong.process = Some(u32::MAX);
+    assert!(screen_corner(&display.name, &wrong, Corner::TopLeft).is_err());
+    let _other = display.open_window("Other", 0x123456);
+    assert!(screen_corner(&display.name, &aim, Corner::TopLeft).is_err());
+}
 
 fn take_picture(display: &PrivateDisplay) -> (Picture, RgbImage) {
     let picture = run(&mut display.desk(), r#"[{"do":"picture"}]"#)

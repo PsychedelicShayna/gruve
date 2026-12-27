@@ -188,6 +188,7 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
 
     conversation.set_wake_words(choices.wake_words);
     if choices.wake_words {
+        conversation.set_display(std::env::var("DISPLAY").ok());
         let reports = handle.clone();
         let initial = gruve_session::watch(move |screen| reports.screen_changed(screen))
             .unwrap_or_else(|why| {

@@ -40,6 +40,19 @@ test("old, quoted and cancelled steps cannot run", async () => {
     assert.equal(calls.length, 0);
 });
 
+test("a workspace number is a separate argument with an exact destination check", async () => {
+    const event = field => ({ ...step, prompt: prompt.replace("fullscreen 31 42", field) });
+    const { prepare, calls } = harness({ code: 0, stdout: "window 31 owner 42 workspace=3\n" });
+    for (const field of ["workspace 31 42", "workspace 31 42 0", "workspace 31 42 3; focus",
+        "workspace 31 42 999", "restore 31 42 3"]) {
+        await prepare(event(field));
+    }
+    assert.equal(calls.length, 0);
+    assert.match((await prepare(event("workspace 31 42 3"))).message.content, /Already verified/);
+    assert.deepEqual(calls[0][1].slice(-4), ["31", "42", "workspace", "3"]);
+    assert.match((await prepare(event("workspace 31 42 4"))).message.content, /Could not verify/);
+});
+
 test("untrusted output cannot assert a result or become a model instruction", async () => {
     for (const reply of [{code: 1, stdout: "window 31 owner 42 fullscreen=true"},
         {code: 0, stdout: "untrusted"}, {code: 0, stdout: "window 31 owner 43 fullscreen=true"}]) {

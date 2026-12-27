@@ -95,6 +95,9 @@ pub(super) fn finish(words: &str) -> bool {
 /// observations. Other instructions are collected until the person finishes.
 /// The assistant still receives the entire step and checks its actual meaning.
 pub(super) fn independent(words: &str) -> bool {
+    if super::glance::request(words, true).is_some() {
+        return true;
+    }
     // Recognise complete steps. An extra target, conjunction or qualifier
     // keeps the whole instruction together until the person explicitly ends it.
     let mut parts = words.split_whitespace().peekable();

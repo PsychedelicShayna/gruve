@@ -144,6 +144,34 @@ async fn an_assistant_with_other_tools_is_refused() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_requested_corner_is_attached_only_to_the_matching_prompt() {
+    let (mut assistant, mut script) = assistant(None).await;
+    assistant
+        .prompt_with_image(
+            FIRST,
+            "What is here?",
+            Delivery::Interrupt,
+            CAUSE,
+            Some(&[0xff, 0xd8, 0xff]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        script.hear().await,
+        json!({
+            "id": "prompt-7-41", "type": "prompt", "message": "What is here?",
+            "streamingBehavior": "steer",
+            "images": [{"type":"image", "mimeType":"image/jpeg", "data":"/9j/"}]
+        })
+    );
+    assistant
+        .prompt(PromptId(8), "Next order.", Delivery::Interrupt, CAUSE)
+        .await
+        .unwrap();
+    assert!(script.hear().await.get("images").is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_order_interrupts_and_news_waits() {
     let (mut assistant, mut script) = assistant(None).await;
 

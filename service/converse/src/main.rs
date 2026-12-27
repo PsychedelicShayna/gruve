@@ -35,7 +35,7 @@ enum Action {
     Window {
         xid: u32,
         pid: u32,
-        #[arg(value_enum)]
+        #[command(subcommand)]
         operation: window::Operation,
     },
     /// Switch conversations on, in this terminal, until Ctrl+C or `off`

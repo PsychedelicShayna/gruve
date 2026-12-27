@@ -47,7 +47,7 @@ fn create_unseen_window(connection: &RustConnection, root: u32) -> Result<u32, D
 
 /// The address of a display on this machine, such as `:5` or `:5.0`. The library reads other
 /// forms differently: it takes the path of any socket for display 0.
-fn find_address(display: &str) -> Option<String> {
+pub(crate) fn find_address(display: &str) -> Option<String> {
     let numbers = display.strip_prefix(':')?;
     let (number, screen) = numbers.split_once('.').unwrap_or((numbers, "0"));
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|one| one.is_ascii_digit());

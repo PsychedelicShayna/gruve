@@ -343,6 +343,60 @@ fn a_late_probe_cannot_steal_the_next_turn() {
 }
 
 #[test]
+fn only_an_explicit_eager_sequence_probes_the_step_and_continues_after_a_spoken_answer() {
+    for (opening, eager) in [
+        ("Computer, listen first.", false),
+        ("Computer.", false),
+        ("Computer, execute as I speak.", true),
+    ] {
+        let mut wake = listener();
+        wake.display = Some("test".into());
+        say(&mut wake, 1, opening, 0);
+        let seg = SegId(2);
+        let sample = at(2_000).sample;
+        wake.listen(&Event::SpeechStart { seg, sample }, true, at(2_000), || {
+            None
+        });
+        assert!(wake.prefix(seg, at(3_000).sample).is_none());
+        assert_eq!(wake.prefix(seg, at(4_500).sample).is_some(), eager);
+        assert!(wake.prefix(seg, at(5_000).sample).is_none());
+        if !eager {
+            continue;
+        }
+        wake.listen(
+            &Event::SpeechEnd {
+                seg,
+                from: sample,
+                to: at(5_500).sample,
+            },
+            true,
+            at(6_200),
+            || None,
+        );
+        answer(
+            &mut wake,
+            2,
+            "Look at the top left of my screen.",
+            Witness::Clear,
+            6_800,
+        );
+        let order = wake.ready_order(7_000, false).unwrap();
+        assert_eq!(order.from, sample);
+        assert!(order.image.is_none());
+        wake.observe(&Event::VoiceAudible { audible: true }, at(8_000));
+        wake.observe(&Event::VoiceAudible { audible: false }, at(10_000));
+        say(&mut wake, 3, "Focus the editor.", 11_000);
+        assert_eq!(
+            wake.ready_order(13_000, false).unwrap().text,
+            "Focus the editor."
+        );
+        say(&mut wake, 4, "End sequence.", 14_000);
+        assert!(wake.ready_order(16_000, false).is_none());
+        assert!(wake.sequence.is_none());
+    }
+}
+
+#[test]
 fn collect_a_sequence_until_a_separate_end_marker() {
     let mut wake = listener();
     say(

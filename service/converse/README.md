@@ -62,11 +62,17 @@ Set **`wake_words = true`** under `[converse]` to keep the microphone open. This
 
 Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. Use `stop` at any time to cancel. The service pauses wake detection during dictation and computer playback. During its own speech, it can hear only a named interruption such as “Number One, stop.” It ignores interruptions while reading those words itself. If speech overlaps or the microphone misses you, use the stop command.
 
+When you start speaking, the service looks up the focused window locally. On i3, a complete direct request such as “Full-screen this window,” “Restore this window,” or “Move the current window to workspace 3” can run through Bash as the NeoPi turn starts. It checks the original window and owner, uses explicit i3 targets and verifies the result. A move leaves you on the current workspace. Say “Computer, switch to that workspace” to follow it.
+
 For a sequence, say the direction first, then pause between steps.
 
 - “Number One, listen to all the instructions first.” Give each part, then say “That’s all” in a sentence of its own. The assistant receives one order with the window from the beginning.
 - “Computer, execute as I speak.” A complete request like “Focus the editor” can begin at the next pause. Incomplete steps wait. For other work, including changes to files, the panel asks you to finish the sequence before sending the rest. Say “End sequence” when done.
 - “Cancel” discards anything pending. Thirty seconds of silence discards unsent steps. This cannot undo steps that have run.
+
+While in “execute as I speak” mode, try “Look at the top left corner of my screen and tell me what you see.” During a long step, a local recognition pass can prepare the requested quarter of the monitor containing the original window. It includes other applications visible there. Use top or bottom, left or right. If focus, ownership or position changes before capture, the preview is skipped. Shorter steps can finish before a preview is ready.
+
+**A confirmed visual request can send the image to your model and keep it in NeoPi history.** A speculative image stays in memory until the complete transcript requests the same corner of the screen. Cancellation, an uncertain recording, or a correction that changes the target discards it. The ordinary assistant can still use Bash to carry out a completed request. Keep sensitive content out of view.
 
 In hands-free mode, the service checks the local logind session. When logind reports a lock or a switch to another session, the service closes its microphone, clears pending speech and cancels the active order. It also suspends Talk. After unlocking, address it by name again. If the lock monitor disappears, restart the trial after login. A locker that does not notify logind may go undetected. This cannot undo a command already run.
 

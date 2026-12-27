@@ -27,6 +27,8 @@ const ALOUD_LIMIT: usize = 200;
 pub struct Surroundings {
     /// The window the person was in when they began to speak.
     pub window: Option<WindowThen>,
+    /// Only present if a matching image accompanies this order.
+    pub screen_corner: Option<&'static str>,
     /// The workers that the message may mention.
     pub workers: Vec<WorkerFacts>,
     /// Random and new for each message.
@@ -174,6 +176,21 @@ fn render_running(worker: WorkerId, surroundings: &Surroundings) -> String {
     line
 }
 
+fn destination(words: &str) -> Option<u8> {
+    let name = words
+        .strip_prefix("move this window to workspace ")
+        .or_else(|| words.strip_prefix("move the current window to workspace "))
+        .or_else(|| words.strip_prefix("move the focused window to workspace "))?;
+    let name = name.strip_prefix("number ").unwrap_or(name);
+    if name.len() <= 2 && !name.starts_with('0') && name.bytes().all(|b| b.is_ascii_digit()) {
+        return name.parse().ok();
+    }
+    let numbers = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    numbers.iter().position(|n| *n == name).map(|n| n as u8 + 1)
+}
+
 /// Prepare one reversible desktop step for NeoPi. Match the *whole* final
 /// transcript, never a prefix or a model's rewrite. A compound order, repair,
 /// retry, question or ambiguous target must go through the ordinary turn.
@@ -220,7 +237,13 @@ fn window_step(order: &OrderFacts, window: &WindowThen) -> Option<String> {
         | "restore this window"
         | "restore the current window"
         | "take this window out of full screen" => "restore",
-        _ => return None,
+        _ => {
+            let number = destination(words)?;
+            return Some(format!(
+                "window step: workspace {} {pid} {number}",
+                window.xid
+            ));
+        }
     };
     Some(format!("window step: {action} {} {pid}", window.xid))
 }
@@ -238,6 +261,11 @@ fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
         format!("words: {}", name_words(order.words)),
     ];
 
+    if let Some(corner) = surroundings.screen_corner {
+        lines.push(format!(
+            "attached image: {corner} quarter of the active monitor during this request"
+        ));
+    }
     if let Some(window) = &surroundings.window {
         if let Some(step) = window_step(order, window) {
             lines.push(step);
