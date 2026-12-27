@@ -128,7 +128,11 @@ impl Unfinished {
     }
 }
 
-async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result<()> {
+async fn run_errand(
+    assistant: &mut Assistant,
+    errand: Errand,
+    reporter: &Reporter,
+) -> anyhow::Result<()> {
     match errand {
         Errand::Prompt {
             prompt,
@@ -159,6 +163,14 @@ async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result
                 Prompting::Order(_) => Delivery::Interrupt,
                 Prompting::News(_) => Delivery::AfterTurn,
             };
+            if gruve_orders::offers_window_step(&body, &surroundings) {
+                // The hook starts before a model receipt. Record the chance of
+                // a side effect before handing these bytes to the subprocess.
+                reporter.tell(Heard {
+                    event: Event::WindowStepOffered { prompt },
+                    cause: Some(cause),
+                });
+            }
             let message = render(&body, &surroundings);
             assistant.prompt(prompt, &message, delivery, cause).await
         }
@@ -346,7 +358,12 @@ impl Attendant {
 
     /// After a command that was not written completely, no other may follow.
     async fn write(&mut self, errand: Errand) -> Result<(), End> {
-        match timeout(WRITE_LIMIT, run_errand(&mut self.assistant, errand)).await {
+        match timeout(
+            WRITE_LIMIT,
+            run_errand(&mut self.assistant, errand, &self.reporter),
+        )
+        .await
+        {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(self.hear_last_words().await),
             Err(_) => Err(End::GivenUp("it takes no more commands.")),
@@ -518,6 +535,9 @@ fn belongs_to_a_turn(event: &Event) -> bool {
             | Event::TurnStarted
             | Event::TurnEnded { .. }
             | Event::AgentRetry { .. }
+            | Event::ShellStarted { .. }
+            | Event::ShellEnded { .. }
+            | Event::WindowStepOffered { .. }
             | Event::ReportSeen { .. }
             | Event::ToolCall { .. }
     )

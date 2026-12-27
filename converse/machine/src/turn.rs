@@ -127,6 +127,9 @@ pub(crate) struct Turn {
     /// The soft sound for a waiting provider was played in this turn.
     is_retry_heard: bool,
     silence: Silence,
+    /// A responsive agent can be waiting for a quiet command. A missing end
+    /// frame must not disable the stalled-turn watchdog indefinitely.
+    shells: std::collections::HashMap<CallId, u64>,
     /// A failure has been heard in this turn.
     is_failure_heard: bool,
     /// What is done although the person never heard how it went. The reminder is about all of it,
@@ -512,6 +515,7 @@ impl Machine {
     fn begin_turn(&mut self, is_announced: bool) {
         self.row("T5");
         self.turn.agent = AgentState::Running;
+        self.turn.shells.clear();
         if !std::mem::take(&mut self.turn.keeps_calls) {
             self.turn.calls.clear();
         }
@@ -566,6 +570,21 @@ impl Machine {
         self.turn.calls.push(call.clone());
         self.note_activity();
         true
+    }
+
+    pub(crate) fn shell_started(&mut self, call: &CallId) {
+        if self.is_in_turn() {
+            // Even an interrupted command may already have changed the desktop.
+            self.note_work();
+            self.turn.shells.entry(call.clone()).or_insert(self.now_ms);
+            self.agent_is_alive();
+        }
+    }
+
+    pub(crate) fn shell_ended(&mut self, call: &CallId) {
+        if self.turn.shells.remove(call).is_some() {
+            self.agent_is_alive();
+        }
     }
 
     pub(crate) fn agent_is_alive(&mut self) {
@@ -674,15 +693,21 @@ impl Machine {
 
     pub(crate) fn turn_went_silent(&mut self) {
         self.row("T20");
+        const MAX_QUIET_SHELL_MS: u64 = 30 * 60 * 1000;
+        let waiting_for_shell = self
+            .turn
+            .shells
+            .values()
+            .any(|started| self.now_ms.saturating_sub(*started) < MAX_QUIET_SHELL_MS);
         match self.turn.silence {
-            Silence::NotNoticed => {
+            Silence::Asked => self.agent_is_down(Problem::Agent),
+            Silence::Answered if !waiting_for_shell => self.give_up_turn(),
+            Silence::NotNoticed | Silence::Answered => {
                 self.turn.silence = Silence::Asked;
                 self.turn.silence_probe = Some(self.seq);
                 self.act(Effect::ProbeAgent);
                 self.start_timer(Timer::Silent, self.limits.probe);
             }
-            Silence::Asked => self.agent_is_down(Problem::Agent),
-            Silence::Answered => self.give_up_turn(),
         }
     }
 
