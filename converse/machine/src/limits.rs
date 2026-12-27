@@ -88,8 +88,8 @@ impl Default for Limits {
         const MINUTE: u64 = 60;
 
         Limits {
-            end_phrase: Duration::from_secs(2),
-            no_words: Duration::from_secs(10),
+            end_phrase: Duration::from_millis(1200),
+            no_words: Duration::from_secs(4),
             judge_pause: Duration::from_millis(1200),
             judge_again: Duration::from_secs(3),
             utt_long: Duration::from_secs(10 * MINUTE),
