@@ -2,9 +2,10 @@
 from dataclasses import asdict, replace
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QSlider, QSpinBox
 
-from .theme import Button, Choice, GOLD, MINT, MUTED, box, caption, label, line, note, panel
+from .theme import Button, Choice, GOLD, MINT, MUTED, box, caption, chevron, label, line, note, panel
 from .ui import Page
 from ...core.engines import AFTER_STOP, SEGMENTED, STREAMING, PROVIDERS, RECOGNITION
 from ...core.gates import CaptureOptions
@@ -66,6 +67,13 @@ class Limit(QSpinBox):
 
     def optional(self):
         return None if self.value() == self.minimum() else self.value()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        chevron(painter, self.width()-13, self.height()//4, -1)
+        chevron(painter, self.width()-13, 3*self.height()//4)
+        painter.end()
 
 
 def preferences(route, root):

@@ -18,6 +18,7 @@ class Page(QScrollArea):
     def __init__(self, shell):
         super().__init__()
         self.shell, self.session = shell, shell.session
+        self.departed = False
         self.home = self.session.home
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
@@ -169,6 +170,7 @@ class Shell(QDialog):
         if not self.current.can_leave():
             return False
         page = self.current
+        page.departed = True
         self.stack.removeWidget(page)
         page.deleteLater()
         return True

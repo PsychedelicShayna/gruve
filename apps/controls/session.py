@@ -17,9 +17,10 @@ class Session(QObject):
     warning = Signal(str)
     _result = Signal(int, object, str)
 
-    def __init__(self, home, runtime, state):
+    def __init__(self, home, runtime, state, config=None):
         super().__init__()
-        self.home, self.runtime = home, runtime
+        self.home, self.runtime, self.state = home, runtime, state
+        self.config = config or home.root / "config.toml"
         self.history = History(state)
         self.data, self.entries = {}, []
         self._jobs, self._serial = {}, 0
@@ -38,7 +39,6 @@ class Session(QObject):
         self._closed = False
 
     def start(self):
-        self.read_history()
         self.connect_service()
 
     def connect_service(self):
@@ -121,12 +121,13 @@ class Session(QObject):
         owner, button, done, cleanup, failed = self._jobs.pop(key)
         if button is not None and isValid(button):
             button.setEnabled(True)
-        alive = owner is None or isValid(owner)
+        if owner is not None and (not isValid(owner) or owner.departed):
+            return  # The user left this page while the request was in flight.
         if error:
-            (failed if failed and alive else self.warning.emit)(error)
-        elif done and alive:
+            (failed or self.warning.emit)(error)
+        elif done:
             done(value)
-        if cleanup and alive:
+        if cleanup and (owner is None or (isValid(owner) and not owner.departed)):
             cleanup()
 
     def close(self):

@@ -100,9 +100,9 @@ class HistoryPage(Page):
         self.text.setAccessibleName("Dictation text")
         self.text.setMinimumHeight(208)
         self.detail.addWidget(self.text)
-        self.actions = line(Button("Copy original", lambda: self.copy(self.selected, True)),
+        self.copy_actions = line(Button("Copy original", lambda: self.copy(self.selected, True)),
                             None, Button("Copy result", lambda: self.copy(self.selected), "primary"))
-        self.body.addLayout(self.actions)
+        self.body.addLayout(self.copy_actions)
         self.search.textChanged.connect(self.filter)
         self.list.currentItemChanged.connect(self.select)
         self.list.itemActivated.connect(lambda _: self.copy(self.selected))
@@ -140,8 +140,8 @@ class HistoryPage(Page):
         self.empty.setText("No matching dictations." if self.rows else "No saved dictations yet.")
         self.empty.setVisible(item is None)
         self.detail.parentWidget().setVisible(item is not None)
-        for index in range(self.actions.count()):
-            widget = self.actions.itemAt(index).widget()
+        for index in range(self.copy_actions.count()):
+            widget = self.copy_actions.itemAt(index).widget()
             if widget:
                 widget.setEnabled(item is not None)
         if item is None:

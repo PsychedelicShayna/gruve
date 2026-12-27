@@ -1,6 +1,6 @@
 """Shared colors and small, keyboard-accessible controls for the Qt menu."""
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QPen
+from PySide6.QtGui import QColor, QFont, QPen, QPainter
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout,
 )
@@ -69,6 +69,13 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:none; 
 
 def pen(color, width=1.5):
     return QPen(QColor(color), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+
+
+def chevron(painter, x, y, direction=1):
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(pen(MUTED, 1.45))
+    painter.drawLine(x-3, y-direction, x, y+2*direction)
+    painter.drawLine(x, y+2*direction, x+3, y-direction)
 
 
 def font(px=15, weight=400, spacing=0, face="Fira Sans"):
@@ -176,6 +183,12 @@ class Choice(QComboBox):
     def wheelEvent(self, event):
         # Scrolling a settings page should not change providers.
         event.ignore()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        chevron(painter, self.width()-15, self.height()//2)
+        painter.end()
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Enter, Qt.Key_Return):
