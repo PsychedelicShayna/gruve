@@ -35,7 +35,7 @@ def install(prefix):
         work = Path(temp)
         if not release.exists():
             archive = work / 'source.tar'
-            subprocess.run(['git', 'archive', '-o', archive, rev, 'LICENSE', 'README.md',
+            subprocess.run(['git', 'archive', '-o', archive, rev, 'LICENSE', 'README.md', 'CONTEXT.md',
                             'apps/filter_studio', 'core', 'deliver', 'service', 'shape'], cwd=ROOT, check=True)
             with tarfile.open(archive) as files:
                 files.extractall(work / 'editor', filter='data')
@@ -57,7 +57,7 @@ Exec="{dest}"
 Icon=accessories-text-editor
 Terminal=false
 StartupNotify=false
-Categories=Development;Utility;
+Categories=Development;
 X-GRUVE-Trial=node-codex
 """)
     print(f'Installed {dest} from {rev[:12]}. No preset was changed.')
