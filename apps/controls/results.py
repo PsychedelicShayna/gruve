@@ -37,6 +37,8 @@ def changes(raw, result):
     if max(len(raw), len(result)) > 24000:
         return escape(result), None
     before, after = (re.findall(r"\s+|\w+|[^\w\s]", item) for item in (raw, result))
+    if max(len(before), len(after)) > 4000:
+        return escape(result), None
     count = 0
     pieces = []
     for tag, a, b, c, d in SequenceMatcher(None, before, after).get_opcodes():
@@ -95,6 +97,8 @@ class HistoryPage(Page):
         switch.addWidget(self.duration)
         self.detail.addLayout(switch)
         self.mode = "Result"
+        self.displayed = None
+        self.comparison = None
         self.text = QTextEdit()
         self.text.setReadOnly(True)
         self.text.setAccessibleName("Dictation text")
@@ -119,6 +123,9 @@ class HistoryPage(Page):
 
     def filter(self, *_):
         search = self.search.text().casefold()
+        scroll = self.list.verticalScrollBar()
+        position = scroll.value()
+        preserve = self.displayed is not None
         self.list.blockSignals(True)
         self.list.clear()
         choice = 0
@@ -133,6 +140,8 @@ class HistoryPage(Page):
                 choice = self.list.count()
             self.list.addItem(item)
         self.list.setCurrentRow(choice)
+        if preserve and self.list.currentItem() and self.list.currentItem().data(Qt.UserRole) == self.selected:
+            scroll.setValue(position)
         self.list.blockSignals(False)
         self.select(self.list.currentItem())
 
@@ -145,6 +154,7 @@ class HistoryPage(Page):
             if widget:
                 widget.setEnabled(item is not None)
         if item is None:
+            self.displayed = self.comparison = None
             self.text.clear()
             return
         self.selected = item.data(Qt.UserRole)
@@ -158,21 +168,38 @@ class HistoryPage(Page):
 
     def show_text(self, mode):
         self.mode = mode
+        row = self.rows[self.selected]
+        content = self.selected, row["raw"], row["text"]
+        if self.displayed == (mode, content):
+            return
+        self.displayed = (mode, content)
         for key, button in self.view.items():
             button.setChecked(key == mode)
-        row = self.rows[self.selected]
         if mode == "Changes":
-            rich, count = changes(row["raw"], row["text"])
-            if count is None:
-                self.shell.notify("Long dictation. Switch between Original and Result to compare.", GOLD)
-            self.text.setHtml('<div style="white-space:pre-wrap">' + rich + '</div>')
+            def finished(result):
+                if self.displayed != ("Changes", content):
+                    return
+                self.comparison = content, result
+                rich, count = result
+                if count is None:
+                    self.shell.notify("Long dictation. Switch between Original and Result to compare.", GOLD)
+                self.text.setHtml('<div style="white-space:pre-wrap">' + rich + '</div>')
+
+            if self.comparison and self.comparison[0] == content:
+                finished(self.comparison[1])
+            else:
+                self.text.setPlainText("Comparing…")
+                self.run(lambda: changes(row["raw"], row["text"]), finished)
         else:
             self.text.setPlainText(row["text" if mode == "Result" else "raw"])
 
     def clear_history(self):
-        if self.confirm("Clear saved dictations?", "This removes both versions of every saved result. "
-                        "It keeps WAV files, the last-transcript backup and any work still in the queue."):
-            self.run(self.session.history.clear, lambda _: self.session.read_history())
+        reviewed = list(self.rows.values())
+        if self.confirm("Clear completed dictations?", "This removes the original and edited text of all "
+                        "completed entries, including hidden search results. Processing, waiting and new "
+                        "results stay. WAV files and the last raw backup stay too."):
+            self.session.run(lambda: self.session.history.clear_finished(reviewed),
+                             lambda _: self.session.read_history())
 
 
 class QueuePage(Page):

@@ -166,8 +166,10 @@ class Menu(Page):
             self.preview.setText(rich if count and count < 4 else escape(result))
             changed = item["text"] != item["raw"]
             self.summary.setText(item["status"] + ("   ·   Edited" if changed else ""))
-        self.height_hint = 848 if self.current_id else 674
-        if self.shell.current is self:
+        target_height = 848 if self.current_id else 674
+        resized = self.height_hint != target_height
+        self.height_hint = target_height
+        if resized and self.shell.current is self:
             self.shell.fit(self)
         self.filter()
 

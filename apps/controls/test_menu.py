@@ -176,6 +176,41 @@ class MenuTests(unittest.TestCase):
         self.assertIsNone(page.list.currentItem())
         self.assertFalse(page.text.toPlainText())
 
+    def test_clear_only_completed_history_from_before_confirmation(self):
+        history = self.session.history
+        one, two, three = [history.start(n, "xai", None, "source") for n in range(3)]
+        history.update(one, "Delivered")
+        history.update(two, "Waiting", "edited")
+        self.shell.open(HistoryPage)
+
+        def approve(*args):
+            history.update(two, "Kept in history")
+            history.update(history.start(4, "xai", None, "new"), "Delivered")
+            return True
+
+        with patch.object(self.shell.current, "confirm", side_effect=approve):
+            self.shell.current.clear_history()
+        self.assertEqual(history.text(two), "edited")
+        self.assertTrue(history.update(three, "Kept in history", "pending"))
+        self.assertEqual([row["text"] for row in history.recent()], ["new", "pending", "edited"])
+
+    def test_unrelated_result_does_not_reset_history_selection_or_compare_again(self):
+        history = self.session.history
+        one = history.start(1, "xai", None, "red")
+        history.update(one, "Delivered", "blue")
+        self.shell.open(HistoryPage)
+        page = self.shell.current
+        with patch("gruve.apps.controls.results.changes", wraps=changes) as compare:
+            page.show_text("Changes")
+            page.text.selectAll()
+            history.start(2, "xai", None, "second")
+            self.session.read_history()
+            self.assertEqual(page.selected, one)
+            self.assertTrue(page.text.textCursor().hasSelection())
+            page.show_text("Result")
+            page.show_text("Changes")
+            compare.assert_called_once()
+
     def test_result_after_leaving_page_cannot_replace_the_new_page_hint(self):
         self.shell.open(Overlay)
         previous = self.shell.current
