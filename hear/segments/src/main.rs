@@ -167,26 +167,119 @@ fn record(
     }
 }
 
+// The level detector has no learned speech model. It supplies the pause
+// boundaries when the caller wants level-based segmentation only.
+struct Level(i64);
+
+impl Level {
+    fn new(db: i32) -> Result<Self> {
+        if !(-80..=-10).contains(&db) {
+            return Err("level must be -80 to -10 dBFS".into());
+        }
+        let amplitude = 32768.0 * 10_f64.powf(db as f64 / 20.0);
+        Ok(Self((amplitude * amplitude * FRAME as f64).ceil() as i64))
+    }
+}
+
+impl VoiceDetector for Level {
+    fn is_speech(&mut self, frame: &[i16; FRAME_SIZE]) -> bool {
+        frame.iter().map(|&x| i64::from(x).pow(2)).sum::<i64>() >= self.0
+    }
+}
+
+// The two Python capture paths use 32 ms frames. Feed both halves in
+// order even if the first is speech, since Earshot carries state.
+fn detect(
+    mut source: impl Read,
+    mut output: impl Write,
+    mut detector: impl VoiceDetector + Default,
+) -> Result<()> {
+    let mut pcm = [0; 4 * FRAME_SIZE];
+    let mut header = [0];
+    loop {
+        if source.read(&mut header)? == 0 {
+            return Ok(());
+        }
+        match header[0] {
+            0 => {}
+            1 => detector = Default::default(),
+            _ => return Err("invalid detector command".into()),
+        }
+        source.read_exact(&mut pcm)?;
+        let mut speech = false;
+        for half in pcm.chunks_exact(2 * FRAME_SIZE) {
+            let frame = std::array::from_fn(|i| i16::from_le_bytes([half[2 * i], half[2 * i + 1]]));
+            speech |= detector.is_speech(&frame);
+        }
+        output.write_all(&[u8::from(speech)])?;
+        output.flush()?;
+    }
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let soft = args.next().ok_or("missing soft limit")?.parse()?;
+    let first = args.next().ok_or("missing soft limit")?;
+    if first == "--features" {
+        println!("detect-v1 level-db");
+        return Ok(());
+    }
+    if first == "--detect-v1" {
+        return detect(io::stdin().lock(), io::stdout().lock(), Earshot::default());
+    }
+    let (db, soft) = if first == "--level-db" {
+        let level = args.next().ok_or("missing level")?.parse()?;
+        (
+            Some(level),
+            args.next().ok_or("missing soft limit")?.parse()?,
+        )
+    } else {
+        (None, first.parse()?)
+    };
     let hard = args.next().ok_or("missing hard limit")?.parse()?;
-    record(
-        Path::new("."),
-        io::stdin().lock(),
-        Earshot::default(),
-        Limits::seconds(soft, hard)?,
-    )
+    if args.next().is_some() {
+        return Err("unexpected cutter arguments".into());
+    }
+    let limits = Limits::seconds(soft, hard)?;
+    let dir = Path::new(".");
+    let input = io::stdin().lock();
+    match db {
+        None => record(dir, input, Earshot::default(), limits),
+        Some(db) => record(dir, input, Level::new(db)?, limits),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[derive(Default)]
     struct Scripted;
     impl VoiceDetector for Scripted {
         fn is_speech(&mut self, frame: &[i16; FRAME_SIZE]) -> bool {
             frame[0] != 0
         }
+    }
+
+    #[test]
+    fn level_uses_rms_and_wide_accumulators() -> Result<()> {
+        let mut level = Level::new(-40)?;
+        assert!(!level.is_speech(&[327; FRAME_SIZE]));
+        assert!(level.is_speech(&[328; FRAME_SIZE]));
+        assert!(level.is_speech(&[i16::MIN; FRAME_SIZE]));
+        assert!(Level::new(0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn either_half_can_mark_the_whole_frame() -> Result<()> {
+        let mut frames = [0_u8; 12 * FRAME_SIZE + 3];
+        frames[1] = 1;
+        frames[4 * FRAME_SIZE + 1] = 1; // reset
+        frames[10 * FRAME_SIZE + 3] = 1;
+        let mut result = Vec::new();
+        detect(frames.as_slice(), &mut result, Scripted)?;
+        assert_eq!(result, [1, 0, 1]);
+        assert!(detect(&frames[..100], &mut result, Scripted).is_err());
+        Ok(())
     }
 
     #[test]

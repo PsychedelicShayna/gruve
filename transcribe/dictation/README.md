@@ -25,6 +25,14 @@ the archived recording again to the same model, which can incur another
 charge. It never appends that answer to a half-finished transcript.
 Local recognizers use one worker, so slower models can build up a backlog.
 
+The service can change the recording gate and the pause finder separately.
+The gate decides what reaches the pause finder. The pause finder chooses
+which pieces meet its speech or level threshold. A high level can skip
+quiet words entirely, even with the gate off. GRUVE reports time skipped
+by a custom pause floor and keeps an uncut local recovery WAV when a
+custom gate trims the audio. Use the level pause finder with the speech
+model off for model-free cuts. See [Audio controls](../../docs/dictation.md#audio-controls).
+
 ## Standalone recorder
 
 This standalone command only records when started with `--mic`. It prints one

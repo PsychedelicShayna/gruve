@@ -15,6 +15,8 @@ from .cloud import xai
 from .cloud.test_remote import Socket, reply
 from ..hear import recorder, recordings, vad
 from ..hear.test_vad import Scores
+from ..core.engines import AFTER_STOP
+from ..core.gates import CaptureOptions
 
 
 class BatchTests(unittest.TestCase):
@@ -71,6 +73,32 @@ class BatchTests(unittest.TestCase):
         self.provider.transcribe_recording.assert_not_called()
         self.peer.sendall.assert_not_called()
         self.archive()
+
+    def test_saved_capture_controls_apply_to_the_next_take_in_a_warm_worker(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(
+                os.environ, GRUVE_ENGINE_SETTINGS=root, GRUVE_ENGINE_ID="xai"):
+            CaptureOptions("off", max_seconds=8, timeout=42).store("xai", AFTER_STOP, root)
+            def first(*_):
+                self.load.assert_not_called()
+                CaptureOptions().store("xai", AFTER_STOP, root)
+                return "one"
+            self.provider.transcribe_recording.side_effect = first
+            self.drive("start", "stop", "start", "stop")
+            self.provider.transcribe_recording.assert_called_once()
+            self.assertEqual(self.provider.transcribe_recording.call_args.args[1], 42)
+            command = self.spawn.call_args_list[0].args[0]
+            self.assertEqual(command[command.index("--sample-count")+1], str(8*16000))
+            self.assertNotIn("--sample-count", self.spawn.call_args_list[1].args[0])
+            self.load.assert_called_once()
+
+    def test_level_gate_can_skip_upload_without_a_model(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(
+                os.environ, GRUVE_ENGINE_SETTINGS=root, GRUVE_ENGINE_ID="soniox"):
+            CaptureOptions("off", floor_db=-48).store("soniox", AFTER_STOP, root)
+            self.drive("start", "stop")
+            self.load.assert_not_called()
+            self.provider.transcribe_recording.assert_not_called()
+            self.archive()
 
     def test_a_replaced_model_keeps_the_words_and_warns_on_completion(self):
         def transcribe(path, timeout, key, cleanup, language):

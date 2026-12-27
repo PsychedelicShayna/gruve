@@ -1,4 +1,4 @@
-"""Scan growing capture PCM with Silero, trimming only sustained low scores.
+"""Scan growing capture PCM, trimming only sustained quiet sections.
 
 With at_pauses, the silence at the end is trimmed however short it is, and up to
 two loud frames in a silence are taken for a breath or a click.
@@ -7,16 +7,19 @@ from functools import cache
 import hashlib
 import math
 from pathlib import Path
+import select
+import subprocess
 import tempfile
 import wave
 
+from ..core.gates import CaptureOptions
 from ..core.paths import DICTATION, data_home
 
 
 RATE = 16000
 FRAME = 512
 CONTEXT = 64
-THRESHOLD = 0.15
+CUTTER = Path(__file__).resolve().parents[1] / "hear/segments/target/release/gruve-segments"
 MIN_GAP = RATE * 1200 // 1000
 PADDING = RATE // 4
 PAUSE = RATE // 2  # Long enough to transcribe both sides separately.
@@ -63,11 +66,89 @@ def load_session():
         raise RuntimeError(f"Cannot load Silero VAD; install the verified v6.2 model at {model}") from None
 
 
+class FrameGate:
+    """One capture's detector state. Cheap optional gates run first."""
+
+    def __init__(self, options=CaptureOptions(), *, session=None):
+        import numpy as np
+        self.np = np
+        self.options = options
+        self.threshold = options.threshold / 100
+        self.minimum = None if options.floor_db is None else 10 ** (options.floor_db / 10)
+        if options.band_percent:
+            frequencies = np.fft.rfftfreq(FRAME, 1 / RATE)
+            self.voice = (frequencies >= 90) & (frequencies <= 4100)
+            self.taper = np.hanning(FRAME)
+        self.inputs = _inputs(np)
+        self.rejected = 0
+        self.earshot = None
+        self.reset = False
+        self.session = session
+        if options.detector == "silero" and session is None:
+            self.session = load_session()
+
+    def _audible(self, frame, count):
+        if self.minimum is not None and frame.dot(frame) < self.minimum * count:
+            return False
+        if self.options.band_percent:
+            power = abs(self.np.fft.rfft(frame * self.taper)) ** 2
+            total = power.sum()
+            if total == 0 or 100 * power[self.voice].sum() < self.options.band_percent * total:
+                return False
+        return True
+
+    def _earshot(self, pcm):
+        if self.earshot is None:
+            self.earshot = subprocess.Popen(
+                [CUTTER, "--detect-v1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, bufsize=0)
+        proc = self.earshot
+        packet = bytes([self.reset]) + pcm.tobytes().ljust(FRAME * 2, b"\0")
+        self.reset = False
+        if (proc.stdin.write(packet) != len(packet)
+                or not select.select([proc.stdout], [], [], 1)[0]):
+            raise RuntimeError("Earshot did not answer")
+        reply = proc.stdout.read(1)
+        if reply not in (b"\1", b"\0"):
+            raise RuntimeError("Earshot stopped")
+        return reply == b"\1"
+
+    def accepts(self, pcm, count=None):
+        window = self.inputs["input"][0]
+        frame = window[CONTEXT:]
+        frame[:len(pcm)] = pcm
+        frame[len(pcm):] = 0
+        frame /= 32768
+        if not self._audible(frame, len(pcm) if count is None else count):
+            self.rejected += 1
+            if self.rejected == 16:  # Forget stale context after half a second.
+                self.inputs = _inputs(self.np)
+                self.reset = True
+            return False
+        self.rejected = 0
+        if self.options.detector == "off":
+            return True
+        if self.options.detector == "earshot":
+            return self._earshot(pcm)
+        score = _predict(self.session, self.inputs)
+        window[:CONTEXT] = frame[-CONTEXT:]
+        return score >= self.threshold
+
+    def close(self):
+        proc, self.earshot = self.earshot, None
+        if proc:
+            with proc:
+                proc.stdin.close()
+                try:
+                    proc.wait(timeout=.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
 class SpeechScan:
     def __init__(self, raw: Path, session):
         import numpy as np
 
-        self.session = session
         # For engines that work during pauses: a pause already looks like the end.
         self.at_pauses = False
         self.workdir = raw.parent
@@ -75,7 +156,8 @@ class SpeechScan:
         self.buffer = bytearray(FRAME * 2)
         self.pcm = np.frombuffer(self.buffer, dtype="<i2")
         self.filled = 0
-        self.inputs = _inputs(np)
+        self.gate = (FrameGate(session) if isinstance(session, CaptureOptions)
+                     else FrameGate(session=session))
         self.samples = 0
         self.quiet_start = 0
         self.sounds = []  # Loud frames that this silence has ignored so far.
@@ -129,12 +211,7 @@ class SpeechScan:
         self.sounds, self.sound_start = [], None
 
     def _infer(self, count: int):
-        window = self.inputs["input"][0]
-        window[CONTEXT:] = self.pcm
-        window[CONTEXT:] /= 32768
-        probability = _predict(self.session, self.inputs)
-        window[:CONTEXT] = window[-CONTEXT:]
-        if probability < THRESHOLD:
+        if not self.gate.accepts(self.pcm, count):
             self.sound_start = None
             if self.quiet_start is None:
                 self.quiet_start = self.samples
@@ -188,9 +265,11 @@ class SpeechScan:
                 self.pcm[count:] = 0
                 self._infer(count)
         except Exception:
-            raise RuntimeError("Silero VAD scan failed") from None
+            detector = {"silero": "Silero", "earshot": "Earshot", "off": "Level"}[self.gate.options.detector]
+            raise RuntimeError(f"{detector} VAD scan failed") from None
         finally:
             self.reader.close()
+            self.gate.close()
         if self.quiet_start == 0:
             return None
         self.ended_pauses += self._pause()
@@ -227,43 +306,46 @@ class SpeechScan:
 
     def close(self):
         self.reader.close()
+        self.gate.close()
         if self.temporary is not None:
             self.temporary.unlink(missing_ok=True)
             self.temporary = None
 
 
-def record_speech(source, output):
+def record_speech(source, output, options=CaptureOptions()):
     """Keep the union of detected frames plus two seconds on either side.
 
     Only pre-roll waits in RAM. Write post-roll immediately, so a long pause
     can still close a live segment. On detector failure keep the pending audio
     and pass through the rest rather than losing the dictation.
     """
-    from collections import deque
     import shutil
     import sys
 
-    pending = deque()
     try:
-        import numpy as np
-        session = load_session()
-        inputs = _inputs(np)
+        gate = FrameGate(options)
     except Exception as error:
         print(f"Recording without silence removal: {error}", file=sys.stderr, flush=True)
         shutil.copyfileobj(source, output, FRAME * 2)
         return "Speech detection unavailable. Recorded without trimming silence."
 
+    try:
+        return _record_frames(source, output, gate)
+    finally:
+        gate.close()
+
+
+def _record_frames(source, output, gate):
+    from collections import deque
+    import shutil
+    import sys
+
+    pending = deque()
     padding = RATE * 2 * 2  # two seconds of signed 16-bit mono
     queued = tail = 0
     while data := source.read(FRAME * 2):
         try:
-            window = inputs["input"][0]
-            window[CONTEXT:] = 0
-            pcm = np.frombuffer(data, dtype="<i2")
-            window[CONTEXT:CONTEXT + len(pcm)] = pcm
-            window[CONTEXT:] /= 32768
-            speech = _predict(session, inputs) >= THRESHOLD
-            window[:CONTEXT] = window[-CONTEXT:]
+            speech = gate.accepts(gate.np.frombuffer(data, dtype="<i2"))
         except Exception as error:
             print(f"Silence removal stopped: {error}", file=sys.stderr, flush=True)
             output.write(b"".join(pending))

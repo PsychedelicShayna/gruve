@@ -62,6 +62,21 @@ class Capture(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(dictate(self.options, self.path, asyncio.Event(),
                                            self.events.append, request), 5)
 
+    async def test_level_based_pauses_do_not_need_an_earshot_onset(self):
+        self.options.pause_db = -45
+        self.options.wav = self.path / "tone.wav"
+        quiet = bytes(16000)
+        audible = (b"\x00\x10\x00\xf0" * 4000)
+        with wave.open(str(self.options.wav), "wb") as output:
+            output.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            output.writeframes(quiet + audible + quiet + audible + quiet)
+
+        async def request(options, path, accept):
+            accept(path.stem)
+
+        await self.record(request)
+        self.assertEqual(len([e for e in self.events if e.get("state") == "pending"]), 2)
+
     async def test_stop_retains_the_last_partial_frame_and_parallel_answers(self):
         second = asyncio.Event()
         async def request(options, path, accept):

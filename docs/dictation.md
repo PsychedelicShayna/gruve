@@ -90,6 +90,18 @@ Cloud Streaming requires Python `websockets` 15 or newer. The existing sign-ins 
 
 The on-device Nemotron stream retains its existing id `local/nemotron-streaming-en-0.6b`. It decodes during recording and returns text at stop.
 
+## Audio controls
+
+After stop and Segmented can trim quiet audio with **Silero**, **Earshot** or simple signal tests. Silero defaults to a 0.15 speech score. Earshot uses the same detector as the original pause finder. Build `cargo build --locked --release --manifest-path hear/segments/Cargo.toml` for Earshot and for Segmented. **Off** disables the speech model. Switch off both signal tests as well to keep everything. In After stop that includes uploading silence.
+
+The optional volume gate compares each 32 ms frame's RMS level with a floor in dBFS. Moving the floor toward zero rejects more sound. The voice band gate tests what percentage of the frame's power is between 90 and 4100 Hz. These are inexpensive ways to screen quiet sound, rumble or high tones before model inference. They cannot tell the speaker from a video. Try quiet speech before raising either threshold. Rejected frames can still occur inside the padding around speech.
+
+After stop preserves an uncut local WAV. Without a gate the local file models also lose their pause-based head start. In Segmented, the standard Silero gate keeps two seconds around detected speech and excludes longer quiet stretches from the archive. A custom gate keeps an **uncut recovery WAV** in the same private recording budget. It sends the filtered audio to the cutter and uses only that audio for whole-file recovery. If a detector fails, the recorder warns and passes remaining audio through unfiltered. The service warns when a custom gate rejects more than three quarters of the take.
+
+The Segmented pause finder decides which audio gets submitted. A high level can omit quiet words. With a custom level, GRUVE reports gaps of at least 0.1 seconds in the submitted audio and warns if no audio qualified. Choose a level instead of Earshot for model-free cuts. Provider Streaming keeps its whole audio clock, so only the recording limit and timeout apply. Third-party engines may ignore these settings. The separate Parakeet listener has its own policy.
+
+Settings are per provider and mode, shared across that mode's models. The service reads `after-stop/PROVIDER.json`, `segmented/PROVIDER.json` or `streaming/PROVIDER.json` next to its configuration on each start. Unset recording and recognition limits inherit the engine arguments. Zero recording seconds is unlimited. The recognition timeout bounds final recognition according to the selected engine's own retry policy.
+
 ## Batch speech recognition
 
 Use `gruve engine NAME` to choose a file model. Each name starts its own engine and has its own optional configuration override. For example, an override for `assemblyai` only changes the default model's command. It does not change `assemblyai/universal-2`.

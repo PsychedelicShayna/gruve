@@ -320,7 +320,8 @@ class Controller:
         self.proc = remember(await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE if spec['protocol'] == 'jsonl' else asyncio.subprocess.DEVNULL,
             stderr=None, start_new_session=True,
-            env={**os.environ, 'GRUVE_LISTENER_HOME': str(listener_home())}))  # The listener does not know an older folder.
+            env={**os.environ, 'GRUVE_LISTENER_HOME': str(listener_home()),
+                 'GRUVE_ENGINE_ID': name, 'GRUVE_ENGINE_SETTINGS': str(self.home.root)}))
         proc = self.proc
         if spec['protocol'] == 'jsonl':
             self.task(self.engine_output(proc, self.generation))
