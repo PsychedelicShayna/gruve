@@ -53,18 +53,18 @@ def _name(name):
     return name
 
 
-def _scripts(home, selected, doc):
+def scripts(doc):
     for item in doc['files']:
         if item['name'].endswith('.py'):
             yield {'type': 'file', 'name': item['name']}
     for item in doc['presets']:
         name = item['name']
-        if name.endswith('.py') and (home.presets / name).is_file() and not chain.has_manifest(home.presets / name):
+        if item.get('script'):
             yield {'type': 'preset', 'name': name}
 
 
 def _path(home, selected, doc, stage):
-    if stage not in _scripts(home, selected, doc):
+    if stage not in scripts(doc):
         raise ValueError('Choose an existing Python node')
     name = _name(stage['name'])
     if stage['type'] == 'preset':
@@ -84,7 +84,7 @@ def request(home, selected, action, body):
     with chain.lock(home):
         doc = chain.load(home, selected)
         if action == 'list':
-            return {'nodes': list(_scripts(home, selected, doc)), 'source': STARTER}
+            return {'nodes': list(scripts(doc)), 'source': STARTER}
         stage = body['stage']
         if action == 'open':
             return {'source': _read(_path(home, selected, doc, stage))}
@@ -149,6 +149,11 @@ def _sample_io(child, sample, cancelled):
                 pipes.unregister(key.fileobj)
                 key.fileobj.close()
     return out, err
+
+
+def preview(source, sample, cancelled):
+    """The desktop editor only offers the isolated sample runner."""
+    return _try(source, sample, isolated=True, cancelled=cancelled)
 
 
 def _try(source, sample, *, isolated=False, cancelled=None):

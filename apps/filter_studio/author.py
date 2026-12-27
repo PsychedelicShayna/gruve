@@ -212,7 +212,7 @@ class Chat:
                 self.events.append({'source': source})
                 result = 'Draft updated.'
             elif name == 'try_node':
-                sample = nodes._try(self.path.read_text(), args['sample'], isolated=True, cancelled=self.cancelled)
+                sample = nodes.preview(self.path.read_text(), args['sample'], self.cancelled)
                 result = json.dumps(sample)[:12000]
             else:
                 raise ValueError('Unknown tool')

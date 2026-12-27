@@ -224,6 +224,8 @@ def load(home, name):
     presets = []
     for candidate, resolved in _available(home, name, resolver):
         presets.append({'name': candidate.name, 'action': bool(resolved and resolved[-1].suffix == '.action')})
+        if candidate.suffix == '.py' and candidate.is_file() and not has_manifest(candidate):
+            presets[-1]['script'] = True
     return {'name': name, 'active': _in_use(home, path), 'input': home.input_method() or DEFAULT_INPUT,
             'revision': _revision(resolver.sources), 'stages': stages, 'presets': presets,
             'files': [{'name': n, 'action': p.suffix == '.action'} for n, p in files.items()]}
