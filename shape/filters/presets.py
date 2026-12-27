@@ -8,7 +8,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .stages import check_alias, preset_stages
+from .stages import Luna, check_alias, preset_stages
 from ...core import files
 from ...core.files import executable
 
@@ -52,6 +52,20 @@ class Presets:
                     raise ValueError('Cannot chain a symlinked preset')
                 check_alias(direct, target)
         return preset_stages(target)
+
+    def activate_preset(self, name, confirm):
+        """Ask outside the editor lock, then select only the reviewed steps."""
+        from . import chain
+        if name in (None, '', 'none'):
+            return self.select_preset(name)
+        path = self.presets / name
+        stages = preset_stages(path)
+        if stages and isinstance(stages[0], Luna) and not confirm(stages[0]):
+            return
+        with chain.lock(self):
+            if preset_stages(path) != stages:
+                raise ValueError('This pipeline changed. Review it before selecting it again.')
+            self.select_preset(name)
 
     def select_preset(self, name):
         if name in (None, '', 'none'):

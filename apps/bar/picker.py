@@ -41,7 +41,7 @@ def configure(home, runtime):
         elif kind == 'input':
             home.select_input(name)
         elif kind == 'preset':
-            home.select_preset(name)
+            home.activate_preset(name, menu.confirm_luna)
         else:
             detach(['xdg-open', str(home.root)])
     except Exception as exc:

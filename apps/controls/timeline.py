@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QApplication
 
 from .arrange import Draft, TOOLS, detail, luna_defaults, title
 from .gallery import Fields, Gallery
-from .luna import Settings, disclosure
+from .luna import Settings
 from .pipelines import delivery_name, listener_busy
 from .recognize import MODES, Recognize, preferences
 from .results import duration, single
@@ -16,6 +16,7 @@ from ..filter_studio import nodes
 from ...core.engines import AFTER_STOP, SEGMENTED, PROVIDERS, RECOGNITION
 from ...hear.envelope import checked
 from ...shape.filters import chain
+from ...shape.filters.stages import Luna
 
 
 class Timeline(Page):
@@ -190,8 +191,10 @@ class Timeline(Page):
         draft = self.draft
         if draft.luna and draft.doc["stages"][:1] != [draft.luna]:
             step = draft.luna
-            if not self.confirm("Save Luna in this pipeline?",
-                                disclosure(step["mode"], step["repairs"], step["context"])):
+            notice = Luna(step["mode"], step["repairs"], step["context"]).disclosure()
+            if draft.doc["active"]:
+                notice += " This pipeline is active. Changes apply to the next recording."
+            if not self.confirm("Save Luna in this pipeline?", notice):
                 return
         if draft.terminal and not self.confirm(
                 "Save a pipeline with a final action?",

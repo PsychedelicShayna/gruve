@@ -15,16 +15,6 @@ SAMPLE = "I opened the red folder on the desktop."
 REQUEST = "Luna, change red to blue. Thank you."
 
 
-def disclosure(mode, repairs, context):
-    scope = ("Luna checks ordinary speech for spelling, too." if repairs else
-             "Luna looks for requests and replies to edits.")
-    memory = ("It may include the last result from this window for 60 seconds. Tabs share a window."
-              if context else "It uses only this recording.")
-    effect = ("Edits go to the next filter or delivery." if mode == "apply" else
-              "Preview passes the original words, including requests, to later steps.")
-    return f"Transcript text goes to OpenAI using your API key. Usage may be billed. {scope} {memory} {effect}"
-
-
 class Settings(Page):
     title = "Filter Studio   /   Luna"
     width_hint = 746

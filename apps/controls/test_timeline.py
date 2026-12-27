@@ -104,6 +104,7 @@ class TimelineTests(unittest.TestCase):
             t.commit.click()
             self.assertIn("OpenAI", confirm.call_args.args[1])
             self.assertIn("60 seconds", confirm.call_args.args[1])
+            self.assertIn("next recording", confirm.call_args.args[1])
         self.assertFalse(chain.has_manifest(self.script.parent))
         with patch.object(t, "confirm", return_value=True):
             t.commit.click()

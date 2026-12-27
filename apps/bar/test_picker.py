@@ -27,6 +27,23 @@ class PickerTest(unittest.TestCase):
         selected = int(args[0][args[0].index('-selected-row') + 1])
         return kwargs['input'].splitlines(), selected
 
+    def test_classic_picker_asks_before_activating_a_luna_pipeline(self):
+        from ...shape.filters import chain
+        self.home.ensure()
+        (self.home.presets/"test-luna").mkdir()
+        self.home.select_preset("none")
+        stage = dict(type="luna", mode="apply", context=False, repairs=False)
+        chain.save(self.home, "test-luna", chain.load(self.home, "test-luna")["revision"], [stage])
+        for answer in (None, 0, 1):
+            def choose(title, rows, *args, **kwargs):
+                if title == "Dictation":
+                    return rows.index("○ preset  test-luna")
+                self.assertIn("OpenAI", kwargs["message"])
+                return answer
+            with patch("gruve.apps.menu.choose", choose):
+                configure(self.home, self.runtime)
+            self.assertEqual(self.home.preset(), "test-luna" if answer else None)
+
     def test_catalog_order_and_extras(self):
         names = engine_names(['zulu', 'xai', 'alpha', 'zulu', 'parakeet'])
         self.assertEqual(names, [*ENGINE_ORDER, 'alpha', 'zulu'])

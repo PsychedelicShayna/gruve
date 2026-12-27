@@ -43,6 +43,8 @@ def main():
     method.add_argument('name', nargs='?')
     preset = sub.add_parser('preset', help='Show or select the active preset; "none" delivers the raw transcript')
     preset.add_argument('name', nargs='?')
+    preset.add_argument('--allow-luna', action='store_true',
+                        help='Allow the selected Luna pipeline to send transcript text to OpenAI')
     for name in ('retry-pause', 'retry-resume', 'retry-status'):
         sub.add_parser(name, help='Pause/resume/inspect the engine transcription retry loop (local flag, no controller needed)')
     shutdown = sub.add_parser('shutdown')
@@ -100,7 +102,11 @@ def main():
         elif args.command == 'preset':
             home.ensure()
             if args.name:
-                home.select_preset(args.name)
+                def approved(stage):
+                    if not args.allow_luna:
+                        raise ValueError(f'{stage.disclosure()} Select again with --allow-luna to accept.')
+                    return True
+                home.activate_preset(args.name, approved)
             print(home.preset() or 'none')
         else:
             data = {'command': args.command}
