@@ -6,7 +6,8 @@ from unittest.mock import patch
 from .__main__ import replay
 from .client import Unavailable
 from .session import Session
-from .policy import CUT, DELETION, LATER, MASK, PREVIOUS_TERM, REACTION, REPAIR, REPLY, ROUTE, SCOPE, VERIFY, WORD
+from .policy import (AUTOMATIC, CUT, DELETION, LATER, MASK, PREVIOUS_TERM, REACTION, REPAIR, REPLY,
+                     ROUTE, SCOPE, SHORT_REPLY_POLICY, TARGET, VERIFY, WORD)
 
 
 class Model:
@@ -42,11 +43,14 @@ class Model:
             answer = dict(remove=.99, dismiss=.01)
         elif qs is SCOPE:
             answer = dict(larger=.02, highlight=.98)
+        elif qs is TARGET:
+            answer = dict(different=.01, indirect=.01)
         elif qs is REACTION or qs is REPLY:
             answer = dict(accept=.01, undo=.99, extra=.01, quoted=.01)
         else:
             raise AssertionError
-        return {k:self.scores.get(k, v) for k, v in answer.items()}
+        overrides = self.scores.get("brief", {}) if policy == SHORT_REPLY_POLICY else {}
+        return {k:overrides.get(k, self.scores.get(k, v)) for k, v in answer.items()}
 
     async def write(self, policy, data):
         self.writes.append(data)
@@ -56,7 +60,7 @@ class Model:
             await self.wait.wait()
         if data["mode"] == "repair":
             return dict(kind="repair", instruction="", find="cloud code", replace="Claude Code")
-        if data["fresh"].strip() == "Undo that.":
+        if data["fresh"].endswith("Undo that."):
             return dict(kind="undo", instruction="Undo that.", find="", replace="")
         if self.change["instruction"] in data["fresh"]:
             return self.change
@@ -103,12 +107,33 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         s.update(raw, stable=True)
         await s.task
         self.assertEqual((await s.finish(raw + " Undo that.")).text, left + "red" + right)
-        for kind in (REACTION, REPLY):
-            data, = [d for q, d in api.reads if q is kind]
+        for kind in (REACTION, REPLY, TARGET):
+            readings = [d for q, d in api.reads if q is kind]
+            self.assertEqual(len(readings), 2 if kind is REPLY else 1)
+            data = readings[0]
+            self.assertEqual(readings[-1], data)
             self.assertEqual(data["original"], left[-160:] + "red" + right)
             self.assertEqual(data["revised"], left[-160:] + "blue" + right)
             self.assertFalse(data["automatic"])
             self.assertEqual(data["speech"].strip(), "Undo that.")
+
+    async def test_agreement_can_strengthen_a_reply_but_never_override_a_veto(self):
+        raw = "A red box. Luna fix red."
+        for scores, restored in ((dict(undo=.65, brief=dict(undo=.94)), True),
+                                 (dict(brief=dict(undo=.71)), True),
+                                 (dict(brief=dict(undo=.05)), False),
+                                 (dict(brief=dict(accept=.45)), False),
+                                 (dict(brief=dict(quoted=.8)), False),
+                                 (dict(extra=.5), False), (dict(indirect=.7), False),
+                                 (dict(different=.2), False)):
+            with self.subTest(scores):
+                api = Model()
+                s = self.editor(api)
+                s.update(raw, stable=True)
+                await s.task
+                api.scores.update(scores)
+                result = await s.finish(raw + " Undo that.")
+                self.assertEqual(result.text, "A red box." if restored else "A blue box. Undo that.")
 
     async def test_late_quote_reverts_verified_edit(self):
         api = Model()
@@ -232,6 +257,18 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         raw = "A red box. " + command
         result = await self.editor(api, context=prior).finish(raw)
         self.assertEqual(result.text, raw)
+
+    async def test_reply_writer_knows_a_name_was_changed_automatically(self):
+        api = Model()
+        s = self.editor(api, repairs=True)
+        s.update("I used cloud code.", stable=True)
+        await s.task
+        self.assertEqual(s.document.frame.text, "I used Claude Code.")
+        result = await s.finish("I used cloud code. Undo that.")
+        self.assertEqual(result.text, "I used cloud code.")
+        self.assertNotIn("automatic", api.writes[0])
+        self.assertTrue(api.writes[1]["automatic"])
+        self.assertEqual([AUTOMATIC in p for q, p in api.policies if q == "write"], [False, True])
 
     async def test_timeout_or_failure_keeps_original(self):
         api = Model()

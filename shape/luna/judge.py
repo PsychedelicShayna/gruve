@@ -4,9 +4,9 @@ from dataclasses import asdict, dataclass
 import re
 
 from .draft import Edit, Frame, Refused, Revision
-from .policy import (CHECK_POLICY, CUT, CUT_POLICY, DELETION, LATER, LATER_POLICY, MASK, MASK_POLICY, REACTION,
-                     REACTION_POLICY, REPAIR, REPLY, ROUTE, SCOPE, SETTING, SPELLING, VERIFY,
-                     WORD, WORD_POLICY, WRITE, with_context)
+from .policy import (AUTOMATIC, CHECK_POLICY, CUT, CUT_POLICY, DELETION, LATER, LATER_POLICY, MASK, MASK_POLICY, REACTION,
+                     REACTION_POLICY, REPAIR, REPLY, ROUTE, SCOPE, SETTING, SHORT_REPLY_POLICY,
+                     SPELLING, TARGET, TARGET_POLICY, VERIFY, WORD, WORD_POLICY, WRITE, with_context)
 
 ADDRESS = re.compile(r"\b(?:luna|decisions)\b", re.IGNORECASE)
 
@@ -60,6 +60,22 @@ async def prefer(api, frame, revision, context):
             and max(forward["deliberate"], back["deliberate"]) <= .15)
 
 
+async def verify_reply(api, evidence, gap, kind):
+    # Direct "undo that" and descriptive "restore the folder color" replies
+    # score differently. Neither reading can waive the independent vetoes.
+    async with asyncio.TaskGroup() as group:
+        detailed = group.create_task(api.score(REACTION_POLICY, evidence, REPLY))
+        brief = group.create_task(api.score(SHORT_REPLY_POLICY, evidence, REPLY))
+        target = group.create_task(api.score(TARGET_POLICY, evidence, TARGET))
+        quote = group.create_task(api.score(MASK_POLICY, gap, MASK))
+    checks = detailed.result(), brief.result()
+    support = [check[kind] for check in checks]
+    opposite = "accept" if kind == "undo" else "undo"
+    return (max(support) >= .8 and min(support) >= .1
+            and max(target.result().values()) < .2 and max(quote.result().values()) < .35
+            and all(max(c[opposite], c["quoted"], c["extra"]) < .35 for c in checks))
+
+
 async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False, removal=False):
     if rev.edit.kind == "repair":
         return await prefer(api, frame, rev, context)
@@ -94,11 +110,8 @@ async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False, r
         return (check["word"] >= .9 and check["only"] >= .96
                 and max(check["other"], *quote.values()) < .2)
     if rev.edit.kind in ("accept", "undo"):
-        check, quote = await pair(api.score(REACTION_POLICY, reaction(frame, data["aside"]), REPLY),
-                                  api.score(MASK_POLICY, gap, MASK))
-        opposite = "accept" if rev.edit.kind == "undo" else "undo"
-        return (not rev.edit.retain and check[rev.edit.kind] >= .8
-                and max(check[opposite], check["quoted"], check["extra"], *quote.values()) < .35)
+        return not rev.edit.retain and await verify_reply(
+            api, reaction(frame, data["aside"]), gap, rev.edit.kind)
     if rev.mark and rev.edit.kind in ("change", "remove"):
         result = Frame(frame.raw, rev).text
         data["edited_excerpt"] = result[max(0, rev.mark.start-100):rev.mark.start+len(rev.mark.after)+100]
@@ -190,6 +203,9 @@ async def consider(api, frame, context, repairs, report, *, visible=True, publis
     report(reading)
     try:
         policy = with_context(WRITE, context) if mode == "command" else WRITE
+        if mode == "command" and frame.mark and frame.previous.edit.kind == "repair":
+            data["automatic"] = True
+            policy += "\n" + AUTOMATIC
         edit = Edit.parse(await api.write(policy, dict(**data, mode=mode)))
         if (edit.kind == "repair") != (mode == "repair"):
             raise Refused
