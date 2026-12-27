@@ -159,6 +159,21 @@ Choose **Pipeline → Edit timeline** in the native menu. For a new pipeline, us
 
 The timeline can preview a built-in transform on editable sample text. Simply opening, rearranging or saving a chain never runs its scripts. **Python gallery** opens the Python editor. **Web editor** keeps the browser version available.
 
+#### Python filters in the native menu
+
+Open **Python gallery** from the Pipeline page or select a Python step and press Enter. **+ Python** starts a new library filter. New filters use the function below. You can add imports and helper functions. The saved file includes a small adapter that reads standard input and writes the result. Older scripts open as complete executables, including the first line and their own input and output handling.
+
+```python
+def transform(text: str) -> str:
+    return text.strip()
+```
+
+**Run sample** (Ctrl+Enter) runs the current draft on the input you type. The native sample needs bubblewrap. It sees system files, the script and the GRUVE filter prelude, with an empty temporary directory, a ten-second deadline and a 1 MiB output limit. Your credentials, companion files, home directory and network are unavailable to it. **Stop** cancels it. Changing the sample or script clears old results. A saved filter runs with your usual permissions during dictation. Review its code before activating it.
+
+**Save only** stores a new script in the library. **Save & add** (Ctrl+S for new filters) also adds a step to the current draft. Save the timeline separately to publish the order. **Update script** (Ctrl+S for an existing filter) asks for confirmation and changes that file for every pipeline immediately. Discarding a timeline cannot undo that change. **Save a copy…** keeps the original and copies only the script. When the library has changed elsewhere you can save a copy, then compare or reload before adding it.
+
+The editor uses Neovim’s bundled Python Tree-sitter parser when available and otherwise colors Python tokens. Pyright and bubblewrap enable local diagnostics and Ctrl+Space completion in an isolated workspace with no project files. F8 jumps to the next issue. Project imports can appear unresolved there. Both features pause above 131,072 characters. **Vim keys** turns on a small normal mode. Esc returns to normal, `i a A I o O` insert, `h j k l w b e 0 $ gg G` move, `x dd` delete, `yy p P` copy or paste lines within this editor, and `u` and Ctrl+R undo and redo. Use the Back button or Alt+Left to leave.
+
 Run `gruve studio NAME`, or in the classic manager choose a filter → **Open in web UI** or **Create new filter → Build a chain in web UI**. The editor opens in your default browser using `xdg-open`. Its loopback server is scoped to that filter, uses a private session URL and expires after an hour without contact. Don't share the URL. Opening the editor doesn't activate the filter or run its scripts.
 
 Add a local executable, another preset, or a built-in text operation. For example, collapse spaces, replace a spoken term, then send the result to `vim-jev`. Reorder the stages and review the chain before saving. A terminal action must be last and replaces the normal input method. Removing a stage leaves the original script on disk. Referenced presets are live, not copies: editing one affects every chain that uses it. Remove those references before renaming or deleting it.
