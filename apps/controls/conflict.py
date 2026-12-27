@@ -1,7 +1,7 @@
 """Review an outside change without publishing either version."""
 from PySide6.QtWidgets import QPlainTextEdit
 
-from .arrange import Draft, title
+from .arrange import Draft, detail, title
 from .theme import Button, GOLD, box, caption, label, line, note
 from .ui import Page
 
@@ -11,6 +11,8 @@ def describe(draft):
     for i, step in enumerate(draft.steps, 1):
         role = "   ·   Final action" if draft.action(step) else ""
         rows.append(f"{i:02}   {title(step)}{role}")
+        if step["type"] == "luna":
+            rows.append("     " + detail(step))
         for field in ("text", "find", "replace"):
             if field in step:
                 rows.append(f"     {field} = {step[field]!r}")

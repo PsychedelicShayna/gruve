@@ -38,6 +38,21 @@ class DraftTests(TestCase):
         self.assertEqual(suffix.apply(trim.apply(" words ")), "words?\n")
         self.assertEqual(script, self.script)
 
+    def test_luna_always_first_and_incompatible_with_actions(self):
+        d = self.draft
+        step = next(e.stage for e in d.entries() if e.stage["type"] == "luna")
+        self.assertEqual(step, dict(type="luna", mode="preview", repairs=False, context=False))
+        self.assertEqual(d.add(step, 0), 0)
+        self.assertEqual(d.luna, step)
+        action = next(e.stage for e in d.entries() if e.action)
+        for op in (lambda: d.add(action), lambda: d.add(step), lambda: d.move(0, 1)):
+            with self.assertRaises(ValueError):
+                op()
+        d.remove(0)
+        d.add(action)
+        with self.assertRaises(ValueError):
+            d.add(step)
+
     def test_action_always_last(self):
         d = self.draft
         terminal = next(item for item in d.entries() if item.stage.get("name") == "terminal.action")

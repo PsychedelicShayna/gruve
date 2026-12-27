@@ -13,6 +13,10 @@ TOOLS = {
 }
 
 
+def luna_defaults():
+    return dict(type="luna", mode="preview", repairs=False, context=False)
+
+
 def title(stage):
     if stage["type"] == "luna":
         return "Luna · " + ("Preview" if stage["mode"] == "preview" else "Apply")
@@ -65,7 +69,14 @@ class Draft:
     def terminal(self):
         return bool(self.steps and self.action(self.steps[-1]))
 
+    @property
+    def luna(self):
+        if self.steps and self.steps[0]["type"] == "luna":
+            return self.steps[0]
+
     def entries(self):
+        yield Entry(luna_defaults(), "Speech editing", "OpenAI · Ask Luna to edit as you speak. "
+                    "Try an example, then choose Preview or Apply.")
         for kind, group in (("file", "In this pipeline"), ("preset", "Library")):
             for row in self.doc[kind+"s"]:
                 stage = {"type": kind, "name": row["name"]}
@@ -91,6 +102,11 @@ class Draft:
         self.steps = steps
 
     def add(self, step, selected=None):
+        if step["type"] == "luna":
+            if self.luna or self.terminal:
+                raise ValueError("Use one Luna step on a pipeline with text delivery.")
+            self.change([step, *self.steps], selected)
+            return 0
         if self.terminal and self.action(step):
             raise ValueError("Remove the current action before adding another one.")
         index = len(self.steps) - int(self.terminal)
