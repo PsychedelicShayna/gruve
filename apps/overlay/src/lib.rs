@@ -5,6 +5,7 @@
 //! conversation, and [`frame`] draws it at any moment. Neither has a clock, a window or a
 //! way to answer: the overlay only watches.
 
+mod edit;
 mod frame;
 mod lettering;
 mod line;
@@ -19,7 +20,10 @@ mod view;
 mod window;
 mod wrap;
 
-pub use frame::{Accent, Frame, GREEN, GREY, Glyph, Ink, Panel, ShownSound, ShownStatus, WHITE, frame};
+pub use edit::{Draft, Editor, follow_edits};
+pub use frame::{
+    Accent, Frame, GREEN, GREY, Glyph, Ink, Panel, ShownSound, ShownStatus, WHITE, frame,
+};
 pub use lettering::load_font;
 pub use line::VISIBLE_ROWS;
 pub use status::{STATUS_SIZE, StatusLine, StatusRow, Tone, part_columns};
