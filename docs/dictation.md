@@ -161,7 +161,13 @@ The timeline can preview a built-in transform on editable sample text. Simply op
 
 #### Luna edits during dictation
 
-Luna is optional. It needs the OpenAI API key configured for GRUVE and Python's `httpx`. It sends transcript text directly to OpenAI, even with an on-device recognizer. Decisions scores the speech and GPT-6 Luna proposes an edit. The provider that transcribes audio is a separate choice. The OpenAI API may bill both judging and editing requests.
+The status bar wheel skips Luna pipelines. It can still scroll away from one. Select a Luna pipeline explicitly from the menu instead. If an older bar, a rename or a manually changed selection leaves one active without approval, GRUVE asks you to select it again before recording. The private `.luna-choice` file records the selected link, pipeline name and Luna settings. It contains no transcript or API key.
+
+Open **Pipeline → + New pipeline**, name it and choose **+ Luna**. You can also open **Edit timeline** on an existing pipeline. Choose **Try with text** to change the starting phrase and the spoken instruction. Only **Test with OpenAI** sends the example. It runs a separate session without a microphone, earlier context, History or paste.
+
+Start with **Preview only** to see edits while keeping the original for delivery, or choose **Apply edits** to pass the result to the next step. Spelling checks and 60-second context both start off. Choose **Add to timeline → Save pipeline** and then **Use pipeline** in the picker. Saving an already active pipeline changes future recordings immediately. Select **Luna settings** to change it, or select the Luna row and **Remove → Save pipeline** to turn it off.
+
+Luna is optional. It needs the OpenAI API key configured for GRUVE and Python's `httpx`. It sends transcript text directly to OpenAI, even with an on-device recognizer. Decisions scores the speech and GPT-6 Luna proposes an edit. The provider that transcribes audio is a separate choice. The OpenAI API may bill both judging and editing requests. The native and classic pickers ask before enabling a Luna pipeline. For scripts, `gruve preset NAME --allow-luna` makes that choice explicit. Ordinary pipelines need no flag.
 
 Say “I opened the red folder. Luna, change red to blue. Thank you.” Green letters are new speech, yellow marks a change and a red strike shows a removal. You can say “Luna, undo that” or “Luna, confirm.” Confirmation is optional. Request and Complete are separate model scores and can change as you speak. They do not measure the probability that a correction is right. You can also say “My friend Luna will be there tomorrow” without asking for an edit.
 

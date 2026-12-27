@@ -255,6 +255,24 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.home.select_preset("editor")
         self.controller.config["engines"]["segments-soniox"] = self.controller.config["engines"]["soniox"]
 
+    async def test_an_old_bar_cannot_start_a_luna_take_without_activation(self):
+        self.luna()
+        new_link = self.home.root / "bar-selection"
+        new_link.symlink_to("presets/editor")
+        new_link.replace(self.home.active_preset)
+        with patch("gruve.shape.luna.session.OpenAI") as api:
+            with self.assertRaisesRegex(RuntimeError, "approve Luna"):
+                await self.call("start")
+            api.assert_not_called()
+        self.assertFalse(self.controller.pending_takes)
+        self.assertFalse(self.controller.capture_active)
+        self.assertFalse(self.controller.engines)
+        self.home.select_preset("none")
+        self.ready("ordinary")
+        await self.record("ordinary")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture ordinary\n")
+
     async def test_early_edit_only_reaches_destination_after_stop_and_history_retains_raw(self):
         from ..shape.luna.test_session import Model
         api = Model()

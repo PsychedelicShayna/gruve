@@ -28,6 +28,7 @@ class Overlay(Page):
         available = route and route.words_during_capture
         group.addWidget(note("The selected model can show words as they arrive." if available else
                             "Choose Segmented or a Streaming model with word preview to see text before stopping."))
+        group.addWidget(note("Turning this off skips Luna Preview. Luna Apply can still send text to OpenAI and edit it."))
         local = panel(self.body)
         self.hide_preview = QCheckBox("Hide the last dictation on the home page")
         self.hide_preview.setChecked((self.home.root / "hide-last-preview").exists())

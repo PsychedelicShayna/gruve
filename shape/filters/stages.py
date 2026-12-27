@@ -46,6 +46,15 @@ class Luna:
     def name(self):
         return 'Luna · OpenAI · ' + ('Preview' if self.mode == 'preview' else 'Apply')
 
+    def disclosure(self):
+        scope = ("Luna checks ordinary speech for spelling, too." if self.repairs else
+                 "Luna looks for requests and replies to edits.")
+        memory = ("It may include the last result from this window for 60 seconds. Tabs share a window."
+                  if self.context else "It uses only this recording.")
+        effect = ("Edits go to the next filter or delivery." if self.mode == "apply" else
+                  "Preview passes the original words, including requests, to later steps.")
+        return f"Transcript text goes to OpenAI using your API key. Usage may be billed. {scope} {memory} {effect}"
+
 
 @dataclass(frozen=True)
 class Transform:

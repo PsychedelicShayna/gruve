@@ -24,6 +24,10 @@ def choose(title: str, rows: list[str], selected: int = 0, message: str | None =
     return index if 0 <= index < len(rows) else None
 
 
+def confirm_luna(stage):
+    return choose('Use Luna?', ['Cancel', 'Use pipeline with Luna'], message=stage.disclosure()) == 1
+
+
 def prompt(title: str, initial: str = '') -> str | None:
     result = subprocess.run([*_ROFI, '-dmenu', '-p', title, '-filter', initial, '-l', '0'],
                             input='', capture_output=True, text=True)

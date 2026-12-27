@@ -44,7 +44,10 @@ class Home(Presets, InputMethods):
 
     def resolve(self):
         self.ensure()
-        return Pipeline(self.preset(), self.stages(), self.resolve_input())
+        plan = Pipeline(self.preset(), self.stages(), self.resolve_input())
+        if plan.luna:
+            self.check_luna(plan.preset, plan.luna)
+        return plan
 
 
 async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, edited=None):

@@ -84,6 +84,175 @@ class TimelineTests(unittest.TestCase):
         t.commit.click()
         self.assertEqual(chain.load(self.home, "my-test")["stages"], [luna, {"type":"trim"}])
 
+    def test_luna_consent_settings_and_lanes(self):
+        t = self.timeline
+        (self.home.root/"show-words").touch()
+        t.luna.click()
+        form = self.shell.current
+        self.assertTrue(form.preview.isChecked())
+        self.assertFalse(form.context.isChecked() or form.repairs.isChecked())
+        form.apply.click()
+        form.repairs.click()
+        form.context.click()
+        form.commit.click()
+        self.assertIs(self.shell.current, t)
+        self.assertFalse(t.down.isEnabled())
+        self.assertEqual(t.chart.key, 0)
+        self.assertEqual(t.chart.currentItem().data(Qt.UserRole).when, "editing")
+        self.assertEqual(t.draft.steps[1], dict(type="file", name=self.script.name))
+        with patch.object(t, "confirm", return_value=False) as confirm:
+            t.commit.click()
+            self.assertIn("OpenAI", confirm.call_args.args[1])
+            self.assertIn("60 seconds", confirm.call_args.args[1])
+            self.assertIn("next recording", confirm.call_args.args[1])
+        self.assertFalse(chain.has_manifest(self.script.parent))
+        with patch.object(t, "confirm", return_value=True):
+            t.commit.click()
+        stage = self.home.resolve().luna
+        self.assertTrue(stage.context and stage.repairs)
+        self.assertEqual(stage.mode, "apply")
+        self.session.data["engine"] = "assemblyai"
+        t.redraw(0)
+        self.assertEqual(t.chart.currentItem().data(Qt.UserRole).when, "after")
+        self.shell.back()
+        self.home.select_preset("none")
+        self.picker.load("my-test")
+        with patch.object(self.picker, "confirm", return_value=False):
+            self.picker.activate()
+        self.assertIsNone(self.home.preset())
+
+    def test_luna_trial_waits_for_a_click_and_never_changes_the_pipeline(self):
+        from ...shape.luna.test_session import Model
+        model = Model()
+        with patch("gruve.shape.luna.session.OpenAI", return_value=model) as api:
+            self.timeline.luna.click()
+            self.shell.current.try_text()
+            trial = self.shell.current
+            trial.phrase.setPlainText("🌙 <b>red</b> folder.")
+            trial.request.setPlainText("Luna fix red.")
+            api.assert_not_called()
+            trial.send.click()
+            self.assertEqual(trial.output.toPlainText(), "🌙 <b>blue</b> folder.")
+            self.assertIn("Request 93%", trial.signal.text())
+            self.assertIn("Complete 98%", trial.signal.text())
+            self.assertTrue(model.closed)
+            trial.request.setPlainText("x" * 6001)
+            self.assertFalse(trial.send.isEnabled())
+            self.assertEqual(trial.output.toPlainText(), "")
+            self.assertFalse(self.timeline.draft.dirty)
+            self.assertFalse(chain.has_manifest(self.script.parent))
+
+    def test_luna_trial_does_not_present_a_stale_reply(self):
+        from .luna import Example
+        from ...shape.luna.test_session import Model
+        self.shell.open(Example, False)
+        trial = self.shell.current
+        jobs = []
+        self.session.run = lambda task, done, **kw: jobs.append((task, done, kw["finally_"]))
+        trial.send.click()
+        trial.phrase.setPlainText("Something else")
+        self.assertFalse(trial.send.isEnabled())
+        task, done, finish = jobs.pop()
+        with patch("gruve.shape.luna.session.OpenAI", return_value=Model()):
+            done(task())
+        finish()
+        self.assertTrue(trial.send.isEnabled())
+        self.assertFalse(trial.signal.text() or trial.output.toPlainText())
+
+    def test_luna_scores_keep_near_certainty_distinct_from_endpoints(self):
+        from .luna import score
+        self.assertEqual([score(n) for n in (0, .001, .01, .99, .999, 1)],
+                         ["0%", "<1%", "1%", "99%", ">99%", "100%"])
+
+    def test_luna_trial_distinguishes_a_local_skip_from_a_failed_request(self):
+        from .luna import Example
+        from ...shape.luna.client import Unavailable
+        from ...shape.luna.test_session import Model
+        self.shell.open(Example, False)
+        trial = self.shell.current
+        model = Model()
+        with patch("gruve.shape.luna.session.OpenAI", return_value=model) as api:
+            trial.request.setPlainText("A beautiful day.")
+            trial.send.click()
+            api.assert_not_called()
+            self.assertIn("Nothing was sent", trial.status.text())
+            with patch.object(model, "score", side_effect=Unavailable):
+                trial.request.setPlainText("Luna fix red.")
+                trial.send.click()
+            self.assertIn("OpenAI key", trial.status.text())
+            self.assertNotIn("recording", trial.status.text())
+            self.assertTrue(model.closed)
+
+    def test_leaving_the_trial_cancels_scoring_before_the_writer(self):
+        import asyncio
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from .luna import Example
+        from ...shape.luna.test_session import Model
+        started = threading.Event()
+        model = Model()
+
+        async def score(*args):
+            started.set()
+            await asyncio.sleep(5)
+            raise AssertionError("Scoring should have been cancelled")
+
+        self.shell.open(Example, False)
+        with patch("gruve.shape.luna.session.OpenAI", return_value=model), patch.object(model, "score", score):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                jobs = []
+                self.session.run = lambda task, done, **kw: jobs.append(pool.submit(task))
+                self.shell.current.send.click()
+                self.assertTrue(started.wait(2))
+                self.shell.back()
+                self.assertIsNone(jobs[0].result(timeout=2))
+        self.assertTrue(model.closed)
+        self.assertFalse(model.writes)
+
+    def test_luna_timing_obeys_custom_protocol_including_the_classic_alias(self):
+        t = self.timeline
+        t.add(dict(type="luna", mode="apply", repairs=False, context=False))
+        for engine, overrides, listener in (
+                ("parakeet", {}, True), ("parakeet-classic", {}, True),
+                ("parakeet", {"parakeet":"jsonl"}, False),
+                ("parakeet-classic", {"parakeet":"jsonl"}, False),
+                ("parakeet-classic", {"parakeet":"jsonl", "parakeet-classic":"process"}, True),
+                ("segments-soniox", {"segments-soniox":"jsonl"}, False),
+                ("segments-soniox", {"segments-soniox":"process"}, True)):
+            with self.subTest(engine=engine, overrides=overrides):
+                self.shell.protocols = overrides
+                self.session.data["engine"] = engine
+                t.redraw(0)
+                when = t.chart.currentItem().data(Qt.UserRole).when
+                self.assertEqual(when, "off" if listener else "after")
+                t.luna.click()
+                form = self.shell.current
+                self.assertIn("Unavailable" if listener else "After stop", form.timing.text())
+                self.shell.back()
+
+    def test_luna_gallery_never_inserts_a_second_step_or_bypasses_an_action(self):
+        t = self.timeline
+        for _ in range(2):
+            t.gallery.click()
+            gallery = self.shell.current
+            gallery.search.setText("Luna")
+            self.assertEqual(gallery.choice.stage["type"], "luna")
+            self.assertTrue(gallery.add.isEnabled())
+            gallery.add.click()
+            form = self.shell.current
+            self.assertIn("Preview is off", form.timing.text())
+            form.commit.click()
+            self.assertIs(self.shell.current, t)
+        self.assertEqual(len(t.draft.steps), 2)
+        self.assertEqual(t.chart.currentItem().data(Qt.UserRole).when, "off")
+        t.remove.click()
+        t.add(dict(type="preset", name="demo.action"))
+        self.assertFalse(t.luna.isEnabled())
+        t.gallery.click()
+        gallery = self.shell.current
+        gallery.search.setText("Luna")
+        self.assertFalse(gallery.add.isEnabled())
+
     def test_gallery_search_preview_save_and_reload(self):
         t = self.timeline
         self.assertFalse(t.commit.isEnabled())

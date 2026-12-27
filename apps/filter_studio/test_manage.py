@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from . import manage as filters
 from ...service.pipeline import Home
+from ...shape.filters import chain
 
 
 launch = filters._launch
@@ -40,6 +41,44 @@ class FilterManagerTest(unittest.TestCase):
         self.choose.side_effect = choices
         self.prompt.return_value = name
         filters.manage(self.home)
+
+    def luna(self, mode="preview"):
+        step = dict(type="luna", mode=mode, repairs=True, context=True)
+        chain.save(self.home, "chain", chain.load(self.home, "chain")["revision"], [step])
+
+    def test_manager_discloses_luna_and_checks_for_changes_after_consent(self):
+        self.luna()
+        self.home.select_preset("single")
+        self.manage(2, 0, 0)
+        self.assertEqual(self.home.preset(), "single")
+        self.assertIn("OpenAI", self.choose.call_args.kwargs["message"])
+        self.assertIn("60 seconds", self.choose.call_args.kwargs["message"])
+
+        def changed(title, *args, **kwargs):
+            if title == "Use Luna?":
+                self.luna("apply")
+                return 1
+            return 2 if title == "Post-processing filters" else 0
+
+        self.choose.side_effect = changed
+        filters.manage(self.home)
+        self.assertEqual(self.home.preset(), "single")
+        self.assertIn("pipeline changed", self.error.call_args.args[0])
+        self.manage(2, 0, 1)
+        self.assertEqual(self.home.preset(), "chain")
+
+    def test_command_line_requires_explicit_opt_in_for_luna_only(self):
+        self.luna()
+        command = [Path(__file__).resolve().parents[2] / "service/bin/gruve",
+                   "--config", self.home.root / "config.toml", "preset"]
+        subprocess.run([*command, "single"], check=True, capture_output=True)
+        declined = subprocess.run([*command, "chain"], text=True, capture_output=True)
+        self.assertNotEqual(declined.returncode, 0)
+        self.assertIn("--allow-luna", declined.stderr)
+        self.assertIn("OpenAI", declined.stderr)
+        self.assertEqual(self.home.preset(), "single")
+        subprocess.run([*command, "chain", "--allow-luna"], check=True, capture_output=True)
+        self.assertEqual(self.home.preset(), "chain")
 
     def test_menu_reflects_filesystem_and_raw(self):
         self.manage(2, 0)

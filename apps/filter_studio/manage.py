@@ -82,7 +82,7 @@ def _actions(home, name):
     if action == 'Make active':
         active_path(home)
         preset_path(home, name)
-        home.select_preset(name)
+        home.activate_preset(name, menu.confirm_luna)
     elif action == 'Edit with a prompt':
         from . import generate
         generate.edit(home, name)

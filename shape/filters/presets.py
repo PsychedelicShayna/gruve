@@ -4,11 +4,12 @@
 <root>/active-preset   symlink to a filter folder or to one executable.
                        Absent: the raw transcript is used.
 """
+import json
 import os
 import shutil
 from pathlib import Path
 
-from .stages import check_alias, preset_stages
+from .stages import Luna, check_alias, preset_stages
 from ...core import files
 from ...core.files import executable
 
@@ -53,10 +54,47 @@ class Presets:
                 check_alias(direct, target)
         return preset_stages(target)
 
+    def activate_preset(self, name, confirm):
+        """Ask outside the editor lock, then select only the reviewed steps."""
+        from . import chain
+        if name in (None, '', 'none'):
+            return self.select_preset(name)
+        path = self.presets / name
+        stages = preset_stages(path)
+        if stages and isinstance(stages[0], Luna) and not confirm(stages[0]):
+            return
+        with chain.lock(self):
+            if preset_stages(path) != stages:
+                raise ValueError('This pipeline changed. Review it before selecting it again.')
+            self.select_preset(name)
+
     def select_preset(self, name):
         if name in (None, '', 'none'):
             self.active_preset.unlink(missing_ok=True)
             return
         path = self.presets / name
-        preset_stages(path)
+        stages = preset_stages(path)
         files.point(self.active_preset, path)
+        if stages and isinstance(stages[0], Luna):
+            self.approve_luna(name, stages[0])
+
+    def _luna_choice(self, name, stage):
+        # Old persistent bars can replace this link themselves, including
+        # with the same destination. Bind approval to this selection only.
+        selected = self.active_preset.lstat()
+        if not self.active_preset.is_symlink() or self.preset() != name:
+            raise ValueError('Pipeline changed. Select it again in the Pipeline menu.')
+        return json.dumps([selected.st_ino, selected.st_ctime_ns, name,
+                           stage.mode, stage.repairs, stage.context])
+
+    def approve_luna(self, name, stage):
+        files.save(self.root / '.luna-choice', self._luna_choice(name, stage))
+
+    def check_luna(self, name, stage):
+        try:
+            choice = (self.root / '.luna-choice').read_text(encoding='utf-8')
+            if choice == self._luna_choice(name, stage):
+                return
+        except (OSError, UnicodeError):
+            pass
+        raise ValueError('Choose this pipeline in the Pipeline menu to approve Luna and OpenAI before recording.')

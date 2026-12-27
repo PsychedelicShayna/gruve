@@ -8,6 +8,7 @@ from .ui import Page
 from ...core.process import detach
 from ...shape.filters import chain, library
 from ...shape.filters.presets import preset_stages
+from ...shape.filters.stages import Luna
 
 COMMAND = str(Path(__file__).resolve().parents[2] / "service/bin/gruve")
 
@@ -111,9 +112,13 @@ class Pipelines(Page):
 
     def activate(self):
         name, method = self.picker.currentData(), self.method.currentData()
-        if self.stages is None:
+        stages = self.stages
+        if stages is None:
             return
-        action = bool(self.stages and self.stages[-1].suffix == ".action")
+        if stages and isinstance(stages[0], Luna):
+            if not self.confirm(f"Use {name} with Luna?", stages[0].disclosure()):
+                return
+        action = bool(stages and stages[-1].suffix == ".action")
         if action and not self.confirm(
                 "Enable the final action?", "The last step runs a command instead of pasting text. "
                 "An active phrase listener can apply this to speech already recorded and awaiting delivery."):
@@ -124,7 +129,7 @@ class Pipelines(Page):
         selected = False
         try:
             with chain.lock(self.home):
-                if name and self.stages != preset_stages(self.home.presets / name):
+                if name != self.picker.currentData() or (name and stages != preset_stages(self.home.presets / name)):
                     self.describe()
                     raise ValueError("This pipeline changed. Review its steps before selecting it again.")
                 if not action and method not in self.home.input_names():

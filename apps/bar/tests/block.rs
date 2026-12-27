@@ -921,10 +921,41 @@ fn read_link_rel(path: &std::path::Path) -> Option<String> {
     fs::read_link(path).ok().map(|p| p.to_string_lossy().into_owned())
 }
 
+const LUNA_CHAIN: &str = r#"{"version":1,"stages":[{"type":"luna","mode":"apply","context":false,"repairs":false}]}"#;
+
+#[test]
+fn a7_scroll_can_leave_a_luna_pipeline_in_either_direction() {
+    for (button, next) in [(4, "a"), (5, "b")] {
+        let mut world = World::start();
+        plant_cycle_dirs(&world.config);
+        let folder = world.config.join("presets/ask");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(".chain.json"), LUNA_CHAIN).unwrap();
+        link_rel(&world.config, "active-preset", "presets/ask");
+        push_and_wait(&world, &snap("idle"), IDLE);
+        let engine = expand(&mut world);
+        let mark = world.frame_len();
+        world.click_label(&engine, "ask");
+        world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("[ask]"));
+        let mark = world.frame_len();
+        world.click_latest(button, 0, 200);
+        world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains(&format!("[{next}]")));
+        assert_eq!(read_link_rel(&world.config.join("active-preset")), Some(format!("presets/{next}")));
+    }
+}
+
 #[test]
 fn a7_cycling() {
     let mut world = World::start();
     plant_cycle_dirs(&world.config);
+    let library = world.config.join("presets");
+    fs::create_dir(library.join("ask")).unwrap();
+    fs::write(library.join("ask/.chain.json"), LUNA_CHAIN).unwrap();
+    executable(&library.join("ask.py"), "#!/bin/sh\nexit 1\n");
+    fs::write(library.join(".ask.py.chain.json"), LUNA_CHAIN).unwrap();
+    fs::create_dir(library.join("bad")).unwrap();
+    fs::write(library.join("bad/.chain.json"), "{").unwrap();
+    fs::write(library.join("b/.chain.json"), r#"{"version":1,"stages":[{"type":"trim"}]}"#).unwrap();
     push_and_wait(&world, &snap("idle"), IDLE);
     let engine = expand(&mut world);
     let mark = world.frame_len();

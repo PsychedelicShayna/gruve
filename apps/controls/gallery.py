@@ -55,6 +55,8 @@ class Gallery(Page):
         self.options.blockSignals(True)
         self.options.clear()
         def priority(item):
+            if terms == ["luna"] and item[1].stage["type"] == "luna":
+                return -1  # The installed vim-luna action is a different feature.
             name = title(item[1].stage).casefold()
             return 0 if name == " ".join(terms) else 1 if all(w in name for w in terms) else 2
 
@@ -78,14 +80,22 @@ class Gallery(Page):
         duplicate = bool(item and self.choice.action and self.timeline.draft.terminal)
         if duplicate:
             self.info.setText("Remove the existing final action first. A pipeline can have only one.")
-        self.add.setEnabled(bool(item) and not duplicate)
-        self.add.setText("Set final action" if item and self.choice.action else "Add step")
+        draft = self.timeline.draft
+        luna = bool(item and self.choice.stage["type"] == "luna")
+        blocked = bool(item and (luna and draft.terminal or self.choice.action and draft.luna))
+        if blocked:
+            self.info.setText("Luna requires text delivery. It cannot be combined with a final action.")
+        self.add.setEnabled(bool(item) and not duplicate and not blocked)
+        self.add.setText("Configure Luna" if luna else "Set final action" if item and self.choice.action else "Add step")
 
     def apply(self):
         if self.add.isEnabled():
             step = self.choice.stage
             self.shell.back()
-            self.timeline.add(step)
+            if step["type"] == "luna":
+                self.timeline.configure_luna()
+            else:
+                self.timeline.add(step)
 
     def python(self):
         self.shell.back()

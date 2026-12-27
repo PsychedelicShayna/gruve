@@ -272,13 +272,13 @@ def save(home, name, revision, stages):
     path = _target(home, name)
     with lock(home):
         current = _Resolver(home)
-        current.expand(path)
+        before, _ = current.expand(path)
         # A newly added library preset may have become an action since review.
         available = list(_available(home, name, current))
         if _revision(current.sources) != revision:
             raise ValueError('Filters changed since opening; reload before saving')
         proposed = _Resolver(home)
-        proposed.expand(path, stages)
+        after, _ = proposed.expand(path, stages)
         # A child gaining an action or extra stages must not invalidate its callers.
         for candidate, _ in available:
             if has_manifest(candidate):
@@ -298,4 +298,8 @@ def save(home, name, revision, stages):
                 os.replace(temp.name, dest)
             finally:
                 Path(temp.name).unlink(missing_ok=True)
+        # Changing this step requires explicit consent in the native editor.
+        # Saving unrelated steps must not approve a selection made elsewhere.
+        if after and isinstance(after[0], Luna) and after[:1] != before[:1] and home.preset() == name:
+            home.approve_luna(name, after[0])
         return load(home, name)
