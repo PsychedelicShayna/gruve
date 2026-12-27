@@ -529,6 +529,8 @@ fn engine_labels_and_phase_colors() {
         ("segments-soniox", "Soniox v6 · Segmented"),
         ("segments-assemblyai", "AssemblyAI 3.7 · Segmented"),
         ("segmented/openai/whisper-1", "Whisper API · Segmented"),
+        ("streaming/soniox/stt-rt-v6", "Soniox v6 · Streaming"),
+        ("streaming/openai/gpt-live-transcribe", "OpenAI Realtime · Streaming"),
         ("a<&b>", "a<&b>"),
         ("my\t\né", "my ?"),
         ("abcdefghijklmnopqrst", "abcdefghijklmn…"),

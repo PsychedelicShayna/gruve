@@ -15,6 +15,14 @@ class Recognition:
     def legacy(self):
         return self.retires is not None
 
+    @property
+    def words_during_capture(self):
+        if self.mode == STREAMING:
+            if self.provider == 'openai':
+                return self.model == 'gpt-live-transcribe'
+            return self.provider != 'local'
+        return self.mode == SEGMENTED
+
 
 # Engine ids are part of the control protocol. In particular, keep the original
 # short provider ids for their default models so saved selections keep working.
@@ -52,6 +60,34 @@ for _name, _route in tuple(RECOGNITION.items()):
     if _route.mode == AFTER_STOP:
         RECOGNITION[_SEGMENT_IDS.get(_name, f'segmented/{_name}')] = replace(
             _route, mode=SEGMENTED, label=f'{_route.label} · Segmented')
+
+
+_STREAMS = {
+    'soniox': (
+        ('stt-rt-v6', 'Soniox v6', None),
+        ('stt-rt-v5', 'Soniox v5', '2027-02-01'),
+    ),
+    'assemblyai': (
+        ('assemblyai-stt-3-7-realtime', 'AssemblyAI 3.7', None),
+        ('assemblyai-stt-3-7-realtime-agent', 'AssemblyAI Agent', None),
+        ('universal-3-6-pro', 'Universal 3.6 Pro', None),
+        ('universal-3-5-pro', 'Universal 3.5 Pro', '2027-02-01'),
+        ('universal-streaming-english', 'Universal English', '2027-02-01'),
+        ('universal-streaming-multilingual', 'Universal Multi', '2027-02-01'),
+    ),
+    'xai': (('grok-voice-transcribe-2.0', 'Grok Voice 2', None),),
+    'openai': (
+        ('gpt-live-transcribe', 'OpenAI Realtime', None),
+        ('gpt-transcribe', 'GPT Transcribe', None),
+        ('gpt-4o-mini-transcribe', '4o Mini STT', '2027-02-26'),
+        ('gpt-4o-transcribe', '4o STT', '2027-02-26'),
+        ('whisper-1', 'Whisper API', '2027-02-26'),
+    ),
+}
+for _provider, _choices in _STREAMS.items():
+    for _model, _label, _date in _choices:
+        RECOGNITION[f'streaming/{_provider}/{_model}'] = Recognition(
+            _provider, _model, STREAMING, f'{_label} · Streaming', _date)
 
 
 def models(provider: str, mode: str = AFTER_STOP) -> tuple[str, ...]:
