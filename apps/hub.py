@@ -2,11 +2,10 @@
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
-import time
 
 from . import menu, number_one
+from .phone_status import status as _phone
 from ..core.control import request
 from ..core.engines import ENGINE_LABELS
 from ..core.paths import DICTATION, SPEECH, runtime_folder, state_home
@@ -16,12 +15,6 @@ from ..transcribe.dictation.engine import show_words
 BIN = Path.home() / '.local/bin'
 SOUNDS = 'gruve-sound-follow.service'
 SERVICES = ('gruve.service', 'gruve-voices.service', 'gruve-speak.service')
-RECEIVERS = ('voiceportald.service', *(f'voiceportald-src{i}.service' for i in range(1, 5)))
-SENDING = 'sending audio to this PC'
-IDLE = 'sending audio, no app listening'
-BUSY = 'sending audio, receiver busy'
-REJECTED = 'packets rejected'
-QUIET = 'no recent audio'
 
 
 def _systemctl(*args, timeout=20):
@@ -44,52 +37,6 @@ def _voice():
     if name == 'phonon-31m':
         return 'Phonon'
     return f'{name} · {"xAI" if place == "xai" else "Kokoro"}'
-
-
-def phone(line, age):
-    """The receiver reports every 30 seconds. Only a successful FIFO write increments frames."""
-    counts = dict(re.findall(r'\b(frames|no_consumer_frames|dropped|rejected)=(\d{1,20})\b', line))
-    if 'frames' not in counts or age < 0:
-        return None
-    if age > 45:
-        return QUIET
-    if int(counts['frames']):
-        return SENDING
-    if int(counts.get('no_consumer_frames', 0)):
-        return IDLE
-    if int(counts.get('dropped', 0)):
-        return BUSY
-    if int(counts.get('rejected', 0)):
-        return REJECTED
-    return QUIET
-
-
-def phone_reports(lines, now):
-    """Take the newest actual report per receiver, regardless of journal ordering."""
-    latest = {}
-    for line in lines:
-        try:
-            entry = json.loads(line)
-            unit = entry['_SYSTEMD_USER_UNIT']
-            at = int(entry['__REALTIME_TIMESTAMP']) / 1e6
-            report = phone(entry['MESSAGE'], now - at)
-        except (ValueError, KeyError, TypeError, OverflowError):
-            continue
-        if unit in RECEIVERS and report and (unit not in latest or at > latest[unit][0]):
-            latest[unit] = at, report
-    states = {report for _, report in latest.values()}
-    return next((state for state in (SENDING, IDLE, BUSY, REJECTED) if state in states), QUIET)
-
-
-def _phone():
-    units = [part for unit in RECEIVERS for part in ('-u', unit)]
-    try:
-        result = subprocess.run(['journalctl', '--user', '--boot', *units, '--since=-75s', '-n', '80',
-                                 '-o', 'json', '--output-fields=MESSAGE,_SYSTEMD_USER_UNIT', '--no-pager'],
-                                capture_output=True, text=True, timeout=2, check=True)
-        return phone_reports(result.stdout.splitlines(), time.time())
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        return 'unknown'
 
 
 def _pick(title, names, labels, current):
