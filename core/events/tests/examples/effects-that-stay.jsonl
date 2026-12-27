@@ -21,3 +21,4 @@
 {"effect":"resume_media"}
 {"effect":"keep_audio","utt":1}
 {"effect":"drop_audio","utt":1}
+{"effect":"cancel_compact"}
