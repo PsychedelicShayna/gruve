@@ -446,6 +446,7 @@ impl Conversation {
             Effect::AbortRetry => self.agent.send(Errand::AbortRetry),
             Effect::ProbeAgent => self.agent.send(Errand::Probe { cause }),
             Effect::NewSession => self.agent.send(Errand::NewSession { cause }),
+            Effect::Compact => self.agent.send(Errand::Compact { cause }),
             Effect::AnswerTool { call, text, error } => {
                 self.agent.send(Errand::Answer { call, text, error });
             }

@@ -60,6 +60,9 @@ pub enum Errand {
     Probe {
         cause: u64,
     },
+    Compact {
+        cause: u64,
+    },
     NewSession {
         cause: u64,
     },
@@ -73,7 +76,10 @@ pub enum Errand {
 
 impl Errand {
     fn begins_something_new(&self) -> bool {
-        matches!(self, Errand::Prompt { .. } | Errand::NewSession { .. })
+        matches!(
+            self,
+            Errand::Prompt { .. } | Errand::NewSession { .. } | Errand::Compact { .. }
+        )
     }
 }
 
@@ -159,6 +165,7 @@ async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result
         Errand::AbortRetry => assistant.abort_retry().await,
         Errand::Probe { cause } => assistant.probe(cause).await,
         Errand::NewSession { cause } => assistant.new_session(cause).await,
+        Errand::Compact { cause } => assistant.compact(cause).await,
         Errand::Answer { call, text, error } => assistant.answer(&call, &text, error).await,
         Errand::Stop => assistant.stop().await,
     }

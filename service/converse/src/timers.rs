@@ -88,6 +88,7 @@ impl Timers {
                     | Timer::Start
                     | Timer::Silent
                     | Timer::NewSession
+                    | Timer::Compact
                     | Timer::FirstAudio(_)
                     | Timer::VoiceStall(_)
             )

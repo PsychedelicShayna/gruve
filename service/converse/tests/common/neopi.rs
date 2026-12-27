@@ -61,6 +61,7 @@ pub struct Script {
     pub answers: Vec<String>,
     pub programs: usize,
     pub fresh_conversations: usize,
+    pub compactions: usize,
     /// Told to stop, it says yes and goes on.
     pub ignores_stops: bool,
     /// The next program that is asked for a fresh conversation ends after this long instead.
@@ -298,6 +299,12 @@ impl Program {
                     self.end_turn("aborted", Value::Null).await;
                 }
                 self.grant(command, json!({"steering": [], "followUp": []}))
+                    .await;
+            }
+            "compact" => {
+                self.script.lock().unwrap().compactions += 1;
+                sleep(PACE).await;
+                self.grant(command, json!({"summary":"Private summary."}))
                     .await;
             }
             "new_session" => {
