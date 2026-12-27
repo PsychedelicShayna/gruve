@@ -1,13 +1,15 @@
 """Where files live on disk.
 
-The first two folder names are from before GRUVE. They stay for now, because an installed GRUVE finds
-its settings, sign-ins and sockets under them, and so do the status bar and the local voices.
+The socket names remain stable for already running bars, sounds and voice services.
+Persistent files use GRUVE. A pre-migration installation keeps using its entire old
+root until an explicit move, even when other GRUVE applications have created folders.
 """
 import os
 from pathlib import Path
 
 PACKAGE = str(Path(__file__).resolve().parent / "python")
-DICTATION = "bnuuy-stt"
+DICTATION = "bnuuy-stt"  # Runtime protocol and historical folder name.
+GRUVE = "gruve"
 SPEECH = "bnuuy-voice"
 LISTENER = "gruve/listener"
 # Temporary: what an installation from before GRUVE has on disk. Used only while the folder above has no models:
@@ -47,6 +49,27 @@ def data_home() -> Path:
 
 def state_home() -> Path:
     return _home("XDG_STATE_HOME", ".local/state")
+
+
+def _dictation(home: Path, destination: str = GRUVE) -> Path:
+    old = home / DICTATION
+    # A migrated installation has a compatibility link for older programs.
+    # Never fall back to old credentials one provider at a time.
+    if old.is_dir() and not old.is_symlink():
+        return old
+    return home / destination
+
+
+def settings_folder() -> Path:
+    return _dictation(config_home())
+
+
+def data_folder() -> Path:
+    return _dictation(data_home())
+
+
+def state_folder() -> Path:
+    return _dictation(state_home(), "gruve/dictation")
 
 
 def cache_home() -> Path:

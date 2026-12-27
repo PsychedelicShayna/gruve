@@ -9,14 +9,14 @@ from pathlib import Path
 import tempfile
 import time
 
-from ..paths import DICTATION, command_line, data_home
+from ..paths import command_line, data_folder
 
 # Decodes sign-ins that are already stored. Changing it makes them unreadable.
 _KEY = b"bnuuy-stt-obfuscation-v1"
 
 
 def auth_path() -> Path:
-    return data_home() / DICTATION / "auth.json"
+    return data_folder() / "auth.json"
 
 
 @contextlib.contextmanager

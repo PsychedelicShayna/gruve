@@ -13,7 +13,7 @@ import tempfile
 import wave
 
 from ..core.gates import CaptureOptions
-from ..core.paths import DICTATION, data_home
+from ..core.paths import data_folder
 
 
 RATE = 16000
@@ -52,7 +52,7 @@ def load_session():
         import onnxruntime as ort
     except Exception:
         raise RuntimeError("Silero VAD requires working Python numpy and onnxruntime packages") from None
-    model = data_home() / DICTATION / "silero-v6.2.onnx"
+    model = data_folder() / "silero-v6.2.onnx"
     try:
         with model.open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != MODEL_SHA256:

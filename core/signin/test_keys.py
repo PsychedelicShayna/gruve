@@ -24,7 +24,7 @@ class KeyTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"XDG_CONFIG_HOME": temp}))
         self.run_token = self.enterContext(patch.object(keys.subprocess, "run"))
         self.run_token.return_value = subprocess.CompletedProcess([], 0, b"synthetic-old\n")
-        self.directory = Path(temp) / "bnuuy-stt/keys"
+        self.directory = Path(temp) / "gruve/keys"
         self.path = self.directory / "soniox.b64"
 
     def invoke(self, status=0, provider="soniox"):
@@ -67,6 +67,29 @@ class KeyTests(unittest.TestCase):
             with patch.object(keys.sys, "stdin", io.TextIOWrapper(io.BytesIO(bad))):
                 self.invoke(1, "neoproxy")
         self.assertEqual(keys.load_key("neoproxy"), "private")
+        self.run_token.assert_not_called()
+
+    def test_direct_keys_never_contact_a_harness(self):
+        for provider in keys._PROVIDERS:
+            with patch.object(keys.sys, "stdin", io.TextIOWrapper(io.BytesIO(b"from-pipe\n"))):
+                self.assertEqual(keys.main(["--direct", provider]), 0)
+            self.assertEqual(keys.load_key(provider), "from-pipe")
+        for provider in ("anthropic", "fish"):
+            with patch.object(keys.sys, "stdin", io.TextIOWrapper(io.BytesIO(b"replaced\n"))):
+                self.invoke(provider=provider)
+            self.assertEqual(keys.load_key(provider), "replaced")
+        self.run_token.assert_not_called()
+
+    def test_status_shows_no_values_and_does_not_import_keys(self):
+        self.assertEqual(set(keys.availability().values()), {"not set"})
+        self.assertFalse(self.directory.exists())
+        keys._store("anthropic", b"synthetic")
+        self.path.write_bytes(b"unreadable")
+        statuses = keys.availability()
+        self.assertEqual(statuses["anthropic"], "stored")
+        self.assertEqual(statuses["soniox"], "unavailable")
+        self.assertEqual(statuses["openai"], "not set")
+        self.assertNotIn("synthetic", str(statuses))
         self.run_token.assert_not_called()
 
     def test_unknown_provider_never_runs_command_or_echoes_argument(self):

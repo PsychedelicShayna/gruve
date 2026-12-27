@@ -18,6 +18,22 @@ class PathsTest(unittest.TestCase):
                     with patch.dict(os.environ, values, clear=True):
                         self.assertEqual(find(), Path(expected))
 
+    def test_one_old_root_does_not_change_the_others(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"HOME": folder}, clear=True):
+            home = Path(folder)
+            self.assertEqual(paths.settings_folder(), home / ".config/gruve")
+            self.assertEqual(paths.state_folder(), home / ".local/state/gruve/dictation")
+            old = home / ".local/share/bnuuy-stt"
+            new = home / ".local/share/gruve"
+            old.mkdir(parents=True)
+            new.mkdir()
+            (new / "canvas.json").touch()
+            self.assertEqual(paths.data_folder(), old)
+            self.assertEqual(paths.settings_folder(), home / ".config/gruve")
+            old.rmdir()
+            old.symlink_to(new)
+            self.assertEqual(paths.data_folder(), new)
+
     def test_sockets(self):
         with patch.dict(os.environ, {"XDG_RUNTIME_DIR": "/run/me"}):
             self.assertEqual(paths.runtime_folder("part"), Path("/run/me/part"))
