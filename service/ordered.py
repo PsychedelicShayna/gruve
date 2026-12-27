@@ -13,26 +13,15 @@ from .controller import Controller
 from .history import History
 from .pipeline import deliver
 from ..core.control import peer
-from ..core.process import run
+from ..deliver.guarded import Destination, focus
 
 
 MAX_PENDING = 8
 MAX_LOCAL = 2  # A local recognizer can occupy several GiB.
 
 
-async def focus():
-    """Remember the X11 target where possible. Never focus it ourselves."""
-    if os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
-        try:
-            window = (await run(["xdotool", "getactivewindow"], "", timeout=1)).strip()
-            return window if window.isdecimal() and int(window) else ""
-        except (OSError, RuntimeError):
-            return ""
-    return None
-
-
 async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
-    plan = owner.selected_pipeline
+    plan = owner.selected_pipeline if turn else owner.home.resolve()
     if plan.action:
         await owner._permit_action(phrase)
     history = History(owner.state_path)
@@ -61,8 +50,12 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
         if target is not None and (not target or await focus() != target):
             raise RuntimeError("Window changed or unavailable. Dictation held for manual recovery.")
 
+    async def send(method, text):
+        destination = owner.parent.destination if turn else owner.destination
+        await destination.send(method, text, target)
+
     try:
-        warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before)
+        warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send)
     except BaseException:
         if ident:
             await save(history.update, ident, "Not delivered")
@@ -106,6 +99,10 @@ class Take(Controller):
             with contextlib.suppress(Exception):
                 async with asyncio.timeout(30):
                     await self.command("shutdown", "stopped")
+                    # A Segmented engine replies before its cleanup thread
+                    # has finished deleting the provider's temporary jobs.
+                    if self.proc:
+                        await self.proc.wait()
         self._abandon()
         await self.kill()
         self.worker.cancel()
@@ -129,6 +126,20 @@ class OrderedController(Controller):
         self.problem = None
         self.failure = None
         self.state["queue"] = []
+        self.destination = Destination()
+
+    def persist(self, name):
+        super().persist(name)
+        if not self.pending_takes:
+            self.failure = self.problem = None
+        if self.standby and self.standby.state["engine"] != name:
+            old, self.standby = self.standby, None
+            self.monitor(self.retire(old, graceful=True))
+
+    def monitor(self, coroutine):
+        monitor = asyncio.create_task(coroutine)
+        self.monitors.add(monitor)
+        monitor.add_done_callback(self.monitors.discard)
 
     async def speech(self, reader, writer):
         # The speech socket stays stable for configured engine wrappers.
@@ -174,9 +185,12 @@ class OrderedController(Controller):
     async def start(self):
         if self.capture_active:
             return
+        if not self.pending_takes:
+            self.destination.unconfirmed.clear()
         if self.spec()["protocol"] != "jsonl":
             if self.pending_takes:
                 raise RuntimeError("Wait for queued dictation before starting the listener")
+            self.listener_target = await focus()
             return await super().start()
         name = self.state["engine"]
         local = name.startswith(("local/", "segmented/local/"))
@@ -210,22 +224,32 @@ class OrderedController(Controller):
             await self.retire(take)
             await self.refresh()
             raise
-        monitor = asyncio.create_task(self.finish_take(take, local))
-        self.monitors.add(monitor)
-        monitor.add_done_callback(self.monitors.discard)
+        self.monitor(self.finish_take(take, local))
 
     async def stop(self):
         if self.pending_takes:
             take = self.pending_takes[-1]
             if self.cut_off:
                 take.cut_off = True
-            await take.stop()
+            if take.capture_active and not self.cut_off:
+                # You can move to the intended editor while dictating.
+                take.target = await focus()
+            try:
+                await take.stop()
+            except Exception as exc:
+                if self.shutdown_deadline is None:
+                    raise
+                # A failed final WAV must not abandon independent takes.
+                self.stop_error = str(exc) or "Could not stop the foreground recording"
             return
+        if (self.listener and self.listener.segments is not None and self.capture_active
+                and not self.cut_off):
+            self.listener_target = await focus()
         await super().stop()
 
     async def _deliver(self, phrase):
         # The continuous listener keeps its own phrase-by-phrase lifecycle.
-        return await deliver_recording(self, phrase, started=time.time())
+        return await deliver_recording(self, phrase, started=time.time(), target=self.listener_target)
 
     async def retire(self, take, *, graceful=False):
         await take.close(graceful=graceful)
@@ -274,3 +298,4 @@ class OrderedController(Controller):
             task.cancel()
         await asyncio.gather(*self.monitors, return_exceptions=True)
         await asyncio.gather(*(take.close() for take in tuple(self.engines)))
+        await self.destination.close()

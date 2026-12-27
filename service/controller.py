@@ -1006,9 +1006,9 @@ class Controller:
                                 await asyncio.shield(self.completion_task)
                             if self.stop_ack_task is not None:
                                 await asyncio.shield(self.stop_ack_task)
+                            await self.drain_recordings()
                             if self.stop_error:
                                 raise RuntimeError(self.stop_error)
-                            await self.drain_recordings()
                             if self.completion_error or self.delivery_error:
                                 raise RuntimeError(self.completion_error or self.delivery_error)
                             if self.proc:

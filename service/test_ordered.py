@@ -32,6 +32,9 @@ for line in sys.stdin:
             continue
         send(state="recording", id=cmd["id"])
     elif cmd["command"] == "stop":
+        if word == "stop-error":
+            send(state="error", error="WAV finalization failed", id=cmd["id"])
+            continue
         send(state="transcribing", id=cmd["id"])
         while not (root/word).exists():
             time.sleep(.005)
@@ -45,6 +48,9 @@ for line in sys.stdin:
             time.sleep(.005)
     elif cmd["command"] == "shutdown":
         send(state="stopped", id=cmd["id"])
+        if (root/"check-retirement").exists():
+            time.sleep(.12)
+            (root/"retired").touch()
         break
 '''
 
@@ -153,6 +159,9 @@ sys.stdout.write(text.upper())''')
         self.assertEqual(self.file.read_text(), "capture ok\n")
         self.assertIn("recognition failed", (await self.call("status"))["error"])
         self.assertEqual(len(self.history.recent()), 1)
+        await self.call("engine", name="soniox")
+        self.assertIsNone((await self.call("status"))["error"])
+        await self.call("shutdown", timeout=4)
 
     async def test_failed_start_and_full_queue_never_overtake_or_stop_a_recording(self):
         await self.record("first")
@@ -169,13 +178,39 @@ sys.stdout.write(text.upper())''')
 
     async def test_changed_target_keeps_the_text_and_never_executes_input(self):
         self.ready("mine")
-        with patch("gruve.service.ordered.focus", side_effect=["42", "99"]):
+        with patch("gruve.service.ordered.focus", side_effect=["42", "42", "99"]):
             await self.record("mine")
             await self.delivered()
         self.assertFalse(self.file.exists())
         row, = self.history.recent()
         self.assertEqual(row["status"], "Not delivered")
         self.assertEqual(row["text"], "mine")
+
+    async def test_can_select_the_target_while_speaking(self):
+        self.ready("mine")
+        with patch("gruve.service.ordered.focus", side_effect=["42", "99", "99"]):
+            await self.record("mine")
+            await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture mine\n")
+
+    async def test_failure_at_stop_still_drains_pending_recognition(self):
+        await self.record("earlier")
+        await self.begin("stop-error")
+        closing = asyncio.create_task(self.call("shutdown", timeout=4))
+        await self.until(lambda: self.controller.stop_error)
+        self.assertFalse(closing.done())
+        self.ready("earlier")
+        with self.assertRaisesRegex(RuntimeError, "WAV finalization failed"):
+            await closing
+        await asyncio.wait_for(self.serving, 4)
+        self.assertEqual(self.file.read_text(), "capture earlier\n")
+
+    async def test_shutdown_waits_for_cleanup_after_the_engine_replies(self):
+        self.ready("one", "check-retirement")
+        await self.record("one")
+        await self.delivered()
+        await self.call("shutdown", timeout=4)
+        self.assertTrue((self.root/"retired").exists())
 
     async def test_action_waits_for_previous_take_and_has_no_history_row(self):
         script(self.home.presets/"last.action", f'open({str(self.file)!r}, "a").write("action " + sys.stdin.read())')
