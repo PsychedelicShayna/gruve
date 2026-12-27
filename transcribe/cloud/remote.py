@@ -29,6 +29,11 @@ MAX_REPLY = 64 * 1024 * 1024
 REFRESH_AFTER = 20.0
 TRUST_FOR = 30.0
 CONNECT_TIMEOUT = 10.0
+DELETE_TIMEOUT = 4.0  # Two attempts each for job and file, within the worker's 20 s cleanup window.
+
+
+class _DeletionInterrupted(RuntimeError):
+    """A transport interruption permits repeating this exact DELETE."""
 
 
 class NotAccepted(RuntimeError):
@@ -248,6 +253,8 @@ def _attempt(host, authorization, method, path, stage, timeout, content_type, pr
             raise RuntimeError(f"{stage} outcome unknown") from None
         if method != "DELETE" and not isinstance(error, ssl.SSLError):
             raise _Retry() from None
+        if method == "DELETE" and not isinstance(error, ssl.SSLError):
+            raise _DeletionInterrupted(f"{stage} connection failed") from None
         raise RuntimeError(f"{stage} connection failed") from None
     except (http.client.HTTPException, ValueError, OverflowError):
         reason = "outcome unknown" if method == "POST" and sent else "invalid HTTP exchange"
@@ -298,12 +305,25 @@ def request(host, authorization, method, path, *, payload=None, audio=None, mult
 
 
 def delete(host, authorization, path) -> None:
-    try:
-        request(host, authorization, "DELETE", path, timeout=2)
-    except Exception as error:
-        if isinstance(error, Refused) and error.status == 404:
+    # Results have already been returned. Retrying a DELETE must never
+    # resubmit audio, sleep on the transcription pause flag or hold up exit
+    # for the full transcription retry window.
+    for attempt in range(2):
+        try:
+            request(host, authorization, "DELETE", path, timeout=DELETE_TIMEOUT)
             return
-        print(f"{PROVIDERS[host]} remote deletion failed", file=sys.stderr, flush=True)
+        except Refused as error:
+            if error.status == 404:
+                return
+            if error.status != 408 and not 500 <= error.status < 600:
+                break
+        except _DeletionInterrupted:
+            pass
+        except Exception:
+            break
+        if not attempt:
+            time.sleep(.15)
+    print(f"{PROVIDERS[host]} remote deletion failed", file=sys.stderr, flush=True)
 
 
 def duration(path: Path, provider: str) -> float:
