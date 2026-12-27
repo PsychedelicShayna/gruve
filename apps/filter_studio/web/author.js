@@ -134,6 +134,11 @@ function nodeAuthor({ api, h, button, row, code, highlight, error, dirty, update
       const selected = [...prompts.querySelectorAll(':checked')].map(box => box.value);
       const attached = await Promise.all([...files.files].map(async file => ({ name: file.name, text: await file.text() })));
       const result = await post('send', { chat, model: model.value.trim() || preferred, source, prompts: selected, files: attached, message: text });
+      if (result.ended) {
+        end(false);
+        error.textContent = 'NeoPi exited. Send again to start a new conversation with this message.';
+        return;
+      }
       chat = result.chat;
       model.value = result.model;
       clearReferences();

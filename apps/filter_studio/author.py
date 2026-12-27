@@ -297,8 +297,16 @@ class Conversations:
             return models()
         if action == 'prompts':
             return {'prompts': prompts(self.home)}
+        key = body.get('chat')
+        if action == 'stop':
+            with self.lock:
+                chat = self.chats.pop(key, None)
+            if chat is not None:
+                chat.close()
+            return {}
         with self.lock:
-            key = body.get('chat')
+            if key and key not in self.chats and action in ('send', 'poll'):
+                return {'ended': True, 'working': False, 'events': []}
             if action == 'send':
                 attachments = list(body.get('files', []))
                 for path in body.get('prompts', []):
@@ -317,22 +325,22 @@ class Conversations:
                 chat = self.chats[key]
                 try:
                     if chat.process.poll() is not None:
-                        raise ValueError('NeoPi exited. Start a new conversation.')
+                        raise BrokenPipeError('NeoPi exited. Start a new conversation.')
                     chat.prompt(body['source'], message)
-                except (OSError, KeyError, TypeError, ValueError):
-                    if not body.get('chat') or chat.process.poll() is not None:
+                except (OSError, KeyError, TypeError, ValueError) as exc:
+                    if not body.get('chat'):
                         self.chats.pop(key).close()
+                    elif isinstance(exc, BrokenPipeError) or chat.process.poll() is not None:
+                        self.chats.pop(key).close()
+                        return {'ended': True}
                     raise
                 return {'chat': key, 'model': chat.model}
-            if action == 'stop':
-                self.chats.pop(key).close()
-                return {}
             if action == 'poll':
                 return self.chats[key].poll(body['cursor'])
             raise ValueError('Unknown chat request')
 
     def close(self):
         with self.lock:
-            for chat in self.chats.values():
-                chat.close()
-            self.chats.clear()
+            chats, self.chats = self.chats, {}
+        for chat in chats.values():
+            chat.close()

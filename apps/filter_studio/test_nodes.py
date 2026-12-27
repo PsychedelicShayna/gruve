@@ -178,6 +178,24 @@ for line in sys.stdin:
         chat.working = False
         self.assertFalse(chat.poll(0)['preview'])
 
+    def test_a_dead_author_allows_a_fresh_send_without_replaying_the_message(self):
+        conversations = author.Conversations(self.home)
+        self.addCleanup(conversations.close)
+        body = {'source': nodes.STARTER, 'message': 'edit'}
+        with patch.object(author, 'Chat') as factory:
+            chat = factory.return_value
+            chat.process.poll.return_value = None
+            key = conversations.request('send', body)['chat']
+            chat.process.poll.return_value = 1
+            self.assertTrue(conversations.request('send', dict(body, chat=key))['ended'])
+            self.assertTrue(conversations.request('send', dict(body, chat=key))['ended'])
+            self.assertTrue(conversations.request('poll', {'chat': key, 'cursor': 0})['ended'])
+            self.assertEqual(conversations.request('stop', {'chat': key}), {})
+            chat.close.assert_called_once()
+            chat.prompt.assert_called_once()
+            chat.process.poll.return_value = None
+            self.assertNotEqual(conversations.request('send', body)['chat'], key)
+
     def test_aborted_first_request_releases_its_process(self):
         conversations = author.Conversations(self.home)
         with patch.object(author, 'Chat') as factory:
