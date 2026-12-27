@@ -108,6 +108,10 @@ DELETION = {
     "remove": "Has the speaker clearly resolved a reference to an underline by explicitly asking to remove the word itself from the draft?",
     "dismiss": "Might they only want to hide the underline, restore the original, or talk about yellow? Answer yes if the distinction is unresolved.",
 }
+SCOPE = {
+    "larger": "Does the speaker unambiguously request cutting or shortening a specific larger span, for instance a whole sentence, independently of the highlighted word?",
+    "highlight": "Is this about the highlighted word, a color, or the mark itself? Include ambiguous references and efforts to clear a mark.",
+}
 CUT_POLICY = """In this English dictation recording, the software changed one word on the
 page. The replacement is underlined in yellow. The proposed action is to DELETE ONLY that
 highlighted replacement from the draft. The reaction is a possible request for this action.

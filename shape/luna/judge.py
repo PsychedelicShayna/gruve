@@ -5,7 +5,7 @@ import re
 
 from .draft import Edit, Frame, Refused, Revision
 from .policy import (CHECK_POLICY, CUT, CUT_POLICY, DELETION, LATER, LATER_POLICY, MASK, MASK_POLICY, REACTION,
-                     REACTION_POLICY, REPAIR, REPLY, ROUTE, SETTING, SPELLING, VERIFY, WRITE)
+                     REACTION_POLICY, REPAIR, REPLY, ROUTE, SCOPE, SETTING, SPELLING, VERIFY, WRITE)
 
 ADDRESS = re.compile(r"\b(?:luna|decisions)\b", re.IGNORECASE)
 
@@ -46,7 +46,7 @@ async def prefer(api, frame, revision, context):
             and max(forward["deliberate"], back["deliberate"]) <= .15)
 
 
-async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False):
+async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False, removal=False):
     if rev.edit.kind == "repair":
         return await prefer(api, frame, rev, context)
     proposal = asdict(rev.edit)
@@ -54,12 +54,20 @@ async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False):
                 aside=proposal.pop("instruction"), after=frame.raw[rev.consumed:],
                 mark=asdict(frame.mark) if frame.mark else None, context=context, proposal=proposal)
     gap = dict(before=data["before"], after=frame.raw[rev.consumed:])
-    if rev.edit.deletes() and frame.mark:
+    strict = rev.edit.drops_words() or rev.edit.shortens() or (removal and rev.edit.kind == "change")
+    if frame.mark and rev.edit.kind in ("change", "remove"):
         start = data["before"].index(rev.edit.find)
         overlap = (start < frame.mark.start + len(frame.mark.after)
                    and start + len(rev.edit.find) > frame.mark.start)
-        if overlap and not resolved:
-            return False
+        if overlap and not resolved and (rev.edit.drops_words() or removal):
+            # A rewrite like "A yellow apple" -> "An apple" can delete the
+            # mark even though the changed article makes it a substitution.
+            if len(rev.edit.find) <= len(frame.mark.after):
+                return False
+            scope = await api.score(CHECK_POLICY, dict(aside=data["aside"], mark=data["mark"],
+                                                       before=data["before"]), SCOPE)
+            if scope["larger"] < .96 or scope["highlight"] > .1:
+                return False
     if resolved:
         if (rev.edit.kind != "remove" or not frame.mark or rev.edit.find != frame.mark.after
                 or len(rev.edit.find.split()) != 1 or rev.edit.retain):
@@ -81,7 +89,7 @@ async def verify(api, frame: Frame, rev: Revision, context, *, resolved=False):
     confidence = min(check["direct"], check["faithful"], check["bounded"])
     # A destructive edit needs stronger agreement. A score is a signal, not
     # a calibrated probability of user satisfaction.
-    threshold = .96 if rev.edit.deletes() else .7 if rev.edit.kind == "keep" else .8
+    threshold = .96 if strict else .7 if rev.edit.kind == "keep" else .8
     return (confidence >= threshold
             and max(quote.values()) < .5 and check["uncertain"] < .35
             and (check["retain"] >= .8 if rev.edit.retain else check["retain"] < .5))
@@ -91,7 +99,9 @@ async def still_valid(api, raw, rev, later):
     """Later speech cannot quietly turn a previewed quotation into a command."""
     # Remove only subsequent validated commands, never the ordinary words
     # between or after them. Several edits can share one evidence snapshot.
-    start = len(rev.evidence)
+    # Include the whole intervening sentence. The original evidence can end
+    # halfway through a word or a phrase such as "end quote".
+    start = rev.consumed
     parts = []
     for other in later:
         if other.edit.kind == "repair" or other.consumed <= start:
@@ -150,13 +160,14 @@ async def consider(api, frame, context, repairs, report, *, visible=True):
         edit = Edit.parse(await api.write(WRITE, dict(**data, mode=mode)))
         if (edit.kind == "repair") != (mode == "repair"):
             raise Refused
-        if edit.deletes() and scores["remove"] < .9:
+        if edit.drops_words() and scores["remove"] < .9:
             raise Refused
         if mode == "command" and not (ADDRESS.search(edit.instruction)
                                       or edit.instruction and edit.instruction in followup):
             raise Refused
         revision = frame.propose(edit)
-        if not await verify(api, frame, revision, context, resolved=data.get("reaction") == "remove"):
+        if not await verify(api, frame, revision, context, resolved=data.get("reaction") == "remove",
+                            removal=scores["remove"] >= .9):
             raise Refused
     except Refused:
         report(Reading("Kept as spoken", reading.score, reading.complete))

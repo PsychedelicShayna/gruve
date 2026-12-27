@@ -6,7 +6,7 @@ from unittest.mock import patch
 from .__main__ import replay
 from .client import Unavailable
 from .session import Session
-from .policy import CUT, DELETION, LATER, MASK, REACTION, REPAIR, REPLY, ROUTE, VERIFY
+from .policy import CUT, DELETION, LATER, MASK, REACTION, REPAIR, REPLY, ROUTE, SCOPE, VERIFY
 
 
 class Model:
@@ -36,6 +36,8 @@ class Model:
             answer = dict(word=.99, only=.99, other=.01)
         elif qs is DELETION:
             answer = dict(remove=.99, dismiss=.01)
+        elif qs is SCOPE:
+            answer = dict(larger=.02, highlight=.98)
         elif qs is REACTION or qs is REPLY:
             answer = dict(accept=.01, undo=.99, extra=.01, quoted=.01)
         else:
@@ -266,7 +268,7 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
 
     async def test_removal_disguised_as_replacement_still_needs_both_guards(self):
         for new in ("the kite", "it"):
-            for scores in (dict(remove=.2), dict(remove=.96, direct=.85)):
+            for scores in (dict(remove=.2, direct=.85), dict(remove=.96, direct=.85)):
                 api = Model(**scores)
                 api.change.update(find="the red kite", replace=new)
                 raw = "I had the red kite. Luna fix red."
@@ -312,7 +314,49 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
             tail = " I take back the color change." if veto == "withdrawn" else " End quote."
             self.assertEqual((await s.finish(raw+tail)).text, raw+tail)
             checks = [d["continuation"] for q,d in api.reads if q is LATER]
-            self.assertEqual(checks, [tail.strip()]*2)
+            self.assertEqual(len(checks), 2)
+            self.assertTrue(all(t.endswith(tail.strip()) and "fix long" not in t for t in checks))
+
+    async def test_check_sees_a_complete_split_quote_or_withdrawal(self):
+        for lead, end in (("End quo", "te."), ("I take back the color cha", "nge.")):
+            api = Model()
+            s = self.editor(api)
+            raw = "A red car. Luna fix red. " + lead
+            s.update(raw, stable=True)
+            await s.task
+            api.scores["reported"] = .99
+            self.assertEqual((await s.finish(raw+end)).text, raw+end)
+            self.assertEqual([d["continuation"] for q,d in api.reads if q is LATER], [lead+end])
+
+    async def test_article_change_does_not_bypass_a_failed_deletion_assessment(self):
+        api = Model()
+        api.change.update(replace="yellow")
+        s = self.editor(api)
+        raw = "A red apple. Luna fix red."
+        s.update(raw, stable=True)
+        await s.task
+        api.change.update(instruction="Luna delete yellow.", find="A yellow apple", replace="An apple")
+        api.scores.update(remove=.98, dismiss=.6, complete=.98, undo=.02)
+        result = await s.finish(raw+" Luna delete yellow.")
+        self.assertEqual(result.text, "A yellow apple. Luna delete yellow.")
+        self.assertTrue(any(q is SCOPE for q,_ in api.reads))
+
+    async def test_a_larger_explicit_deletion_can_include_the_mark(self):
+        api = Model()
+        s = self.editor(api)
+        raw = "We walked. A red car. Luna fix red."
+        s.update(raw, stable=True)
+        await s.task
+        api.change = dict(kind="remove", instruction="Luna delete the last sentence.", find="A blue car.", replace="")
+        api.scores.update(remove=.98, dismiss=.6, larger=.99, highlight=.02, complete=.98, undo=.02)
+        result = await s.finish(raw+" Luna delete the last sentence.")
+        self.assertEqual(result.text, "We walked.")
+
+    async def test_short_substitution_requires_high_agreement_but_no_deletion_request(self):
+        api = Model(remove=.01)
+        api.change = dict(kind="change", instruction="Luna abbreviate the city.", find="New York City", replace="NYC")
+        result = await self.editor(api).finish("I live in New York City. Luna abbreviate the city.")
+        self.assertEqual(result.text, "I live in NYC.")
 
     async def test_cancel_while_rechecking(self):
         api = Model()

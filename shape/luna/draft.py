@@ -65,15 +65,17 @@ class Edit:
     replace: str
     retain: bool = False
 
-    def deletes(self):
+    def drops_words(self):
         """Anchoring a removal in a longer phrase can look like replacement."""
         if self.kind not in ("repair", "change"):
             return self.kind == "remove"
         before, after = (re.findall(r"\w+", s.casefold()) for s in (self.find, self.replace))
-        if (len(before) > 1 or len(self.find) > 30) and len(self.replace.strip()) * 3 <= len(self.find.strip()):
-            return True
         remaining = iter(before)
         return len(after) < len(before) and all(word in remaining for word in after)
+
+    def shortens(self):
+        return (self.kind in ("change", "repair") and (len(self.find.split()) > 1 or len(self.find) > 30)
+                and len(self.replace.strip()) * 3 <= len(self.find.strip()))
 
     @classmethod
     def parse(cls, data):
@@ -136,7 +138,7 @@ class Frame:
     def propose(self, edit):
         if edit.kind == "repair":
             # Passive repairs are single short substitutions in new speech.
-            if (edit.deletes() or edit.instruction or edit.retain or not edit.replace.strip() or edit.find == edit.replace
+            if (edit.drops_words() or edit.instruction or edit.retain or not edit.replace.strip() or edit.find == edit.replace
                     or max(len(edit.replace), len(edit.find)) > 80
                     or max(len(edit.replace.split()), len(edit.find.split())) > 5
                     or "\n" in edit.find + edit.replace):
