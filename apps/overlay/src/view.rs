@@ -71,6 +71,7 @@ pub struct View {
     utt: Option<UttId>,
     /// A local wake can light the display well before it has accepted words.
     preview: bool,
+    draft: bool,
     addressed: bool,
     stage: Option<Stage>,
     /// The number of the event with which the utterance went on after an ending.
@@ -110,6 +111,7 @@ impl View {
             left_behind: None,
             utt: None,
             preview: false,
+            draft: false,
             addressed: false,
             stage: None,
             reopened_by: None,
@@ -252,6 +254,7 @@ impl View {
         }
 
         self.preview = false;
+        self.draft = false;
         self.addressed = false;
         self.lines_begun += 1;
         self.is_parked = false;
@@ -288,12 +291,15 @@ impl View {
                 self.stage = Some(Stage::Collecting);
                 self.line.start(*seg, now);
             }
-            Event::Addressed { from, text, .. } if !self.dictating => {
+            Event::OrderDraft { from, text } | Event::Addressed { from, text, .. }
+                if !self.dictating =>
+            {
                 if !self.preview {
                     self.begin_line(*from, now);
                 }
-                self.preview = false;
-                self.addressed = true;
+                self.draft = matches!(envelope.event, Event::OrderDraft { .. });
+                self.preview = self.draft;
+                self.addressed = !self.draft;
                 self.utt = None;
                 self.stage = Some(Stage::Collecting);
                 if self.line.newest().is_some() {
@@ -385,6 +391,7 @@ impl View {
             Event::Ear { state, until_ms } => {
                 if self.preview && matches!(state, EarState::Asleep | EarState::Off) {
                     self.preview = false;
+                    self.draft = false;
                     self.stage = None;
                     self.line.give_up_unknown(now);
                     self.end_line(0, now);
@@ -524,6 +531,12 @@ impl View {
         }
 
         let note = self.held.as_ref().map_or("", |held| held.note.as_str());
+        if self.draft {
+            return Some(
+                StatusLine::new(Tone::Waiting, "collecting instructions")
+                    .with_hint("say “drop the last part” or “end sequence”"),
+            );
+        }
         match self.stage {
             Some(Stage::Collecting) if self.line.has_words() => return None,
             Some(Stage::Collecting) => {

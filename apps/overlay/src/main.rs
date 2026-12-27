@@ -233,7 +233,7 @@ impl Privacy {
                 self.first_sample.get_or_insert(sample);
                 true
             }
-            SpeechEvent::Addressed { from, .. } => {
+            SpeechEvent::OrderDraft { from, .. } | SpeechEvent::Addressed { from, .. } => {
                 self.first_sample.is_some_and(|first| from >= first)
             }
             SpeechEvent::Shaped { .. } => self.first_public.is_some(),
@@ -380,6 +380,9 @@ mod tests {
         };
         let late = r#"{"type":"text.segment","seg":2,"rev":2,"text":"private","last":true,"witness":"clear"}"#;
         assert!(!accepts(late));
+        assert!(!accepts(
+            r#"{"type":"order.draft","from":1,"text":"private"}"#
+        ));
         assert!(!accepts(
             r#"{"type":"addressed","began":{"wake":"computer"},"from":3,"text":"old"}"#
         ));
