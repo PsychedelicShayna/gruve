@@ -43,7 +43,7 @@ impl Client {
                     ErrorKind::NotFound | ErrorKind::ConnectionRefused
                 ) =>
             {
-                bail!("Conversations are off. Switch them on with: gruve-converse on")
+                bail!("Conversations are off.")
             }
             Err(why) => Err(why).with_context(|| format!("connecting to {}", socket.display())),
         }

@@ -106,7 +106,7 @@ The program around it knows the time and the screen:
 
 It draws at most 60 times a second, sends only the pixels that changed, and sleeps while nothing moves. Whoever wants to show the pictures somewhere else than on X11 implements `Surface`.
 
-A file and the input from another program are read the same way, and the first event sets the clock. A connection to the conversation machine does not exist yet. It begins with a snapshot, which has no time of its own, so its clock has to be the monotonic clock of the computer.
+A file and the input from another program are read the same way, and the first event sets the clock. Use `gruve-converse events | gruve-overlay play -` to follow a live conversation. With wake words enabled, the preview shows activity as soon as a name is heard and reveals only the accepted order. The separate desktop trial connects this automatically. A live stream begins with a snapshot.
 
 ## Example streams
 
