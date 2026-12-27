@@ -1,0 +1,107 @@
+import unittest
+
+from .draft import Document, Edit, Frame, Refused
+
+
+class DraftTests(unittest.TestCase):
+    def setUp(self):
+        self.d = Document()
+
+    def change(self, text, instruction="Luna, change red to blue.", **kwargs):
+        frame = self.d.update(text)
+        proposal = frame.propose(Edit("change", instruction, "red", "blue", **kwargs))
+        return self.d.commit(frame, proposal)
+
+    def test_trailing_speech_survives_in_same_or_later_segment(self):
+        raw = "A red kite. Luna, change red to blue. And another one."
+        changed = self.change(raw)
+        self.assertEqual(changed.text, "A blue kite. And another one.")
+        later = self.d.update(raw + " Where did it go?")
+        self.assertEqual(later.text, "A blue kite. And another one. Where did it go?")
+        self.assertEqual(later.text[later.mark.start:later.mark.start + 4], "blue")
+        self.assertEqual(later.raw, raw + " Where did it go?")
+
+    def test_revisions_of_recognition_rewind_only_dependent_edits(self):
+        raw = "A red kite. Luna, change red to blue."
+        self.change(raw)
+        self.change(raw + " A red balloon. Luna, change red to blue.")
+        self.assertEqual(self.d.frame.text, "A blue kite. A blue balloon.")
+        self.assertEqual(self.d.update(raw + " A real balloon.").text, "A blue kite. A real balloon.")
+        new = raw.replace("red kite", "read guide")
+        self.assertEqual(self.d.update(new).text, new)
+        self.assertFalse(self.d.revisions)
+
+    def test_changed_evidence_or_out_of_order_result_cannot_commit(self):
+        raw = "A red kite. Luna, change red to blue."
+        frame = self.d.update(raw)
+        result = frame.propose(Edit("change", "Luna, change red to blue.", "red", "blue"))
+        self.d.update(raw + " Actually wait.")
+        with self.assertRaises(Refused):
+            self.d.commit(frame, result)
+        self.assertFalse(self.d.revisions)
+
+    def test_react_to_last_edit_once(self):
+        raw = "It was red. Luna, change red to blue."
+        self.change(raw)
+        frame = self.d.update(raw + " Other words. Leave that one. More words.")
+        undo = Edit("undo", "Leave that one.", "", "")
+        result = self.d.commit(frame, frame.propose(undo))
+        self.assertEqual(result.text, "It was red. Other words. More words.")
+        self.assertIsNone(result.mark)
+        with self.assertRaises(Refused):
+            self.d.update(frame.raw + " Leave that one.").propose(undo)
+
+    def test_insert_multiline_and_keep_instruction(self):
+        frame = self.d.update("Cats. Luna add a pair. Next.")
+        insert = Edit("insert", "Luna add a pair.", "", "\n\n/\\_/\\\n=   =\n\n", True)
+        result = self.d.commit(frame, frame.propose(insert))
+        self.assertEqual(result.text, "Cats.\n\n/\\_/\\\n=   =\n\nLuna add a pair. Next.")
+
+    def test_remove_and_undo_at_boundaries(self):
+        for word, after in (("first", "second third"), ("second", "first third"), ("third", "first second")):
+            with self.subTest(word):
+                d = Document()
+                raw = "first second third Luna delete it."
+                f = d.update(raw)
+                f = d.commit(f, f.propose(Edit("remove", "Luna delete it.", word, "")))
+                self.assertEqual(f.text, after)
+                f = d.update(raw + " Luna undo.")
+                f = d.commit(f, f.propose(Edit("undo", "Luna undo.", "", "")))
+                self.assertEqual(f.text, "first second third")
+
+    def test_preserve_clarification_and_only_edit_prior_text(self):
+        raw = "red. Luna fix it. And keep the mark."
+        f = self.change(raw, "Luna fix it.", retain=True)
+        self.assertEqual(f.text, "blue. Luna fix it. And keep the mark.")
+        with self.assertRaises(Refused):
+            f.propose(Edit("change", "Luna fix it.", "blue", "red"))
+
+    def test_repeated_missing_partial_or_blank_targets_refused(self):
+        f = Frame("red red. Luna change red. Later.")
+        for edit in (Edit("change", "Luna change red.", "red", "blue"),
+                     Edit("change", "Luna change red.", "Later", "Now"),
+                     Edit("change", "una change red.", "red red", "blue"),
+                     Edit("remove", "Luna change red.", " ", ""),
+                     Edit("change", "Luna change red.", "red red", ""),
+                     Edit("repair", "", "ate", "eat")):
+            with self.subTest(edit), self.assertRaises(Refused):
+                f.propose(edit)
+        with self.assertRaises(Refused):
+            Frame("aaa. Luna fix it.").propose(Edit("change", "Luna fix it.", "aa", "b"))
+        with self.assertRaises(Refused):
+            Frame("red. Luna erase.").propose(Edit("remove", "Luna erase.", "red.", ""))
+
+    def test_passive_change_cannot_touch_previous_work_again(self):
+        f = self.d.update("I used cloud code. Then I talked.")
+        f = self.d.commit(f, f.propose(Edit("repair", "", "cloud code", "Claude Code")))
+        self.assertEqual(f.text, "I used Claude Code. Then I talked.")
+        with self.assertRaises(Refused):
+            f.propose(Edit("repair", "", "Claude Code", "cloud code"))
+
+    def test_non_text_fields_and_controls_refused(self):
+        data = dict(kind="keep", instruction="As it is.", find="Tara", replace="")
+        self.assertEqual(Edit.parse(data).find, "Tara")
+        for bad in (dict(retain=1), dict(find="\0"), dict(replace=2), dict(instruction="\udcff"),
+                    dict(kind="send"), dict(code="something"), dict(replace="a"*6001)):
+            with self.subTest(bad), self.assertRaises(Refused):
+                Edit.parse({**data, **bad})
