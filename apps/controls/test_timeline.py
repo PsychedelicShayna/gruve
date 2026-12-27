@@ -1,0 +1,172 @@
+"""Use real controls and the production manifest format without any running service."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+try:
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtTest import QTest
+except ImportError:
+    raise unittest.SkipTest("PySide6 is optional")
+
+from .pipelines import Pipelines
+from .session import Session
+from .timeline import Timeline
+from .ui import Shell
+from ...service.pipeline import Home
+from ...shape.filters import chain
+
+
+class TimelineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = home = Home(root/"config")
+        home.ensure()
+        (home.presets/"my-test").mkdir()
+        self.script = home.presets/"my-test"/"10-words.py"
+        self.script.write_text("#!/usr/bin/env python3\nraise RuntimeError('Never run this')\n")
+        self.script.chmod(0o700)
+        (home.presets/"after").mkdir()
+        (home.presets/"demo.action").write_text("#!/bin/sh\nexit 9\n")
+        (home.presets/"demo.action").chmod(0o700)
+        home.select_preset("my-test")
+        self.session = s = Session(home, root/"run", root/"state")
+        s.run = self.run_in_test
+        s.data = dict(engine="segments-soniox", state="idle", queue=[])
+        self.shell = shell = Shell(s)
+        shell.open(Pipelines)
+        self.picker = shell.current
+        shell.show()
+        self.addCleanup(self.close)
+        self.picker.editor()
+        self.timeline = shell.current
+        self.assertIsInstance(self.timeline, Timeline)
+        self.assertEqual(self.timeline.chart.key, 0)
+
+    def close(self):
+        with patch("gruve.apps.controls.ui.Page.confirm", return_value=True):
+            self.shell.close()
+        self.shell.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def run_in_test(self, task, done=None, *, finally_=None, failed=None, **kwargs):
+        try:
+            value = task()
+        except (OSError, ValueError) as error:
+            (failed or self.shell.warn)(str(error))
+        else:
+            if done:
+                done(value)
+        finally:
+            if finally_:
+                finally_()
+
+    def test_gallery_search_preview_save_and_reload(self):
+        t = self.timeline
+        self.assertFalse(t.commit.isEnabled())
+        self.assertEqual(t.edit.text(), "Edit Python")
+        t.gallery.click()
+        g = self.shell.current
+        g.search.setText("replace")
+        self.assertEqual(g.choice.stage["type"], "replace")
+        QTest.keyClick(g.search, Qt.Key_Return)
+        fields = self.shell.current
+        self.assertFalse(fields.apply.isEnabled())
+        fields.fields["find"].setPlainText("blue")
+        fields.fields["replace"].setPlainText("red\n🪐")
+        self.assertIn("red\n🪐", fields.result.toPlainText())
+        fields.apply.click()
+        self.assertTrue(t.draft.dirty)
+        self.assertFalse(chain.has_manifest(self.script.parent))
+        t.up.click()
+        self.assertEqual(t.chart.key, 0)
+        t.undo.click()
+        t.redo.click()
+        self.assertTrue(t.commit.isEnabled())
+        t.commit.click()
+        self.assertFalse(t.draft.dirty)
+        self.assertEqual(self.home.stages()[0].apply("blue"), "red\n🪐")
+        self.assertEqual(self.home.stages()[1], self.script)
+        self.assertTrue(self.shell.grab().width() > 0)
+
+    def test_cancel_and_conflict_leave_the_draft_open(self):
+        t = self.timeline
+        t.add({"type":"trim"})
+        with patch.object(t, "confirm", return_value=False):
+            self.shell.back()
+            t.reload.click()
+        self.assertIs(self.shell.current, t)
+        self.assertTrue(t.draft.dirty)
+        self.script.write_text("# changed by another editor\n")
+        t.commit.click()
+        self.assertIn("changed", self.shell.footer.text())
+        self.assertTrue(t.draft.dirty)
+        self.assertTrue(t.commit.isEnabled())
+        self.assertFalse(chain.has_manifest(self.script.parent))
+
+    def test_linked_pipeline_save_refreshes_parent(self):
+        t = self.timeline
+        t.add({"type":"preset", "name":"after"})
+        t.commit.click()
+        t.open_step()
+        child = self.shell.current
+        self.assertEqual(child.name, "after")
+        child.add({"type":"lower"})
+        child.commit.click()
+        self.shell.back()
+        self.assertIs(self.shell.current, t)
+        t.add({"type":"trim"})
+        t.commit.click()
+        self.assertFalse(t.draft.dirty)
+        self.assertEqual([s.name for s in self.home.stages()], ["10-words.py", "lower", "trim"])
+
+    def test_action_is_delivery_and_decline_leaves_disk_untouched(self):
+        t = self.timeline
+        t.add({"type":"preset", "name":"demo.action"})
+        self.assertTrue(t.draft.terminal)
+        self.assertEqual(t.chart.count(), 5)
+        self.assertFalse(t.up.isEnabled())
+        with patch.object(t, "confirm", return_value=False):
+            t.commit.click()
+        self.assertFalse(chain.has_manifest(self.script.parent))
+        t.remove.click()
+        self.assertEqual(t.chart.count(), 5)
+        self.assertFalse(t.draft.dirty)
+        self.assertEqual(self.home.stages(), (self.script,))
+
+    def test_busy_listener_and_hidden_audio(self):
+        t = self.timeline
+        self.session.entries = [dict(clip=dict(ms=222, peaks=[8, 19]))]
+        t.draw_audio()
+        self.assertEqual(t.chart.peaks, [8, 19])
+        (self.home.root/"hide-last-preview").touch()
+        t.add({"type":"upper"})
+        self.assertEqual(t.chart.peaks, [])
+        self.session.data.update(engine="parakeet", state="recording")
+        self.session.changed.emit(self.session.data)
+        self.assertFalse(t.commit.isEnabled())
+        self.session.data.update(state="error", pipeline="error")
+        self.session.changed.emit(self.session.data)
+        self.assertTrue(t.commit.isEnabled())
+
+    def test_change_modes_keeps_the_order_and_draft(self):
+        t = self.timeline
+        t.add({"type":"prefix", "text":"hello "})  # Parameterized steps go through the editor.
+        self.shell.current.apply.click()
+        for engine, when in (("segments", "segments"), ("assemblyai", "after"),
+                             ("streaming/soniox/stt-rt-v6", "during")):
+            self.session.data.update(engine=engine)
+            self.session.changed.emit(self.session.data)
+            self.assertEqual(t.chart.item(1).data(Qt.UserRole).when, when)
+            self.assertTrue(t.draft.dirty)
+            self.assertEqual(t.chart.key, 1)
+            self.assertEqual(t.draft.steps[1]["text"], "hello ")
