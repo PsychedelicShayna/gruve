@@ -14,6 +14,7 @@ pub struct Snapshot {
     pub connected: bool,
     pub engine: String,
     pub queue_start: bool,
+    pub queue_select: bool,
     #[allow(dead_code)]
     pub usage: Option<Value>,
 }

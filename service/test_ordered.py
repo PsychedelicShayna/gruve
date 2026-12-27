@@ -35,8 +35,12 @@ for line in sys.stdin:
             send(state="error", error="start failed", id=cmd["id"])
             continue
         send(state="recording", id=cmd["id"])
+        if word == "explode":
+            while not (root/"explode").exists():
+                time.sleep(.005)
+            send(state="error", error="lost the recorder")
     elif cmd["command"] == "stop":
-        if word == "stop-error":
+        if word in ("stop-error", "explode"):
             send(state="error", error="WAV finalization failed", id=cmd["id"])
             continue
         send(state="transcribing", id=cmd["id"])
@@ -114,6 +118,62 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         for word in words:
             (self.root/word).touch()
 
+    async def test_failed_engine_keeps_the_mic_reserved_through_group_shutdown(self):
+        await self.record("first")
+        await self.begin("explode")
+        take = self.controller.pending_takes[-1]
+        closing, resume = asyncio.Event(), asyncio.Event()
+        original = take._close_group
+
+        async def paused(proc):
+            closing.set()
+            await resume.wait()
+            await original(proc)
+
+        with patch.object(take, "_close_group", paused):
+            try:
+                self.ready("explode")
+                await asyncio.wait_for(closing.wait(), 3)
+                self.ready("first")
+                await self.until(lambda: self.controller.pending_takes == [take])
+                state = await self.call("status")
+                self.assertFalse(state["queue_start"])
+                self.assertFalse(state["queue_select"])
+                self.assertTrue(self.controller.capture_active)
+                with self.assertRaisesRegex(RuntimeError, "busy"):
+                    await self.call("engine", name="soniox")
+                await self.call("start")
+                await self.call("toggle")
+                self.assertEqual(self.controller.pending_takes, [take])
+                self.assertEqual(self.controller.recording, 2)
+            finally:
+                resume.set()
+            await self.delivered()
+        self.ready("third")
+        await self.record("third")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture first\ncapture third\n")
+
+    async def test_selection_updates_capabilities_and_engine_in_one_notification(self):
+        await self.record("long")
+        events = asyncio.Queue()
+        self.controller.subscribers.add(events)
+        try:
+            for name, available in (("parakeet", False), ("soniox", True)):
+                await self.call("engine", name=name)
+                frames = []
+                while not events.empty():
+                    frames.append(json.loads(events.get_nowait()))
+                self.assertTrue(frames)
+                self.assertTrue(all(s["state"] == "transcribing" for s in frames))
+                self.assertTrue(all(s["queue_select"] for s in frames))
+                self.assertTrue(all(s["queue_start"] == (s["engine"] != "parakeet") for s in frames))
+                self.assertEqual((frames[-1]["engine"], frames[-1]["queue_start"]), (name, available))
+        finally:
+            self.controller.subscribers.discard(events)
+            self.ready("long")
+        await self.delivered()
+
     async def test_capture_and_engine_change_share_a_lock_and_reject_stale_windows(self):
         name = "segments-assemblyai"
         path = settings_path(name, self.home.root)
@@ -153,6 +213,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "no space"):
                 await self.call("configure", **configure)
             self.assertEqual(path.read_bytes(), b"\xffbroken")
+            self.assertEqual(revision(path), configure["revision"])
         self.assertEqual((await self.call("status"))["engine"], "xai")
         configure["revision"] = revision(path)
         await self.call("configure", **configure)

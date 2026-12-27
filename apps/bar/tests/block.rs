@@ -564,6 +564,18 @@ fn cycle_request(world: &mut World, frame: &Frame, button: i32, n: usize) {
 }
 
 #[test]
+fn can_scroll_back_from_listener_while_the_queue_drains() {
+    let mut world = World::start();
+    let queue = r#"{"state":"transcribing","engine":"parakeet","queue_start":false,"queue_select":true}"#;
+    world.stub().wait_subscribes(1, FRAME_WAIT);
+    world.stub().push_line(queue);
+    world.wait_plain_contains("● Parakeet", FRAME_WAIT);
+    let frame = expand(&mut world);
+    world.stub().set_withhold();
+    cycle_request(&mut world, &frame, 4, 1);
+}
+
+#[test]
 fn engine_wheel_both_directions_then_collapsed_capture() {
     let mut world = World::start();
     plant_cycle_dirs(&world.config);

@@ -594,7 +594,10 @@ impl App {
     fn cycle(&mut self, step: i32, now: Instant) {
         let result = match self.side {
             Side::Engine => {
-                if self.phase.intent() != stt::Intent::Start
+                let can_select = self.phase.intent() == stt::Intent::Start
+                    || (matches!(self.phase, Phase::Transcribing | Phase::Delivering)
+                        && self.snap.as_ref().is_some_and(|snap| snap.queue_select));
+                if !can_select
                     || self.primary.is_some()
                     || self.stop.is_some()
                 {

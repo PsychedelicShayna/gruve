@@ -529,7 +529,6 @@ class Controller:
         if self.engine_completion is not None and not self.engine_completion.done():
             self.engine_completion.set_result({'state': 'error', 'error': 'engine terminated before completion'})
         self.generation += 1
-        self.capture_active = False
         self.engine_failed = False
         if proc and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
@@ -546,6 +545,9 @@ class Controller:
                 await proc.wait()
         if proc:
             await self._close_group(proc)
+        # An unrelated take can publish while the old recorder is closing.
+        # Keep ownership through process and process-group retirement.
+        self.capture_active = False
         if session and self.speech_clients:
             # The final flush can still be in the socket after the process exits.
             with contextlib.suppress(TimeoutError):
@@ -950,6 +952,9 @@ class Controller:
     async def close_recordings(self):
         await self.kill()
 
+    async def selected(self, name):
+        await self.publish(engine=name, state='idle', pipeline='idle', error=None)
+
     async def dispatch(self, request):
         command = request.get('command')
         if command == 'status':
@@ -1007,7 +1012,7 @@ class Controller:
                     self.persist(name)
                 self.stop_error = self.completion_error = self.delivery_error = self.recover_error = None
                 self.stop_ack_task = self.completion_task = self.engine_completion = self.engine_cleanup = None
-                await self.publish(engine=name, state='idle', pipeline='idle', error=None)
+                await self.selected(name)
             elif command == 'shutdown':
                 if self.shutdown_error:
                     raise RuntimeError(self.shutdown_error)

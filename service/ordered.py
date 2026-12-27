@@ -156,6 +156,10 @@ class OrderedController(Controller):
 
     def persist(self, name):
         super().persist(name)
+        if (name == self.state["engine"] and local_model(name)
+                and name not in self.config["engines"]):
+            # The built-in file worker reads capture options on each start.
+            return
         self.selection += 1
         if not self.pending_takes:
             self.failure = self.problem = None
@@ -207,16 +211,18 @@ class OrderedController(Controller):
 
     async def refresh(self):
         takes = self.pending_takes
-        self.capture_active = any(t.capture_active for t in takes)
+        self.capture_active = any(t.capture_active or t.state["state"] == "starting" for t in takes)
         current = takes[-1] if takes else None
         phase = "error" if self.failure else "idle"
         if current:
             phase = current.state["state"]
             if phase in ("idle", "error") and not self.capture_active:
                 phase = "delivering"
-        start = bool(takes and not self.capture_active and not self.shutdown_deadline
-                     and self.spec()["protocol"] == "jsonl" and not self.queue_limit())
-        await self.publish(state=phase, queue_start=start, connected=bool(current and current.connected.is_set()),
+        select = bool(takes and phase in ("transcribing", "delivering")
+                      and not self.capture_active and not self.shutdown_deadline)
+        start = select and self.spec()["protocol"] == "jsonl" and not self.queue_limit()
+        await self.publish(state=phase, queue_start=start, queue_select=select,
+                           connected=bool(current and current.connected.is_set()),
                            pipeline=current.state["pipeline"] if current else "idle",
                            error=(current and current.state["error"]) or self.problem,
                            queue=[dict(id=t.recording, started=t.started, engine=t.state["engine"],
@@ -229,13 +235,16 @@ class OrderedController(Controller):
             if not take.history_only:
                 break
 
+    async def selected(self, name):
+        if not self.pending_takes:
+            return await super().selected(name)
+        # Subscribers must never see idle with the previous engine's permissions.
+        self.state["engine"] = name
+        await self.refresh()
+
     async def dispatch(self, request):
         if request.get("command") != "hold":
-            result = await super().dispatch(request)
-            if request.get("command") in ("engine", "engine-cycle", "configure") and self.pending_takes:
-                await self.refresh()
-                return self.state.copy()
-            return result
+            return await super().dispatch(request)
         async with self.lock:
             if self.shutdown_deadline is not None or self.abandoned:
                 raise RuntimeError("Controller is shutting down")
@@ -319,6 +328,8 @@ class OrderedController(Controller):
     async def stop(self):
         if self.pending_takes:
             take = self.pending_takes[-1]
+            if take._cleanup_active or take.retirement_lock.locked():
+                return  # The failed engine is already being stopped.
             if self.cut_off:
                 take.cut_off = True
             if take.capture_active and not self.cut_off:
