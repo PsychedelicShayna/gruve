@@ -41,4 +41,4 @@ Not followed by xAI dictation, which retries after any error.
 | xAI dictation | n/a | n/a | n/a | **no** | **no** |
 | Nemotron | n/a | yes | yes | n/a, runs locally | yes |
 | Parakeet v3, Whisper | n/a | yes | partly, silence detector loads first | n/a, runs locally | yes, Whisper up to 28 s of speech |
-| Parakeet, Parakeet Live | n/a | **no**, loads every session | partly, silence detector loads first | n/a, runs locally | yes |
+| Parakeet, Parakeet phrases | n/a | **no**, loads every session | partly, silence detector loads first | n/a, runs locally | yes |

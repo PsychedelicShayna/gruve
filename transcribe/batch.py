@@ -169,10 +169,13 @@ def serve(args, provider) -> int:
             if text:
                 peer.sendall((json.dumps({"text": text, "start_ms": 0, "end_ms": duration, "label": "speech"}, ensure_ascii=False) + "\n").encode())
                 emitted_segments += 1
-            warning = {}
+            warnings = []
             if finished.untrimmed is not None:
-                warning["warning"] = f"silence not removed, sent the uncut recording: {finished.untrimmed}"
-            emit("idle", type="completion", emitted_segments=emitted_segments, **warning)
+                warnings.append(f"silence not removed, sent the uncut recording: {finished.untrimmed}")
+            if message := getattr(finished.cleanup, "model_warning", None):
+                warnings.append(message)
+            emit("idle", type="completion", emitted_segments=emitted_segments,
+                 **({"warning": "; ".join(warnings)} if warnings else {}))
         except Exception as error:
             message = str(error)
             if audio is not None:
@@ -242,7 +245,7 @@ def serve(args, provider) -> int:
         peer.close()
 
 
-def main(provider, *, models=None) -> int:
+def main(provider, *, models=None, default_model=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", required=True)
     parser.add_argument("--backend", choices=("auto", "pw-record", "arecord"), default="auto")
@@ -252,7 +255,7 @@ def main(provider, *, models=None) -> int:
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--language", choices=("en", "es", "de", "auto"), default="en")
     if models is not None:
-        parser.add_argument("--model", choices=models, required=True)
+        parser.add_argument("--model", choices=models, required=default_model is None, default=default_model)
     if getattr(provider, "SEGMENTS", False):
         parser.add_argument("--segments", nargs="?", const="growing", choices=("growing", "each"),
                             help="Report text at each pause while recording; the full text still comes after stop")

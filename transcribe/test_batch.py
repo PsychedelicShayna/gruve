@@ -72,6 +72,17 @@ class BatchTests(unittest.TestCase):
         self.peer.sendall.assert_not_called()
         self.archive()
 
+    def test_a_replaced_model_keeps_the_words_and_warns_on_completion(self):
+        def transcribe(path, timeout, key, cleanup, language):
+            cleanup.model_warning = "Soniox used stt-async-v6 instead of stt-async-v5"
+            return "speech"
+        self.provider.TRIM_SILENCE = False
+        self.provider.transcribe_recording.side_effect = transcribe
+        events = self.drive("start", "stop")
+        self.assertEqual(events[3]["emitted_segments"], 1)
+        self.assertEqual(events[3]["warning"], "Soniox used stt-async-v6 instead of stt-async-v5")
+        self.peer.sendall.assert_called_once()
+
     def assert_uncut_with_warning(self, reason):
         events = self.drive("start", "stop")
         self.assertEqual(events[1:3], [{"state": "recording", "id": "0"}, {"state": "transcribing", "id": "1"}])

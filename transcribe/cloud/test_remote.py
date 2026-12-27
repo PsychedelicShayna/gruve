@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import call, patch
 import wave
 
-from . import assemblyai, compress, openai, remote, soniox
+from . import assemblyai, compress, openai, remote, selected, soniox
 from .. import retries
 
 KEY = "fixture-secret"
@@ -269,19 +269,59 @@ class ProviderTests(unittest.TestCase):
             self.run_provider(soniox)
         self.assertEqual(self.requests(), ["POST /v1/files"])
 
+    def test_explicit_model_is_the_only_one_requested(self):
+        for model in ("universal-2", "universal-3-pro", "universal-3-5-pro"):
+            self.responses = [reply({"upload_url": URL}), reply({"id": "j"}),
+                              reply({"status": "completed", "text": "hi"}), reply(b"", 204)]
+            self.assertEqual(self.run_provider(selected.FileProvider(assemblyai, model, "en")), "hi")
+            self.assertEqual(json.loads(self.sockets[-3].parse()[2])["speech_models"], [model])
+        self.responses = [reply({"id": "f"}), reply({"id": "j"}), reply({"status": "completed"}),
+                          reply({"text": "hi"}), reply(b"", 204), reply(b"", 204)]
+        self.assertEqual(self.run_provider(selected.FileProvider(soniox, "stt-async-v5", "en")), "hi")
+        self.assertEqual(json.loads(self.sockets[-5].parse()[2])["model"], "stt-async-v5")
+
+    def test_replaced_or_unconfirmed_model_keeps_text_and_names_safe_choices(self):
+        self.responses = [reply({"upload_url": URL}), reply({"id": "job"}),
+                          reply({"status": "completed", "text": "hello", "speech_model_used": "assemblyai-stt-3-7"}),
+                          reply(b"", 204)]
+        with contextlib.ExitStack() as cleanup:
+            text = assemblyai.transcribe_recording(self.path, 17, KEY, cleanup, "en", model="universal-3-pro")
+            self.assertEqual(text, "hello")
+            self.assertEqual(cleanup.model_warning, "AssemblyAI used assemblyai-stt-3-7 instead of universal-3-pro")
+        for reported, message in (("stt-async-v5", None), ("stt-async-v6", "Soniox used stt-async-v6 instead of stt-async-v5"),
+                                  (None, "Soniox did not confirm stt-async-v5"),
+                                  (KEY, "Soniox reported a different model for stt-async-v5")):
+            self.responses = [reply({"id": "f"}), reply({"id": "j"}),
+                              reply({"status": "completed", "model": reported}),
+                              reply({"text": "hello"}), reply(b"", 204), reply(b"", 204)]
+            with contextlib.ExitStack() as cleanup:
+                text = soniox.transcribe_recording(self.path, 17, KEY, cleanup, "en", model="stt-async-v5")
+                self.assertEqual(text, "hello")
+                self.assertEqual(getattr(cleanup, "model_warning", None), message)
+
+    def test_wrong_provider_or_mode_fails_before_upload(self):
+        for module, model in ((soniox, "stt-rt-v6"), (assemblyai, "stt-async-v6")):
+            with self.assertRaises(ValueError):
+                selected.FileProvider(module, model, "en")
+            with contextlib.ExitStack() as cleanup, self.assertRaises(ValueError):
+                module.transcribe_recording(self.path, 17, KEY, cleanup, "en", model=model)
+        self.assertEqual(self.requests(), [])
+
     def test_openai_models_and_auto_language(self):
         self.assertEqual(openai.MODEL_KEYS, ("gpt-transcribe", "gpt-4o-mini-transcribe",
-                                            "gpt-4o-transcribe", "whisper-1"))
-        for model, language in zip(openai.MODEL_KEYS, ("en", "es", "de", "auto")):
+                                            "gpt-4o-transcribe", "whisper-1", "gpt-4o-transcribe-diarize"))
+        for model, language in zip(openai.MODEL_KEYS, ("en", "es", "de", "auto", "en"), strict=True):
             self.responses = [reply({"text": " hello"})]
             self.assertEqual(self.run_provider(openai.OpenAIProvider(model, language), language), "hello")
             sock = self.sockets[-1]
             self.assertEqual(sock.host, "api.openai.com")
             fields = {"model": model}
             if language != "auto":
-                fields["language"] = language
+                fields["languages[]" if model == "gpt-transcribe" else "language"] = language
+            if model == "gpt-4o-transcribe-diarize":
+                fields["chunking_strategy"] = "auto"
             self.assert_multipart(sock, fields, self.path.read_bytes())
-        self.assertEqual(self.requests(), ["POST /v1/audio/transcriptions"] * 4)
+        self.assertEqual(self.requests(), ["POST /v1/audio/transcriptions"] * 5)
 
     def test_openai_refusal_identifies_model_without_secrets_or_fallback(self):
         self.responses = [reply({"error": KEY}, 403)]
@@ -296,7 +336,7 @@ class ProviderTests(unittest.TestCase):
         self.responses = [reply({}, 429), reply({"text": "ok"})]
         self.assertEqual(self.run_provider(openai.OpenAIProvider("gpt-transcribe", "en")), "ok")
         self.flac.assert_called_once()
-        self.assert_multipart(self.sockets[-1], {"model": "gpt-transcribe", "language": "en"}, b"fLaC", "flac")
+        self.assert_multipart(self.sockets[-1], {"model": "gpt-transcribe", "languages[]": "en"}, b"fLaC", "flac")
         for provider, upload in ((soniox, {"id": "f"}), (assemblyai, {"upload_url": URL})):
             self.responses = [reply(upload), reply({}, 403)] + [reply(b"", 204)] * (provider is soniox)
             with self.assertRaisesRegex(RuntimeError, "HTTP 403"):

@@ -509,20 +509,23 @@ fn engine_labels_and_phase_colors() {
     let world = World::start();
     world.stub().wait_subscribes(1, FRAME_WAIT);
     for (name, label) in [
-        ("assemblyai", "AssemblyAI"),
-        ("soniox", "Soniox"),
+        ("assemblyai", "AssemblyAI 3.7"),
+        ("soniox", "Soniox v6"),
         ("openai/gpt-transcribe", "GPT Transcribe"),
         ("openai/gpt-4o-mini-transcribe", "4o Mini STT"),
         ("openai/gpt-4o-transcribe", "4o STT"),
         ("openai/whisper-1", "Whisper API"),
         ("parakeet", "Parakeet"),
-        ("parakeet-classic", "Parakeet Live"),
+        ("parakeet-classic", "Parakeet phrases"),
         ("local/nemotron-streaming-en-0.6b", "Nemotron EN"),
         ("local/parakeet-tdt-0.6b-v3", "Parakeet v3"),
         ("local/whisper-base", "Whisper Base"),
         ("local/whisper-large-v3-turbo", "Whisper Turbo"),
         ("local/whisper-small", "Whisper Small"),
         ("xai", "Grok"),
+        ("assemblyai/universal-3-pro", "Universal 3 Pro"),
+        ("soniox/stt-async-v5", "Soniox v5"),
+        ("openai/gpt-4o-transcribe-diarize", "4o Diarize"),
         ("a<&b>", "a<&b>"),
         ("my\t\né", "my ?"),
         ("abcdefghijklmnopqrst", "abcdefghijklmn…"),
@@ -537,10 +540,10 @@ fn engine_labels_and_phase_colors() {
     for (state, color) in [("recording", BLUE), ("transcribing", FG_DIM)] {
         let mark = world.frame_len();
         world.stub().push_line(&engine_snap(state, "assemblyai"));
-        let frame = world.wait_after(mark, FRAME_WAIT, |f| f.plain == "● AssemblyAI");
+        let frame = world.wait_after(mark, FRAME_WAIT, |f| f.plain == "● AssemblyAI 3.7");
         assert!(frame.full_text.contains(color));
         let provider = frame.full_text.rsplit_once("<span ").unwrap().1;
-        assert!(provider.contains("#ebdbb2") && provider.contains(">AssemblyAI</span>"));
+        assert!(provider.contains("#ebdbb2") && provider.contains(">AssemblyAI 3.7</span>"));
     }
 }
 
@@ -561,7 +564,7 @@ fn engine_wheel_both_directions_then_collapsed_capture() {
     push_and_wait(&world, &snap("idle"), IDLE);
     let mut current = expand(&mut world);
     assert_eq!(current.plain, "◯ [Grok] →  a  →  T ");
-    for (n, button, name, label) in [(1, 5, "assemblyai", "AssemblyAI"), (2, 4, "xai", "Grok")] {
+    for (n, button, name, label) in [(1, 5, "assemblyai", "AssemblyAI 3.7"), (2, 4, "xai", "Grok")] {
         world.stub().set_withhold();
         cycle_request(&mut world, &current, button, n);
         let mark = world.frame_len();
@@ -650,10 +653,10 @@ fn engine_reply_before_subscription_never_flashes_unconfirmed_provider() {
     let after_collapse = world.frame_len();
     world.stub().push_line(&snap_error("idle", "old subscription"));
     world.wait_after(after_collapse, FRAME_WAIT, |f| f.plain == IDLE && f.full_text.contains(YELLOW));
-    assert!(world.frames().iter().skip(mark).all(|f| !f.plain.contains("Soniox")));
+    assert!(world.frames().iter().skip(mark).all(|f| !f.plain.contains("Soniox v6")));
     let confirmed = world.frame_len();
     world.stub().push_line(&engine_snap("idle", "soniox"));
-    world.wait_after(confirmed, FRAME_WAIT, |f| f.plain == "◯ Soniox");
+    world.wait_after(confirmed, FRAME_WAIT, |f| f.plain == "◯ Soniox v6");
     assert_eq!(request_commands(&world), ["engine-cycle"]);
     world.assert_wire();
 }
@@ -677,11 +680,11 @@ fn engine_rejection_and_late_reply_preserve_subscription() {
     assert!(busy.plain.contains("[Grok]"));
     let mark = world.frame_len();
     world.stub().push_line(&engine_snap("idle", "soniox"));
-    let confirmed = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("[Soniox]"));
+    let confirmed = world.wait_after(mark, FRAME_WAIT, |f| f.plain.contains("[Soniox v6]"));
     assert!(!confirmed.plain.contains("busy"));
     world.stub().release_reply(IDLE_REPLY);
     settle_no_request(&world, 2, "pending wheel must not replay");
-    assert_eq!(world.latest().plain, "◯ Soniox");
+    assert_eq!(world.latest().plain, "◯ Soniox v6");
     assert!(world.frames().iter().skip(mark).all(|f| !f.plain.contains("Grok")));
     world.assert_wire();
 }

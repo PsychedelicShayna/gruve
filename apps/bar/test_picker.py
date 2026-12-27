@@ -31,9 +31,10 @@ class PickerTest(unittest.TestCase):
         names = engine_names(['zulu', 'xai', 'alpha', 'zulu', 'parakeet'])
         self.assertEqual(names, [*ENGINE_ORDER, 'alpha', 'zulu'])
         self.assertEqual([ENGINE_LABELS[name] for name in ENGINE_ORDER], [
-            'AssemblyAI', 'Soniox', 'GPT Transcribe', '4o Mini STT', '4o STT', 'Whisper API',
-            'Parakeet', 'Parakeet Live', 'Nemotron EN', 'Parakeet v3', 'Whisper Base',
+            'AssemblyAI 3.7', 'Soniox v6', 'GPT Transcribe', '4o Mini STT', '4o STT', 'Whisper API',
+            'Parakeet', 'Parakeet phrases', 'Nemotron EN', 'Parakeet v3', 'Whisper Base',
             'Whisper Turbo', 'Whisper Small', 'Grok',
+            'Universal 2', 'Universal 3 Pro', 'Universal 3.5 Pro', 'Soniox v5', '4o Diarize',
         ])
 
     @patch('gruve.apps.bar.picker.request')
@@ -41,8 +42,8 @@ class PickerTest(unittest.TestCase):
         request.side_effect = [self.catalog, {}]
         self.choose(2)
         rows, selected = self.menu()
-        self.assertEqual(rows[0], '○ engine  AssemblyAI')
-        self.assertEqual(rows[selected], '● engine  Parakeet Live')
+        self.assertEqual(rows[0], '○ engine  AssemblyAI 3.7')
+        self.assertEqual(rows[selected], '● engine  Parakeet phrases')
         self.assertEqual(rows[len(ENGINE_ORDER)], '○ engine  custom')
         self.assertIn(' input   ', rows[len(ENGINE_ORDER) + 1])
         self.assertEqual(request.call_args_list, [

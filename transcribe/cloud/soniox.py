@@ -5,11 +5,13 @@ import contextlib
 from pathlib import Path
 import sys
 
-from . import compress, remote
-from .. import batch
+from . import compress, remote, selected
+from ...core.engines import RECOGNITION, models
 from ...core.signin.keys import load_key
 
 HOST = "api.soniox.com"
+PROVIDER = "soniox"
+DEFAULT_MODEL = RECOGNITION[PROVIDER].model
 TRIM_SILENCE = True
 
 
@@ -22,7 +24,10 @@ def connect() -> remote.Link:
 
 
 def transcribe_recording(path: Path, timeout: float, key: str | None,
-                         cleanup: contextlib.ExitStack, language: str, *, poll_minimum=0.25) -> str:
+                         cleanup: contextlib.ExitStack, language: str, *, model=DEFAULT_MODEL,
+                         poll_minimum=0.25) -> str:
+    if model not in models(PROVIDER):
+        raise ValueError("Unsupported Soniox model")
     if remote.duration(path, "Soniox") > 300 * 60:
         raise RuntimeError("Soniox recording exceeds 300 minutes")
     authorization = f"Bearer {key}"
@@ -30,7 +35,7 @@ def transcribe_recording(path: Path, timeout: float, key: str | None,
                             audio=compress.flac(path, cleanup),
                             multipart=True, timeout=timeout)
     file = "/v1/files/" + remote.identifier(upload, "Soniox upload")
-    payload = {"file_id": upload["id"], "model": "stt-async-v6"}
+    payload = {"file_id": upload["id"], "model": model}
     if language != "auto":
         payload["language_hints"] = [language]
     try:
@@ -40,10 +45,11 @@ def transcribe_recording(path: Path, timeout: float, key: str | None,
         cleanup.callback(remote.delete, HOST, authorization, file)
         raise
     job = "/v1/transcriptions/" + remote.identifier(result, "Soniox submission")
-    remote.poll(HOST, authorization, job, timeout, 0.5, cleanup, file=file, minimum=poll_minimum)
+    completed = remote.poll(HOST, authorization, job, timeout, 0.5, cleanup, file=file, minimum=poll_minimum)
+    remote.check_model(cleanup, HOST, model, completed.get("model"))
     result = remote.request(HOST, authorization, "GET", job + "/transcript", timeout=timeout)
     return remote.text(result, "Soniox")
 
 
 if __name__ == "__main__":
-    sys.exit(batch.main(sys.modules[__name__]))
+    sys.exit(selected.main(sys.modules[__name__]))

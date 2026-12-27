@@ -6,6 +6,7 @@ from email.utils import parsedate_to_datetime
 import http.client
 import json
 from pathlib import Path
+import re
 import ssl
 import sys
 import threading
@@ -321,6 +322,22 @@ def identifier(result: dict, stage: str) -> str:
         return quote(value, safe="")
     except UnicodeError:
         raise RuntimeError(f"{stage} outcome unknown: invalid ID") from None
+
+
+def check_model(cleanup, host, requested, reported):
+    """A provider can accept a retired id while serving a replacement."""
+    if reported == requested:
+        return
+    # Only echo known model ids. Never copy arbitrary server data to the bar or logs.
+    from ...core.engines import RECOGNITION
+    provider = PROVIDERS[host]
+    known = {item.model for item in RECOGNITION.values() if item.provider == provider.lower()}
+    if isinstance(reported, str) and reported in known:
+        cleanup.model_warning = f"{provider} used {reported} instead of {requested}"
+    elif isinstance(reported, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", reported):
+        cleanup.model_warning = f"{provider} reported a different model for {requested}"
+    else:
+        cleanup.model_warning = f"{provider} did not confirm {requested}"
 
 
 def text(result: dict, provider: str) -> str:

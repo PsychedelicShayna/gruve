@@ -7,10 +7,11 @@ import sys
 
 from . import compress, remote
 from .. import batch
+from ...core.engines import models
 from ...core.signin.keys import load_key
 
 HOST = "api.openai.com"
-MODEL_KEYS = ("gpt-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1")
+MODEL_KEYS = models("openai")
 LIMIT = 25_000_000
 
 
@@ -43,7 +44,9 @@ class OpenAIProvider:
         audio = _prepare(path, cleanup)
         fields = {"model": self.model}
         if language != "auto":
-            fields["language"] = language
+            fields["languages[]" if self.model == "gpt-transcribe" else "language"] = language
+        if self.model == "gpt-4o-transcribe-diarize":
+            fields["chunking_strategy"] = "auto"
         try:
             result = remote.request(HOST, f"Bearer {key}", "POST",
                                     "/v1/audio/transcriptions", audio=audio, multipart=True,
