@@ -37,7 +37,8 @@ class Editors:
         self.previous = Recent(editor.plan, editor.target, text[-3000:], loop.time() + 60)
         self.expiry = loop.call_later(60, self.forget)
 
-    def begin(self, ident, plan, target, show, *, streaming=False):
+    def dismiss_foreground(self):
+        """Retire the last view without consuming a delivered excerpt."""
         if self.foreground:
             panel = self.foreground.panel
             if panel:
@@ -46,6 +47,9 @@ class Editors:
                     self.retiring.add(panel.worker)
                     panel.worker.add_done_callback(self.retiring.discard)
         self.foreground = None
+
+    def begin(self, ident, plan, target, show, *, streaming=False):
+        self.dismiss_foreground()
         prior = self.previous
         self.forget()
         if not plan or not plan.luna:
@@ -76,6 +80,7 @@ class Editor:
         self.length = self.pending = 0
         self.done = self.invalid = False
         self.superseded = False
+        self.preview_revoked = False
         self.preview = plan.luna.mode == "preview"
         self.panel = Panel(self.preview) if show else None
         self.session = self.new_session(context)
@@ -135,6 +140,7 @@ class Editor:
         # previous excerpt when the authoritative transcript arrives.
         self.invalid = True
         self.session.context = ""
+        self.preview_revoked = self.preview and not self.hidden_preview()
         if self.session.task:
             self.session.task.cancel()
         if self.panel:
@@ -191,6 +197,8 @@ class Editor:
         self.pending = 0
         if self.hidden_preview():
             await self.session.close()
+            if self.preview_revoked:
+                return Result(text)
             return Result(text, "Luna preview unavailable. Kept the original transcript")
         # Moving to another editor while speaking is allowed. Never carry
         # the previous window's suggestions into the newly selected one.

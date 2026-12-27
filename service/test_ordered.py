@@ -305,6 +305,28 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.file.read_text(), f"capture {word}\ncapture next\n")
         self.assertFalse((await self.call("status"))["error"])
 
+    async def test_late_preview_warning_cannot_follow_a_new_start_into_target_lookup(self):
+        from ..shape.luna.session import Result
+        from ..shape.luna.test_session import Model
+        self.enterContext(patch("gruve.shape.luna.session.OpenAI", return_value=Model()))
+        self.luna(mode="preview")
+        c = self.controller
+        previous = c.editors.begin("old", self.home.resolve(), "43", True)
+        self.home.select_preset("none")
+
+        async def capture(_):
+            with patch.object(previous, "finish", return_value=Result("old", "stale warning")):
+                await c.finish_preview(previous, "old", "43")
+            return "43"
+
+        self.ready("next")
+        with patch("gruve.service.ordered.capture_target", capture):
+            new = await self.begin("next")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertFalse(new["error"])
+        self.assertFalse((await self.call("status"))["error"])
+
     async def test_target_change_revokes_prior_context_before_late_draft(self):
         from ..shape.luna.test_session import Model
         apis = [Model(), Model(), Model()]

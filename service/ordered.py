@@ -434,6 +434,9 @@ class OrderedController(Controller):
         local = local_model(name)
         if reason := self.queue_limit():
             raise RuntimeError(reason)
+        # Foreground status belongs to this start, even while we look
+        # up the destination or wait for the engine to accept a command.
+        self.editors.dismiss_foreground()
         if not self.pending_takes:
             self.problem = self.failure = None
             self.destination.unconfirmed.clear()
