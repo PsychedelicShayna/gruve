@@ -6,6 +6,7 @@ import time
 
 RECEIVERS = ('voiceportald.service', *(f'voiceportald-src{i}.service' for i in range(1, 5)))
 SENDING = 'sending audio to this PC'
+MIXED = 'sending audio to this PC, many packets rejected. Check for a second sender'
 IDLE = 'sending audio, no app listening'
 BUSY = 'sending audio, receiver busy'
 REJECTED = 'packets rejected'
@@ -20,6 +21,8 @@ def phone(line, age):
     if age > 45:
         return QUIET
     if int(counts['frames']):
+        if int(counts.get('rejected', 0)) > 100:
+            return MIXED
         return SENDING
     if int(counts.get('no_consumer_frames', 0)):
         return IDLE
@@ -44,7 +47,7 @@ def phone_reports(lines, now):
         if unit in RECEIVERS and report and (unit not in latest or at > latest[unit][0]):
             latest[unit] = at, report
     states = {report for _, report in latest.values()}
-    return next((state for state in (SENDING, IDLE, BUSY, REJECTED) if state in states), QUIET)
+    return next((state for state in (MIXED, SENDING, IDLE, BUSY, REJECTED) if state in states), QUIET)
 
 
 def status():

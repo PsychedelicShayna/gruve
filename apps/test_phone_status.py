@@ -11,7 +11,8 @@ class PhoneTest(unittest.TestCase):
 
     def test_says_which_way_the_audio_goes(self):
         self.assertEqual(phone_status.phone(self.LINE.format(0), 5), 'sending audio to this PC')
-        self.assertEqual(phone_status.phone(self.LINE.format(1500), 5), phone_status.SENDING)
+        self.assertEqual(phone_status.phone(self.LINE.format(100), 5), phone_status.SENDING)
+        self.assertEqual(phone_status.phone(self.LINE.format(1500), 5), phone_status.MIXED)
         self.assertEqual(phone_status.phone(self.LINE.format(0), 90), phone_status.QUIET)
         self.assertIsNone(phone_status.phone('voiceportald: listening on [::]:47225', 5))
 
@@ -36,6 +37,8 @@ class PhoneTest(unittest.TestCase):
         self.assertEqual(phone_status.phone_reports(reports, 100), phone_status.IDLE)
         self.assertEqual(phone_status.phone_reports(reversed(reports), 100), phone_status.IDLE)
         self.assertEqual(phone_status.phone_reports(reports[:2], 100), phone_status.REJECTED)
+        reports.extend([entry(main, 1, self.LINE.format(1500)), entry(extra, 1, self.LINE.format(0))])
+        self.assertEqual(phone_status.phone_reports(reports, 100), phone_status.MIXED)
         self.assertEqual(phone_status.phone_reports([], 100), phone_status.QUIET)
 
     def test_one_bounded_query_and_journal_failure_is_not_a_phone_failure(self):
