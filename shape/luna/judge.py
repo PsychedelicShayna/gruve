@@ -31,6 +31,12 @@ def reaction(frame, text):
     left = page[max(0, mark.start - 160):mark.start]
     end = mark.start + len(mark.after)
     right = page[end:end + 160]
+    if frame.previous.edit.kind == "repair":
+        # A passive revision consumes only through the corrected term.
+        # Complete its excerpt from that snapshot, never from later speech.
+        revision = frame.previous
+        suffix = revision.evidence[revision.consumed:]
+        right = suffix.partition(text)[0][:160]
     return dict(original=left + mark.before + right, revised=left + mark.after + right,
                 automatic=frame.previous.edit.kind == "repair", speech=text)
 

@@ -270,6 +270,19 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(api.writes[1]["automatic"])
         self.assertEqual([AUTOMATIC in p for q, p in api.policies if q == "write"], [False, True])
 
+    async def test_automatic_reply_has_the_subject_after_the_name_but_no_later_speech(self):
+        api = Model(repair=.9)
+        raw = "The cloud code extension in my editor keeps crashing."
+        s = self.editor(api, repairs=True)
+        s.update(raw, stable=True)
+        await s.task
+        await s.finish(raw + " Undo that.")
+        seen = [data for q, data in api.reads if q is TARGET]
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["original"], raw)
+        self.assertEqual(seen[0]["revised"], raw.replace("cloud code", "Claude Code"))
+        self.assertEqual(seen[0]["speech"], "Undo that.")
+
     async def test_timeout_or_failure_keeps_original(self):
         api = Model()
         api.wait = asyncio.Event()
