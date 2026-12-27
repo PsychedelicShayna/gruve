@@ -53,6 +53,31 @@ fn is_input(event: &Event) -> bool {
 }
 
 #[tokio::test(start_paused = true)]
+async fn locking_also_stops_a_typed_order_during_a_listener_outage() {
+    let folder = tempfile::tempdir().unwrap();
+    let agent = Shared::default();
+    agent.lock().unwrap().replies = [Reply::Turn(vec![Act::Stall])].into();
+    let (mut conversation, handle) = common::prepare(&folder, launcher(agent.clone()));
+    conversation.set_wake_words(true);
+    let mut world = run(folder, conversation, handle).await;
+    world.type_in("Explain this window.").await;
+    sleep(Duration::from_secs(1)).await;
+    let before = world.handle.ask_status().await.unwrap();
+    assert!(before.snapshot.run_open && !before.listener_ready);
+    assert_eq!(agent.lock().unwrap().prompts.len(), 1);
+    assert!(world.handle.screen_changed(Screen::Locked));
+    sleep(Duration::from_secs(1)).await;
+    let locked = world.handle.ask_status().await.unwrap();
+    assert!(locked.wake_paused && !locked.snapshot.run_open);
+    assert!(world.settle().await.iter().any(|e| matches!(
+        e.event,
+        Event::User {
+            command: Command::Stop
+        }
+    )));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_session_must_be_active_and_unlocked_to_use_the_microphone() {
     let (mut world, room, _, agent) = setup().await;
     room.say("Computer.").await;
@@ -257,6 +282,33 @@ async fn collection_stays_private_until_an_explicit_end() {
     assert_eq!(agent.prompts.len(), 1);
     assert!(agent.prompts[0].contains("Open the picture. Look at the top left."));
     assert!(!agent.prompts[0].contains("listen first"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_a_slow_summary_then_accept_one_order_in_the_same_session() {
+    let (mut world, _room, _music, agent) = setup().await;
+    agent.lock().unwrap().holds_compaction = true;
+    world.type_in("Compact yourself.").await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(agent.lock().unwrap().compactions, 1);
+    world
+        .tell(Event::User {
+            command: Command::Stop,
+        })
+        .await;
+    world.type_in("Explain the result.").await;
+    sleep(Duration::from_secs(3)).await;
+    let events = world.settle().await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.event, Event::CompactDone { .. }))
+    );
+    let script = agent.lock().unwrap();
+    assert_eq!(script.programs, 2);
+    assert_eq!(script.fresh_conversations, 0);
+    assert_eq!(script.prompts.len(), 1);
+    assert!(script.prompts[0].contains("Explain the result."));
 }
 
 #[tokio::test(start_paused = true)]

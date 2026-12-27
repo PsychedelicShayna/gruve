@@ -129,7 +129,11 @@ impl Unfinished {
     }
 }
 
-async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result<()> {
+async fn run_errand(
+    assistant: &mut Assistant,
+    errand: Errand,
+    reporter: &Reporter,
+) -> anyhow::Result<()> {
     match errand {
         Errand::Prompt {
             prompt,
@@ -162,6 +166,14 @@ async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result
                 Prompting::Order(_) => Delivery::Interrupt,
                 Prompting::News(_) => Delivery::AfterTurn,
             };
+            if gruve_orders::offers_window_step(&body, &surroundings) {
+                // The hook starts before a model receipt. Record the chance of
+                // a side effect before handing these bytes to the subprocess.
+                reporter.tell(Heard {
+                    event: Event::WindowStepOffered { prompt },
+                    cause: Some(cause),
+                });
+            }
             let message = render(&body, &surroundings);
             assistant
                 .prompt_with_image(
@@ -357,7 +369,12 @@ impl Attendant {
 
     /// After a command that was not written completely, no other may follow.
     async fn write(&mut self, errand: Errand) -> Result<(), End> {
-        match timeout(WRITE_LIMIT, run_errand(&mut self.assistant, errand)).await {
+        match timeout(
+            WRITE_LIMIT,
+            run_errand(&mut self.assistant, errand, &self.reporter),
+        )
+        .await
+        {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(self.hear_last_words().await),
             Err(_) => Err(End::GivenUp("it takes no more commands.")),
@@ -385,8 +402,9 @@ impl Attendant {
                 self.stops_under_way += 1;
                 self.stopped_by = Some(Instant::now() + STOP_LIMIT);
                 // A prompt that was not sent yet is stopped by never sending it.
-                self.held_back
-                    .retain(|errand| !matches!(errand, Errand::Prompt { .. }));
+                self.held_back.retain(|errand| {
+                    !matches!(errand, Errand::Prompt { .. } | Errand::Compact { .. })
+                });
             }
             _ => {}
         }
@@ -475,8 +493,9 @@ async fn run_program(
 
     let mut attendant = Attendant::new(assistant, unsent, reporter);
     let end = tokio::select! {
-        Err(end) = attendant.attend(errands) => end,
+        biased;
         () = replaced.notified() => return end_assistant(attendant.assistant).await,
+        Err(end) = attendant.attend(errands) => end,
     };
     attendant.tell_unclear_end();
     let Attendant {
@@ -529,6 +548,9 @@ fn belongs_to_a_turn(event: &Event) -> bool {
             | Event::TurnStarted
             | Event::TurnEnded { .. }
             | Event::AgentRetry { .. }
+            | Event::ShellStarted { .. }
+            | Event::ShellEnded { .. }
+            | Event::WindowStepOffered { .. }
             | Event::ReportSeen { .. }
             | Event::ToolCall { .. }
     )
@@ -574,6 +596,17 @@ impl Agent {
         if self.program.is_none() {
             self.start(cause);
             self.warming = true;
+        }
+    }
+
+    /// Invalidate replies now. The next launch joins this task before opening
+    /// the same conversation, even if the old process is slow to exit.
+    pub fn retire(&mut self) {
+        self.programs += 1;
+        self.warming = false;
+        self.is_down = true;
+        if let Some(program) = &self.program {
+            program.replaced.notify_one();
         }
     }
 

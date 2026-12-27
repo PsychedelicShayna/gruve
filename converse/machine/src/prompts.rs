@@ -49,6 +49,8 @@ pub(crate) struct Prompted {
     pub(crate) was_done_before: bool,
     /// The assistant did more than report while it had this.
     pub(crate) has_worked: bool,
+    /// An exact window action can run in NeoPi before the normal turn starts.
+    pub(crate) window_step_offered: bool,
     /// It may have done that for this: before this was confirmed, or in a turn that nothing else
     /// can have begun.
     pub(crate) has_worked_early: bool,
@@ -205,6 +207,7 @@ impl Machine {
             is_done: false,
             was_done_before: false,
             has_worked: false,
+            window_step_offered: false,
             has_worked_early: false,
         });
         self.act(Effect::Prompt { prompt, body });
@@ -510,10 +513,11 @@ impl Machine {
             Some(utt) => {
                 self.keep_news(failed.news, Some(utt));
                 // The person may have heard how it ended, and only the closing words were lost.
-                let why = match failed.has_worked || failed.is_answered {
-                    true => KeptWhy::MayHaveRun(problem),
-                    false => KeptWhy::NotSent(problem),
-                };
+                let why =
+                    match failed.has_worked || failed.is_answered || failed.window_step_offered {
+                        true => KeptWhy::MayHaveRun(problem),
+                        false => KeptWhy::NotSent(problem),
+                    };
                 // One that was given up is kept already, or waits to go out again.
                 if !failed.is_given_up {
                     self.keep_failed(utt, order_row, why);
