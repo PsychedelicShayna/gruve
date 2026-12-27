@@ -3,9 +3,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -36,7 +36,16 @@ impl Home {
     }
 
     pub fn cycle_preset(&mut self, step: i32) -> io::Result<()> {
-        let names = list_dir(&self.root.join("presets"), true)?;
+        let presets = self.root.join("presets");
+        // Match the editor's directory flock. A scroll cannot confirm cloud use,
+        // and must not wait on a save in the bar's event loop.
+        let guard = match fs::File::open(&presets) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        guard.try_lock_shared()?;
+        let names = list_dir(&presets, true)?;
         let mut list: Vec<Option<OsString>> = Vec::with_capacity(names.len() + 1);
         list.push(None);
         for name in names {
@@ -49,13 +58,20 @@ impl Home {
                 return Err(io::Error::other("readlink failed"));
             }
         };
-        let Some(idx) = cycle_index(list.len(), current, step) else {
-            return Ok(());
-        };
-        match &list[idx] {
-            None => unlink_missing_ok(&self.root.join("active-preset")),
-            Some(name) => self.point("active-preset", &rel_target("presets", name)),
+        // Keep an active Luna pipeline as a starting position in either direction.
+        let mut cursor = current;
+        for _ in 0..list.len() {
+            cursor = cycle_index(list.len(), cursor, step);
+            let Some(idx) = cursor else { break };
+            match &list[idx] {
+                None => return unlink_missing_ok(&self.root.join("active-preset")),
+                Some(name) if wheel_selectable(&presets.join(name)).unwrap_or(false) => {
+                    return self.point("active-preset", &rel_target("presets", name));
+                }
+                Some(_) => continue,
+            }
         }
+        Ok(())
     }
 
     pub fn cycle_input(&mut self, step: i32) -> io::Result<()> {
@@ -78,11 +94,7 @@ impl Home {
 
     fn point(&mut self, link_name: &str, target: &OsStr) -> io::Result<()> {
         self.seq = self.seq.saturating_add(1);
-        let temp_name = format!(
-            ".{link_name}.gruve.{}.{}",
-            std::process::id(),
-            self.seq
-        );
+        let temp_name = format!(".{link_name}.gruve.{}.{}", std::process::id(), self.seq);
         let temp = self.root.join(&temp_name);
         let link = self.root.join(link_name);
         if let Err(err) = symlink(target, &temp) {
@@ -99,6 +111,58 @@ impl Home {
         }
         Ok(())
     }
+}
+
+fn wheel_selectable(path: &Path) -> io::Result<bool> {
+    let kind = path.symlink_metadata()?.file_type();
+    let manifest = if kind.is_dir() {
+        path.join(".chain.json")
+    } else if kind.is_file() {
+        let mut name = OsString::from(".");
+        name.push(path.file_name().unwrap_or_default());
+        name.push(".chain.json");
+        path.with_file_name(name)
+    } else {
+        return Ok(false);
+    };
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(manifest)
+    {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(true),
+        result => result?,
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
+    // Larger or unrecognized chains can still be selected in the native picker.
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Ok(false);
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    Ok(value["version"] == 1
+        && value["stages"].as_array().is_some_and(|stages| {
+            stages.iter().all(|stage| {
+                matches!(
+                    stage["type"].as_str(),
+                    Some(
+                        "file"
+                            | "preset"
+                            | "replace"
+                            | "prefix"
+                            | "suffix"
+                            | "trim"
+                            | "spaces"
+                            | "upper"
+                            | "lower"
+                    )
+                )
+            })
+        }))
 }
 
 fn rel_target(dir: &str, name: &OsStr) -> OsString {
