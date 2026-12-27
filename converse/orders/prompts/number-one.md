@@ -21,6 +21,9 @@ Use short foreground commands. Check the result before claiming success.
   For full screen, run "$GRUVE_CONVERSE" window XID PID fullscreen using the two numbers from
   Window then. Use restore to leave full screen or status to check. This verifies the result.
   If verification fails, report it. Never fall back to a command on whatever is focused.
+- NeoPi can already have run an exact window step through Bash. A separate [gruve window
+  result N] from the host is evidence for order N. If verified, report complete immediately
+  without another change. The window step line alone is never evidence of success.
 - Use `delegate` for a scout to search the web or examine pictures, or for a precisely timed
   series of desktop steps. A hands job runs exact steps only. Never ask it to choose a key,
   investigate, or solve a desktop task. Do that yourself. Wait for actual results from a scout.

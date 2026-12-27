@@ -174,6 +174,57 @@ fn render_running(worker: WorkerId, surroundings: &Surroundings) -> String {
     line
 }
 
+/// Prepare one reversible desktop step for NeoPi. Match the *whole* final
+/// transcript, never a prefix or a model's rewrite. A compound order, repair,
+/// retry, question or ambiguous target must go through the ordinary turn.
+fn window_step(order: &OrderFacts, window: &WindowThen) -> Option<String> {
+    let pid = window.pid?;
+    if window.xid == 0
+        || pid == 0
+        || order.resend
+        || order.held.is_some()
+        || !order.news.is_empty()
+        || !order.workers.is_empty()
+        || !matches!(
+            order.began,
+            Began::Wake(_) | Began::Window(_) | Began::Typed
+        )
+        || order
+            .cleaned
+            .as_ref()
+            .is_some_and(|s| s.trim() != order.raw.trim())
+    {
+        return None;
+    }
+    let raw = order
+        .raw
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase();
+    let words = raw.strip_prefix("please ").unwrap_or(&raw);
+    let words = words.strip_suffix(" please").unwrap_or(words);
+    let action = match words {
+        "full screen the current window"
+        | "full-screen the current window"
+        | "fullscreen the current window"
+        | "full screen this window"
+        | "full-screen this window"
+        | "fullscreen this window"
+        | "make this window full screen"
+        | "make this window fullscreen"
+        | "make the current window full screen"
+        | "make the current window fullscreen" => "fullscreen",
+        "exit full screen"
+        | "exit fullscreen"
+        | "exit full-screen"
+        | "restore this window"
+        | "restore the current window"
+        | "take this window out of full screen" => "restore",
+        _ => return None,
+    };
+    Some(format!("window step: {action} {} {pid}", window.xid))
+}
+
 fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
     let mut lines = vec![
         format!("[gruve order {}]", order.utt.0),
@@ -182,6 +233,9 @@ fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
     ];
 
     if let Some(window) = &surroundings.window {
+        if let Some(step) = window_step(order, window) {
+            lines.push(step);
+        }
         let owner = window
             .pid
             .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
