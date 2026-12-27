@@ -86,6 +86,8 @@ pub struct Conversation {
     hearing: Hearing,
     wake: HandsFree,
     original: Option<WindowAtStart>,
+    next_image: Option<crate::wake::Image>,
+    images: HashMap<UttId, crate::wake::Image>,
     shown: Option<(EarState, Option<u64>)>,
     repairs: Repairs,
     work: Work,
@@ -157,6 +159,8 @@ impl Conversation {
             repairs,
             wake: HandsFree::default(),
             original: None,
+            next_image: None,
+            images: HashMap::new(),
             shown: None,
             work,
             is_listener_ready: false,
@@ -181,6 +185,10 @@ impl Conversation {
         self.wake.enabled = enabled;
     }
 
+    pub(crate) fn set_display(&mut self, display: Option<String>) {
+        self.wake.display = display;
+    }
+
     pub(crate) fn set_screen(&mut self, screen: Screen) {
         let paused = self.wake.paused();
         self.wake.screen(screen, self.clock.now_ms());
@@ -188,6 +196,7 @@ impl Conversation {
             return;
         }
         if self.wake.paused() {
+            self.images.clear();
             self.listener.open(false);
             if self.is_listener_ready
                 && (self.is_waiting()
@@ -300,10 +309,14 @@ impl Conversation {
     fn follow_utterances(&mut self, event: &Event, cause: u64, at: Moment) {
         if let Event::UttRest { utt, .. } = event {
             self.repairs.stop(*utt);
+            self.images.remove(utt);
         }
         if let Event::UttBegan { utt, began, .. } = event {
             if matches!(began, Began::Wake(_) | Began::Window(_)) {
                 self.work.remember(*utt, self.original.take());
+                if let Some(image) = self.next_image.take() {
+                    self.images.insert(*utt, image);
+                }
             } else {
                 self.work.note_window(*utt);
             }
@@ -451,15 +464,18 @@ impl Conversation {
             Effect::StartAgent => self.agent.start(cause),
             Effect::Prompt { prompt, body } => match make_data_mark() {
                 Ok(data_mark) => {
-                    let target = match &body {
-                        Prompting::Order(order) => self.work.target(order.utt),
-                        Prompting::News(_) => None,
+                    let (target, image) = match &body {
+                        Prompting::Order(order) => {
+                            (self.work.target(order.utt), self.images.remove(&order.utt))
+                        }
+                        Prompting::News(_) => (None, None),
                     };
                     self.agent.send(Errand::Prompt {
                         prompt,
                         body: Box::new(body),
                         data_mark,
                         target,
+                        image,
                         cause,
                     });
                 }
@@ -642,6 +658,7 @@ impl Conversation {
             .ready_order(now.mono_ms, self.hearing.find_going_on().is_some())
         {
             self.original = order.target;
+            self.next_image = order.image;
             self.take(
                 Event::Addressed {
                     began: order.began,
@@ -651,6 +668,7 @@ impl Conversation {
                 None,
             );
             self.original = None;
+            self.next_image = None;
         }
         if let Some(text) = self.wake.take_notice() {
             self.publish(

@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 
 use anyhow::{Context, ensure};
+use base64::{Engine, prelude::BASE64_STANDARD};
 use gruve_events::{CallId, Compaction, Event, Problem, PromptId};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -85,17 +86,35 @@ impl Assistant {
         delivery: Delivery,
         cause: u64,
     ) -> anyhow::Result<()> {
+        self.prompt_with_image(prompt, message, delivery, cause, None)
+            .await
+    }
+
+    /// Include the requested screen region in the same turn. No second
+    /// prompt, temporary filename or unconfirmed preview is needed.
+    pub async fn prompt_with_image(
+        &mut self,
+        prompt: PromptId,
+        message: &str,
+        delivery: Delivery,
+        cause: u64,
+        jpeg: Option<&[u8]>,
+    ) -> anyhow::Result<()> {
         let delivery = match delivery {
             Delivery::Interrupt => "steer",
             Delivery::AfterTurn => "followUp",
         };
         self.listener.expect(prompt);
-        self.neopi
-            .send(&json!({
-                "id": name_prompt(prompt, cause), "type": "prompt",
-                "message": message, "streamingBehavior": delivery,
-            }))
-            .await
+        let mut command = json!({
+            "id": name_prompt(prompt, cause), "type": "prompt",
+            "message": message, "streamingBehavior": delivery,
+        });
+        if let Some(image) = jpeg {
+            command["images"] = json!([{
+                "type": "image", "mimeType": "image/jpeg", "data": BASE64_STANDARD.encode(image)
+            }]);
+        }
+        self.neopi.send(&command).await
     }
 
     /// Ends the turn, together with prompts that still wait.

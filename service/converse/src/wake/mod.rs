@@ -1,6 +1,7 @@
 //! Decide locally which complete words are for the assistant. Idle speech stays
 //! behind this boundary, including while a result is in flight or a key is pressed.
 
+mod glance;
 mod sequence;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ use gruve_session::Screen;
 use gruve_steps::WindowAtStart;
 
 use crate::timers::Moment;
+pub(crate) use glance::Image;
 use sequence::Mode;
 
 const SAMPLE_MS: u64 = 16;
@@ -50,12 +52,15 @@ struct Piece {
     heard_name: bool,
     reply: Option<Window>,
     target: Option<WindowAtStart>,
+    visual_probe: bool,
+    glance: Option<glance::Glance>,
 }
 
 pub struct Order {
     pub began: Began,
     pub from: u64,
     pub target: Option<WindowAtStart>,
+    pub image: Option<Image>,
     pub text: String,
     due: u64,
 }
@@ -66,6 +71,7 @@ pub struct HandsFree {
     /// Only true after the listener has actually read from the source.
     pub ready: bool,
     pub loading: bool,
+    pub display: Option<String>,
     screen: Screen,
     pub dictating: bool,
     pub playing: Option<bool>,
@@ -114,6 +120,7 @@ impl HandsFree {
             piece.interrupt_only = false;
             piece.heard_name = false;
             piece.target = None;
+            piece.glance = None;
         }
     }
 
@@ -155,8 +162,16 @@ impl HandsFree {
                 self.speaking = *audible;
                 if *audible {
                     let reply = self.reply.map(|r| r.kind).or(self.after_voice);
+                    // Speaking the answer to a step should not end the person's
+                    // explicitly requested sequence. Never keep an unfinished step.
+                    let keep_sequence = self.sequence == Some(Mode::Each) && self.pending.is_none();
                     self.cancel();
-                    self.after_voice = Some(reply.unwrap_or(Window::Short));
+                    if keep_sequence {
+                        self.sequence = Some(Mode::Each);
+                        self.after_voice = Some(Window::Long);
+                    } else {
+                        self.after_voice = Some(reply.unwrap_or(Window::Short));
+                    }
                 } else {
                     self.quiet_after = now + TAIL_MS;
                     if let Some(kind) = self.after_voice.take() {
@@ -248,18 +263,25 @@ impl HandsFree {
 
     /// Reserve high request numbers for short local probes. The ordinary
     /// transcription queue starts at one and counts up. Limit the extra work
-    /// to one pass over the first second of a piece.
+    /// to one pass per piece. In an explicit sequence the name is already
+    /// known, so that pass can instead prepare a requested screen corner.
     pub fn prefix(&mut self, seg: SegId, sample: u64) -> Option<(u64, u64)> {
         let piece = self.pieces.get_mut(&seg)?;
-        if piece.blocked
-            || piece.checked
-            || piece.end.is_some()
-            || self.pending.is_some()
-            || piece.reply.is_some()
-            || sample < piece.from + 850 * SAMPLE_MS
-        {
+        if piece.blocked || piece.checked || piece.end.is_some() {
             return None;
         }
+        let visual = self.display.is_some()
+            && self.sequence == Some(Mode::Each)
+            && (self.pending.as_ref().is_some_and(|o| o.text.is_empty())
+                || self.pending.is_none() && piece.reply == Some(Window::Long));
+        if !visual && (self.pending.is_some() || piece.reply.is_some()) {
+            return None;
+        }
+        let duration = if visual { 2_450 } else { 850 };
+        if sample < piece.from + duration * SAMPLE_MS {
+            return None;
+        }
+        piece.visual_probe = visual;
         piece.checked = true;
         Some((u64::MAX - seg.0, piece.from))
     }
@@ -274,17 +296,34 @@ impl HandsFree {
         quiet: impl FnOnce(u64) -> bool,
     ) -> Option<Event> {
         let seg = SegId(u64::MAX - request);
-        let (phrase, _) = words::address(text)?;
-        if self.blocked(at.mono_ms) || self.pending.is_some() {
+        if self.blocked(at.mono_ms) {
             return None;
         }
         let piece = self.pieces.get_mut(&seg)?;
-        if !piece.checked
-            || piece.blocked
-            || piece.heard_name
-            || !quiet(piece.from)
-            || at.mono_ms > piece.began_ms + 2_700
-        {
+        if !piece.checked || piece.blocked || piece.heard_name || !quiet(piece.from) {
+            return None;
+        }
+        if piece.visual_probe {
+            if self.sequence != Some(Mode::Each)
+                || piece.end.is_some()
+                || piece.glance.is_some()
+                || at.mono_ms > piece.began_ms + 4_500
+            {
+                return None;
+            }
+            piece.glance = Some(glance::Glance::start(
+                self.display.as_deref()?,
+                piece.target.as_ref()?,
+                text,
+            )?);
+            return Some(Event::Notice {
+                text: "Checking the requested screen corner locally.".into(),
+                hint: None,
+                problem: None,
+            });
+        }
+        let (phrase, _) = words::address(text)?;
+        if self.pending.is_some() || at.mono_ms > piece.began_ms + 2_700 {
             return None;
         }
         piece.heard_name = true;
@@ -369,6 +408,8 @@ impl HandsFree {
                         heard_name: false,
                         reply,
                         target: if blocked { None } else { look() },
+                        visual_probe: false,
+                        glance: None,
                     },
                 );
             }
@@ -449,6 +490,7 @@ impl HandsFree {
                 began: call.map_or(Began::Window(Window::Short), |(name, _)| Began::Wake(name)),
                 from: piece.from,
                 target: piece.target,
+                image: None,
                 text: "Stop.".to_owned(),
                 due: at.mono_ms,
             });
@@ -468,10 +510,18 @@ impl HandsFree {
                 began,
                 from: piece.from,
                 target: piece.target,
+                image: None,
                 text: String::new(),
                 due: at.mono_ms + CALL_MS,
             });
             self.cue = !piece.heard_name && self.sequence.is_none();
+        } else if self.sequence == Some(Mode::Each)
+            && let Some(pending) = self.pending.as_mut()
+            && pending.text.is_empty()
+        {
+            // The instruction to begin a sequence is not the first step.
+            pending.from = piece.from;
+            pending.target = piece.target;
         }
         let pending = self.pending.as_mut().unwrap();
         // "End sequence" can sound like "and sequence". Accept this only
@@ -508,6 +558,7 @@ impl HandsFree {
         if !pending.text.is_empty() {
             pending.text.push(' ');
         }
+        pending.image = None;
         pending.text.push_str(order);
         let words = words::plain(&pending.text);
         if self.sequence == Some(Mode::Each) && !sequence::independent(&words) {
@@ -523,6 +574,11 @@ impl HandsFree {
         if self.sequence == Some(Mode::Together) {
             pending.due = at.mono_ms + sequence::PAUSE_MS;
             return;
+        }
+        if self.sequence == Some(Mode::Each) {
+            pending.image = piece
+                .glance
+                .and_then(|candidate| candidate.confirm(&pending.text));
         }
         let silence = at.sample.saturating_sub(piece.end.unwrap_or(at.sample)) / SAMPLE_MS;
         pending.due = at.mono_ms + words::silence_ms(&words).saturating_sub(silence);

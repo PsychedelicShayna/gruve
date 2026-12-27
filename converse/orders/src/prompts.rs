@@ -27,6 +27,8 @@ const ALOUD_LIMIT: usize = 200;
 pub struct Surroundings {
     /// The window the person was in when they began to speak.
     pub window: Option<WindowThen>,
+    /// Only present if a matching image accompanies this order.
+    pub screen_corner: Option<&'static str>,
     /// The workers that the message may mention.
     pub workers: Vec<WorkerFacts>,
     /// Random and new for each message.
@@ -253,6 +255,11 @@ fn render_order(order: &OrderFacts, surroundings: &Surroundings) -> String {
         format!("words: {}", name_words(order.words)),
     ];
 
+    if let Some(corner) = surroundings.screen_corner {
+        lines.push(format!(
+            "attached image: {corner} quarter of the active monitor during this request"
+        ));
+    }
     if let Some(window) = &surroundings.window {
         if let Some(step) = window_step(order, window) {
             lines.push(step);

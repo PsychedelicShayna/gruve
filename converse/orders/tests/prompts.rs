@@ -35,6 +35,7 @@ fn worker_facts(number: u32, kind: Kind) -> WorkerFacts {
 fn surroundings(workers: Vec<WorkerFacts>) -> Surroundings {
     Surroundings {
         window: None,
+        screen_corner: None,
         workers,
         data_mark: "7f3a".to_owned(),
     }

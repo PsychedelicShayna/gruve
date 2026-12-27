@@ -70,6 +70,10 @@ For a sequence, say the direction first, then pause between steps.
 - “Computer, execute as I speak.” A complete request like “Focus the editor” can begin at the next pause. Incomplete steps wait. For other work, including changes to files, the panel asks you to finish the sequence before sending the rest. Say “End sequence” when done.
 - “Cancel” discards anything pending. Thirty seconds of silence discards unsent steps. This cannot undo steps that have run.
 
+While in “execute as I speak” mode, try “Look at the top left corner of my screen and tell me what you see.” During a long step, a local recognition pass can prepare the requested quarter of the monitor containing the original window. It includes other applications visible there. Use top or bottom, left or right. If focus, ownership or position changes before capture, the preview is skipped. Shorter steps can finish before a preview is ready.
+
+**A confirmed visual request can send the image to your model and keep it in NeoPi history.** A speculative image stays in memory until the complete transcript requests the same corner of the screen. Cancellation, an uncertain recording, or a correction that changes the target discards it. The ordinary assistant can still use Bash to carry out a completed request. Keep sensitive content out of view.
+
 In hands-free mode, the service checks the local logind session. When logind reports a lock or a switch to another session, the service closes its microphone, clears pending speech and cancels the active order. It also suspends Talk. After unlocking, address it by name again. If the lock monitor disappears, restart the trial after login. A locker that does not notify logind may go undetected. This cannot undo a command already run.
 
 **Anyone the microphone picks up can give orders.** Wake names are fallible and there is no speaker identification. Use this only in a trusted room. Idle audio is decoded on this computer. Its words stay out of the journal, overlay and assistant. Accepted text is stored in conversation history and sent to the chosen model. Hands-free audio is not kept as an order recording.

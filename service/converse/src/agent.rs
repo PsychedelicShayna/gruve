@@ -54,6 +54,7 @@ pub enum Errand {
         body: Box<Prompting>,
         data_mark: String,
         target: Option<WindowAtStart>,
+        image: Option<crate::wake::Image>,
         cause: u64,
     },
     AbortRetry,
@@ -135,6 +136,7 @@ async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result
             body,
             data_mark,
             target,
+            image,
             cause,
         } => {
             let window = target
@@ -152,6 +154,7 @@ async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result
                 });
             let surroundings = Surroundings {
                 window,
+                screen_corner: image.as_ref().map(|picture| picture.name),
                 data_mark,
                 ..Surroundings::default()
             };
@@ -160,7 +163,15 @@ async fn run_errand(assistant: &mut Assistant, errand: Errand) -> anyhow::Result
                 Prompting::News(_) => Delivery::AfterTurn,
             };
             let message = render(&body, &surroundings);
-            assistant.prompt(prompt, &message, delivery, cause).await
+            assistant
+                .prompt_with_image(
+                    prompt,
+                    &message,
+                    delivery,
+                    cause,
+                    image.as_ref().map(|p| p.jpeg.as_slice()),
+                )
+                .await
         }
         Errand::AbortRetry => assistant.abort_retry().await,
         Errand::Probe { cause } => assistant.probe(cause).await,
