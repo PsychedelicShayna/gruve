@@ -49,7 +49,7 @@ fn announce(words: &str) {
 }
 
 /// Fails if another service has it. The lock ends with the process, whatever ends it.
-fn take_lock(folders: &Folders) -> anyhow::Result<File> {
+pub(crate) fn take_lock(folders: &Folders) -> anyhow::Result<File> {
     let path = folders.lock();
     let file = File::options()
         .create(true)

@@ -144,6 +144,7 @@ fn profiles_have_private_controls_and_history_but_share_the_lock() {
     let trial = home.start(&["--profile", "trial", "on"]);
     assert!(home.complaint(&["off"]).contains("Conversations are off"));
     assert!(home.complaint(&["on"]).contains("already on"));
+    assert!(home.complaint(&["check", "5"]).contains("already on"));
     assert!(
         home.read(&["--profile", "trial", "status"])
             .contains("Nothing is going on")

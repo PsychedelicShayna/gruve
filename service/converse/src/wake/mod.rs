@@ -1,6 +1,7 @@
 //! Decide locally which complete words are for the assistant. Idle speech stays
 //! behind this boundary, including while a result is in flight or a key is pressed.
 
+pub(crate) mod check;
 mod glance;
 mod sequence;
 #[cfg(test)]
@@ -131,6 +132,10 @@ impl HandsFree {
             || self.speaking
             || self.playing != Some(false)
             || ms < self.quiet_after
+    }
+
+    fn clear(&self, piece: &Piece, now: u64, witness: Witness) -> bool {
+        !piece.blocked && !self.blocked(now) && piece.end.is_some() && witness == Witness::Clear
     }
 
     /// Events emitted by the machine are observed too. In particular its voice
@@ -454,12 +459,10 @@ impl HandsFree {
                 {
                     self.interrupt = true;
                 }
-                if !piece.blocked && asleep && !self.blocked(at.mono_ms) {
-                    if *witness == Witness::Clear && piece.end.is_some() {
-                        self.accept(piece, text, at);
-                    } else {
-                        self.cancel();
-                    }
+                if asleep && self.clear(&piece, at.mono_ms, *witness) {
+                    self.accept(piece, text, at);
+                } else if !piece.blocked && asleep && !self.blocked(at.mono_ms) {
+                    self.cancel();
                 }
             }
             Event::TextFailed { seg, .. } => {

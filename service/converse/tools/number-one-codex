@@ -22,6 +22,8 @@ UNIT = "gruve-number-one.service"
 HELP = """Number One • Codex trial
 
   try       Temporarily switch from the regular assistant and restore it on exit.
+  check     Test wake names locally for 60 seconds, or use check SECONDS.
+            Like try, this pauses the idle regular assistant. No orders run.
   on        Start only if the microphone is free. Ctrl+C ends the session.
   toggle    Start a trial or end this trial from the application launcher.
   status    Check readiness and follow-up state.
@@ -165,15 +167,19 @@ def panel():
     return feed, view
 
 
-def run_trial(switch):
+def run_trial(switch, check_seconds=None):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     with (runtime / "gruve-codex-trial.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if active():
             raise RuntimeError("Codex is already on.")
-        if not os.environ.get("DISPLAY") or not shutil.which("npi-nightly"):
+        checking = check_seconds is not None
+        if not checking and (not os.environ.get("DISPLAY") or not shutil.which("npi-nightly")):
             raise RuntimeError("Start Number One on your X11 desktop with npi-nightly available.")
-        for name in ("gruve-converse", "gruve-listen", "gruve-overlay"):
+        programs = ["gruve-converse", "gruve-listen"]
+        if not checking:
+            programs.append("gruve-overlay")
+        for name in programs:
             if not os.access(HERE / name, os.X_OK):
                 raise RuntimeError(f"The trial is missing {name}.")
         stopped = False
@@ -194,6 +200,9 @@ def run_trial(switch):
                 stopped = pause_regular(runtime)
             if ending:
                 return 0
+            if checking:
+                service = subprocess.Popen([*CONTROL, "check", str(check_seconds)], start_new_session=True)
+                return service.wait()
             service = subprocess.Popen([*CONTROL, "on"], start_new_session=True)
             for _ in range(120):
                 if ending or service.poll() is not None:
@@ -231,6 +240,13 @@ def main(args):
         args = ["off"]
     if args in (["try"], ["on"], ["toggle"]):
         return run_trial(args != ["on"])
+    if args[0] == "check":
+        if len(args) > 2 or len(args) == 2 and not args[1].isdecimal():
+            raise RuntimeError("Use check or check SECONDS.")
+        seconds = 60 if len(args) == 1 else int(args[1])
+        if not 1 <= seconds <= 86400:
+            raise RuntimeError("Choose between 1 and 86400 seconds.")
+        return run_trial(True, check_seconds=seconds)
     if args[0] not in {"off", "stop", "say", "talk", "status", "events", "kept"}:
         raise RuntimeError(HELP)
     os.execv(PROGRAM, [*CONTROL, *args])
