@@ -486,6 +486,7 @@ dependencies = [
  "gruve-neopi",
  "gruve-openrouter",
  "gruve-orders",
+ "gruve-session",
  "gruve-sound",
  "gruve-spoken-order",
  "gruve-steps",
@@ -586,6 +587,13 @@ dependencies = [
  "gruve-events",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "gruve-session"
+version = "0.1.0"
+dependencies = [
+ "dbus",
 ]
 
 [[package]]

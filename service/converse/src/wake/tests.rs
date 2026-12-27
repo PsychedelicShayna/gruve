@@ -120,6 +120,39 @@ fn unknown_or_echo_never_wakes_and_cancels_any_partial_command() {
 }
 
 #[test]
+fn neither_side_of_a_session_change_can_leave_an_order_for_later() {
+    for paused in [Screen::Locked, Screen::Unavailable] {
+        let mut wake = listener();
+        say(&mut wake, 1, "Computer, listen first. Open the file.", 0);
+        speech(&mut wake, 2, 2_000);
+        wake.screen(paused, 3_260);
+        assert!(wake.paused());
+        assert!(wake.pending.is_none() && wake.sequence.is_none());
+        assert!(!wake.take_cue() && wake.showing().is_none());
+        wake.observe(&report(State::Holding), at(3_500));
+        speech(&mut wake, 3, 4_000);
+        wake.screen(Screen::Available, 5_300);
+        for id in [2, 3] {
+            answer(
+                &mut wake,
+                id,
+                "Computer, close the file.",
+                Witness::Clear,
+                6_100,
+            );
+        }
+        say(&mut wake, 4, "That's all.", 7_000);
+        assert!(wake.ready_order(12_000, false).is_none());
+        assert!(!wake.take_cue() && wake.showing().is_none());
+        say(&mut wake, 5, "Computer, open a terminal.", 13_000);
+        assert_eq!(
+            wake.ready_order(16_000, false).unwrap().text,
+            "open a terminal."
+        );
+    }
+}
+
+#[test]
 fn crossing_a_stop_or_private_audio_interval_discards_late_results() {
     for event in [
         Event::Dictation { active: true },

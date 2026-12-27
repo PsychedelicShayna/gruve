@@ -18,6 +18,7 @@ gruve-media = { path = "../../hear/media" }
 gruve-neopi = { path = "../../converse/neopi" }
 gruve-openrouter = { path = "../../core/openrouter" }
 gruve-orders = { path = "../../converse/orders" }
+gruve-session = { path = "../../core/session" }
 gruve-sound = { path = "../../sound" }
 gruve-spoken-order = { path = "../../shape/orders" }
 gruve-steps = { path = "../../converse/steps" }

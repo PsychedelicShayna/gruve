@@ -11,6 +11,7 @@ use common::{
 };
 use gruve_events::{Began, Command, Compaction, EarState, Event, Phrase, Window};
 use gruve_journal::Journal;
+use gruve_session::Screen;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
@@ -49,6 +50,36 @@ fn is_input(event: &Event) -> bool {
             | Event::Typed { .. }
             | Event::UttBegan { .. }
     )
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_must_be_active_and_unlocked_to_use_the_microphone() {
+    let (mut world, room, _, agent) = setup().await;
+    room.say("Computer.").await;
+    sleep(Duration::from_millis(450)).await;
+    assert!(world.handle.screen_changed(Screen::Locked));
+    sleep(Duration::from_secs(1)).await;
+    let status = world.handle.ask_status().await.unwrap();
+    assert!(status.wake_paused && !status.listener_ready && !room.is_open());
+    assert!(
+        world
+            .handle
+            .tell(Event::KeyTalk { down: true })
+            .await
+            .is_none()
+    );
+    assert!(world.handle.screen_changed(Screen::Available));
+    sleep(Duration::from_secs(2)).await;
+    assert!(room.is_open());
+    room.say("Open the window.").await;
+    world.settle().await;
+    assert!(agent.lock().unwrap().prompts.is_empty());
+    room.say("Number One, open a window.").await;
+    world.settle().await;
+    assert_eq!(agent.lock().unwrap().prompts.len(), 1);
+    assert!(world.handle.screen_changed(Screen::Unavailable));
+    sleep(Duration::from_secs(1)).await;
+    assert!(!room.is_open());
 }
 
 #[tokio::test(start_paused = true)]

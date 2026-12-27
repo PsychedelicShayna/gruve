@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
 use gruve_events::{Envelope, Event, Line, Snapshot, UttId, VERSION};
+use gruve_session::Screen;
 use gruve_steps::Ended;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{mpsc, oneshot};
@@ -19,8 +20,9 @@ pub enum Input {
     /// Something happened. The number it gets goes back.
     Event {
         event: Event,
-        number: oneshot::Sender<u64>,
+        number: oneshot::Sender<Result<u64, &'static str>>,
     },
+    Screen(Screen),
     /// The person picked a kept order.
     Choose {
         utt: UttId,
@@ -94,9 +96,18 @@ impl Handle {
 
     /// Hands over an event and returns its number.
     pub async fn tell(&self, event: Event) -> Option<u64> {
+        self.deliver(event).await?.ok()
+    }
+
+    pub(crate) async fn deliver(&self, event: Event) -> Option<Result<u64, &'static str>> {
         let (number, its_number) = oneshot::channel();
         self.send(Input::Event { event, number })?;
         its_number.await.ok()
+    }
+
+    /// Deliver a change from the owner's login session monitor, outside the client socket.
+    pub fn screen_changed(&self, screen: Screen) -> bool {
+        self.send(Input::Screen(screen)).is_some()
     }
 
     /// Sends a kept order again or drops it, and returns the number of that event.

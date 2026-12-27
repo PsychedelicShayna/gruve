@@ -72,7 +72,7 @@ def wait_for_audio(service):
             status = json.loads(result.stdout)
             if status.get("listening") is None:
                 return "Talk is available. Wake words are off in the trial settings."
-            if status.get("listener_ready"):
+            if status.get("listener_ready") or status.get("wake_paused"):
                 return status["listening"]
         time.sleep(.15)
     raise RuntimeError("No microphone audio arrived. Check the selected input and the local models.")

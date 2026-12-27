@@ -187,6 +187,15 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     .context("reading the journal")?;
 
     conversation.set_wake_words(choices.wake_words);
+    if choices.wake_words {
+        let reports = handle.clone();
+        let initial = gruve_session::watch(move |screen| reports.screen_changed(screen))
+            .unwrap_or_else(|why| {
+                complain("monitoring the desktop session", why);
+                gruve_session::Screen::Unavailable
+            });
+        conversation.set_screen(initial);
+    }
     let listener = listen(folders.socket())?;
     tokio::spawn(serve(listener, handle.clone()));
     follow_dictation(&folders.dictation(), handle.clone()).context("following the dictation")?;
