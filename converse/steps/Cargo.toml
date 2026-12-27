@@ -9,7 +9,6 @@ publish = false
 [dependencies]
 gruve-desk = { path = "../../deliver/desk" }
 gruve-events = { path = "../../core/events" }
-gruve-permit = { path = "../permit" }
 
 [dev-dependencies]
 serde_json = "1"

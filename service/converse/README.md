@@ -56,14 +56,13 @@ It stays in that terminal. In another one:
 | `events` | prints everything that happens as JSON, one object per line |
 | `off` | ends it, as Ctrl+C does in the first terminal |
 
-## Exact keys
+## Computer control
 
-"Press left three times" works: the assistant writes down the exact steps, and GRUVE [does them](../../converse/steps), with exact pauses and without a model between them. For now it only presses keys that look around, such as the arrows, scrolls, waits and takes pictures. Everything else is declined as a whole.
+The main assistant uses NeoPi’s Bash and read tools. **Commands run with your account’s access to files, programs and the desktop, without per-command approval.** Only enable this on a computer where you want to grant that access. The prompt asks it to clarify an ambiguous destructive instruction. This is guidance to a model and cannot guarantee how it will act.
 
-- The keys go to the window that was in front when the order began, and only while it is in front. Use the talk key for such orders. If you type one with `say`, the window in front is your terminal, and there nothing is pressed.
-- They end as soon as you use the keyboard or the mouse yourself, or say or run `stop`.
-- It takes the X11 desktop named by `DISPLAY` in the terminal in which the service was started. Without one, the assistant is told so.
-- Pictures go to the scout if the assistant gives it a task with the steps. Otherwise nobody sees them. Either way their files are deleted as soon as the steps are done.
+For precise timing it can also request a series of keys, text, clicks, scrolls, waits and pictures. These go to the window that was in front when the order began, while it stays in front. The series stops if you take over the keyboard or mouse, change windows, or say or run `stop`. This applies to the timed runner. Arbitrary shell commands may have lasting effects.
+
+Pictures go to the scout when a task accompanies the steps. The local files are deleted after the steps.
 
 ## The scout
 
@@ -85,7 +84,7 @@ It has a network of its own with one guarded way out. A system that allows no un
 ## What is missing
 
 - The voice speaks English only, and there is no cloud voice yet.
-- The scout is the only worker. Nobody can click, write or build anything yet, and such jobs are refused.
+- Only the scout runs in a second assistant. The main assistant handles local work.
 - How well a real model does the scout's work has not been tried.
 - It does not wake up when you call it. The talk key does that.
 - Nobody judges yet whether a sentence is complete, so an order ends with the key, an end phrase such as "thank you", or ten seconds without words.
