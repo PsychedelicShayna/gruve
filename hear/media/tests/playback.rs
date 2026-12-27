@@ -3,6 +3,9 @@
 mod private_session;
 
 use std::fs;
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::Duration;
@@ -26,11 +29,13 @@ fn play(session: &Session, properties: &str) -> Running {
     session.start(command)
 }
 
+#[track_caller]
 fn expect(media: &Program, event: &str) {
     let heard = media.events.recv_timeout(Duration::from_secs(10));
     assert_eq!(heard.as_deref(), Ok(event));
 }
 
+#[track_caller]
 fn expect_nothing(media: &Program) {
     let heard = media.events.recv_timeout(A_WHILE);
     assert_eq!(heard, Err(RecvTimeoutError::Timeout));
@@ -65,6 +70,66 @@ fn another_program_counts_until_it_has_been_quiet_for_a_while() {
     expect_nothing(&media);
     drop(next_song);
     expect(&media, SILENT);
+}
+
+/// Keep a single player running across changes in its audio.
+fn browser(session: &Session, name: &str) -> (Running, Arc<AtomicBool>) {
+    let mut command = session.command("pw-cat");
+    command.args([
+        "--playback",
+        "--raw",
+        "--rate=48000",
+        "--channels=2",
+        "--format=f32",
+        "--latency=25ms",
+        "--properties",
+        &format!("{{ node.name = {name} }}"),
+        "-",
+    ]);
+    let mut player = session.start(command);
+    let mut stdin = player.0.stdin.take().unwrap();
+    let audible = Arc::new(AtomicBool::new(true));
+    let on = audible.clone();
+    thread::spawn(move || {
+        // A mono downmix could turn these samples into silence.
+        let stereo = [0.125f32.to_le_bytes(), (-0.125f32).to_le_bytes()]
+            .concat()
+            .repeat(480);
+        let zeros = vec![0; stereo.len()];
+        while stdin
+            .write_all(if on.load(Ordering::Acquire) {
+                &stereo
+            } else {
+                &zeros
+            })
+            .is_ok()
+        {}
+    });
+    (player, audible)
+}
+
+#[test]
+fn a_browser_can_play_silence_while_another_player_is_still_audible() {
+    let session = Session::new();
+    let _pipewire = session.start_pipewire();
+    let media = session.media_with_args(&["--check-silence"]);
+    expect(&media, SILENT);
+    let (_video, audible) = browser(&session, "paused-video");
+    expect(&media, PLAYING);
+    expect_nothing(&media);
+    audible.store(false, Ordering::Release);
+    expect(&media, SILENT);
+    assert!(is_running(&session, "paused-video"));
+
+    let (stereo, _) = browser(&session, "other-player");
+    expect(&media, PLAYING);
+    expect_nothing(&media);
+    drop(stereo);
+    expect(&media, SILENT);
+    assert!(is_running(&session, "paused-video"));
+    audible.store(true, Ordering::Release);
+    expect(&media, PLAYING);
+    expect_nothing(&media);
 }
 
 #[test]

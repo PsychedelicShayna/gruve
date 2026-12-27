@@ -156,8 +156,13 @@ impl Session {
     }
 
     pub fn start_media(&self) -> Program {
+        self.media_with_args(&[])
+    }
+
+    pub fn media_with_args(&self, args: &[&str]) -> Program {
         let mut child = self
             .command(env!("CARGO_BIN_EXE_gruve-media"))
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
