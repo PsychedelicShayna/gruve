@@ -1,7 +1,7 @@
 """Runs a post-processor: the words come in on stdin, and the graph decides what happens to them.
 
     echo "um so hello" | gruve-post-processors run everyday.py
-    echo "um so hello" | gruve-post-processors run everyday.py --for-real
+    echo "um so hello" | gruve-post-processors run --for-real
 
 Without --for-real it is a rehearsal: nothing is pasted, sent or written, and what would have
 happened is listed on stderr. What the graph gives back is written to stdout. The exit code is 1 if
@@ -18,6 +18,7 @@ from pathlib import Path
 import sys
 
 from . import loading, running, world
+from .shelf import Shelf
 
 
 def find_node(module, name, path):
@@ -48,12 +49,16 @@ def go(path, name, said, home, for_real, tell=None, pretend=None, haste=1.0):
 
 def main(arguments=None, home=None):
     parser = argparse.ArgumentParser(prog='gruve-post-processors run', description=__doc__.partition('\n')[0])
-    parser.add_argument('file', help='A file in your folder, or file:node for one node in it')
+    parser.add_argument('file', nargs='?', help='A file in your folder, or file:node for one node in it. '
+                        'Without it, the one that is marked “In use” in the window')
     parser.add_argument('--home', type=Path, default=home, help='Your folder of post-processors')
     parser.add_argument('--for-real', action='store_true', help='Paste, write and ask models')
     parser.add_argument('--events', action='store_true', help=argparse.SUPPRESS)
     options = parser.parse_args(arguments)
-    file, _, name = options.file.partition(':')
+    chosen = options.file or options.home and Shelf(options.home).recall('state').get('in_use')
+    if not chosen:
+        parser.error('say which file to run, or mark one as “In use” in the window')
+    file, _, name = chosen.partition(':')
     path = Path(file) if Path(file).is_absolute() or not options.home else options.home / file
     home = Path(os.path.abspath(options.home or path.parent))
 

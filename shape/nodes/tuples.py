@@ -387,6 +387,8 @@ def find_free_name(wanted: str, taken) -> str:
     wanted = re.sub(r'\W+', '_', wanted.strip().lower()).strip('_') or 'part'
     wanted = f'{wanted}_' if keyword.iskeyword(wanted) or wanted[0].isdigit() else wanted
     name, number = wanted, 1
+    if name in taken and (counted := re.fullmatch(r'(.+)_(\d{1,3})', wanted)):
+        wanted, number = counted[1], int(counted[2])  # After draft_1 comes draft_2, and not draft_1_2.
     while name in taken:
         number += 1
         name = f'{wanted}_{number}'
@@ -570,6 +572,16 @@ def reorder_ends(drawing: Drawing, to: str, socket_name: str, ends: tuple[End, .
     return put_socket(drawing, to, replace(socket, ends=ends))
 
 
+def swap_end(drawing: Drawing, old: End, new: End, to: str, socket_name: str) -> Drawing:
+    """Let a wire begin somewhere else. It keeps its place in the order, and the rule stays."""
+    sockets = drawing.part(to).sockets if to else drawing.results
+    socket = next(item for item in sockets if item.name == socket_name)
+    ends = tuple(dict.fromkeys(new if end == old else end for end in socket.ends))
+    drawing = put_socket(drawing, to, replace(socket, ends=ends, rule=socket.rule if len(ends) > 1 else ''))
+    sort_parts(drawing.parts)
+    return drawing
+
+
 def set_value(drawing: Drawing, id: str, name: str, value: str) -> Drawing:
     """Write a value into an input or a setting. A blank one goes back to the default."""
     if value:
@@ -593,6 +605,12 @@ def remove_parts(drawing: Drawing, ids: Iterable[str]) -> Drawing:
                     drawing = connect(drawing, inputs[0], to, name)
         drawing = replace(drawing, parts=tuple(part for part in drawing.parts if part.id != id))
     return drawing
+
+
+def all_sockets(drawing: Drawing) -> list[tuple[str, Socket]]:
+    """Every input with what it belongs to, and the ways out, which belong to ''."""
+    return [(part.id, socket) for part in drawing.parts for socket in part.sockets] + [
+        ('', socket) for socket in drawing.results]
 
 
 def group_parts(source: str, drawing: Drawing, ids: Iterable[str], name: str, find_face, doc='') -> str:
@@ -621,8 +639,17 @@ def group_parts(source: str, drawing: Drawing, ids: Iterable[str], name: str, fi
     used = {word.id for part in inner for socket in part.sockets if socket.value
             for word in ast.walk(ast.parse(socket.value, mode='eval')) if isinstance(word, ast.Name)}
     settings = tuple(item for item in drawing.settings if item.name in used)
-    several = len(going) > 1
-    results = tuple(Socket(find_free_name(end.pin or end.part, ()) if several else '', (end,)) for end in going)
+    # Nodes that only meet each other, as in a race, take the rule along. Then one way leads out.
+    leading = [
+        (to, socket) for to, socket in all_sockets(drawing) if to not in ids and going and {*socket.ends} & {*going}
+    ]
+    meeting = leading[0][1] if len(leading) == 1 else None
+    is_met = bool(
+        meeting and len(going) > 1 and {*meeting.ends} == {*going} and meeting.rule in ('first', 'prefer', 'every')
+    )
+    several = len(going) > 1 and not is_met
+    results = (Socket('', meeting.ends, meeting.rule),) if is_met else tuple(
+        Socket(find_free_name(end.pin or end.part, ()) if several else '', (end,)) for end in going)
     words = [
         *names.values(),
         *(f'{item.name}{f": {item.kind}" if item.kind else ""}={item.value}' for item in settings),
@@ -634,12 +661,17 @@ def group_parts(source: str, drawing: Drawing, ids: Iterable[str], name: str, fi
     sockets = tuple(Socket(names[end], (end,)) for end in coming) + tuple(
         Socket(item.name, value=item.name) for item in settings)
     taken = {part.id for part in drawing.parts if part.id not in ids} | set(drawing.inputs) | {name}
-    wanted = f'{name}_1' if several else going[0].part if going else ''
+    wanted = f'{name}_1' if several or is_met else going[0].part if going else ''
     outer = Part(find_free_name(wanted, taken) if going else name, name, sockets, is_named=bool(going))
 
     def leave(socket):
-        ends = [End(outer.id, results[going.index(end)].name) if end in going else end for end in socket.ends]
-        return replace(socket, ends=tuple(dict.fromkeys(ends)))
+        ends = tuple(
+            dict.fromkeys(
+                End(outer.id, '' if is_met else results[going.index(end)].name) if end in going else end
+                for end in socket.ends
+            )
+        )
+        return replace(socket, ends=ends, rule=socket.rule if len(ends) > 1 else '')
 
     kept = []
     for part in loosen(drawing).parts:

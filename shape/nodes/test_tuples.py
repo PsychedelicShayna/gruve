@@ -2,8 +2,9 @@
 import ast
 import unittest
 
-from .tuples import (CannotDraw, End, Socket, add_part, connect, disconnect, find_functions, group_parts, read_drawing,
-                     read_face, remove_parts, rename_part, reorder_ends, set_rule, set_value, write_drawing)
+from .tuples import (CannotDraw, End, Socket, add_part, connect, disconnect, find_free_name, find_functions,
+                     group_parts, read_drawing, read_face, remove_parts, rename_part, reorder_ends, set_rule, set_value,
+                     write_drawing)
 
 LIBRARY = '''
 @node(makes='trimmed')
@@ -175,6 +176,13 @@ class Changing(unittest.TestCase):
         self.assertEqual(read(made).parts, ())
 
 
+class Names(unittest.TestCase):
+    def test_a_number_goes_on_counting(self):
+        self.assertEqual(find_free_name('draft', {'draft'}), 'draft_2')
+        self.assertEqual(find_free_name('draft_1', {'draft_1', 'draft_2'}), 'draft_3')
+        self.assertEqual(find_free_name('draft_1', set()), 'draft_1')
+
+
 class Grouping(unittest.TestCase):
     def test_several_nodes_become_one_that_does_the_same(self):
         made = group_parts(SOURCE, read(), ['quick', 'long'], 'edit', lambda name: find_face(name))
@@ -182,11 +190,19 @@ class Grouping(unittest.TestCase):
         self.assertEqual((inner.problems, outer.problems), ((), ()))
         self.assertEqual(inner.inputs, ('easy', 'hard'))
         self.assertEqual([setting.name for setting in inner.settings], ['strong'])
-        self.assertEqual([socket.name for socket in inner.results], ['quick', 'long'])
-        self.assertIn('paste(first(edit_1.quick, edit_1.long))', made)
+        # They only meet each other, so what happens there goes inside with them.
+        self.assertEqual(inner.results, (Socket('', (End('quick'), End('long')), 'first'),))
+        self.assertIn('paste(edit_1)', made)
         self.assertIn('edit(kind.easy, kind.hard, strong=strong)', made)
         self.assertLess(made.index('def edit'), made.index('def tidy'))
         self.assertIn("BEFORE = 1  # stays", made)
+
+    def test_what_goes_to_different_places_keeps_a_way_out_for_each(self):
+        source = SOURCE.replace('    )[-1]', '        paste(quick),\n    )[-1]')
+        made = group_parts(source, read(source), ['quick', 'long'], 'edit', lambda name: find_face(name))
+        self.assertEqual([socket.name for socket in read(made, 'edit').results], ['quick', 'long'])
+        self.assertIn('paste(first(edit_1.quick, edit_1.long))', made)
+        self.assertIn('paste(edit_1.quick)', made)
 
     def test_with_one_way_out_the_wire_keeps_its_name(self):
         made = group_parts(SOURCE, read(), ['kind', 'quick'], 'edit', lambda name: find_face(name))

@@ -1,10 +1,13 @@
 """What runs, what stops, and what never starts."""
 import functools
+import http.client
+import socket
 import tempfile
 import threading
 import time
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from . import Envelope, Out, ask, compose, node, note, pause, paste, copy, append
 from . import each, every, first, prefer, queue, within, join, split, trim, swap, unstumble, Model
@@ -263,6 +266,49 @@ class Leaving(unittest.TestCase):
             self.assertEqual(list(Path(home).iterdir()), [])
             run_node(append, 'x', world=ForReal(Path(home)), file='notes.md')
             self.assertEqual((Path(home) / 'notes.md').read_text(), 'x\n')
+
+    def test_losing_a_race_ends_a_real_request(self):
+        """A server here stands in for a model that never answers. Its connection has to close at once."""
+        server = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(server.close)
+        heard = {}
+
+        def serve():
+            connection = server.accept()[0]
+            with connection:
+                connection.settimeout(10)
+                heard['asked'] = time.monotonic()
+                while connection.recv(4096):
+                    pass
+                heard['closed'] = time.monotonic()
+
+        def clean(text, on_connect, **options):
+            connection = http.client.HTTPConnection('127.0.0.1', server.getsockname()[1], timeout=10)
+            connection.connect()
+            on_connect(connection)
+            connection.request('POST', '/', text)
+            return connection.getresponse().read().decode()
+
+        @node
+        def after_a_moment(said):
+            pause(.4)
+            return f'own {said}'
+
+        @node
+        def race(said):
+            return (
+                asked := ask(said),
+                own := after_a_moment(said),
+                first(asked, own),
+            )[-1]
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        with tempfile.TemporaryDirectory() as home, patch('gruve.shape.filters.cleanup.clean', clean):
+            outcome = run_node(race, 'words', world=ForReal(Path(home)))
+        thread.join(5)
+        self.assertEqual(outcome.value, 'own words')
+        self.assertLess(heard['closed'] - heard['asked'], 3)
 
     def test_a_model_knows_its_provider(self):
         self.assertEqual(Model('gpt-6-luna').provider, 'openai')

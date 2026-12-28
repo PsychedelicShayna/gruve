@@ -131,6 +131,11 @@ class Running(InAFolder):
         result = self.run_it('main.py')
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', 'would paste: hello\n'))
 
+    def test_the_one_in_use_runs_if_none_is_named(self):
+        self.assertEqual(self.run_it().returncode, 2)
+        self.shelf.remember('state', {'in_use': 'main.py'})
+        self.assertEqual(self.run_it().stderr, 'would paste: hello\n')
+
     def test_words_that_went_nowhere_are_an_error(self):
         (self.home / 'main.py').write_text(MAIN.replace('fix(said)', 'only_if(said, "never")'))
         self.assertEqual(self.run_it('main.py').returncode, 1)
