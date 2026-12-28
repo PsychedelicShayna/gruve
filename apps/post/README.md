@@ -57,6 +57,9 @@ The tree on the left shows this folder and nothing else. A name is looked for in
 in its folder, then in each folder above, then in the library. Nothing is imported, and there is
 no file that says which post-processor is "in use": a post-processor is used by naming its file.
 
+A file that cannot be read, such as one saved half-written, holds up only the post-processors that
+use a name from it. The others say so in a line above the canvas, and run.
+
 ## The window
 
     files │ graph           │ source
@@ -68,15 +71,22 @@ no file that says which post-processor is "in use": a post-processor is used by 
 - If the code of the node is not in this file, it shows under the source without being asked for.
   For a node of the library, "Change a copy" writes that code into your file, where it is yours.
   For a node of another file, "Open" goes there.
-- Right-click does the work. On the canvas it adds a node. On an edge it puts a node into the
-  edge, and what is behind makes room. On a node it adds after it, renames, chooses the model,
-  sets what a decision answers in a test, marks what the graph gives, or deletes.
+- The edge under the pointer shows a plus. A click on it puts a node into the edge, and what is
+  behind makes room.
+- Right-click does the rest. On the canvas it adds a node. On an edge it puts a node there or
+  deletes the edge. On a node it adds after it, renames, chooses the model, sets what a decision
+  answers in a test, or deletes.
 - "New Python node" writes a function above the tuple and puts the cursor in it.
 
 ![The menu of an edge](shots/03-menu.png)
 
 Nothing is written to disk until you save. Ctrl+S saves every changed file, and closing asks about
-what is not saved. The saved file is what the command and dictation run.
+what is not saved. The saved file is what the command and dictation run. Renaming or moving a file
+in the tree is not a save: what was not saved stays not saved, under the new name.
+
+The files are plain files, and another editor may change them. When the window comes to the front
+it reads the folder again. A file with no changes here is shown as it now is. A file that was
+changed both here and there is left alone, and Save asks which of the two to keep.
 
 ## From nothing to a post-processor in use
 
@@ -85,7 +95,8 @@ what is not saved. The saved file is what the command and dictation run.
    ![An empty folder](shots/01-empty.png)
 
 2. "New post-processor", and a name. You get `pasted := heard | paste`: what you say is pasted.
-3. Right-click the edge, "Put a node here", and choose one, or "New Python node" and write it.
+3. Click the plus on the line between the two and choose a node, or type a name for a new
+   function and write it.
 4. Type something into SAID and press F5. Each node shows what it gave.
 5. Ctrl+S.
 6. "Use…" shows the command that runs the file and writes the files for dictation.
@@ -100,6 +111,9 @@ tried on purpose. Your own Python and `through(...)` run in a test too.
 **For real**, programs run, lines are logged, and models are asked if this GRUVE can ask them.
 What is pasted is shown in the box and goes nowhere else: putting text into another program is
 what dictation does.
+
+A run is of this file as the source shows it, saved or not. Other files it takes names from are
+read as they were last saved, and the run says so if one of them has changes that are not.
 
 If the source has a mistake, the canvas keeps the last graph that could be read, behind a veil,
 and waits. The file on disk is still the last text you saved.
@@ -118,7 +132,8 @@ and waits. The file on disk is still the last text you saved.
 | `--home FOLDER` | for a file in a folder below your home that uses names from above |
 
 It ends with 0 if something was pasted or nothing failed, with 1 if a node failed and nothing was
-pasted, and with 2 if the file cannot be run.
+pasted, and with 2 if the file cannot be run. Standard output carries only what is pasted. What a
+node prints goes to standard error.
 
 **In GRUVE dictation.** "Use…" asks for the folder GRUVE keeps its post-processors in and writes
 two small files there, `NAME.post.py` and `NAME.editor.py`. GRUVE then offers `NAME` like any
@@ -126,8 +141,9 @@ other post-processor. Each dictation runs your file as it is saved, GRUVE pastes
 and a model is asked by GRUVE itself, with its keys. Nothing of the installed GRUVE is changed, and
 deleting the two files undoes it. `gruve-post use FILE FOLDER` does the same without the window.
 
-The two files name your file by its path. If you rename or delete it, the editor says which files
-dictation still has. Write them again with "Use…".
+The two files name your file by its path. If you rename, move or delete it, the editor says which
+files dictation still has. Write them again with "Use…". A name that dictation already runs is not
+given to another post-processor of the same name while the first one is still there.
 
 ## The nodes that come with it
 
@@ -145,7 +161,9 @@ dictation still has. Write them again with "Use…".
 ![The form of a Model](shots/04-model.png)
 
 A post-processor is a node too. `tickets` may use `cleanup` by its name, as one card. "Go inside"
-shows what it did in the last run, and Back returns.
+shows what it did in the last run, and Back returns. As a node it does all that it does, pasting
+included, and gives what its last node gives, or the node chosen with "Used as a node, the graph
+gives this". One that is meant as a step for others should not end in `paste`.
 
 Where edges meet, a **gate** says what the node does. It is written around the edges, and shown as
 a gold badge. Click the badge to choose another.
@@ -178,7 +196,7 @@ a gold badge. Click the badge to choose another.
 | Ctrl+Z, Ctrl+Shift+Z | undo and redo, for the canvas and the source together |
 | Ctrl+N | new post-processor |
 | A or Tab | add a node after the selected one, or into the selected edge |
-| F2 | rename what the selected node gives |
+| F2 | rename what the selected node gives; in the file tree, rename the file |
 | Enter, or a double-click on a node | go to its code |
 | Delete | remove the selected node or edge. A node in a row leaves no gap |
 | Ctrl+wheel, Ctrl+0 | zoom, and show the whole graph. The middle mouse button moves the view |
@@ -222,7 +240,8 @@ Tests:
 - The source editor is a plain one. It is not the Neovim editor of the Studio.
 - A comment written inside the tuple is lost when the canvas rewrites the tuple. Everything outside
   the tuple is kept.
-- Edges made by a loop or a helper function are drawn and run, but the canvas will not change them
-  and says so. They are changed in the source.
+- Edges made by a loop, a helper function or a condition are drawn and run, but the canvas will
+  not change such a graph and says which line stops it. It is changed in the source.
 - A file of nodes can use the library, but not the nodes of other files. A graph can use both.
-- A change made to the folder by another program is noticed only after the next change made here.
+- A `judge` that loses a race is still waited for: the decisions client cannot be interrupted.
+  `rewrite`, `ask` and `score` are given up at once.
