@@ -270,10 +270,12 @@ class OrderedController(Controller):
         self.state["recording_plan"] = None
         self.destination = Destination()
         self.editors = Editors()
+        self.starting_recording = False
         self.script_lock = None
 
     async def publish(self, **changes):
-        if (self.script_lock and changes.get("state") in ("idle", "error") and not self.pending_takes
+        if (self.script_lock and not self.starting_recording and not self.pending_takes
+                and changes.get("state") in ("idle", "error")
                 and not self.capture_active and not self.delivering and self.queue.empty()):
             self.release_scripts()
         if not self.pending_takes:
@@ -519,6 +521,20 @@ class OrderedController(Controller):
     async def start(self):
         if self.capture_active:
             return
+        async with self.choice_lock:
+            # A previous take can drain while we wait for Apply or retire a
+            # warm engine. Reserve after that wait and keep the reservation
+            # through the handoff to the newly registered recording.
+            self.starting_recording = True
+            try:
+                await self.reserve_scripts()
+                return await self.start_recording()
+            finally:
+                self.starting_recording = False
+                if not self.pending_takes and not self.capture_active and not self.delivering and self.queue.empty():
+                    self.release_scripts()
+
+    async def reserve_scripts(self):
         # A queued plan holds executable paths. Block shared script replacement
         # until the last take finishes. Only the atomic rename can delay a start.
         if self.script_lock is None:
@@ -533,13 +549,6 @@ class OrderedController(Controller):
                             raise RuntimeError("A script update is still in progress") from None
                         await asyncio.sleep(.005)
                 self.script_lock = lock.pop_all()
-        try:
-            async with self.choice_lock:
-                return await self.start_recording()
-        except BaseException:
-            if not self.pending_takes and not self.capture_active and not self.delivering and self.queue.empty():
-                self.release_scripts()
-            raise
 
     async def start_recording(self):
         if self.spec()["protocol"] != "jsonl":

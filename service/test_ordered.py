@@ -334,6 +334,27 @@ print("old", sys.stdin.read(), end="")''')
         await self.delivered()
         self.assertEqual(self.file.read_text(), "capture ordinary\nnew command")
 
+    async def test_start_reacquires_scripts_if_an_earlier_take_drains_during_apply(self):
+        await self.record("first")
+        row = self.controller.state["recording_plan"]
+        change = choices.command(self.home, choices.review(self.home, None), current=row)
+        with chain.lock(self.home):
+            pending = asyncio.create_task(self.call(**change))
+            await self.until(self.controller.choice_lock.locked)
+            second = asyncio.create_task(self.begin("second"))
+            await self.until(self.controller.lock.locked)
+            self.ready("first")
+            await self.delivered()
+        self.assertEqual((await pending)["applied"], "next")
+        await second
+        with self.assertRaisesRegex(ValueError, "Dictation started"), chain.scripts_in_use(self.home, replacing=True):
+            self.fail("The second take lost its executable reservation")
+        self.ready("second")
+        await self.call("toggle")
+        await self.delivered()
+        with chain.scripts_in_use(self.home, replacing=True):
+            pass
+
     async def test_editor_lock_does_not_hold_the_microphone_or_leave_a_late_change(self):
         script(self.home.presets/"later", 'print("late")')
         row = (await self.begin("lock"))["recording_plan"]
