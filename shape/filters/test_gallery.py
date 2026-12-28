@@ -90,6 +90,23 @@ class LibraryTests(TestCase):
         self.save(parent, [link(sibling.name)])
         self.assertNotEqual(stamp(), before)
 
+    def test_edit_while_opening_a_file_cannot_be_overwritten_by_that_view(self):
+        before = self.doc()
+        original = gallery._file
+
+        def changed_while_opening(*args):
+            item, kind = original(*args)
+            item.write_text('Edited outside the studio')
+            return item, kind
+
+        with patch.object(gallery, '_file', changed_while_opening):
+            opened = gallery.read(self.home, self.folder.name, self.prompt.name)
+        self.assertEqual(opened['source'], 'Edited outside the studio')
+        self.assertEqual(opened['stamp'], before['stamp'])
+        with self.assertRaises(gallery.Changed):
+            self.save(before, changes=[edit(self.prompt.name, 'overwrite', opened['source'])])
+        self.assertEqual(self.prompt.read_text(), 'Edited outside the studio')
+
     def test_opening_one_file_keeps_nested_link_and_manifest_checks(self):
         nested = self.folder / 'more'
         nested.mkdir()
