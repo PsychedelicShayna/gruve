@@ -165,6 +165,13 @@ class Runs(FilesCase):
             ("polished", "['Milk', 'Bread']"), ("bullets", "['- Milk', '- Bread']"), ("sentence", "not needed"),
             ("or", "['- Milk', '- Bread']"), ("would paste", "- Milk\n- Bread")])
 
+    def test_effects_are_told_in_the_order_of_the_graph(self):
+        self.window.filing.add_example(next(one for one in find_examples() if one.title == "Notes to a file"))
+        self.settle()
+        self.try_words("note buy milk")
+        self.assertEqual([title for title, _ in self.window.bench.rows], [
+            "heard", "note", "words", "line", "paste", "would append", "would notify", "would paste"])
+
     def test_the_graph_inside_shows_its_own_part_of_the_run(self):
         self.try_words("hello")
         self.window.open_node("polished")

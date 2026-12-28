@@ -139,11 +139,12 @@ def make_rows(graph, prefix, events, effects, printed, done):
             rows += _describe_node(node, event)
     rows += [("prints", event["text"], "print", None, event["node"].removeprefix(prefix).partition("/")[0])
              for event in printed]
-    for effect in effects:
+    made = [(effect["node"].removeprefix(prefix).partition("/")[0], effect) for effect in effects]
+    places = {id: number for number, id in enumerate(graph.nodes)}  # They come in the order in which they were done.
+    for id, effect in sorted(made, key=lambda pair: places.get(pair[0], len(places))):
         if effect["name"] != "paste":
             title = f"would {effect['name']}" if effect["held"] else effect["name"]
-            said = " → ".join([effect["value"], *effect["others"]])
-            rows.append((title, said, "effect", None, effect["node"].removeprefix(prefix).partition("/")[0]))
+            rows.append((title, " → ".join([effect["value"], *effect["others"]]), "effect", None, id))
     return rows + _describe_end(prefix, effects, done) if done else rows
 
 
