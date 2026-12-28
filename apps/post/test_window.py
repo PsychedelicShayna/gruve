@@ -15,7 +15,8 @@ except ImportError:
 
 from ...shape.post.daily import MARK
 from ...shape.post.folders import EXAMPLES, Home
-from ...shape.post.world import Model
+from ...shape.post.running import pause
+from ...shape.post.world import Model, Rehearsal
 from . import theme
 from .palette import WRITE, Palette
 from .source import ModelForm, find_call, write_call
@@ -724,6 +725,8 @@ class TryingTests(WindowCase):
     def test_a_run_can_be_stopped(self):
         window, trying = self.window, self.window.trying
         window.files.new_from(EXAMPLES / 'second_opinion.py')
+        # Give Qt time to receive the running state even on a busy desktop.
+        self.enterContext(patch.object(Rehearsal, '_wait', lambda world, model: pause(10)))
         done = []
         trying.done.connect(done.append)
         trying.start()
@@ -732,6 +735,7 @@ class TryingTests(WindowCase):
             QTest.qWait(5)
         self.assertEqual(trying.go.text(), 'Stop')
         self.assertEqual(window.canvas.nodes['luna'].state, 'running')
+        stop = time.monotonic()
         trying.toggle()
         until = time.monotonic() + 5
         while not done and time.monotonic() < until:
@@ -739,7 +743,7 @@ class TryingTests(WindowCase):
         self.assertTrue(done, 'the run did not stop')
         self.assertEqual(done[0].steps['luna'].state, 'cancelled')
         self.assertEqual(done[0].steps['final'].state, 'skipped')
-        self.assertLess(done[0].seconds, 0.5)
+        self.assertLess(time.monotonic() - stop, 0.5)
         self.assertEqual(trying.go.text(), 'Run  F5')
 
     def test_a_decision_can_be_told_what_to_answer_in_a_test(self):
@@ -756,6 +760,23 @@ class TryingTests(WindowCase):
         self.assertEqual(window.canvas.nodes['prose'].state, 'skipped')
         self.assertIn("would log 'weather is fine today'", window.trying.text())
         self.assertEqual(window.trying.pasted.placeholderText(), 'It pasted nothing.')
+
+    def test_two_pastes_explain_the_join_and_point_to_the_inner_step(self):
+        window = self.window
+        self.write('inner.py', '(loud := heard | upper, pasted := loud | paste,)\n')
+        outer = self.write('outer.py', '(made := heard | inner, again := made | paste,)\n')
+        window.open(outer)
+        pane = window.trying
+        for real, caption in ((False, 'WOULD JOIN 2 PASTES'), (True, 'JOINS 2 PASTES')):
+            self.run_it('hello there', real=real)
+            self.assertEqual(pane.out_caption.text(), caption)
+            self.assertIn('made/pasted', pane.out_caption.toolTip())
+            self.assertIn('again', pane.out_caption.toolTip())
+            self.assertEqual(pane.pasted.toPlainText(), 'HELLO THEREHELLO THERE')
+        window.open(self.mine)
+        self.run_it('another note')
+        self.assertEqual(pane.out_caption.text(), 'WOULD PASTE')
+        self.assertFalse(pane.out_caption.toolTip())
 
     def test_a_post_processor_inside_another_is_one_node_that_can_be_entered(self):
         window = self.window

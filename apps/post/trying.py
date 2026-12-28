@@ -188,15 +188,24 @@ class Trying(QWidget):
                                                              'a test  ·  models simulated, Python runs'))
         self.done.emit(take)
 
-    def result(self):
-        """What the run pasted, or None if it pasted nothing."""
-        texts = [effect.text for effect, path in self.effects if effect.kind == 'paste']
-        return ''.join(texts) if texts else None
-
     def _render(self):
         real = any(effect.done for effect, _ in self.effects) if self.effects else self.real.isChecked()
-        self.out_caption.setText('PASTES' if real else 'WOULD PASTE')
-        self.pasted.setPlainText(self.result() or '')
+        pastes = [(effect, path) for effect, path in self.effects if effect.kind == 'paste']
+        if len(pastes) > 1:
+            caption = ('JOINS' if real else 'WOULD JOIN') + f' {len(pastes)} PASTES'
+            names = ['/'.join([*path, effect.node or 'paste']) for effect, path in pastes[:5]]
+            if len(pastes) > 5:
+                names.append('…')
+            tip = ('GRUVE joins these results with no separator.\n' + '\n'.join(names) +
+                   '\nFor one result, keep paste only where you want the text delivered.')
+        else:
+            caption = 'PASTES' if real else 'WOULD PASTE'
+            tip = ''
+        if self.out_caption.text() != caption:
+            self.out_caption.setStyleSheet(f'color:{theme.GOLD}' if tip else '')
+            self.out_caption.setText(caption)
+        self.out_caption.setToolTip(tip)
+        self.pasted.setPlainText(''.join(effect.text for effect, _ in pastes))
         self.pasted.setPlaceholderText('What it pastes shows here.' if self.heard is None or self.runner.running
                                        else 'It pasted nothing.')
         if self.heard is None and not self.values:

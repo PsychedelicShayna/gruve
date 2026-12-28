@@ -168,7 +168,9 @@ given to another post-processor of the same name while the first one is still th
 A post-processor is a node too. `tickets` may use `cleanup` by its name, as one card. "Go inside"
 shows what it did in the last run, and Back returns. As a node it does all that it does, pasting
 included, and gives what its last node gives, or the node chosen with "Used as a node, the graph
-gives this". One that is meant as a step for others should not end in `paste`.
+gives this". If both graphs call `paste`, GRUVE joins the two results without a separator.
+In the test pane, hover over **WOULD JOIN 2 PASTES** to find the steps involved. If you want
+only the final result, remove `paste` from the inner graph and let the outer graph deliver it.
 
 Where edges meet, a **gate** says what the node does. It is written around the edges, and shown as
 a gold badge. Click the badge to choose another.
