@@ -1,10 +1,12 @@
 """The source and the canvas show the same text, and follow each other."""
+import os
 import unittest
 
 from .testing import WindowCase, click, drag, press  # This skips all tests where there is no Qt.
 
 from PySide6.QtWidgets import QLineEdit
 
+from gruve.apps.editor.drive import wait
 from gruve.nodes.editor.tree import Row
 
 NOTES = '''\
@@ -46,6 +48,42 @@ class Begin(WindowCase):
         self.find_widget("Name", QLineEdit).setText("json")
         self.assertIn("Python already has a module `json`", self.read_label("Problem with the name"))
         self.assertFalse(self.find_widget("Create").isEnabled())
+
+
+    def test_a_folder_opens_with_the_post_processor_that_was_changed_last(self):
+        for when, path in enumerate(("old.py", "newer.py", "newest.py", "shared/text.py")):
+            text = "def tidy(text):\n    return text\n" if "/" in path else NOTES
+            os.utime(self.write(path, text), (when, when))
+        self.start()
+        self.assertEqual((self.wiring.file, self.window.source.buffer.path), ("newest.py", "newest.py"))
+        for path, after in (("newest.py", "newer.py"), ("newer.py", "old.py"), ("old.py", None)):
+            self.window.filing.delete(Row("file", path))
+            self.settle()
+            self.assertEqual(self.wiring.file, after)
+        self.assertEqual(self.read_label("Welcome"), "Begin with a post-processor")
+        self.write("mail.py", NOTES)  # Another program can bring one, too.
+        wait(lambda: self.wiring.file == "mail.py", what="the graph of a new file")
+
+    def test_a_file_without_a_graph_opens_next_to_the_one_that_uses_it(self):
+        self.write("notes.py", NOTES)
+        self.write("shared/text.py", "def tidy(text):\n    return text.strip()\n")
+        self.start("shared/text.py")
+        self.assertEqual((self.window.source.buffer.path, self.wiring.file), ("shared/text.py", "notes.py"))
+
+    def test_a_file_that_is_not_there_is_missed_aloud(self):
+        self.write("notes.py", NOTES)
+        self.start("mail.py")
+        self.assertEqual(self.wiring.file, "notes.py")
+        self.assertIn("mail.py is not in ", self.read_label("Status"))
+
+    def test_a_post_processor_with_a_syntax_error_says_so_until_it_is_mended(self):
+        self.write("notes.py", NOTES.replace("process(heard)", "process(heard"))
+        self.start()
+        self.assertEqual((self.wiring.file, self.wiring.problem.line), ("notes.py", 16))
+        self.assertEqual(self.read_label("Welcome"), "This cannot be drawn yet")
+        self.type("gg/process<CR>A<BS>):<Esc>")
+        self.assertEqual((self.wiring.problem, [*self.canvas.graph.nodes]),
+                         (None, ["heard", "tidy", "made", "paste", "return"]))
 
 
 class Both(WindowCase):

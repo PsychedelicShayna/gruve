@@ -32,6 +32,8 @@ Found = namedtuple("Found", "path function")
 Deleted = namedtuple("Deleted", "place path when")
 # A post-processor to begin from: what it does, words to try, and its file.
 Example = namedtuple("Example", "title doc words place")
+# A file with a syntax error can be recognized by this only.
+RUNNABLE = re.compile(r"^(async\s+)?def\s+process\b", re.MULTILINE)
 TEXTS = {".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv", ""}
 
 
@@ -197,8 +199,14 @@ class Folder:
         except (OSError, UnicodeDecodeError) as error:
             return Entry(path, "python", problem=reader.Refused(0, str(error)))
         functions = tuple(module.functions.values()) if module else ()
-        is_runnable = any(one.name == "process" and one.kind != "class" for one in functions)
+        is_runnable = any(one.name == "process" and one.kind != "class" for one in functions) if module \
+            else RUNNABLE.search(self.read(path))
         return Entry(path, "post-processor" if is_runnable else "python", (), functions, problem)
+
+    def find_newest(self):
+        """The post-processor that was changed last, or None."""
+        found = [path for path in self.find_files(".py") if self.describe(path).kind == "post-processor"]
+        return max(found, key=lambda path: self.place(path).stat().st_mtime, default=None)
 
     # Finding what a call means -------------------------------------------------------------
 

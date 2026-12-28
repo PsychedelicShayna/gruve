@@ -66,7 +66,7 @@ class Window(QMainWindow):
             splitter.setSizes(self.memory.get(title) or splitter.start)
         QTimer.singleShot(0, self.services.prepare)
         self.dictating.refresh()
-        self.reread()
+        self.list_files()
         self.open_first(options.file)
 
     # Making ---------------------------------------------------------------------------------
@@ -248,38 +248,44 @@ class Window(QMainWindow):
     def show_welcome(self):
         """Say why there is no graph, and offer the one thing that helps."""
         welcome, wiring = self.drawing.welcome, self.wiring
-        create = "New post-processor", lambda: self.filing.create("post-processor")
         if wiring.problem:
             welcome.show_text("This cannot be drawn yet", "Above you see which line is in the way, and why.")
         elif wiring.trail:
             welcome.show_text("There is no graph in this file", "A graph says which function gets which words.",
                               "New graph", lambda: self.filing.create_graph(wiring.file))
-        elif any(True for _ in self.folder.find_files(".py")):
-            welcome.show_text("Open a post-processor", "Choose one on the left, or begin another one.", *create)
         else:
             welcome.show_text("Begin with a post-processor",
-                              "It gets the words that you dictate, and pastes what you make of them.", *create)
+                              "It gets the words that you dictate, and pastes what you make of them.",
+                              "New post-processor", lambda: self.filing.create("post-processor"))
 
     # Going somewhere ------------------------------------------------------------------------
 
     def open_first(self, file):
         """Open what was asked for, or else what was open last."""
-        if file:
-            place = file.absolute() if file.is_file() else self.folder.place(file)
-            if place.is_file() and place.is_relative_to(self.folder.home):
-                self.open_file(place.relative_to(self.folder.home).as_posix())
-                return
-            self.say(f"{file} is not in {self.folder.home}.", is_bad=True)
-        last = self.memory.get("file")
-        if not file and last and self.folder.place(last).is_file():
-            self.open_file(last, self.memory.get("graph") or "")
+        last, home = self.memory.get("file"), self.folder.home
+        place = file.absolute() if file and file.is_file() else self.folder.place(file or last or "")
+        is_there = place.is_file() and place.is_relative_to(home)
+        if is_there:
+            self.open_file(place.relative_to(home).as_posix(), "" if file else self.memory.get("graph") or "")
         if not self.wiring.trail:
+            self.fill_canvas()
+        if file and not is_there:
+            self.say(f"{file} is not in {home}.", is_bad=True)
+
+    def fill_canvas(self):
+        """There is no graph on the canvas. Take the post-processor that was changed last, if there is any."""
+        path = self.folder.find_newest()
+        if not path:
             self.show_graph()
+        elif self.source.buffer:  # That is what somebody is looking at.
+            self.wiring.open(path, "process")
+        else:
+            self.open_file(path)
 
     def open_file(self, path, function="", *, focuses=False):
         """Show a file, and its graph if it has one."""
         self.say("")
-        module, line, last = None, 1, None
+        kind, module, line, last = self.folder.describe(path).kind, None, 1, None
         if path.endswith(".py"):
             try:
                 module = self.folder.read_module(path)
@@ -290,15 +296,17 @@ class Window(QMainWindow):
             except (OSError, UnicodeDecodeError) as error:
                 self.say(f"{path} cannot be read: {error}.", is_bad=True)
                 return
-        elif self.folder.describe(path).kind == "other":
+        elif kind == "other":
             self.say(f"{path} is not a text.", is_bad=True)
             return
-        target = function or (module and find_main(module)) or ""
-        found = module.functions.get(target) if module else None
+        known = module.functions if module else {}
+        target = function if function in known else find_main(module) if module else \
+            "process" if kind == "post-processor" else ""
+        found = known.get(target)
         if found:
             line, last = found.line, found.end_line
-        if found and (found.kind == "graph" or target == "process") and (path, target) != (
-                self.wiring.file, self.wiring.name):
+        has_graph = target == "process" or found and found.kind == "graph"
+        if has_graph and (path, target) != (self.wiring.file, self.wiring.name):
             self.wiring.open(path, target)
         self.show_source(path, line, last, focuses=focuses)
         shown = self.find_function_at(path, line)
@@ -602,16 +610,20 @@ class Window(QMainWindow):
     def note_change(self, path):
         self.soon.start()
 
-    def reread(self):
-        """Draw everything again from the texts as they are now."""
-        self.soon.stop()
+    def list_files(self):
+        """Show the files as they are now, and what is in them."""
         self.dictating.look()
         self.tree.fill(self.folder.scan(), self.mark_files())
         self.renew_libraries()
+
+    def reread(self):
+        """Draw everything again from the texts as they are now."""
+        self.soon.stop()
+        self.list_files()
         if self.wiring.trail:
             self.wiring.refresh()
         else:
-            self.show_graph()
+            self.fill_canvas()
         self.source.show_note()
         self.counting.start()
 
