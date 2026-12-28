@@ -346,8 +346,7 @@ class Window(QWidget):
         self.view, self.buffer = 'graph', None
         self.canvas.scene().clearSelection()
         self._refresh(keep_view=False)
-        if self.files.current() != path:
-            self.files.select(path)
+        self.files.select(path)
         if path in self.takes and not self.document.problems:
             self.canvas.show_take(self.takes[path])
         self.trying.show_kept(self.runs.get(path))
@@ -363,8 +362,7 @@ class Window(QWidget):
         self.buffer, self.view = self.buffers[path], 'file'
         self._show_editor(line)
         self._show_bar()
-        if self.files.current() != path:
-            self.files.select(path)
+        self.files.select(path)
 
     def go_to_code(self, name):
         """Go where the code of a placed node can be changed. A post-processor inside is opened on the canvas."""

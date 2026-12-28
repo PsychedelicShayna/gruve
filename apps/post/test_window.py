@@ -19,6 +19,7 @@ from ...shape.post.world import Model
 from . import theme
 from .palette import WRITE, Palette
 from .source import ModelForm, find_call, write_call
+from .files import PATH as files_PATH
 from .using import LAUNCHER, command_for
 from .window import Window
 
@@ -744,6 +745,21 @@ class FilesTests(WindowCase):
         self.assertEqual(entries(files.menu_for(None)), ['New post-processor…', 'New from an example', 'New file of nodes…',
                                                         'New text file…', 'New folder…'])
         self.assertEqual(self.window.document.path, self.mine)        # A right-click on a row does not open it.
+
+    def test_a_real_right_click_chooses_a_row_without_opening_it_and_the_mark_returns(self):
+        window, files = self.window, self.window.files
+        other = files.new('graph', 'other')
+        window.open(self.mine)
+        row = next(item for item in files._items() if item.data(0, files_PATH) == other)
+        spot = files.visualItemRect(row).center()
+        QTest.mouseClick(files.viewport(), Qt.RightButton, Qt.NoModifier, spot)
+        files._menu(spot)
+        self.assertEqual((files.current(), window.document.path), (other, self.mine))   # Chosen for the menu, not opened.
+        files.menu.close()
+        QTest.qWait(20)
+        self.assertEqual(files.current(), self.mine)                  # The mark is on the file that is shown again.
+        QTest.mouseClick(files.viewport(), Qt.LeftButton, Qt.NoModifier, spot)
+        self.assertEqual(window.document.path, other)                 # A left click opens.
 
 
 class SavingAndUsingTests(WindowCase):

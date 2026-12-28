@@ -6,7 +6,7 @@ mark is the kind of a file, taken from what it contains: a post-processor, a fil
 import keyword
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QInputDialog, QMenu, QTreeWidget, QTreeWidgetItem
 
@@ -81,6 +81,7 @@ class Files(QTreeWidget):
         self.customContextMenuRequested.connect(self._menu)
         self.itemSelectionChanged.connect(self._selected)
         self._filling = False
+        self._shown = None   # The file the window shows: the row that is marked when no menu is open.
         self.refresh()
 
     # Reading the disk.
@@ -127,17 +128,26 @@ class Files(QTreeWidget):
         return item.data(0, PATH) if item else None
 
     def select(self, path):
-        for item in self._items():
-            if item.data(0, PATH) == path:
-                self._filling = True
-                self.setCurrentItem(item)
-                self.scrollToItem(item)
-                self._filling = False
-                return
+        """Mark the row of the file the window shows, without opening it again."""
+        self._shown = path
+        item = next((item for item in self._items() if item.data(0, PATH) == path), None)
+        self._filling = True
+        self.setCurrentItem(item)
+        if item is not None:
+            self.scrollToItem(item)
+        self._filling = False
 
     def _selected(self):
         if not self._filling and self.current() is not None and self.current().is_file():
+            self._shown = self.current()
             self.opened.emit(self.current())
+
+    def mousePressEvent(self, event):
+        self._filling = event.button() == Qt.RightButton   # A right-click chooses a row for its menu. It opens nothing.
+        try:
+            super().mousePressEvent(event)
+        finally:
+            self._filling = False
 
     # Changing the disk.
 
@@ -237,6 +247,8 @@ class Files(QTreeWidget):
     def _menu(self, point):
         item = self.itemAt(point)
         self.menu = self.menu_for(item.data(0, PATH) if item else None)
+        # Once the menu is gone the mark is on the file that is shown again, whatever was done.
+        self.menu.aboutToHide.connect(lambda: QTimer.singleShot(0, lambda: self.select(self._shown)))
         self.menu.popup(self.viewport().mapToGlobal(point))
 
     def add_new(self, menu):
