@@ -1,0 +1,4 @@
+#!/bin/sh
+# Opens the graph editor for post-processors, or runs one: gruve-post-processors run everyday.py
+root=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/../.." && pwd)
+PYTHONPATH="$root/core/python${PYTHONPATH:+:$PYTHONPATH}" PYTHONDONTWRITEBYTECODE=1 exec python3 -m gruve.apps.nodes "$@"

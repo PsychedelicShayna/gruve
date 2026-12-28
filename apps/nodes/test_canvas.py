@@ -1,0 +1,170 @@
+"""Building a graph with the mouse and with keys, and what that writes into the file."""
+import ast
+import unittest
+
+from .testing import SOURCE, WindowCase  # First, because it skips these tests where there is no Qt.
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
+from PySide6.QtGui import QDropEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from ...shape.nodes.shelf import LIBRARY
+from ...shape.nodes.tuples import End
+from ..editor.drive import wait
+from .cards import AddCard, NameCard, RuleCard, ValueCard
+
+
+class CanvasTests(WindowCase):
+    def test_a_wire_is_drawn_from_ring_to_ring(self):
+        self.canvas.add(self.window.shelf.library['copy'], (900, 200))
+        copy = next(part.id for part in self.canvas.drawing.parts if part.calls == 'copy')
+        self.drag(self.at('tidy', 'out'), self.at(copy, 'in', 'said'))
+        self.assertIn('copy(tidy)', ' '.join(self.body))
+        self.assertIn((End('tidy'), copy, 'said'), [wire.key for wire in self.canvas.wires])
+
+    def test_a_wire_that_is_let_go_offers_nodes_and_goes_into_the_one_that_is_chosen(self):
+        self.drag(self.at('tidy', 'out'), self.find_empty())
+        card = self.canvas.card
+        self.assertIsInstance(card, AddCard)
+        QTest.keyClicks(card.search, 'clipbo')  # It also looks at what a node does.
+        self.press(Qt.Key_Return, on=card.search)
+        self.assertEqual(self.body, ['tidy := unstumble(said),', 'paste(tidy),', 'copy(tidy),'])
+
+    def test_a_second_wire_asks_what_happens_where_they_meet(self):
+        paste = next(part.id for part in self.canvas.drawing.parts if part.calls == 'paste')
+        self.drag(self.at('said', 'out'), self.at(paste, 'in', 'said', End('tidy')))
+        self.assertIn('paste(first(tidy, said)),', self.body)
+        card = self.canvas.card
+        self.assertIsInstance(card, RuleCard)
+        QTest.keyClicks(card.rows, '3')
+        QApplication.processEvents()
+        self.assertIn('paste(every(tidy, said)),', self.body)
+
+    def test_a_wire_is_pulled_off_and_put_elsewhere(self):
+        paste = next(part.id for part in self.canvas.drawing.parts if part.calls == 'paste')
+        self.drag(self.at(paste, 'in', 'said', End('tidy')), self.find_empty())
+        self.assertEqual(self.body, ['tidy := unstumble(said),', 'paste(),'])
+        self.press(Qt.Key_Z, Qt.ControlModifier)
+        self.assertEqual(self.text, SOURCE)
+
+    def test_the_way_out_takes_wires_and_names_them_when_there_are_two(self):
+        self.drag(self.at('tidy', 'out'), self.at('', 'in'))
+        self.assertEqual(self.body[-1], 'tidy,')
+        self.assertTrue(self.canvas.drawing.results)
+        self.drag(self.at('said', 'out'), self.at('', 'in'))
+        self.assertEqual(len(self.canvas.drawing.results), 2)
+        self.assertIn('Out(tidy=tidy, said=said),', self.body)
+        self.assertEqual(
+            self.window.shelf.true_face(self.window.shelf._known(self.home / 'main.py')['main']).outputs,
+            ('tidy', 'said'),
+        )
+
+    def test_everything_works_with_keys(self):
+        self.canvas.setFocus()
+        self.canvas.pick({'said'})
+        self.press(Qt.Key_Right)
+        self.assertEqual(self.canvas.selection, {'tidy'})
+        self.press(Qt.Key_A)
+        QTest.keyClicks(self.canvas.card.search, 'trim')
+        self.press(Qt.Key_Return, on=self.canvas.card.search)
+        self.assertIn('trimmed := trim(tidy),', self.body)
+        self.assertEqual(self.canvas.selection, {'trimmed'})
+        self.press(Qt.Key_F2)
+        card = self.canvas.card
+        self.assertIsInstance(card, NameCard)
+        card.field.setText('short')
+        self.press(Qt.Key_Return, on=card.field)
+        self.assertIn('short := trim(tidy),', self.body)
+        self.press(Qt.Key_Delete)
+        self.assertEqual(self.text, SOURCE)
+
+    def test_a_name_that_cannot_be_used_is_explained_and_changes_nothing(self):
+        heard = []
+        self.canvas.said.connect(lambda text, is_problem: heard.append((text, is_problem)))
+        self.canvas.rename('tidy', 'paste')
+        self.assertEqual(self.text, SOURCE)
+        self.assertTrue(heard[0][1])
+
+    def test_a_removed_node_leaves_its_wire_whole(self):
+        self.canvas.pick({'tidy'})
+        self.press(Qt.Key_Delete)
+        self.assertEqual(self.body, ['paste(said),'])
+
+    def test_a_value_is_changed_where_it_stands(self):
+        paste = next(part.id for part in self.canvas.drawing.parts if part.calls == 'paste')
+        self.canvas.open_value(paste, 'keys')
+        card = self.canvas.card
+        self.assertIsInstance(card, ValueCard)
+        card.field.setPlainText('ctrl+v')
+        self.press(Qt.Key_Return, on=card.field)
+        self.assertIn("paste(tidy, keys='ctrl+v'),", self.body)
+
+    def test_nodes_become_one_that_opens_and_closes(self):
+        self.canvas.pick({'said'})
+        self.press(Qt.Key_A)
+        QTest.keyClicks(self.canvas.card.search, 'swap')
+        self.press(Qt.Key_Return, on=self.canvas.card.search)
+        self.canvas.connect_wire(End('swapped'), 'tidy', 'said')
+        self.canvas.close_card()
+        self.canvas.set_rule('tidy', 'said', 'prefer')
+        self.canvas.pick({'swapped', 'tidy'})
+        self.press(Qt.Key_G, Qt.ControlModifier)
+        self.canvas.card.field.setText('polish')
+        self.press(Qt.Key_Return, on=self.canvas.card.field)
+        self.assertIn('def polish(said):', self.text)
+        made = next(part for part in self.canvas.drawing.parts if part.calls == 'polish')
+        self.click(self.at(made.id), twice=True)
+        wait(lambda: self.canvas.name == 'polish', what='diving in')
+        self.assertEqual([level.name for level in self.window.levels], ['main', 'polish'])
+        self.canvas.pick(set())
+        self.press(Qt.Key_Escape)
+        self.assertEqual(self.canvas.name, 'main')
+        self.assertEqual(self.canvas.selection, {made.id})
+
+    def test_a_new_node_is_made_where_it_is_needed(self):
+        self.drag(self.at('tidy', 'out'), self.find_empty())
+        card = self.canvas.card
+        QTest.keyClicks(card.search, 'shout loud')
+        self.press(Qt.Key_Return, on=card.search)
+        self.assertIn('def shout_loud(said: str):', self.text)
+        self.assertTrue(any('shout_loud(tidy)' in row for row in self.body))
+        ast.parse(self.text)
+
+    def test_places_are_kept_with_the_file(self):
+        before = self.canvas.pieces['tidy'].pos()
+        self.drag(self.at('tidy'), self.at('tidy') + QPoint(0, 90))
+        after = self.canvas.pieces['tidy'].pos()
+        self.assertGreater(after.y(), before.y())
+        self.assertFalse(self.canvas.document.is_changed)
+        self.assertEqual(self.window.shelf.recall('positions')['main.py:main']['tidy'], [after.x(), after.y()])
+        self.window.documents.clear()
+        self.window.open(self.home / 'main.py')
+        self.assertEqual(self.canvas.pieces['tidy'].pos(), after)
+        self.press(Qt.Key_Z, Qt.ControlModifier)  # Nothing before that. It must not fail.
+
+    def test_a_node_and_a_text_are_dropped_from_the_folder(self):
+        def drop(kind, value, point):
+            mime = QMimeData()
+            mime.setData(kind, value)
+            self.canvas.dropEvent(QDropEvent(QPointF(point), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+
+        drop('application/x-gruve-node', b'mine.words.names:fix', self.find_empty())
+        self.assertIn('from mine.words.names import fix', self.text)
+        self.assertIn('fix()', ' '.join(self.body))
+        drop('application/x-gruve-node', b'gruve:ask', QPoint(300, 60))
+        ask = next(part.id for part in self.canvas.drawing.parts if part.calls == 'ask')
+        drop('application/x-gruve-text', b'prompts/short.md', self.at(ask))
+        self.assertIn("rules=Text('prompts/short.md')", ' '.join(self.body))
+
+    def test_the_library_is_only_shown(self):
+        self.window.open(LIBRARY / 'examples/second_opinion.py')
+        text = self.text
+        self.canvas.pick({'chosen'})
+        self.press(Qt.Key_Delete)
+        self.press(Qt.Key_A)
+        self.assertIsNone(self.canvas.card)
+        self.assertEqual(self.text, text)
+
+
+if __name__ == '__main__':
+    unittest.main()
