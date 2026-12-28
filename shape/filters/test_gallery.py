@@ -63,6 +63,63 @@ class LibraryTests(TestCase):
             with self.subTest(filename=filename), self.assertRaises(ValueError):
                 gallery.read(self.home, 'cleanup-luna', filename)
 
+    def test_file_read_checks_caller_and_sibling_revisions_without_compiling_other_pipelines(self):
+        sibling = self.home.presets / 'cleanup-haiku'
+        parent = gallery.create(self.home, 'combined')
+        self.save(parent, [link(self.folder.name), link(sibling.name)])
+        self.home.select_preset('combined')
+
+        def stamp():
+            doc = self.doc()
+            with patch.object(chain._Resolver, 'expand', side_effect=AssertionError('unnecessary compilation')), \
+                    patch.object(gallery, '_entries', wraps=gallery._entries) as entries:
+                opened = gallery.read(self.home, self.folder.name, self.script.name)
+            entries.assert_called_once_with(self.folder)
+            self.assertEqual(opened['stamp'], doc['stamp'])
+            self.assertEqual(opened['source'], self.script.read_text())
+            return opened['stamp']
+
+        first = stamp()
+        (sibling / 'system-prompt.md').write_text('different instructions')
+        changed = stamp()
+        self.assertNotEqual(changed, first)
+        self.home.select_preset(None)
+        self.assertNotEqual(stamp(), changed)
+        parent = self.doc('combined')
+        before = stamp()
+        self.save(parent, [link(sibling.name)])
+        self.assertNotEqual(stamp(), before)
+
+    def test_opening_one_file_keeps_nested_link_and_manifest_checks(self):
+        nested = self.folder / 'more'
+        nested.mkdir()
+        link = nested / 'linked-file'
+        link.symlink_to(self.prompt)
+        with self.assertRaisesRegex(ValueError, 'symlinks'):
+            gallery.read(self.home, self.folder.name, self.script.name)
+        link.unlink()
+        chain.manifest(self.folder).write_text('{')
+        with self.assertRaisesRegex(ValueError, 'manifest'):
+            gallery.read(self.home, self.folder.name, self.script.name)
+
+    def test_expanding_links_reuses_each_manifest_only_within_the_scan(self):
+        # The first parent sorts before the child, the second one after it.
+        for name in ('a-first', 'z-last'):
+            self.save(gallery.create(self.home, name), [link(self.folder.name)])
+        self.save(self.doc(), [STEP, {'type': 'trim'}])
+
+        def models():
+            with patch.object(chain, '_read', wraps=chain._read) as read:
+                rows = {row['name']: row for row in gallery.catalog(self.home)}
+            self.assertEqual([c.args[0] for c in read.call_args_list].count(self.folder), 1)
+            for key in ('a-first', 'z-last'):
+                self.assertEqual(rows[key]['step_info'], rows[self.folder.name]['step_info'])
+            return rows[self.folder.name]['step_info']
+
+        self.assertEqual(len(models()), 2)
+        chain.manifest(self.folder).write_text('{"version":1, "stages":[{"type":"lower"}]}')
+        self.assertEqual(models(), [{'kind': 'builtin', 'name': 'lower'}])
+
     def test_legacy_folder_gets_an_explicit_order_before_an_unused_script_is_added(self):
         doc = self.doc()
         self.assertTrue(doc['legacy'])

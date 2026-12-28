@@ -150,8 +150,9 @@ def _walk_error(error):
 class _Resolver:
     """Compile references once per resolution, including repeated subchains."""
 
-    def __init__(self, home):
+    def __init__(self, home, *, definitions=None):
         self.home = home
+        self.definitions = definitions
         self.compiled = {}
         self.sources = {}
 
@@ -167,6 +168,10 @@ class _Resolver:
             return result, depth
         if files is None:
             files = _files(path)
+        if stages is None and self.definitions is not None:
+            # The library already read these under the same lock to identify
+            # every caller, including parents of a broken chain.
+            stages = self.definitions.get(path)
         if stages is None:
             stages = _read(path)
         _validate(stages)
