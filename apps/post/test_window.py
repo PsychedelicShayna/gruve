@@ -889,6 +889,46 @@ class SavingAndUsingTests(WindowCase):
             self.assertTrue(again.close())
         asked.assert_not_called()
 
+    def test_save_asks_before_recreating_a_deleted_graph_and_its_unsaved_prompt(self):
+        window = self.window
+        window.add('upper', QPointF(0, 0), 'words')
+        graph = self.text()
+        prompt = window.files.new('text', 'prompt.md')
+        window.source.setPlainText('Keep the stars')
+        prompt.unlink()
+        self.mine.unlink()
+        window.look_again()
+        self.assertEqual(self.text(), graph)
+        self.assertEqual(window.source.toPlainText(), 'Keep the stars')
+        self.assertEqual({held.path for held in window.unsaved()}, {prompt, self.mine})
+        self.assertIn('prompt.md', window.said[-1])
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Cancel) as asked:
+            window.save()
+        self.assertIn('cleanup.py', asked.call_args.args[2])
+        self.assertFalse(prompt.exists() or self.mine.exists())
+        self.assertEqual(len(window.unsaved()), 2)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Save):
+            window.save()
+        self.assertEqual((self.on_disk(), prompt.read_text(), window.unsaved()), (graph, 'Keep the stars', []))
+
+    def test_recovering_a_prompt_does_not_overwrite_a_file_that_reappeared(self):
+        window = self.window
+        prompt = window.files.new('text', 'prompt.md')
+        window.source.setPlainText('my draft')
+        prompt.unlink()
+        self.mine.unlink()            # A clean graph can go away without taking the prompt with it.
+        window.look_again()
+        self.assertIsNone(window.document)
+        self.assertEqual(window.source.toPlainText(), 'my draft')
+
+        def another_save(*args):
+            prompt.write_text('saved elsewhere')
+            return QMessageBox.Save
+        with patch.object(QMessageBox, 'question', side_effect=another_save):
+            window.save()
+        self.assertEqual((prompt.read_text(), window.buffer.text), ('saved elsewhere', 'my draft'))
+        self.assertTrue(window.buffer.unsaved)
+
     def test_a_file_that_another_program_changed_is_read_again_and_not_written_over_unasked(self):
         window = self.window
         elsewhere = self.on_disk().replace('ready | paste', 'ready | lower | paste')

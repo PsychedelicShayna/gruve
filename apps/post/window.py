@@ -13,7 +13,7 @@ from dataclasses import fields
 import inspect
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, QPushButton, QSplitter, QVBoxLayout,
                                QWidget)
@@ -454,7 +454,9 @@ class Window(QWidget):
         if not broken or path != self._drawn:
             # A source with a mistake gives no graph, or half of one. The canvas then keeps the last
             # graph that could be read, behind a veil, so a slip while typing does not empty it.
-            self.canvas.show_graph(document if not broken else None, keep_view and path == self._drawn)
+            # Restoring the selection during a redraw must not switch away from an open prompt.
+            with QSignalBlocker(self.canvas):
+                self.canvas.show_graph(document if not broken else None, keep_view and path == self._drawn)
             self._drawn = path
         self.canvas.set_stale(broken)
         self.canvas.hint = EMPTY if document is None else BROKEN if broken else ''
@@ -723,7 +725,25 @@ class Window(QWidget):
     def save(self):
         """Write every change to disk. A file that another program has changed since is asked about first."""
         self._flush_typing()
-        newer = [held for held in self.unsaved() if on_disk(held) not in (None, held.saved)]
+        missing, newer = [], []
+        for held in self.unsaved():
+            path = held.path
+            if path.is_symlink() or not path.resolve().is_relative_to(self.home.root):
+                return self.say(f'{path.name} no longer points to a regular file here. Your draft is still open.', 'problem')
+            if not path.exists():
+                missing.append(held)
+            elif not path.is_file() or (text := on_disk(held)) is None:
+                return self.say(f'Cannot read {path.name}. Your draft is still open.', 'problem')
+            elif text != held.saved:
+                newer.append(held)
+        if missing:
+            names = ', '.join(self.home.shown(held.path) for held in missing)
+            answer = QMessageBox.question(
+                self, 'Recreate missing files?',
+                f'{names} disappeared from the folder. Save creates the missing files again from your drafts.',
+                QMessageBox.Save | QMessageBox.Cancel, QMessageBox.Cancel)
+            if answer != QMessageBox.Save:
+                return
         if newer:
             names = ', '.join(held.path.name for held in newer)
             answer = QMessageBox.question(
@@ -738,7 +758,13 @@ class Window(QWidget):
         waiting = self.unsaved()
         try:
             for held in waiting:
-                held.save()
+                if held in missing:
+                    held.path.parent.mkdir(parents=True, exist_ok=True)
+                    with held.path.open('x', encoding='utf-8') as file:
+                        file.write(held.text)
+                    held.saved = held.text
+                else:
+                    held.save()
         except OSError as error:
             return self.say(str(error), 'problem')
         if not waiting:
@@ -1097,12 +1123,12 @@ class Window(QWidget):
         self._flush_typing()
         self.home.forget()
         for held in (self.documents, self.buffers):
-            for path in [path for path in held if not path.is_file()]:
+            for path in [path for path, item in held.items() if not path.is_file() and not item.unsaved]:
                 del held[path]
-        if self.document is not None and not self.document.path.is_file():
-            self.document, self.view = None, 'graph'
+        if self.document is not None and self.document.path not in self.documents:
+            self.document = None
             self.came_from.clear()
-        if self.buffer is not None and not self.buffer.path.is_file():
+        if self.buffer is not None and self.buffer.path not in self.buffers:
             self.buffer, self.view = None, 'graph'
         self.came_from = [path for path in self.came_from if path.is_file()]
         self.files.refresh(select=show)
@@ -1114,6 +1140,9 @@ class Window(QWidget):
         self._seen = folder_state(self.home.root)
         if show is not None and Path(show).is_file():
             self.open(show)
+        missing = [self.home.shown(held.path) for held in self.unsaved() if not held.path.is_file()]
+        if missing:
+            self.say(f'{", ".join(missing)} missing from disk. Your drafts are here. Save to recreate the files.')
 
     def closeEvent(self, event):
         self._flush_typing()

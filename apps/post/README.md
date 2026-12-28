@@ -86,7 +86,8 @@ in the tree is not a save: what was not saved stays not saved, under the new nam
 
 The files are plain files, and another editor may change them. When the window comes to the front
 it reads the folder again. A file with no changes here is shown as it now is. A file that was
-changed both here and there is left alone, and Save asks which of the two to keep.
+changed both here and there is left alone, and Save asks which of the two to keep. If a file
+disappears while you have unsaved changes, its draft stays open. Save asks before recreating it.
 
 ## From nothing to a post-processor in use
 
