@@ -146,7 +146,7 @@ class Sidebar(QFrame):
         self.tree.setDefaultDropAction(Qt.CopyAction)
         self.tree.setDragEnabled(True)
         self.tree.setAcceptDrops(True)
-        self.tree.itemClicked.connect(self.activated)
+        self.tree.itemClicked.connect(lambda item, _: self.activated(item, browse=True))
         self.tree.itemActivated.connect(self.activated)
         self.tree.customContextMenuRequested.connect(self.context_menu)
         self.tree.moved.connect(lambda old, new: self.action.emit("move", (old, new)))
@@ -219,9 +219,9 @@ class Sidebar(QFrame):
             if query and path in visible:
                 item.setExpanded(True)
 
-    def activated(self, item, *_):
+    def activated(self, item, *_, browse=False):
         if item and hasattr(item, "entry") and not item.entry.folder:
-            self.action.emit("open", item.entry.path)
+            self.action.emit("browse" if browse else "open", item.entry.path)
 
     def context_menu(self, point):
         tree = self.tree

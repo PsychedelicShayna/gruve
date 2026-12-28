@@ -283,6 +283,69 @@ class Workspace(unittest.TestCase):
         p.apply_button.click()
         self.assertEqual(self.home.preset(), graph.name)
 
+    def test_follow_node_files_keep_an_unrelated_edit_out_of_save_and_reload_just_the_open_file(self):
+        p = self.page
+        first = studio.make_processor(self.home, "Journal")
+        second = studio.make_processor(self.home, "Letters")
+        p.refresh()
+        p.visit(first)
+        self.settle()
+        code = self.files / "Journal.py"
+        p.source.code.replace_all("def process(v): return v.map(str.title)\n")
+        self.settle()
+        p.source.tabs.setCurrentIndex(0)
+        self.settle()
+        self.assertIs(p.source.doc, first)
+        p.file_action("browse", code)
+        self.assertIs(p.doc, first)
+        self.assertEqual(p.source.doc.path, code)
+        p.canvas.scene().clearSelection()
+        p.canvas.blocks["said"].setSelected(True)
+        self.settle()
+        self.assertIs(p.source.doc, first)
+        self.assertIn("Unsaved", p.tag.text())
+        self.assertFalse(p.apply_button.isEnabled())
+        p.file_action("browse", second.path)
+        self.assertFalse(p.save_button.isEnabled())
+        self.assertTrue(p.apply_button.isEnabled())
+        p.previous()
+        p.sidebar.tree.itemClicked.emit(p.sidebar.tree.items[code], 0)
+        self.settle()
+        self.assertIs(p.doc, first)
+        self.assertEqual(p.canvas.selected_key(), "Journal")
+        self.assertIn("str.title", p.source.code.text())
+        p.confirm = lambda *_: True
+        p.reload_file()
+        self.assertIs(p.doc, first)
+        self.assertEqual(p.source.code.text(), studio.STARTER)
+        self.assertFalse(p.save_button.isEnabled())
+        self.assertTrue(p.apply_button.isEnabled())
+
+    def test_can_leave_a_half_typed_binding_and_fix_it_later(self):
+        p = self.page
+        first = studio.make_processor(self.home, "Journal")
+        other = p.doc
+        p.visit(first)
+        p.display_selection(first.path)
+        incomplete = first.source + "broken = (\n"
+        p.source.code.replace_all(incomplete)
+        self.settle()
+        p.sync_diagram()
+        self.assertTrue(p.page.isHidden())
+        self.assertFalse(p.bench.go.isEnabled())
+        p.visit(other)
+        p.previous()
+        self.settle()
+        self.assertIs(p.doc, first)
+        self.assertEqual(p.source.code.text(), incomplete)
+        self.assertTrue(p.page.isHidden())
+        p.source.code.replace_all(first.original)
+        self.settle()
+        p.sync_diagram()
+        self.assertFalse(p.page.isHidden())
+        self.assertTrue(p.bench.go.isEnabled())
+        self.assertIn("Journal", p.canvas.blocks)
+
     def test_creator_names_files_without_leaving_fragments_or_resetting_the_previous_file(self):
         p = self.page
         before = p.doc
@@ -308,6 +371,24 @@ class Workspace(unittest.TestCase):
         self.assertIs(p.source.doc, before)
         self.assertFalse((self.files/"Copy.py").exists())
         self.assertEqual(self.home.preset(), "cleanup-haiku")
+
+    def test_a_selection_with_no_single_entry_has_no_invented_graph(self):
+        p = self.page
+        folder = self.files / "several"
+        folder.mkdir()
+        for name in ("a.py", "b.py"):
+            script = folder / name
+            script.write_text("#!/usr/bin/env python3\ndef transform(text): return text.strip()\n")
+            script.chmod(0o700)
+        p.refresh()
+        untouched = set(p.docs)
+        p.open_processor("several")
+        self.assertTrue(p.creating())
+        self.assertEqual(set(p.docs), untouched)
+        self.assertTrue(p.creator.existing.isVisible())
+        with patch.object(p, "edit_named") as opened:
+            p.creator.existing.click()
+            opened.assert_called_once_with("several")
 
     def test_no_clipping_at_the_reported_window_size(self):
         p = self.copy("reading-card")

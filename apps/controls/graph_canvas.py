@@ -380,6 +380,8 @@ class Canvas(QGraphicsView):
             self.pan = pos
             self.viewport().setCursor(Qt.ClosedHandCursor)
             return
+        if event.button() == Qt.LeftButton and item and item.isSelected():
+            self.selection()
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):

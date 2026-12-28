@@ -161,8 +161,8 @@ class Bench(QFrame):
             count = len(reply["values"])
             effect = ("Paste held for test" if reply["delivery"] is not None else
                       "No values returned" if not count else "No paste requested")
-            self.say(f"{effect}  ·  {count} result{'s' if count != 1 else ''}  ·  "
-                     f"{monotonic()-self.began:.2f} s  ·  Select a node or wire to inspect it.", MINT)
+            self.say(f"{path.name}  ·  {effect}  ·  {count} result{'s' if count != 1 else ''}  ·  "
+                     f"{monotonic()-self.began:.2f} s", MINT)
 
         def finish():
             self.task = None

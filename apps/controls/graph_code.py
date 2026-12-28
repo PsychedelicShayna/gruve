@@ -31,7 +31,7 @@ class Source(QWidget):
             QTabBar::tab:selected { color:#c5f5e7; background:#203338; border-bottom-color:#82e6c1; }
             QTabBar::tab:hover:!selected { color:#edf4ff; background:#273342; }
         """)
-        self.tabs.tabBarClicked.connect(self.select_tab)
+        self.tabs.currentChanged.connect(self.select_tab)
         shared = services(page.shell)
         self.code = code = CodeEditor(shared, vim=getattr(shared, "wants_vim", True))
         code.surface.setAccessibleName("Post-processor source")
@@ -88,13 +88,16 @@ class Source(QWidget):
             lang = {".py": "python", ".md": "markdown", ".json": "json"}.get(document.path.suffix, "text")
             self.doc = document
             cursor = document.cursor
-            self.code.open(document.source, lang, document.path.name, read_only=document.readonly)
+            if cursor == (0, 0) and document.python and not document.graph:
+                match = re.search(r"^(?:async )?def (?:process|transform)\s*\(", document.source, re.M)
+                if match and document.source.count("\n", 0, match.start()) > 6:
+                    cursor = document.cursor = (document.source.count("\n", 0, match.start()), 0)
+            self.code.open(document.source, lang, document.path.name, read_only=document.readonly, wrap=True)
             if document.dirty:
                 self.code.mark_saved(document.original)
             if cursor != (0, 0):
                 self.code.go_to(*cursor)
-                if document.readonly:
-                    QTimer.singleShot(0, self, lambda: self.reveal(document, cursor))
+                self.code.read(lambda _: self.reveal(document, cursor))
             self.index()
         finally:
             self.opening = False
@@ -115,7 +118,8 @@ class Source(QWidget):
     def reveal(self, document, cursor):
         if self.doc is document and not self.page.departed:
             view = self.code.surface.view
-            view.put_on_top(view.find_row(max(0, cursor[0] - 3), 0))
+            if view.count_page() < len(document.source.splitlines()):
+                view.put_on_top(view.find_row(max(0, cursor[0] - 1), 0))
 
     def moved(self, row, col):
         if self.doc and not self.opening:

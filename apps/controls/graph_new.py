@@ -35,6 +35,8 @@ class Create(QWidget):
         outer.addStretch(1)
         content = box(center, vertical=True, gap=12)
         content.addStretch(1)
+        self.existing = Button("", lambda: page.edit_named(self.existing_name))
+        content.addWidget(self.existing)
         content.addWidget(label("New post-processor", 25, weight=600))
         self.name = QLineEdit()
         self.name.setAccessibleName("Post-processor name")
@@ -65,6 +67,7 @@ class Create(QWidget):
         content.addStretch(1)
 
     def begin(self, folder, use):
+        self.existing.hide()
         self.folder, self.use = folder, use
         self.start.setVisible(not use)
         self.kind.setVisible(not use)

@@ -118,8 +118,9 @@ class Document:
             raise ValueError("Make your own copy to change this example.")
         if source == self.source:
             return
-        self.future.clear()
-        self.past = [*self.past[-79:], self.snapshot()]
+        if self.graph:
+            self.future.clear()
+            self.past = [*self.past[-79:], self.snapshot()]
         self.source, self.focus = source, focus
         if positions is not None:
             self.positions = positions
@@ -168,6 +169,8 @@ def owner_of(root, path):
     """Only show Apply for a file that is itself the complete runnable selection."""
     name = path.relative_to(root).parts[0]
     try:
+        if path.parent == root and not os.access(path, os.X_OK):
+            return ""
         return name if direct_file(root, name) == path else ""
     except (OSError, ValueError):
         return ""

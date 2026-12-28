@@ -42,6 +42,7 @@ class Studio(Actions, Owner):
         self.mode = "split"
         self.source_paths = []
         self.drawing_error = ""
+        self.draft_key = None
         self.body.setAlignment(Qt.AlignmentFlag(0))
         self.setStyleSheet("""
             QDialog, QInputDialog, QMessageBox {background:#171e29; color:#edeff6;}
@@ -122,7 +123,7 @@ class Studio(Actions, Owner):
         self.workspace.addWidget(self.page)
         self.source = Source(self)
         self.workspace.addWidget(self.source)
-        self.workspace.setSizes([215, 255])
+        self.workspace.setSizes([189, 281])
         self.bench = Bench(self)
         self.vertical.addWidget(self.bench)
         self.vertical.setSizes([525, 153])
@@ -164,6 +165,7 @@ class Studio(Actions, Owner):
         return self.book.currentWidget() is self.creator
 
     def refresh(self):
+        self.draft_key = None
         self.items = library.entries(self.root)
         try:
             active = studio.direct_file(self.root, self.active) if self.active else None
@@ -184,8 +186,14 @@ class Studio(Actions, Owner):
         try:
             doc = studio.from_processor(self.root, name)
         except (OSError, ValueError) as exc:
-            doc = studio.from_processor(self.root, None)
-            self.shell.warn(str(exc))
+            self.create_processor()
+            self.creator.existing_name = name
+            self.creator.existing.setText(f"View steps in {name}")
+            self.creator.existing.setAccessibleName(self.creator.existing.text())
+            self.creator.existing.show()
+            self.creator.existing.setToolTip(str(exc))
+            self.sidebar.reveal(self.root / name)
+            return
         self.visit(doc)
 
     def visit(self, doc, *, remember=True):
@@ -236,19 +244,24 @@ class Studio(Actions, Owner):
         example = d.path.is_relative_to(studio.EXAMPLES)
         active = d.owner and d.owner == self.active
         changed = [other for other in self.docs.values() if other.dirty]
-        dirty = bool(changed)
         self.full_title = self.display_name(d) if not d.pending else "New post-processor"
         self.heading.setToolTip(str(d.path) if not d.pending else "Save to choose a filename")
         self.prev.setEnabled(bool(self.trail))
         self.tabs.setText("● ▾" if any(item.path not in self.source_paths for item in changed) else "▾")
-        current = any(item.path in self.source_paths or item is d for item in changed)
+        # Links to the first modified file are stable while typing inside it.
+        # Recompute on a change of entry, reload, or change of the modified set.
+        key = (id(d), *(id(item) for item in changed))
+        if self.draft_key != key:
+            self.related_draft = d.dirty or bool(changed and len(studio.related(self.root, d, self.docs)) > 1)
+            self.draft_key = key
+        current = self.related_draft
         self.tag.setText("Example" if example else "Read only" if d.readonly else
                          "In use · edited" if active and current else "Unsaved" if current else
                          "In use" if active else "Draft" if d.pending else "Saved")
         self.tag.setStyleSheet("color:" + (GOLD if current or d.pending else MINT if active else SKY))
         self.save_button.setText("Make a copy" if example else "Save as…" if d.pending else "Save")
         self.save_button.setAccessibleName(self.save_button.text())
-        self.save_button.setEnabled(not self.busy and (example or not d.readonly and (dirty or d.pending)))
+        self.save_button.setEnabled(not self.busy and (example or not d.readonly and (current or d.pending)))
         self.save_button.setToolTip("Save this file and its edited dependencies   Ctrl+S")
         self.apply_button.setVisible(bool(d.owner) and not d.readonly)
         self.apply_button.setEnabled(bool(d.owner and not active and not current and not self.busy))
@@ -266,6 +279,7 @@ class Studio(Actions, Owner):
         for btn in (self.add, self.undo, self.redo):
             btn.setVisible(graph and self.mode != "source" and not d.readonly)
         self.add.setEnabled(not self.drawing_error)
+        self.arrange.setEnabled(not self.drawing_error)
         for btn in (self.arrange, self.fit):
             btn.setVisible(graph and self.mode != "source")
         python = d.python and (graph or self.callable) and (not d.readonly or example)
@@ -307,7 +321,7 @@ class Studio(Actions, Owner):
         orientation = Qt.Horizontal if across else Qt.Vertical
         if self.workspace.orientation() != orientation:
             self.workspace.setOrientation(orientation)
-            self.workspace.setSizes([580, 550] if across else [215, 255])
+            self.workspace.setSizes([515, 615] if across else [189, 281])
         QTimer.singleShot(0, self.canvas, self.canvas.fit)
 
     def shown(self):
@@ -323,9 +337,9 @@ class Studio(Actions, Owner):
             self.shell.warn(self.drawing_error)
             mode = "split"
         self.mode = mode if self.has_route() else "source"
-        self.page.setVisible(self.mode != "source")
+        self.page.setVisible(self.mode != "source" and not self.drawing_error)
         self.source.setVisible(self.mode != "graph")
-        self.initial = self.canvas if self.mode != "source" else self.source.code
+        self.initial = self.source.code if self.page.isHidden() else self.canvas
         self.status()
         QTimer.singleShot(0, self, self.arrange_panes)
 
@@ -335,8 +349,6 @@ class Studio(Actions, Owner):
         self.redraw.stop()
         self.opening = True
         self.drawing_error = ""
-        self.canvas.setEnabled(True)
-        self.inputs.setEnabled(True)
         self.callable = d.python and studio.callable_source(d.source)
         try:
             self.bench.reset()
@@ -344,10 +356,7 @@ class Studio(Actions, Owner):
             self.canvas.editable = d.graph and not d.readonly
             if d.graph:
                 self.last_graph = d
-                diagram = syntax.read(d.source).diagram
-                if d.focus is None:
-                    d.focus = next((n.name for n in diagram.boxes if n.path), None)
-                self.canvas.show_diagram(diagram, d.positions, d.focus)
+                self.sync_diagram(force=True)
             elif self.has_route():
                 # This is a picture of the recorder's fixed input and delivery, never a draft.
                 diagram, key = studio.insert(syntax.read(studio.initial()).diagram, d.path.name, "said")
@@ -375,7 +384,7 @@ class Studio(Actions, Owner):
         """Point the same editor at the entry, a node or one of its prompt files."""
         d = self.doc
         primary = d
-        if d.graph:
+        if d.graph and not self.drawing_error:
             key = self.canvas.selected_key()
             node = self.canvas.diagram.names.get(key)
             if node and node.path:
@@ -419,7 +428,7 @@ class Studio(Actions, Owner):
         self.source.files(self.source_paths, doc.path)
         self.status()
 
-    def sync_diagram(self):
+    def sync_diagram(self, *, force=False):
         self.redraw.stop()
         d = self.doc
         if not d.graph:
@@ -428,19 +437,24 @@ class Studio(Actions, Owner):
             diagram = syntax.read(d.source).diagram
         except (ValueError, RecursionError) as error:
             self.drawing_error = str(error)
-            self.canvas.setEnabled(False)
-            self.inputs.setEnabled(False)
+            self.follow.stop()
+            self.page.hide()
+            self.source.show()
             self.shell.warn("Graph paused · " + self.drawing_error)
         else:
+            redraw = force or self.drawing_error or diagram != self.canvas.diagram
             self.drawing_error = ""
-            self.canvas.setEnabled(True)
-            self.inputs.setEnabled(True)
-            if diagram != self.canvas.diagram:
-                self.opening = True
+            self.page.setVisible(self.mode != "source")
+            if redraw:
+                if force and d.focus is None:
+                    d.focus = next((n.name for n in diagram.boxes if n.path), None)
+                was_opening, self.opening = self.opening, True
                 try:
                     self.canvas.show_diagram(diagram, d.positions, d.focus)
                 finally:
-                    self.opening = False
+                    self.opening = was_opening
+                if not was_opening:
+                    self.display_selection(d.path)
         self.status()
 
     def flush(self, then):

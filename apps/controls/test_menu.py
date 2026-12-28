@@ -351,8 +351,12 @@ class MenuTests(unittest.TestCase):
         self.assertTrue(self.menu.now.isHidden())
 
     def test_a_typed_pipeline_name_opens_it_for_review(self):
+        (self.home.presets / "mail-functions").mkdir()
         for name in ("tidy-notes", "tidy-mail"):
-            (self.home.presets / name).mkdir()
+            script = self.home.presets / name / "clean.py"
+            script.parent.mkdir()
+            script.write_text("#!/usr/bin/env python3\ndef transform(text): return text.strip()\n")
+            script.chmod(0o700)
         self.session.saved.emit()
         self.home.select_preset("tidy-notes")
         self.menu.search.setText("mail")

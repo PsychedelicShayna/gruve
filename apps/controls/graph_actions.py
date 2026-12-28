@@ -25,7 +25,9 @@ class Actions:
         self.flush(lambda: self.files(action, data))
 
     def files(self, action, data):
-        if action == "open":
+        if action == "browse":
+            self.browse(data)
+        elif action == "open":
             self.open_path(data)
         elif action == "source":
             self.display_selection(Path(os.path.abspath(data)))
@@ -70,6 +72,28 @@ class Actions:
             self.write_copy(self.docs.get(data) or studio.open_file(self.root, data))
         elif action in ("move", "rename", "choose-folder"):
             self.move_entry(action, data)
+
+    def browse(self, path):
+        """A click follows the current graph. Open file and Enter open a separate document."""
+        if self.doc and not self.creating():
+            if path in self.source_paths:
+                if self.mode == "graph":
+                    self.layout_mode("split")
+                self.display_selection(path)
+                return
+            if self.doc.graph and not self.drawing_error:
+                for node in self.canvas.diagram.boxes:
+                    if node.path and Path(os.path.abspath(self.doc.path.parent / node.path)) == path:
+                        self.canvas.scene().clearSelection()
+                        block = self.canvas.blocks[node.name]
+                        block.setSelected(True)
+                        self.canvas.ensureVisible(block)
+                        self.follow.stop()
+                        if self.mode == "graph":
+                            self.layout_mode("split")
+                        self.display_selection(path)
+                        return
+        self.open_path(path)
 
     def open_path(self, path):
         path = Path(os.path.abspath(path))
@@ -342,14 +366,22 @@ class Actions:
     def document_menu(self):
         menu = QMenu(self)
         menu.addAction("Save as…").triggered.connect(self.save_as)
-        menu.addAction("Reload saved file").triggered.connect(self.reload_file)
+        menu.addAction("Reload " + self.source.doc.path.name).triggered.connect(self.reload_file)
         menu.addAction("New post-processor…").triggered.connect(lambda: self.file_action("new", "graph"))
         self.popup(menu, self.file_menu)
 
     def reload_file(self):
         def restore():
-            d = self.doc
+            d = self.source.doc
             if d.dirty and not self.confirm("Discard unsaved changes to " + d.name + "?", "Reopen the saved file."):
+                return
+            if d is not self.doc:
+                root = studio.EXAMPLES if d.path.is_relative_to(studio.EXAMPLES) else self.root
+                fresh = studio.open_file(root, d.path, readonly=d.readonly)
+                fresh.owner = d.owner
+                self.docs[d.path] = fresh
+                self.bench.reset()
+                self.display_selection(d.path)
                 return
             self.docs.pop(d.path, None)
             self.doc = None
