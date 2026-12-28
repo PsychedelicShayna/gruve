@@ -252,3 +252,15 @@ def transform(text):
         result = self.attempt(sample='!', stages=[dict(type='file', name='script.py')])
         self.assertEqual(result['output'], 'prompt!')
         self.assertEqual(set(result['omitted']), {'empty/3.txt', 'empty/4.txt', 'empty/bad.txt', 'empty/big.md'})
+
+    def test_earlier_notes_cannot_exhaust_the_space_for_a_later_script(self):
+        for i in range(4):
+            (self.folder/f'{i}.txt').write_bytes(b'A' * 256 * 1024)
+        self.add('first.py', nodes.STARTER)
+        # Simulate a nearly full snapshot with room for the scripts, then some notes.
+        with patch.object(trials, '_MAX_FILES', 1024 * 1024 + len(nodes.STARTER.encode())):
+            trial = self.attempt(stages=[dict(type='file', name='first.py'),
+                                         dict(type='preset', name='standalone')])
+        self.assertTrue(trial['ok'])
+        self.assertEqual(trial['omitted'], ['empty/3.txt'])
+        self.assertEqual(trial['output'], 'blue 🎨')

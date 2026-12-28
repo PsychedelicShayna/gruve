@@ -87,6 +87,13 @@ def _snapshot(home, name, stamp, stages, changes, references):
             if model := source_files.model_info(source):
                 scripts[step] = Script(provider=model['provider'], model=model['model'])
                 continue
+            scripts[step] = Script(source)
+
+        # All required scripts have reserved space before optional text files.
+        for step, script in scripts.items():
+            source = script.source
+            if source is None:
+                continue
             folder = step.parent
             if folder == home.presets:
                 # A shared file does not get the other shared scripts' fixtures.
@@ -262,6 +269,8 @@ def _call(request):
 
 
 if __name__ == '__main__':
+    # Even if Studio exits, an endless provider stream cannot orphan a worker.
+    signal.setitimer(signal.ITIMER_REAL, cleanup.TIMEOUT)
     try:
         request = Review(**json.loads(sys.stdin.buffer.read(4 << 20)))
         reply = {'text': _call(request)}
