@@ -178,6 +178,21 @@ filter_text(lambda sample: sample + text + Path('notes.txt').read_text())
         with self.assertRaisesRegex(ValueError, 'trial took too long'):
             nodes.preview("import time; time.sleep(2)", '', None, deadline=time.monotonic() + .1)
 
+    def test_preview_caps_total_scratch_space_and_keeps_the_root_read_only(self):
+        source = """import os
+from pathlib import Path
+for path in ['/', '/dev', '/dev/shm', '/draft']:
+    assert not os.access(path, os.W_OK)
+try:
+    for i in range(12):
+        Path(f'/tmp/{i}').write_bytes(bytes(1024 * 1024))
+except OSError as exc:
+    print(exc.errno)
+"""
+        result = nodes.preview(source, '', None)
+        self.assertEqual(result['exit'], 0, result['stderr'])
+        self.assertEqual(result['output'].strip(), '28')  # ENOSPC, despite individually small files.
+
     def test_unsaved_sample_does_not_change_active_delivery(self):
         result = self.save('clean.py', nodes.STARTER.replace('return text', 'return text.upper()'))
         chain.save(self.home, 'demo', result['doc']['revision'], [result['stage'], {'type': 'suffix', 'text': '!'}])

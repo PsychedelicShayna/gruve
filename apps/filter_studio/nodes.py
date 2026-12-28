@@ -226,13 +226,14 @@ def _try(source, sample, *, filename='node.py', companions=None, cancelled=None,
         env = {'PATH': '/usr/bin', 'LC_ALL': 'C.UTF-8'}
         command = ['bwrap', '--unshare-all', '--die-with-parent', '--ro-bind', '/usr', '/usr',
                    '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib', '/lib64',
-                   '--dev', '/dev', '--tmpfs', '/tmp',
+                   '--dev', '/dev', '--size', str(8 << 20), '--tmpfs', '/tmp',
                    '--ro-bind', prelude, '/draft/gruve/shape/filters/prelude.py']
         for name, content in {filename: source, **companions}.items():
             path = Path(folder) / name
             path.write_text(content, encoding='utf-8')
             command.extend(['--ro-bind', path, '/draft/' + name])
-        command.extend(['--chdir', '/draft', '/usr/bin/python3', '-B', '-c',
+        command.extend(['--remount-ro', '/dev', '--remount-ro', '/',
+                        '--chdir', '/draft', '/usr/bin/python3', '-B', '-c',
                         'import resource, runpy, sys; '
                         'resource.setrlimit(resource.RLIMIT_AS, (512 << 20,) * 2); '
                         'resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 20,) * 2); '
