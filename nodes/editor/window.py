@@ -7,7 +7,7 @@ from pathlib import Path
 import signal
 import sys
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
@@ -60,7 +60,7 @@ class Window(QMainWindow):
         self.make_shortcuts()
         self.setStyleSheet(STYLE)
         self.setMinimumSize(900, 560)
-        self.resize(*self.memory.get("size", (1480, 920)))
+        self.resize(QSize(*self.memory.get("size", (1600, 960))).boundedTo(self.screen().availableSize()))
         for title, splitter in self.splitters.items():
             splitter.setSizes(self.memory.get(title) or splitter.start)
         QTimer.singleShot(0, self.services.prepare)
@@ -97,7 +97,9 @@ class Window(QMainWindow):
         side.setMinimumWidth(170)
 
         middle = self.make_splitter(Qt.Vertical, [self.drawing, self.bench], (560, 330))
-        whole = self.make_splitter(Qt.Horizontal, [side, middle, self.source], (240, 700, 540))
+        whole = self.make_splitter(Qt.Horizontal, [side, middle, self.source], (230, 800, 570))
+        whole.setStretchFactor(1, 1)  # The files keep their width when the window grows.
+        whole.setStretchFactor(2, 1)
         self.splitters = {"side": side, "middle": middle, "whole": whole}
         column = QVBoxLayout(self.root)
         column.setContentsMargins(0, 0, 0, 0)

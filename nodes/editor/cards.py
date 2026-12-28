@@ -16,7 +16,7 @@ Result = namedtuple("Result", "state text parts", defaults=("", None))
 ACCENTS = {"input": INK, "function": MINT, "graph": VIOLET, "effect": GOLD, "expression": SKY, "choice": SKY,
            "return": MUTED, "unknown": RED}
 STATES = {"value": INK, "nothing": MUTED, "failed": RED, "cancelled": FAINT, "idle": FAINT, "running": GOLD}
-HEAD, ROW, NARROWEST, WIDEST, SIDE = 32, 21, 136, 320, 14
+HEAD, ROW, NARROWEST, WIDEST, SIDE = 32, 21, 128, 320, 14
 REACH = 11  # How far from the middle of a port it can still be hit.
 
 
@@ -70,7 +70,7 @@ class Card:
             said = code.horizontalAdvance(value) + 24 if value else 0
             widths.append(24 + small.horizontalAdvance(name) + said + beside)
         # What a run gave is cut off to fit, so that the graph stays where it is when words run through it.
-        self.width = min(max(*widths, NARROWEST if not is_pill else 116), WIDEST)
+        self.width = min(max(*widths, NARROWEST if not is_pill else 100), WIDEST)
         count = max(len(self.rows), len(self.names) - 1)
         self.foot = HEAD + count * ROW + (6 if count else 0)
         self.height = self.foot + (len(self.lines) * 17 + 9 if self.lines else 0)

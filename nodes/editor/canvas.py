@@ -25,8 +25,8 @@ Drop = namedtuple("Drop", "source slot target port old at")
 Line = namedtuple("Line", "source slot target port path")
 
 FUNCTION = "application/x-gruve-function"  # What is dragged here from the lists: {"path": …, "name": …}.
-SMALLEST, LARGEST, EDGE = .3, 2, 40
-READABLE = .74  # Below this a graph is shown in part rather than as a whole, unless somebody asks for all of it.
+SMALLEST, LARGEST, EDGE = .3, 2, 28
+READABLE = .62  # Below this a graph is shown in part rather than as a whole, unless somebody asks for all of it.
 
 
 def make_path(points):

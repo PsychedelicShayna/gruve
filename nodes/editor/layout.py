@@ -9,7 +9,7 @@ Item = namedtuple("Item", "id width height inputs outputs pin is_start", default
 # From an output of one box to an input of another, both by their index.
 Wire = namedtuple("Wire", "source out target into")
 
-ACROSS, BETWEEN = 56, 22  # The space between two columns, and between two boxes above each other.
+ACROSS, BETWEEN = 48, 22  # The space between two columns, and between two boxes above each other.
 LANE = 10                 # The height that a wire takes where it passes a column.
 
 
