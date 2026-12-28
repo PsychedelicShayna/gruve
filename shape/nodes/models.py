@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any
 
 from .envelope import Envelope, Out
-from .running import Ticket, attempt, find_world, node, note
+from .running import Ticket, attempt, find_world, node, note, texts
 
 CLEAN = 'Fix punctuation and slips of the tongue. Keep the words and the meaning. Answer only with the text.'
 EFFORTS = 'low', 'medium', 'high', 'xhigh', 'max'
@@ -60,6 +61,8 @@ class Text:
     def read(self) -> str:
         library = Path(__file__).parent
         place = library / self.path.removeprefix('gruve/') if self.path.startswith('gruve/') else Text.home / self.path
+        if (path := os.path.abspath(place)) in texts:  # It is open in the window, and not saved yet.
+            return texts[path]
         try:
             return place.read_text(encoding='utf-8')
         except OSError:
