@@ -5,12 +5,13 @@ action owns delivery instead; its pipeline never falls back to pasting.
 """
 from dataclasses import dataclass, field
 import hashlib
+import stat
 from time import monotonic
 from pathlib import Path
 
 from ..core.process import run
 from ..deliver.input_methods import INPUT_TIMEOUT, InputMethods
-from ..shape.filters import chain, inspection
+from ..shape.filters import chain, inspection, source_files
 from ..shape.filters.inspection import label
 from ..shape.filters.presets import Presets
 from ..shape.filters.stages import Luna, Transform
@@ -21,7 +22,11 @@ ACTION_TIMEOUT = 210  # A decision can dispatch a separate 180 s code request.
 
 def stamp(path):
     try:
-        return chain._identity(path)
+        info = path.lstat()
+        identity = source_files.identity(info)
+        if stat.S_ISLNK(info.st_mode):
+            return identity, source_files.identity(path.stat())
+        return identity
     except FileNotFoundError:
         return None
 
@@ -29,8 +34,9 @@ def stamp(path):
 def stage_identity(stage):
     if not isinstance(stage, Path):
         return None
-    prompt = (stage.with_suffix('.md') if stage.parent.name == 'presets'
-              else stage.with_name('system-prompt.md'))
+    # A standalone adapter can use either instructions(__file__) or its
+    # own same-stem file. Track both, including for legacy aliases.
+    prompt = stage.with_name('system-prompt.md')
     alternate = stage.with_suffix('.md')
     return stamp(stage), stamp(prompt), stamp(alternate) if alternate != prompt else None
 

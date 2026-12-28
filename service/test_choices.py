@@ -128,3 +128,16 @@ class ChoicesTest(TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             choices.apply(self.home, change)
         self.assertFalse(choices.review(self.home, 'clean')['separate_preview'])
+
+    def test_both_standalone_prompt_locations_and_link_targets_affect_the_plan(self):
+        script(self.home.presets/'solo', 'print("word")')
+        self.home.select_preset("solo")
+        plan = self.home.resolve()
+        prompt = self.home.presets/'system-prompt.md'
+        prompt.write_text('v1')
+        self.assertNotEqual(plan.plan_revision, self.home.resolve().plan_revision)
+        prompt.rename(self.home.root/'prompt')
+        prompt.symlink_to(self.home.root/'prompt')
+        plan = self.home.resolve()
+        (self.home.root/'prompt').write_text('external edit')
+        self.assertNotEqual(plan.plan_revision, self.home.resolve().plan_revision)
