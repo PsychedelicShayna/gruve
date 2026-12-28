@@ -361,7 +361,7 @@ class QueuePage(Page):
     def __init__(self, shell):
         super().__init__(shell)
         self.body.addWidget(label("In recording order", 21, weight=500))
-        self.body.addWidget(note("Record again when the mic is free. Recognition and filters can overlap. "
+        self.body.addWidget(note("Record again when the mic is free. Recognition and post-processing can overlap. "
                                  "On X11, paste waits up to 20 seconds while this menu has focus. "
                                  "Return to the original window for delivery. Check History or Unsent results for held words."))
         self.empty = note()

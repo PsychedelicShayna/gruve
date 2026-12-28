@@ -91,7 +91,7 @@ class Entry:
         if self.problem:
             parts.append("Needs attention. " + self.problem)
         else:
-            parts += [self.steps.replace("  →  ", ", then "), self.end and "Then " + self.end,
+            parts += [self.steps.replace("  →  ", ", then "), self.end and "Delivery · " + self.end,
                       self.where and "Words: " + self.where, self.note]
         return ". ".join(filter(None, parts))
 
@@ -109,9 +109,12 @@ def entry(row, delivery):
         kind = "Python graph" if steps[0]["kind"] == "graph" else "Python function"
     if row["folder"] and not row["stages"]:
         problem = ""
-    return Entry(row["name"], route(steps, row["editing"]), "" if problem else ending(plan),
-                 "" if problem else destination(steps), problem, kind,
-                 " ".join((row["name"], files, kind, route(steps, row["editing"]))).casefold(),
+    detail = route(steps, row["editing"])
+    terms = " ".join((row["name"], files, kind, detail)).casefold()
+    if detail == row["name"] and kind:
+        detail, kind = kind, ""
+    return Entry(row["name"], detail, "" if problem else ending(plan),
+                 "" if problem else destination(steps), problem, kind, terms,
                  row["folder"], row["action"])
 
 
@@ -360,7 +363,7 @@ class NowNext(QFrame):
             self.now.show_plan(heading(take), SKY, pipeline_name(take.get("preset")), "  ·  ".join(parts))
         if plan:
             words = destination(plan["step_info"]) if plan["step_info"] else "As recognized"
-            detail = f"{words}, then {ending(plan)}"
+            detail = f"{words}  ·  {ending(plan)}"
         else:
             detail = problem or "Reading its steps…"
         self.next.show_plan("Next recording", RED if problem else MINT, pipeline_name(name), detail)

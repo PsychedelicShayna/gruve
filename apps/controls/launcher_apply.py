@@ -58,10 +58,10 @@ def unattended(home, runtime, message):
 def submit(page, message, done, **kwargs):
     session = page.session
     if session.data:
-        session.command(message, done, owner=page, change="Pipeline", **kwargs)
+        session.command(message, done, owner=page, change="Post-processor", **kwargs)
     else:
         home, runtime = session.home, session.runtime
-        session.run(lambda: unattended(home, runtime, message), done, owner=page, change="Pipeline", **kwargs)
+        session.run(lambda: unattended(home, runtime, message), done, owner=page, change="Post-processor", **kwargs)
 
 
 class Apply(Button):
@@ -102,7 +102,8 @@ class Decision(QFrame):
         body.addWidget(self.words)
         body.addWidget(self.result)
         self.use = Apply(self.apply)
-        self.next_only = Button("Next recording only   ⇧↵", lambda: self.apply(True), name="Apply to the next recording only")
+        self.next_only = Button("Start with next recording   ⇧↵", lambda: self.apply(True),
+                                name="Start with next recording")
         self.buttons = QWidget()
         row = box(self.buttons)
         row.addWidget(self.use)
@@ -441,10 +442,10 @@ class Owner(Page):
 
 class ApplyPage(Page):
     """One pipeline, opened from its timeline when there is something to decide."""
-    title = "Apply pipeline"
+    title = "Apply post-processor"
     width_hint = 660
     height_hint = 460
-    hint = "↵  Apply      ⇧↵  Next recording only      Esc  Back without a change"
+    hint = "↵  Apply      ⇧↵  Start with next recording      Esc  Back without a change"
 
     def __init__(self, shell, name, done=None):
         super().__init__(shell)
@@ -467,7 +468,14 @@ class ApplyPage(Page):
         review = self.decision.review
         self.strip.show_state(recording(self.session.data), self.home.preset(), review and review.active)
         if review:
-            self.steps.setText(route(review.choice["step_info"], review.choice["editing"]))
+            steps = review.choice["step_info"]
+            detail = route(steps, review.choice["editing"])
+            if len(steps) == 1 and steps[0]["kind"] == "graph":
+                detail = "GRUVE pastes only when the graph requests it."
+            elif len(steps) == 1 and steps[0]["kind"] == "function":
+                detail = "This function returns a result. Use it in a graph with Paste to deliver the text."
+            self.steps.setText(detail)
+            self.steps.setVisible(detail != self.name)
             if self.shell.current is self and self.decision.use.isEnabled() and self.decision.card.isHidden():
                 self.decision.use.setFocus()
 

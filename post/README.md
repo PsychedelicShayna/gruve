@@ -9,11 +9,13 @@ Open **Studio** in the native GRUVE menu. **Edit** beside the selected post-proc
 3. Open the **Journal.post.py** tab to see the wiring. Right-click the wire into **Paste in order** and choose **Insert on wire** to add another function. A new file is created immediately. The wiring and subsequent code edits stay in the draft until saved.
 4. Press Ctrl+S to save the entry and its edited dependencies. **Apply** selects the saved entry for dictation. If an active post-processor already uses a file you edited, saving affects its future runs too. The menu shows the current and next selections separately when they differ.
 
+If you change post-processors while recording, **Apply now** switches this take and later ones while the affected steps can still change. **Start with next recording** leaves this take alone. If a step that would change has already started, GRUVE says why the current take must keep it and offers **Apply to next recording**. The picker shows both names. Type `post.py` in its search box to find Python entries.
+
 **Run** uses the open entry and the edited Python and prompt files linked through GRUVE. A script that opens files itself reads the disk. For a same-name Markdown file opened directly with `Path(__file__).with_suffix(".md")`, Studio asks you to save the prompt before running. To test just one function, right-click its node and choose **Run just this file**. The test status names the file that ran.
 
 For a multi-output example, choose **Examples → Inbox** and press **Run**. Select a wire to see the value that travelled along it. **Make a copy** creates a graph and its functions folder. Change the dates node from **One at a time** to **First only** to drop the second calendar entry. **Reading card** demonstrates a join and one held paste. Both examples work offline.
 
-For a past take, open **History**, choose the original words or saved result, optionally highlight a passage, then open **Post-processor…**. Pick a saved processor and press **Run**. Inspect **Changes** or **Copy output**. Replays leave the saved take, active selection and delivery queue alone. Studio can also load a take into **Test** to try a draft.
+For a past take, open **History**, choose the original words or saved result, optionally highlight a passage, then open **Post-processor…**. Pick a saved processor and press **Run**. Inspect **Changes** or **Copy output**. Replays leave the saved take, active selection and delivery queue alone. If processing failed and history was enabled, choose **Original** and try a different post-processor. Studio can also load a take into **Test** to try a draft.
 
 Run only scripts you trust. A test holds GRUVE's own paste request. Python runs with your permissions and can contact providers, incur charges, modify files or operate other programs itself.
 

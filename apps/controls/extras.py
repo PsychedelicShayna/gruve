@@ -186,7 +186,7 @@ class Keys(Page):
             return
         name = LABELS.get(provider, provider)
         if self.states[provider] != "not set" and not self.confirm(
-                f"Replace the {name} key?", "Pipelines that use this provider will use the new key."):
+                f"Replace the {name} key?", "Post-processors that use this provider will use the new key."):
             self.entry.clear()
             return
         value = self.entry.text()

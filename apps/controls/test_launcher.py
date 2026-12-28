@@ -311,7 +311,7 @@ class ChoiceTests(LauncherCase):
         page = self.chooser()
         self.assertFalse(page.method.isVisible() or page.method.isEnabled())
         self.assertEqual(page.picker.entry().end, "Ctrl + Shift + V")
-        self.assertIn("Then Ctrl + Shift + V", page.picker.currentItem().text())
+        self.assertIn("Delivery · Ctrl + Shift + V", page.picker.currentItem().text())
         page.process.click()
         self.assertTrue(page.method.isVisible() and page.method.isEnabled())
         page.method.setCurrentIndex(page.method.findData("type"))
@@ -471,6 +471,25 @@ class SlowTests(LauncherCase):
 
 
 class TimelineOwnerTests(LauncherCase):
+    def test_apply_explains_graph_delivery_instead_of_repeating_the_filename(self):
+        from ...post.studio import make_processor
+        name = make_processor(self.home, "Journal").path.name
+        self.recorder.record()
+        page = self.chooser(name)
+        row = page.picker.entry()
+        self.assertEqual(row.spoken().count(name), 1)
+        self.assertIn("Delivery · Paste if requested", row.spoken())
+        self.assertIn("Python graph", row.spoken())
+        page.apply_named(name)
+        sheet = self.shell.current
+        self.assertIsInstance(sheet, ApplyPage)
+        self.assertEqual(sheet.title, "Apply post-processor")
+        self.assertIn("paste", sheet.steps.text())
+        self.assertNotIn(name, sheet.steps.text())
+        sheet.decision.next_only.click()
+        self.assertEqual(self.recorder.take.plan.preset, "cleanup-luna")
+        self.assertEqual(self.home.preset(), name)
+
     def test_apply_named_lands_at_once_when_nothing_needs_a_decision(self):
         page = self.chooser()
         page.edit_named("cleanup-haiku")
@@ -570,7 +589,7 @@ class RealTimelineTests(LauncherCase):
         self.shell.back()
         self.assertEqual(self.home.input_method(), "type")
         self.assertEqual(page.picker.entry().end, "Type the text")
-        self.assertIn("then Type the text", page.strip.next.accessibleName())
+        self.assertIn("Type the text", page.strip.next.accessibleName())
         self.assertFalse(self.recorder.applied)
 
 

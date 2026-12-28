@@ -19,7 +19,7 @@ class Pipelines(Owner):
     title = "Post-processor"
     width_hint = 660
     height_hint = 768
-    hint = "↑ ↓  Choose     ↵  Apply     ⇧↵  Next recording only     Ctrl O  Edit"
+    hint = "↑ ↓  Choose     ↵  Apply     ⇧↵  Start with next recording     Ctrl O  Edit"
 
     def __init__(self, shell, name=None):
         super().__init__(shell)

@@ -59,8 +59,11 @@ def route(steps, editing="off"):
 
 def ending(plan):
     """Delivery follows the last step. A final command takes its place."""
-    if any(step["kind"] in ("graph", "function") for step in plan.get("step_info", ())):
-        return "Script decides"
+    for step in plan.get("step_info", ()):
+        if step["kind"] == "graph":
+            return "Paste if requested"
+        if step["kind"] == "function":
+            return "No automatic paste"
     if plan.get("action"):
         return "Runs " + str(plan.get("delivery") or "its command").rpartition("/")[2]
     return delivery_name(plan.get("delivery") or "Unset")
@@ -128,7 +131,7 @@ def effect(choice, take, forecast):
         return keeps(take, reason)
     begun = (forecast.get("recording_plan") or take).get("begun", 0)
     if "phrase" in reason:
-        return "Can switch from the next phrase. Phrases already heard keep their pipeline."
+        return "Can switch from the next phrase. Earlier phrases keep their post-processor."
     if not begun:
         return "This recording can still switch."
     if begun >= count(choice):
