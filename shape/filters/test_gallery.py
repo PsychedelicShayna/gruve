@@ -418,3 +418,41 @@ class LibraryTests(TestCase):
         with patch.object(gallery, '_stage', concurrent_creation), self.assertRaises(FileExistsError):
             self.save(doc, changes=[edit(other.name, CODE)])
         self.assertEqual(other.read_text(), 'external work')
+
+    def test_trash_supports_long_pipeline_names_and_nested_broken_links(self):
+        name = "x" * 225
+        folder = self.home.presets / name
+        folder.mkdir()
+        directory = folder / 'resources'
+        directory.mkdir()
+        (directory / 'link').symlink_to('missing')
+        row = next(r for r in gallery.catalog(self.home) if r['name'] == name)
+        receipt = gallery.trash(self.home, name, row['revision'])
+        self.assertEqual(gallery.trashed(Home(self.home.root))[0]['name'], name)
+        restored = gallery.restore(self.home, receipt['id'])
+        self.assertIn('symlinks', restored['error'])
+        self.assertEqual(os.readlink(directory / 'link'), 'missing')
+        self.assertFalse(gallery.trashed(self.home))
+
+    def test_two_unreadable_orders_can_be_trashed_independently(self):
+        for name in ('broken', 'damaged'):
+            path = self.home.presets/name
+            path.mkdir()
+            (path/'.chain.json').write_text('{')
+        for name in ('broken','damaged'):
+            item = next(r for r in gallery.catalog(self.home) if r['name'] == name)
+            self.assertTrue(gallery.trash(self.home, name, item['revision']))
+        self.assertEqual(len(gallery.trashed(self.home)), 2)
+
+    def test_a_recording_can_read_its_plan_during_duplicate(self):
+        self.home.select_preset(self.folder.name)
+        copy = gallery._copy_folder
+
+        def concurrent(source, target):
+            with chain.lock(self.home, shared=True, timeout=0):
+                self.assertEqual(self.home.resolve().stages, (self.script,))
+            return copy(source, target)
+
+        with patch.object(gallery, '_copy_folder', concurrent):
+            result = gallery.duplicate(self.home, self.folder.name, self.doc()['stamp'], 'another')
+        self.assertEqual(result['stages'], [STEP])

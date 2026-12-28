@@ -217,14 +217,22 @@ def _target(home, name):
     return preset_path(home, name)
 
 
-def check_unreferenced(home, name):
+def check_unreferenced(home, name, *, skip_malformed=False):
     # A disabled single-file filter can be re-enabled with chmod; its references persist.
     for path in home.presets.iterdir():
         other = path.name
         if (other == name or other.startswith('.') or path.is_symlink()
                 or not (path.is_dir() or path.is_file()) or not has_manifest(path)):
             continue
-        if any(s['type'] == 'preset' and s['name'] == name for s in _read(path)):
+        try:
+            stages = _read(path)
+        except ValueError as exc:
+            # Two corrupt JSON documents must not prevent each other's
+            # recovery through Studio Trash. A readable reference still wins.
+            if skip_malformed and isinstance(exc.__cause__, (json.JSONDecodeError, UnicodeDecodeError)):
+                continue
+            raise
+        if any(s['type'] == 'preset' and s['name'] == name for s in stages):
             raise ValueError(f'Filter {name!r} is used by {other!r}; remove that reference first')
 
 

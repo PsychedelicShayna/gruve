@@ -233,9 +233,9 @@ def read(home, name, filename):
         return dict(source=source_files.read(item), stamp=doc['stamp'], kind=kind)
 
 
-def _validate_filename(name):
+def _validate_filename(name, *, limit=220):
     if (not isinstance(name, str) or not name or name.strip() != name or not name.isprintable()
-            or name.startswith('.') or '/' in name or '\\' in name or len(name.encode()) > 220):
+            or name.startswith('.') or '/' in name or '\\' in name or len(name.encode()) > limit):
         raise ValueError('Use a visible file name without path separators')
 
 
@@ -550,11 +550,14 @@ def _parts(source, target):
 
 
 def duplicate(home, name, stamp, new_name):
-    with chain.lock(home), TemporaryDirectory(dir=home.presets, prefix='.copy-') as directory:
+    with chain.lock(home, shared=True):
         source = _checked(home, name, stamp)
         target = library.new_path(home, new_name)
+        parts = _parts(source, target)
+        snapshot = _inventory(source) if source.is_dir() else None
+    with TemporaryDirectory(dir=home.presets, prefix='.copy-') as directory:
         pairs = []
-        for index, (item, dest) in enumerate(_parts(source, target)):
+        for index, (item, dest) in enumerate(parts):
             staged = Path(directory) / str(index)
             if item.is_dir():
                 _copy_folder(item, staged)
@@ -563,16 +566,20 @@ def duplicate(home, name, stamp, new_name):
                     raise ValueError('Cannot copy a linked file')
                 shutil.copy2(item, staged, follow_symlinks=False)
             pairs.append((staged, dest))
-        _checked(home, name, stamp)
-        # Make a shared entry selectable only after its companion is present.
-        with _publish(reversed(pairs)):
-            return Library(home).document(new_name)
+        with chain.lock(home):
+            _checked(home, name, stamp)
+            target = library.new_path(home, new_name)
+            if _parts(source, target) != parts or snapshot is not None and _inventory(source) != snapshot:
+                raise Changed('The original changed while it was being copied')
+            # Make a shared entry selectable only after its companion is present.
+            with _publish(reversed(pairs)):
+                return Library(home).document(new_name)
 
 
 def rename(home, name, stamp, new_name):
     with chain.lock(home):
         source = _checked(home, name, stamp)
-        chain.check_unreferenced(home, name)
+        chain.check_unreferenced(home, name, skip_malformed=True)
         target = library.new_path(home, new_name)
         active = library.active_path(home)
         if active is not None and active.is_relative_to(source.resolve()):
@@ -604,7 +611,7 @@ def _read_receipt(folder):
     if folder.is_symlink() or contents.is_symlink() or not contents.is_dir():
         raise ValueError('Cannot restore through a link or missing folder')
     name = source_files.read(folder / 'name')
-    _validate_filename(name)
+    _validate_filename(name, limit=255)  # Whole pipeline names may exceed the editor limit.
     member = source_files.read(folder / 'member') if os.path.lexists(folder / 'member') else None
     if member is not None:
         _validate_filename(member)
@@ -629,7 +636,7 @@ def trash(home, name, stamp):
     """Move the entire document. The receipt allows an explicit restore without overwriting."""
     with chain.lock(home):
         source = _checked(home, name, stamp)
-        chain.check_unreferenced(home, name)
+        chain.check_unreferenced(home, name, skip_malformed=True)
         active = library.active_path(home)
         if active is not None and active.is_relative_to(source.resolve()):
             raise ValueError('Switch to another pipeline before removing the one in use')
@@ -670,7 +677,7 @@ def restore(home, ident):
             view = Library(home)
             row = view.rows[name]
             # A malformed document belongs back on disk even if it cannot yet be edited.
-            restored = view.document(name) if row['repairable'] else row
+            restored = view.document(name) if not row['error'] else row
         with suppress(OSError):  # An empty receipt does not undo a completed restore.
             contents.rmdir()
             (folder / 'name').unlink()
