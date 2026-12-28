@@ -110,17 +110,20 @@ def _is_docstring(statement):
             and isinstance(statement.value.value, str))
 
 
-def function_lines(text, name):
-    """(first, last) line of the top-level function or class `name` in the text, decorators included."""
+def functions_in(text):
+    """{name: (first, last) line} of every top-level function and class in the text, decorators included."""
     try:
         body = ast.parse(text).body
     except (SyntaxError, ValueError):
-        return None
-    for statement in body:
-        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and statement.name == name:
-            first = min([statement.lineno, *(mark.lineno for mark in statement.decorator_list)])
-            return first, statement.end_lineno
-    return None
+        return {}
+    return {statement.name: (min([statement.lineno, *(mark.lineno for mark in statement.decorator_list)]),
+                             statement.end_lineno)
+            for statement in body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+
+
+def function_lines(text, name):
+    """(first, last) line of the top-level function `name` in the text, or None."""
+    return functions_in(text).get(name)
 
 
 def read_layout(text):
@@ -468,5 +471,5 @@ def _line_in(error, path):
     return line
 
 
-__all__ = ['EXAMPLES', 'GATES', 'Home', 'Loaded', 'Problem', 'Spec', 'function_lines', 'in_order', 'rewrite',
+__all__ = ['EXAMPLES', 'GATES', 'Home', 'Loaded', 'Problem', 'Spec', 'function_lines', 'functions_in', 'in_order', 'rewrite',
            'would_loop', 'write_wiring']

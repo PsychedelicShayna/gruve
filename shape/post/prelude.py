@@ -211,7 +211,7 @@ GROUPS = (
     ('Doing something', 'What happens to the text in the end. The graph decides, nothing is added.',
      ('paste', 'log', 'notify', 'command')),
     ('Building', 'For writing nodes and graphs.',
-     ('node', 'outputs', 'compose', 'same', 'tap', 'asset', 'cancelled', 'pause', 'partial', 'reduce')),
+     ('node', 'outputs', 'compose', 'same', 'tap', 'asset', 'now', 'cancelled', 'pause', 'partial', 'reduce')),
 )
 
 
