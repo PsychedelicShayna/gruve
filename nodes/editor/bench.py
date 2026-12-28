@@ -129,12 +129,13 @@ def make_rows(graph, prefix, events, effects, printed, done):
     """The rows of a run: every wire of the graph in the order of its lines, then what goes out, then how it ended.
 
     `prefix` is what the names of these nodes begin with in the run, if the graph is a node of another one.
-    What worked and has no name is left out if a row at the end says the same: effects, and the return of it all.
+    What a row at the end says as well is left out: an effect that worked, and what the whole graph returns.
     """
-    rows, said = [], {effect["node"] for effect in effects} | {"return"}
+    rows, worked = [], {effect["node"] for effect in effects}
     for node in graph.nodes.values():
         event = events.get(prefix + node.id)
-        if event and (node.names or event["state"] != "value" or prefix + node.id not in said):
+        is_said = node.kind == "return" and not prefix or not node.names and prefix + node.id in worked
+        if event and (not is_said or event["state"] == "failed"):
             rows += _describe_node(node, event)
     rows += [("prints", event["text"], "print", None, event["node"].removeprefix(prefix).partition("/")[0])
              for event in printed]
@@ -151,8 +152,9 @@ def _describe_node(node, event):
     if state == "value" and event.get("parts"):
         return [(wire, "nothing went this way" if value is None else value, "nothing" if value is None else "value",
                  took if not number else None, node.id) for number, (wire, value) in enumerate(event["parts"].items())]
-    said = event["value"] if state == "value" else ": ".join(filter(None, [SAID[state], event.get("why")]))
-    return [(", ".join(node.names) or node.title, said, state, took, node.id)]
+    why = event.get("why") if state != "idle" else ""
+    said = event["value"] if state == "value" else ": ".join(filter(None, [SAID[state], why]))
+    return [(", ".join(node.names) or node.title, said.rstrip("\n"), state, took, node.id)]
 
 
 def _describe_end(prefix, effects, done):

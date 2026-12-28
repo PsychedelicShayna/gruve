@@ -145,6 +145,15 @@ class Runs(FilesCase):
         self.assertNotIn("upper", self.read_saved("shared/text.py"))
         self.assertEqual(self.canvas.results["tidied"].text, "HELLO")
 
+    def test_results_say_everything_once(self):
+        self.window.filing.add_example(next(one for one in find_examples() if one.title == "Dictate a list"))
+        self.settle()
+        self.try_words("list milk next bread")
+        self.assertEqual(self.window.bench.rows, [
+            ("heard", "list milk next bread"), ("things", "['milk', 'bread']"), ("words", "nothing went this way"),
+            ("polished", "['Milk', 'Bread']"), ("bullets", "['- Milk', '- Bread']"), ("sentence", "not needed"),
+            ("or", "['- Milk', '- Bread']"), ("would paste", "- Milk\n- Bread")])
+
     def test_the_graph_inside_shows_its_own_part_of_the_run(self):
         self.try_words("hello")
         self.window.open_node("polished")
