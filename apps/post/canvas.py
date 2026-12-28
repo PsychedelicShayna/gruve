@@ -444,7 +444,7 @@ class Canvas(QGraphicsView):
         self.resetTransform()
         room = self.viewport().rect().adjusted(30, 30, -30, -50)
         scale = min(at_most, room.width() / max(bounds.width(), 1), room.height() / max(bounds.height(), 1))
-        self.scale(max(scale, 0.6), max(scale, 0.6))
+        self.scale(max(scale, 0.5), max(scale, 0.5))
         self.centerOn(bounds.center())
 
     def keep_in_view(self):

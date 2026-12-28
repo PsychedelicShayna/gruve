@@ -202,7 +202,7 @@ class CanvasAndSourceTests(WindowCase):
         seen = canvas.mapToScene(canvas.viewport().rect()).boundingRect()
         for name in ('heard', 'loud', 'pasted'):
             self.assertTrue(seen.contains(canvas.nodes[name].sceneBoundingRect()), name)
-        self.assertTrue(0.6 <= canvas.transform().m11() < was)   # Smaller, but still to be read.
+        self.assertTrue(0.5 <= canvas.transform().m11() < was)   # Smaller, but still to be read.
 
     def test_edges_are_drawn_by_the_document_only(self):
         """A second edge into a node, a gate for it, and an edge that would loop."""
