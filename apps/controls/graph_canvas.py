@@ -213,6 +213,7 @@ class Canvas(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setScene(QGraphicsScene(self))
         self.setAccessibleName("Post-processor graph")
+        self.editable = True
         self.setStyleSheet(f"background:{SURFACE};border:1px solid #303e51;border-radius:10px")
         self.setRenderHint(QPainter.Antialiasing)
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
@@ -367,7 +368,7 @@ class Canvas(QGraphicsView):
         pos = event.position().toPoint()
         item = self.itemAt(pos)
         point = self.mapToScene(pos)
-        if event.button() == Qt.LeftButton and isinstance(item, Block):
+        if self.editable and event.button() == Qt.LeftButton and isinstance(item, Block):
             relative = item.mapFromScene(point)
             if item.box.kind != "paste" and (relative-item.output()).manhattanLength() <= 17:
                 ghost = self.scene().addPath(QPainterPath(), pen(item.shade, 2.5))
@@ -428,8 +429,26 @@ class Canvas(QGraphicsView):
             return
         super().mouseDoubleClickEvent(event)
 
+    def contextMenuEvent(self, event):
+        point = event.pos()
+        item = self.itemAt(point)
+        if event.reason() == event.Reason.Keyboard:
+            chosen = self.scene().selectedItems()
+            item = chosen[0] if chosen else None
+            point = self.mapFromScene(item.sceneBoundingRect().center()) if item else self.viewport().rect().center()
+        if not item or not item.isSelected():
+            self.scene().clearSelection()
+            if item:
+                item.setSelected(True)
+        self.action.emit("menu", (self.selected_key(), self.mapToScene(point)))
+        event.accept()
+
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+        if event.key() == Qt.Key_Menu or event.key() == Qt.Key_F10 and event.modifiers() & Qt.ShiftModifier:
+            selected = self.scene().selectedItems()
+            point = selected[0].sceneBoundingRect().center() if selected else self.mapToScene(self.viewport().rect().center())
+            self.action.emit("menu", (self.selected_key(), point))
+        elif self.editable and event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
             self.action.emit("remove", self.selected_key())
         elif event.key() in (Qt.Key_Enter, Qt.Key_Return):
             self.action.emit("open", self.selected_key())

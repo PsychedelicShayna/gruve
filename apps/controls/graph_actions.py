@@ -389,13 +389,29 @@ class Actions:
         self.source.code.insert(text, lambda ok: None if ok else self.shell.warn("Place the cursor in Insert mode."))
 
     def diagram_action(self, op, data):
-        if not self.busy:
-            self.safe(lambda: self.action(op, data))
+        if self.busy:
+            return
+        if op == "menu":
+            self.safe(lambda: self.context_menu(*data))
+            return
+        if self.drawing_error:
+            self.shell.warn(self.drawing_error)
+            return
+        diagram = self.canvas.diagram
+
+        def run():
+            if diagram is not self.canvas.diagram or self.drawing_error:
+                self.shell.warn("The wiring changed. Try that action again.")
+                return
+            self.action(op, data)
+        self.flush(run)
 
     def action(self, op, data):
         d = self.doc
         diagram = self.canvas.diagram
-        if not d.graph or diagram is None:
+        if not d.graph:
+            if op == "open":
+                self.layout_mode("source")
             return
         if op == "pick":
             self.canvas.show_diagram(diagram, d.positions, data, fit=False)
@@ -423,8 +439,13 @@ class Actions:
                 self.test.setChecked(True)
                 self.toggle()
                 self.try_doc(item)
-            else:
+            elif b.path.endswith(".post.py"):
                 self.open_path(path)
+            else:
+                self.display_selection(path)
+                if self.mode == "graph":
+                    self.layout_mode("split")
+                self.source.code.setFocus()
             return
         if d.readonly:
             raise ValueError("Use Make a copy to change this example.")
@@ -447,7 +468,7 @@ class Actions:
                 self.modify(diagram.with_wires(name, [w for i, w in enumerate(diagram.names[name].wires) if i != idx]),
                             name)
             else:
-                self.modify(diagram.remove(data), None)
+                self.modify(studio.remove_node(diagram, data), None)
         elif op == "rename":
             name, ok = QInputDialog.getText(self, "Rename binding", "Python name", text=data)
             if ok:
@@ -477,19 +498,25 @@ class Actions:
         d = self.doc
         if d.readonly:
             raise ValueError("Make a copy to edit this graph.")
+        if not d.graph or self.drawing_error:
+            raise ValueError("Open a graph before attaching a function.")
         diagram = self.canvas.diagram
         new_branch = origin is not None
         if origin is None:
-            origin = d.focus if isinstance(d.focus, str) else None
-            if not origin:
-                origin = next(b.name for b in diagram.boxes if b.kind == "source")
+            origin = d.focus
+            if origin is None:
+                targets = [b.name for b in diagram.boxes if b.kind == "paste" and len(b.wires) == 1]
+                origin = targets[0] if len(targets) == 1 else next(b.name for b in diagram.boxes if b.kind == "source")
         if paste:
+            if isinstance(origin, tuple) or diagram.names[origin].kind == "paste":
+                raise ValueError("Choose the function whose output you want to paste.")
             updated, key = diagram.add(origin=origin, kind="paste")
         else:
             file = checked(self.root, path)
             if file == d.path:
                 raise ValueError("A graph cannot call itself.")
-            if file.suffix != ".py" or not studio.callable_source(source_files.read(file)):
+            content = self.docs[file].source if file in self.docs else source_files.read(file)
+            if file.suffix != ".py" or not studio.callable_source(content):
                 raise ValueError("Choose a graph or a file with process(value) or transform(text).")
             relative = os.path.relpath(file, d.path.parent)
             # Drawing from a socket creates a branch. The Add button inserts
@@ -503,14 +530,14 @@ class Actions:
         if positions:
             self.canvas.ensureVisible(self.canvas.blocks[key])
 
-    def add_menu(self, origin=None, point=None):
-        menu = QMenu(self)
+    def populate_nodes(self, menu, origin=None, point=None):
         for label, kind in (("New Python function…", "function"), ("New model function…", "model")):
             menu.addAction(label).triggered.connect(
-                lambda _, mode=kind: self.safe(
+                lambda _, mode=kind: self.flush(
                     lambda: self.new_document(mode, add_to=self.doc, origin=origin, point=point)))
-        menu.addAction("Paste in order").triggered.connect(
-            lambda: self.safe(lambda: self.attach(None, origin, point, paste=True)))
+        if not any(b.kind == "paste" for b in self.canvas.diagram.boxes):
+            menu.addAction("Paste in order").triggered.connect(
+                lambda: self.flush(lambda: self.attach(None, origin, point, paste=True)))
         menu.addSeparator()
         for entry in self.items:
             path = entry.path
@@ -518,9 +545,44 @@ class Actions:
                 continue
             title = str(path.relative_to(self.root))
             menu.addAction(title).triggered.connect(
-                lambda _, file=path: self.safe(lambda: self.attach(file, origin, point)))
+                lambda _, file=path: self.flush(lambda: self.attach(file, origin, point)))
+
+    def add_menu(self, origin=None, point=None):
+        menu = QMenu(self)
+        self.populate_nodes(menu, origin, point)
         menu.setAttribute(Qt.WA_DeleteOnClose)
         if point is not None:
             menu.popup(self.canvas.viewport().mapToGlobal(self.canvas.mapFromScene(point)))
         else:
             menu.popup(self.add.mapToGlobal(self.add.rect().bottomLeft()))
+
+    def context_menu(self, key, point):
+        menu = QMenu(self)
+        d = self.doc
+        if not d.graph:
+            menu.addAction("Edit source").triggered.connect(lambda: self.layout_mode("source"))
+            if self.callable:
+                menu.addAction("Make graph…").triggered.connect(lambda: self.file_action("make", d.path))
+        elif key is None:
+            if not d.readonly:
+                self.populate_nodes(menu, point=point)
+                menu.addSeparator()
+            menu.addAction("Fit graph").triggered.connect(self.canvas.fit)
+            menu.addAction("Arrange nodes").triggered.connect(self.arrange_nodes)
+        else:
+            if not d.readonly:
+                edge = isinstance(key, tuple)
+                target = self.canvas.diagram.names[key[0] if edge else key]
+                mode = "Insert on wire" if edge else "Insert before paste" if target.kind == "paste" else "Insert after"
+                self.populate_nodes(menu.addMenu(mode))
+                if not edge and target.kind != "paste":
+                    self.populate_nodes(menu.addMenu("Add branch"), key)
+                menu.addSeparator()
+            self.inputs.populate(menu)
+        if d.readonly:
+            menu.addAction("Make a copy…").triggered.connect(self.save)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        if point is None:
+            menu.popup(self.inputs.more.mapToGlobal(self.inputs.more.rect().bottomLeft()))
+        else:
+            menu.popup(self.canvas.viewport().mapToGlobal(self.canvas.mapFromScene(point)))

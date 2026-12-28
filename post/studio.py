@@ -230,22 +230,46 @@ def make_processor(home, name, *, use=None, folder=None):
     return doc
 
 
-def insert(diagram: Diagram, path, parent, *, kind="node"):
-    """Splice into a single delivery wire, otherwise add another branch."""
-    after = []
-    if parent is not None:
-        if diagram.names[parent].kind == "paste":
-            destination = diagram.names[parent]
-            if len(destination.wires) != 1:
-                raise ValueError("Choose the output that should feed the new node.")
-            parent = destination.wires[0].name
-        after = diagram.consumers(parent)
-    result, key = diagram.add(path, parent, kind=kind)
-    if kind == "node" and len(after) == 1 and after[0].kind == "paste" and len(after[0].wires) == 1:
-        dest = after[0]
-        result = result.change(replace(result.names[key], wires=dest.wires))
-        result = result.with_wires(dest.name, (Wire(key),))
-    return result, key
+def insert(diagram: Diagram, path, parent):
+    """Splice into one chosen wire, preserving the output port and the input order."""
+    if isinstance(parent, tuple):
+        target, index = parent
+    else:
+        node = diagram.names[parent]
+        if node.kind == "paste":
+            if len(node.wires) != 1:
+                raise ValueError("Select the wire to edit before adding a node here.")
+            target, index = node.name, 0
+        else:
+            edges = [(b.name, i) for b in diagram.consumers(parent)
+                     for i, w in enumerate(b.wires) if w.name == parent]
+            if not edges:
+                return diagram.add(path, parent)
+            if len(edges) != 1:
+                raise ValueError("Select a wire to insert here, or add a branch.")
+            target, index = edges[0]
+    destination = diagram.names[target]
+    wire = destination.wires[index]
+    result, key = diagram.add(path, wire.name)
+    result = result.change(replace(result.names[key], wires=(wire,)))
+    wires = list(destination.wires)
+    wires[index] = Wire(key)
+    return result.with_wires(target, wires), key
+
+
+def remove_node(diagram, key):
+    """Join the two ends of a simple chain. Never guess across a fan-in or named output."""
+    node = diagram.names[key]
+    users = diagram.consumers(key)
+    if node.kind != "node" or len(node.wires) != 1 or len(users) != 1:
+        return diagram.remove(key)
+    child, = users
+    if sum(w.name == key for w in child.wires) != 1 or any(w.port for w in child.wires if w.name == key):
+        return diagram.remove(key)
+    wires = tuple(node.wires[0] if w.name == key else w for w in child.wires)
+    if len(set(wires)) < len(wires):
+        return diagram.remove(key)
+    return diagram.change(replace(child, wires=wires)).remove(key)
 
 
 def example_copy(home, name, example="reading-card"):

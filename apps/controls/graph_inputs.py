@@ -2,7 +2,7 @@
 from dataclasses import replace
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QInputDialog, QMenu, QSizePolicy
+from PySide6.QtWidgets import QFrame, QInputDialog, QSizePolicy
 
 from ...post.diagram import Wire
 from .theme import Button, Choice, SKY, box, label
@@ -36,10 +36,10 @@ class Inputs(QFrame):
         self.rule.setFixedWidth(147)
         self.rule.activated.connect(self.change)
         row.addWidget(self.rule)
-        self.open = Button("Open", lambda: self.action.emit("open", self.key), name="Open node source")
+        self.open = Button("Enter graph", lambda: self.action.emit("open", self.key), name="Open node source")
         self.port = Button("Port…", self.rename_port, name="Choose named output")
         self.order = Button("Order", self.order_wires, name="Move wire in input order")
-        self.out = Button("Return", self.toggle, name="Return this result")
+        self.out = Button("Output", self.toggle, name="Return this result")
         self.out.setCheckable(True)
         self.out.setToolTip("Include this node in process = graph(…). Only returned nodes and their inputs run.")
         self.cut = Button("Remove", lambda: self.action.emit("remove", self.key), "danger")
@@ -60,17 +60,17 @@ class Inputs(QFrame):
             title = b.name + ("   ·   " + b.path if b.path else
                               "   ·   One paste per recording" if b.kind == "paste" else "   ·   Original words")
         else:
-            title = ("Read-only example   ·   Double-click a node to see its Python." if readonly else
+            title = ("Example   ·   Choose a node to see its source." if readonly else
                      "Drag a file onto the graph. Drag an output dot to connect it.")
         self.title.setText(title)
         self.title.setToolTip(title)
-        self.open.setVisible(bool(b and not edge and b.kind == "node"))
+        self.open.setVisible(bool(b and not edge and b.path.endswith(".post.py")))
         self.port.setVisible(edge)
         self.order.setVisible(bool(edge and len(b.wires) > 1))
         self.rule.setVisible(bool(b and b.kind != "source"))
         self.out.setVisible(bool(b and not edge))
         self.out.setChecked(bool(b and b.name in diagram.outputs))
-        self.more.setVisible(bool(b and not edge))
+        self.more.setVisible(bool(b))
         self.cut.setVisible(bool(b and b.kind != "source"))
         self.cut.setText("Disconnect" if edge else "Remove")
         self.cut.setAccessibleName(self.cut.text())
@@ -116,27 +116,35 @@ class Inputs(QFrame):
             self.action.emit("rewire", ((name, number-1), wires))
 
     def menu(self):
-        menu = QMenu(self)
-        menu.setAttribute(Qt.WA_DeleteOnClose)
-        b = self.item
+        self.action.emit("menu", (self.key, None))
+
+    def populate(self, menu):
+        b, key = self.item, self.key
+        if isinstance(key, tuple):
+            if not self.readonly:
+                menu.addAction("Choose output port…").triggered.connect(self.rename_port)
+                if len(b.wires) > 1:
+                    menu.addAction("Change input order…").triggered.connect(self.order_wires)
+                menu.addAction("Disconnect").triggered.connect(lambda: self.action.emit("remove", key))
+            return
         if b.kind == "node":
+            menu.addAction("Enter graph" if b.path.endswith(".post.py") else "Edit function").triggered.connect(
+                lambda: self.action.emit("open", b.name))
             menu.addAction("Run just this file").triggered.connect(lambda: self.action.emit("trial", b.name))
             menu.addAction("Show uses").triggered.connect(lambda: self.action.emit("uses", b.name))
-        if b.kind != "paste":
-            add = menu.addAction("Add branch…")
-            add.triggered.connect(lambda: self.action.emit("add", (b.name, None)))
-            add.setEnabled(not self.readonly)
+        if self.readonly:
+            return
         if b.kind != "source":
             connect = menu.addMenu("Connect from")
-            connect.setEnabled(not self.readonly)
             for other in self.diagram.boxes:
-                if other != b and other.kind != "paste":
+                if other != b and other.kind != "paste" and Wire(other.name) not in b.wires:
                     connect.addAction(other.name).triggered.connect(
                         lambda _, name=other.name: self.action.emit("connect", (name, b.name)))
+            connect.setEnabled(bool(connect.actions()))
             for i, wire in enumerate(b.wires):
                 menu.addAction("Inspect wire from " + wire.code()).triggered.connect(
                     lambda _, index=i: self.action.emit("pick", (b.name, index)))
-        rename = menu.addAction("Rename binding…")
-        rename.triggered.connect(lambda: self.action.emit("rename", b.name))
-        rename.setEnabled(not self.readonly)
-        menu.popup(self.more.mapToGlobal(self.more.rect().bottomLeft()))
+        menu.addSeparator()
+        menu.addAction("Rename binding…").triggered.connect(lambda: self.action.emit("rename", b.name))
+        if b.kind != "source":
+            menu.addAction("Remove from graph").triggered.connect(lambda: self.action.emit("remove", b.name))

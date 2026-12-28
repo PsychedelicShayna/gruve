@@ -99,6 +99,16 @@ class Documents(unittest.TestCase):
         self.assertEqual(child.path.read_text(), child.original)
         self.assertEqual(doc.path.read_text(), doc.original)
 
+    def test_insert_on_an_existing_wire_keeps_the_port_and_removing_it_reconnects_the_ends(self):
+        before = syntax.read((studio.EXAMPLES/"inbox.post.py").read_text()).diagram
+        after, new = studio.insert(before, "wrap.py", ("notes", 0))
+        self.assertEqual(after.names[new].wires, before.names["notes"].wires)
+        self.assertEqual(after.names["notes"].wires, (Wire(new),))
+        self.assertEqual(after.outputs, before.outputs)
+        self.assertEqual(studio.remove_node(after, new), before)
+        with self.assertRaisesRegex(ValueError, "branch"):
+            studio.insert(before, "wrap.py", "sort")
+
     def test_two_local_examples_are_real_reusable_programs(self):
         for key, (_, sample) in studio.DEMOS.items():
             file = studio.example_copy(self.home, "copy-" + key, key)
