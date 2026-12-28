@@ -31,6 +31,8 @@ ENTRIES = {
     "ask": (post.ask, 'await ask(model, value.text or "", instructions=prompt("task.md"))',
             "Generate text with OpenAI or Anthropic. Uses the keys saved in GRUVE."),
     "prompt": (post.prompt, 'prompt("../shared.md")', "Read a text file relative to this script."),
+    "race": (post.race, "await race(first(), second(), timeout=3)",
+             "Run calls together. Ignore failed attempts, None and blank text. Set accept= to choose your own rule."),
     "score": (post.score, 'await score(JEV, value.text or "", question="Is this a question?")',
               "Return named probabilities. Your own Python decides how to act on them."),
     "source": (post.source, "said = source()", "Start a graph with the transcript or the parent node's input."),

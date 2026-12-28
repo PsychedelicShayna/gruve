@@ -18,7 +18,6 @@ W, H = 178, 86
 DX, DY = 224, 138
 MIME = "application/x-gruve-function"
 COLORS = {"source": MINT, "node": SKY, "paste": GOLD}
-RULES = {"first": "First", "each": "Each", "serial": "Queue", "all": "Join"}
 
 
 def color(box):
@@ -150,9 +149,9 @@ class Block(QGraphicsItem):
             text, shade = stat
         elif self.box.name not in self.view.live:
             text, shade = "Unused", MUTED
-        elif self.box.kind == "node":
+        elif self.box.kind == "node" or self.box.when != "each":
             text, shade = {"first": "First arrival", "serial": "One at a time",
-                           "all": "Join all inputs", "each": "Each arrival"}[self.box.when], self.shade
+                           "all": "Join all inputs", "race": "First usable text", "each": "Each arrival"}[self.box.when], self.shade
         else:
             text, shade = ("Input", MINT) if self.box.kind == "source" else ("On dictation", GOLD)
         p.setPen(pen("#334255", 1))
@@ -378,9 +377,11 @@ class Canvas(QGraphicsView):
                 values[key] += 1
             elif event["state"] == "finished":
                 times[key] += event["duration"]
+            elif event["state"] == "error":
+                self.receipts[key] = ("Candidate failed", GOLD)
             elif event["state"] == "withdrawn":
                 self.receipts[key] = ("Result ignored", GOLD)
-            elif event["state"] == "done":
+            elif event["state"] == "done" and key not in self.receipts:
                 n = values[key]
                 summary = f"{n} value{'s' if n != 1 else ''}  ·  {times[key]} ms"
                 block = self.blocks[key]

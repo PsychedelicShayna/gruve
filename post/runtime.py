@@ -120,6 +120,7 @@ class Runtime:
                 users[wire.name].add(box.name)
         workers = {}
         end = object()
+        failed = set()
 
         def broadcast(key, item):
             if item is not end:
@@ -164,6 +165,15 @@ class Runtime:
                 raise
             except Exception:
                 self.event(name, "error")
+                # An ordinary function used exclusively as a candidate may lose
+                # to a usable answer. Never hide a shared error or a graph's
+                # failure after it requested a paste.
+                if (box.kind == "node" and box.name not in outputs and users[box.name]
+                        and all(boxes[key].when == "race" for key in users[box.name])):
+                    function = self.modules.get((program.path.parent / box.path).resolve())
+                    if function is not None and not isinstance(function, Graph):
+                        failed.add(box.name)
+                        return
                 raise
             if len(emitted) > 4096:
                 raise ValueError(f"{name} emitted too many values.")
@@ -181,12 +191,16 @@ class Runtime:
                 return
             pending = len(box.wires)
             gathered = [[] for _ in box.wires]
+            rejected = False
             async with asyncio.TaskGroup() as group:
                 while pending:
                     index, item = await inbox[box.name].get()
                     if item is end:
                         pending -= 1
-                    elif box.when == "first":
+                    elif box.when in ("first", "race"):
+                        if box.when == "race" and not (item.text or "").strip():
+                            rejected = True
+                            continue
                         detach(box)
                         await apply(box, (item,))
                         return
@@ -196,6 +210,8 @@ class Runtime:
                         await apply(box, (item,))
                     else:
                         group.create_task(apply(box, (item,)))
+                if box.when == "race" and (rejected or any(w.name in failed for w in box.wires)):
+                    raise ValueError(f"{box.name} received no usable text.")
                 if box.when == "all" and any(gathered):
                     await apply(box, tuple(item for group_items in gathered for item in group_items))
 

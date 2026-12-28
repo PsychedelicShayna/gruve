@@ -10,7 +10,7 @@ import sys
 
 from .value import Value
 
-MODES = ("each", "serial", "first", "all")
+MODES = ("each", "serial", "first", "race", "all")
 RESERVED = {"source", "node", "paste", "graph", "run", "process", "__name__", "__file__"}
 
 

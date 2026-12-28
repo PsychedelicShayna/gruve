@@ -11,6 +11,7 @@ RULES = (
     ("Each arrival", "each", "Start a separate call for every value. Calls can overlap."),
     ("One at a time", "serial", "Queue arrivals in order and wait for the previous call."),
     ("First only", "first", "Take the first value and withdraw work with no other consumer."),
+    ("First usable text", "race", "Skip blanks and failed candidate functions. Keep the first nonblank text."),
     ("Join all", "all", "Wait for every input to settle. Run once with .inputs in wire order."),
 )
 

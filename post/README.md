@@ -60,7 +60,10 @@ For the drawable part, keep the import, one assignment per binding, the final `p
 | Each arrival | `each` | A separate call per value. Calls can overlap. |
 | One at a time | `serial` | Calls in arrival order, waiting for each one to finish. |
 | First only | `first` | One call on the first value. Shared work continues for other consumers. |
+| First usable text | `race` | Ignore blanks and failures of direct functions used only by races. Grab the first nonblank text. Shared errors, nested graph errors and paste errors still stop the take. |
 | Join all | `all` | Wait for every connected input to finish. Run once with the values in wire order in `.inputs`. No values means no call. |
+
+For a race inside one function use `await race(a(), b(), timeout=2)`. The first nonempty text wins. `accept=lambda result: ...` supplies your own rule for structured results. Add `asyncio.sleep(0.5, result=value.text)` as another competitor if the original words should win after half a second. A timeout by itself raises `TimeoutError`. Losing coroutines are cancelled. A request already sent may still be billed.
 
 Each take runs in one Python worker. The working directory is the folder containing the entry file. A relative `open("notes.json")` in any of its functions refers to that folder. Entries in the same folder share that file. Choose distinct names or separate folders for unrelated state. `prompt()` and `node()` paths are always relative to the file containing the call. Synchronous calls use threads. Cancelling their results cannot undo an external action or forcibly stop an already-running Python thread. Module globals are shared between calls to the same file in that worker.
 
