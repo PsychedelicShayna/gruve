@@ -1,20 +1,23 @@
-"""Quick settings and the most recent saved dictation."""
+"""Quick settings, the pipelines in use and the most recent saved dictation."""
 from html import escape
 
 from PySide6.QtCore import Qt, QEvent
 from PySide6.QtWidgets import QLineEdit, QWidget
 
-from .art import Glyph, Wave
+from .art import Wave
 from .devices import Assistant, Phone, assistant_name, assistant_state, phone_status
-from .extras import More, Overlay
-from .pipelines import Pipelines, pipeline_name
+from .launcher_parts import Icon, Watch, later
+from .launcher_status import heading, pipeline_name, recording
 from .recognize import Recognize
 from .results import HistoryPage, QueuePage, changes, duration, single
-from .theme import Button, GOLD, MINT, MUTED, box, caption, label, line, note, panel, rule
+from .theme import Button, GOLD, MINT, MUTED, SKY, box, caption, label, line, note, panel, rule
 from .ui import Page
 from .voices import Voices, current_voice
 from ...core.engines import PROVIDERS, RECOGNITION
 from ...hear.envelope import checked
+
+
+Pipelines, StudioHome = later("pipelines", "Pipelines"), later("launcher_studio", "StudioHome")
 
 
 class Row(Button):
@@ -22,9 +25,9 @@ class Row(Button):
         super().__init__("", open_page, "row", name=name)
         self.name = name
         self.terms = (name + " " + terms).casefold()
-        self.setFixedHeight(39)
+        self.setFixedHeight(37)
         content = box(self, gap=11, margin=(4, 0, 9, 0))
-        content.addWidget(Glyph(glyph))
+        content.addWidget(Icon(glyph))
         content.addWidget(label(name, 16))
         content.addStretch()
         self.value = label("…", 15, color, 500)
@@ -66,33 +69,43 @@ class Menu(Page):
         self.copy_button = Button("Copy", self.copy_last)
         self.clip.addLayout(line((self.summary, 1), Button("Review", self.review, "link"), self.copy_button))
         self.heading = caption("Quick settings")
-        self.body.addWidget(self.heading)
+        self.now, self.next = label("", 13, SKY, 500), label("", 13, MINT, 500)
+        self.body.addLayout(line(self.heading, None, self.now, self.next, gap=16))
         self.rows = {}
         self.links = box(vertical=True, gap=1)
         self.body.addLayout(self.links)
         self.current_id = None
         self.aux_busy = False
         self.more = Button("Edit   ›", self.edit, name="Edit pipeline")
-        self.nav(11, "Pipeline", Pipelines, "edit filters studio gallery python script cleanup action delivery paste",
+        self.nav(11, "Pipeline", Pipelines, "switch apply processing off cleanup action delivery paste raw words",
                  MINT, extra=self.more)
+        self.nav("studio", "Studio", StudioHome, "edit create new pipelines scripts python prompts filters steps "
+                 "timeline gallery library rename duplicate trash")
         for name, glyph, hints in (
             ("Provider", 0, "speech dictation " + " ".join(PROVIDERS.values())),
             ("Mode", 7, "segmented streaming after stop pause recording timing microphone detector volume VAD"),
             ("Model", 3, " ".join(r.model for r in RECOGNITION.values())),
         ):
             self.nav(glyph, name, Recognize, hints, args=(name,))
-        self.nav(2, "Overlay", Overlay, "preview hide words display privacy")
+        self.nav(2, "Words on screen", later("extras", "Overlay"), "overlay preview show hide live words display")
         self.nav(3, "Read aloud", Voices, "tts voice speed kokoro phonon")
-        self.nav(5, "Number One", Assistant, "wake word control codex trial talk")
+        self.nav(5, "Number One", Assistant, "wake word control codex trial talk converse scout")
         self.nav(6, "Phone", Phone, "pair microphone")
         self.divider = rule()
-        self.links.addSpacing(5)
+        self.links.addSpacing(4)
         self.links.addWidget(self.divider)
-        self.links.addSpacing(5)
-        self.nav(8, "Queue", QueuePage, "hold pause pending paste")
+        self.links.addSpacing(4)
+        self.nav(8, "Queue", QueuePage, "hold pause pending paste unsent not delivered recover")
         self.nav(9, "History", HistoryPage, "save copy original edit results")
-        self.nav(10, "More", More, "sounds canvas classic settings folder raw recover")
+        self.nav("privacy", "Privacy", later("extras", "Privacy"), "history saving retention hide last dictation stop storing")
+        self.nav("key", "API keys", later("extras", "Keys"), "key token provider openai anthropic soniox assemblyai sign in")
+        self.nav(10, "More", later("extras", "More"), "sounds canvas classic settings folder raw recover")
+        self.rows["API keys"].update_value("Add or replace")
         self.rows["More"].update_value("Desktop")
+        # Typing a pipeline's name opens it for review. Enter there applies it.
+        self.found = []
+        self.results = box(vertical=True, gap=1)
+        self.links.addLayout(self.results)
         self.empty = note("No matching controls.")
         self.links.addWidget(self.empty)
         self.search.textChanged.connect(self.filter)
@@ -100,8 +113,10 @@ class Menu(Page):
         self.session.changed.connect(self.status)
         self.session.saved.connect(self.settings)
         self.session.results.connect(self.latest)
-        self.status(self.session.data)
+        self.names = []
+        self.watch = Watch(self, self.settings)
         self.settings()
+        self.status(self.session.data)
 
     def nav(self, glyph, name, page, terms, color="#d7e1ee", *, args=(), extra=None):
         row = Row(glyph, name, lambda: self.shell.open(page, *args), terms, color)
@@ -113,14 +128,24 @@ class Menu(Page):
 
     def edit(self):
         self.shell.open(Pipelines)
-        if isinstance(self.shell.current, Pipelines) and self.home.preset():
+        if self.shell.current is not self and self.home.preset():
             self.shell.current.editor()
 
     def settings(self):
-        name = self.home.preset()
-        self.rows["Pipeline"].update_value(pipeline_name(name))
-        self.rows["Overlay"].update_value("Show words" if (self.home.root / "show-words").exists() else "Off")
+        self.rows["Words on screen"].update_value("On" if (self.home.root / "show-words").exists() else "Off")
+        self.names = self.home.preset_names()
+        self.rows["Studio"].update_value(f"{len(self.names)} pipelines and scripts")
+        self.pipelines(self.session.data)
         self.latest(self.session.entries)
+
+    def pipelines(self, data):
+        """Name the recording in front and the next one separately. They can differ after a switch."""
+        take, name = recording(data), pipeline_name(self.home.preset())
+        self.rows["Pipeline"].update_value(name)
+        self.now.setVisible(bool(take))
+        if take:
+            self.now.setText(f"{heading(take)}: {single(pipeline_name(take.get('preset')), 22)}")
+        self.next.setText(f"Next recording: {single(name, 22)}")
 
     def status(self, data):
         key = data.get("engine")
@@ -129,11 +154,12 @@ class Menu(Page):
         self.rows["Provider"].update_value(provider)
         self.rows["Mode"].update_value(route.mode if route else "—")
         self.rows["Model"].update_value(route.model if route else key or "—")
-        jobs = data.get("queue", [])
+        jobs, unsent = data.get("queue") or [], len(data.get("unsent") or ())
         value = "Offline" if not data else "Empty"
         if jobs:
             value = f"{len(jobs)}   ·   {jobs[0]['state'].capitalize()}"
-        self.rows["Queue"].update_value(value)
+        self.rows["Queue"].update_value(value + (f"   ·   {unsent} not delivered" if unsent else ""))
+        self.pipelines(data)
         if data.get("error") and data["error"] != getattr(self, "last_warning", None):
             self.shell.warn(data["error"])
         self.last_warning = data.get("error")
@@ -147,9 +173,12 @@ class Menu(Page):
         self.shell.open(HistoryPage, self.current_id)
 
     def latest(self, rows):
+        saving = self.session.history.enabled()
         self.rows["History"].update_value(f"{len(rows)} saved")
+        self.rows["Privacy"].update_value("Saving dictations" if saving else "Not saving dictations")
         item = rows[0] if rows else None
-        if not item or (self.home.root / "hide-last-preview").exists():
+        # An older result must not reappear here once saving is off.
+        if not item or not saving or (self.home.root / "hide-last-preview").exists():
             self.current_id = None
             self.preview.clear()
             self.summary.clear()
@@ -166,7 +195,7 @@ class Menu(Page):
             self.preview.setText(rich if count and count < 4 else escape(result))
             changed = item["text"] != item["raw"]
             self.summary.setText(item["status"] + ("   ·   Edited" if changed else ""))
-        target_height = 848 if self.current_id else 674
+        target_height = 946 if self.current_id else 772
         resized = self.height_hint != target_height
         self.height_hint = target_height
         if resized and self.shell.current is self:
@@ -182,10 +211,29 @@ class Menu(Page):
             terms = row.terms + " " + row.value.text().casefold()
             row.setVisible(all(word in terms for word in query))
         self.more.setVisible(not self.rows["Pipeline"].isHidden())
+        self.find_pipelines(query)
         self.empty.setVisible(not self.matches())
 
+    def find_pipelines(self, query):
+        names = [n for n in self.names if query and all(word in n.casefold() for word in query)][:6]
+        if names != [row.name for row in self.found]:
+            for row in self.found:
+                self.results.removeWidget(row)
+                row.hide()
+                row.deleteLater()
+            self.found = [Row(11, name, lambda n=name: self.shell.open(Pipelines, n), "", MINT) for name in names]
+            for row in self.found:
+                self.results.addWidget(row)
+                row.show()  # Qt shows new children later. Enter must find them now.
+        for row in self.found:
+            row.update_value("In use" if row.name == self.home.preset() else "Review and apply")
+
     def matches(self):
-        return [row for row in self.rows.values() if not row.isHidden()]
+        return [row for row in (*self.rows.values(), *self.found) if not row.isHidden()]
+
+    def find(self):
+        self.search.setFocus()
+        self.search.selectAll()
 
     def open_first(self):
         if matches := self.matches():
@@ -195,6 +243,9 @@ class Menu(Page):
         if event.type() == QEvent.KeyPress and obj is getattr(self, "search", None):
             if event.key() in (Qt.Key_Down, Qt.Key_Up) and (matches := self.matches()):
                 matches[0 if event.key() == Qt.Key_Down else -1].setFocus()
+                return True
+            if event.key() == Qt.Key_Escape and self.search.text():
+                self.search.clear()
                 return True
         return super().eventFilter(obj, event)
 
