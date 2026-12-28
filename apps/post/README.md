@@ -11,6 +11,10 @@ It keeps your post-processors in a folder of its own, `gruve-post` in your data 
 somewhere else. It never reads or writes the folders of the GRUVE you dictate with, unless you
 name one in "Use".
 
+Open only folders of Python you trust. Drawing a graph evaluates its top-level code and looks up
+shared Python in the same folder and its parents within the workspace. This happens before F5.
+The "For real" switch controls model calls in built-in nodes. It does not sandbox your code.
+
 ![A post-processor after a run, with one node selected](shots/02-a-run.png)
 
 ## The idea
@@ -239,8 +243,8 @@ Tests:
 - A value is named after its node. If that name is taken, as it is for a function of the same
   file, it gets a number: `fix_names_1`. F2 renames it.
 - The source editor is a plain one. It is not the Neovim editor of the Studio.
-- A comment written inside the tuple is lost when the canvas rewrites the tuple. Everything outside
-  the tuple is kept.
+- If the wiring contains comments or shares a line with a preceding statement, edit it in Source.
+  Move the comments above the tuple and start the tuple on a fresh line to make it editable on the canvas.
 - Edges made by a loop, a helper function or a condition are drawn and run, but the canvas will
   not change such a graph and says which line stops it. It is changed in the source.
 - A file of nodes can use the library, but not the nodes of other files. A graph can use both.

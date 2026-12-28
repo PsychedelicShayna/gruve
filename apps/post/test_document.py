@@ -52,6 +52,28 @@ class DocumentTest(unittest.TestCase):
         self.doc.save()
         self.assertEqual((self.doc.unsaved, self.path.read_text()), (False, self.doc.text))
 
+    def test_canvas_cannot_erase_comment_or_another_statement_on_a_wiring_line(self):
+        for note in ['    # Explain the first choice.\n', '']:
+            annotated = START.replace('    words :=', note + '    words :=')
+            if not note:
+                annotated = annotated.replace('tidy,', 'tidy,  # Explain the first choice.')
+            self.doc.set_text(annotated)
+            with self.assertRaisesRegex(Refused, 'comment'):
+                self.doc.add('upper', (20, 40), 'words')
+            self.assertEqual(self.doc.text, annotated)
+        together = START.replace('\n(\n', '\nversion = 1; (\n')
+        self.doc.set_text(together)
+        with self.assertRaisesRegex(Refused, 'own line'):
+            self.doc.add('upper', (20, 40), 'words')
+        self.assertEqual(self.doc.text, together)
+
+    def test_comment_above_wiring_and_hash_in_string_allow_graph_edits(self):
+        annotated = START.replace('\n(\n', '\n# Keep me\n(\n').replace('return text + "?"', 'return text + "#"')
+        self.doc.set_text(annotated)
+        self.doc.add('upper', (20, 40), 'words')
+        self.assertIn('# Keep me', self.doc.text)
+        self.assertIn('return text + "#"', self.doc.text)
+
     def test_a_node_added_alone_waits_to_be_wired(self):
         name = self.doc.add('own', (0, 90))
         self.assertEqual((name, self.doc.spec(name).inputs), ('own_1', []))

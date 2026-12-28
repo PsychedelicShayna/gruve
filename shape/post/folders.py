@@ -15,10 +15,12 @@ moving it into a file of its own, and nothing has to be imported.
 """
 import ast
 from dataclasses import dataclass, field
+from io import StringIO
 from pathlib import Path
 import re
 import shutil
 import time
+import tokenize
 import traceback
 
 from . import prelude
@@ -404,12 +406,19 @@ class Home:
         loaded.graph = graph_from(board, self.name_of(path), last_edge, ast.get_docstring(tree), (path, 1), in_scope)
         loaded.names = names
         loaded.cannot_rewrite = self._why_not_rewritable(loaded, board, is_tuple, odd_line)
+        if last.col_offset:
+            loaded.cannot_rewrite = 'Start the wiring on its own line to edit it on the canvas.'
         return loaded
 
     def _why_not_rewritable(self, loaded, board, is_tuple, odd_line=None):
         if not is_tuple:
             return 'The file does not end with a tuple of nodes. Change its edges in the source.'
         first, last = loaded.span
+        # The canvas replaces whole lines. Do not discard annotations when rewriting the tuple.
+        for token in tokenize.generate_tokens(StringIO(loaded.text).readline):
+            if token.type == tokenize.COMMENT and first <= token.start[0] <= last:
+                return (f'Line {token.start[0]} has a comment. Edit in Source, or move the comment '
+                        'above the wiring to edit on the canvas.')
         seen = set()
         for placed in board.placed:
             where = placed.where
