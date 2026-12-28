@@ -1,0 +1,90 @@
+"""Use only the scratch Studio library. Do not execute a user's script to inspect it."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from . import gallery, inspection, source_files
+from .studio_fixture import populate
+from ...service import choices
+from ...service.pipeline import Home
+
+
+class InspectionTests(TestCase):
+    def setUp(self):
+        self.home = Home(Path(self.enterContext(TemporaryDirectory())))
+        populate(self.home)
+        self.folder = self.home.presets/'cleanup-haiku'
+        self.script = self.folder/'10-cleanup.py'
+
+    def test_catalog_and_review_identify_the_owner_and_actual_provider(self):
+        rows = {item['name']:item for item in gallery.catalog(self.home)}
+        self.assertTrue(rows['cleanup-haiku']['active'])
+        self.assertFalse(rows['cleanup-luna']['active'])
+        self.assertEqual(rows['cleanup-luna']['step_info'][0]['provider'], 'openai')
+        expected = dict(name='cleanup-haiku/10-cleanup.py', kind='provider',
+                        provider='anthropic', model='claude-haiku-5-5')
+        self.assertEqual(rows['parent']['step_info'], [expected, dict(name='trim', kind='builtin')])
+        review = choices.review(self.home, 'parent')
+        self.assertEqual(review['step_info'], rows['parent']['step_info'])
+        plan = self.home.resolve()
+        self.assertEqual(plan.plan_revision, review['plan_revision'])
+        self.assertEqual(rows['shared.py']['problems'], ['Missing or invalid prompt · shared.md'])
+        self.assertEqual(rows['standalone']['kind'], 'pipeline')
+        self.assertEqual(rows['standalone']['files'][0]['kind'], 'python')
+        self.assertEqual(rows['disguised.py']['kind'], 'executable')
+        self.assertEqual(rows['empty']['stages'], [])
+        self.assertIn('missing', rows['broken']['problems'][0])
+        self.assertEqual(rows['disguised.py']['step_info'][0]['kind'], 'custom')
+        with self.assertRaises(ValueError):
+            populate(self.home)
+
+    def test_original_recording_keeps_its_identity_and_does_not_reinspect_on_each_update(self):
+        inspection._adapter.cache_clear()
+        with patch.object(source_files, 'model_info', wraps=source_files.model_info) as parse:
+            plan = self.home.resolve()
+            review = choices.review(self.home, 'parent')
+            for _ in range(30):
+                self.assertEqual(choices.describe(plan)['step_info'], review['step_info'])
+            self.assertEqual(parse.call_count, 1)
+            (self.folder/'system-prompt.md').write_text("Never include these instructions in status.")
+            self.assertNotEqual(self.home.resolve().plan_revision, plan.plan_revision)
+            self.script.write_text('#!/bin/sh\ncat\n')
+            self.assertEqual(choices.review(self.home, 'parent')['step_info'][0]['kind'], 'custom')
+            self.assertNotIn('Never include', repr(choices.describe(plan)))
+            self.assertEqual(choices.describe(plan)['step_info'][0]['provider'], 'anthropic')
+
+    def test_model_form_changes_only_marked_values_and_handles_utf8(self):
+        source = self.script.read_text().replace('import os', 'import os  # ✓ keep')
+        info = source_files.model_info(source)
+        self.assertEqual(info['overrides'], {'effort':'CLEANUP_EFFORT', 'thinking':'CLEANUP_THINKING'})
+        edited = source_files.configure(source, {'model':'claude-test', 'effort':'medium'})
+        self.assertIn("import os  # ✓ keep", edited)
+        self.assertNotIn("CLEANUP_EFFORT", edited)
+        self.assertIn("CLEANUP_THINKING", edited)
+        self.assertEqual(source_files.model_info(edited), dict(provider='anthropic', model='claude-test',
+            effort='medium', thinking='disabled', overrides={'thinking':'CLEANUP_THINKING'}))
+        for illegal in ({'model': 'not a model'}, {'effort':'arbitrary'}, {'provider':'openai'}, {'tier':'priority'}):
+            with self.assertRaises(ValueError):
+                source_files.configure(source, illegal)
+        source = (self.home.presets/'cleanup-luna'/'10-cleanup.py').read_text()
+        source = source.replace(", tier='priority'", '')
+        edited = source_files.configure(source, {'tier':'default', 'effort':'high'})
+        self.assertEqual(source_files.model_info(edited)['tier'], 'default')
+
+    def test_source_is_not_classified_from_the_name_or_a_constant(self):
+        known = self.script.read_text()
+        for source in ("MODEL='claude-haiku-5-5'", known.replace('-> str:', '-> call():'),
+                       known.replace('import os', 'import extra'), known + '\ndo_something()\n',
+                       known.replace("effort=", "effort='low', effort="),
+                       known.replace('claude-haiku-5-5', 'not-a-public-model-slug')):
+            self.assertIsNone(source_files.model_info(source))
+            with self.assertRaises(ValueError):
+                source_files.configure(source, {'effort':'low'})
+
+    def test_timing_follows_actual_words_and_excludes_the_listener(self):
+        for engine in ('segments-assemblyai', 'streaming/soniox/stt-rt-v6','streaming/openai/gpt-live-transcribe'):
+            self.assertEqual(choices.timing(engine), 'While speaking')
+        for engine in ('assemblyai','streaming/openai/whisper-1','local/nemotron-streaming-en-0.6b'):
+            self.assertEqual(choices.timing(engine), 'After stop')
+        self.assertEqual(choices.timing('parakeet-classic'), 'Unavailable')
