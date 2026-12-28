@@ -770,11 +770,18 @@ class Window(QWidget):
 
         A file with changes here that are not saved is left as it is. Save asks which of the two to keep.
         """
-        if folder_state(self.home.root) == self._seen:
+        now = folder_state(self.home.root)
+        if now == self._seen:
             return
+        touched = {Path(folder) / name for folder, name, *_ in set(now) ^ set(self._seen or ())}
+        touched = {path for path in touched if not path.is_dir()}   # A folder changes whenever something in it does.
         self._flush_typing()
         changed = [held for held in (*self.documents.values(), *self.buffers.values()) if on_disk(held) not in (None, held.saved)]
         self._take_from_disk([held for held in changed if not held.unsaved])
+        document = self.document
+        if document is not None and any(path != document.path and path.parent in self.home.folders_above(document.path.parent)
+                                        for path in touched):
+            self._forget_run(document.path)   # A file it may take names from is not what it was when it ran.
         self._files_changed(None)
         if both := [held.path.name for held in changed if held.unsaved]:
             self.say(f'{", ".join(both)}: another program has changed the file, and it has changes here that are not saved. '
@@ -1102,6 +1109,8 @@ class Window(QWidget):
         if self.document is not None:
             self.document.refresh()
         self._refresh()
+        if self.document is not None and self.document.path in self.takes and not self.document.problems:
+            self.canvas.show_take(self.takes[self.document.path])   # The canvas was drawn again. Its last run still holds.
         self._seen = folder_state(self.home.root)
         if show is not None and Path(show).is_file():
             self.open(show)

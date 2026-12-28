@@ -922,6 +922,21 @@ class SavingAndUsingTests(WindowCase):
             window.save()                                              # Nobody else has touched it: nothing is asked.
         asked.assert_not_called()
 
+    def test_the_last_run_stays_on_the_canvas_unless_a_file_the_graph_may_use_changed_elsewhere(self):
+        window, shown = self.window, lambda: (self.window.canvas.nodes['pasted'].state, self.window.trying.pasted.toPlainText())
+        (self.home.root / 'work').mkdir()
+        window.look_again()
+        self.run_it('hello there')
+        self.assertEqual(shown(), ('done', 'Hello there.'))
+        (self.home.root / 'work' / 'notes.txt').write_text('made elsewhere')   # Not a place this graph takes names from.
+        window.look_again()
+        self.assertEqual(shown(), ('done', 'Hello there.'))
+        window.files.new('folder', 'more', folder=self.home.root)      # Nor does a change in the tree take the run away.
+        self.assertEqual(shown(), ('done', 'Hello there.'))
+        (self.home.root / 'shared.py').write_text('def loud(text):\n    return text.upper()\n')
+        window.look_again()                                            # This one it may use: the run is not shown as current.
+        self.assertEqual(shown(), ('waiting', ''))
+
     def test_use_gives_the_command_and_writes_the_files_for_dictation(self):
         window = self.window
         window.add('upper', QPointF(0, 0), 'words')
