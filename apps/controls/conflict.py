@@ -11,8 +11,8 @@ def describe(draft):
     for i, step in enumerate(draft.steps, 1):
         role = "   ·   Final action" if draft.action(step) else ""
         rows.append(f"{i:02}   {title(step)}{role}")
-        if step["type"] == "luna":
-            rows.append("     " + detail(step))
+        if step["type"] in ("luna", "file", "preset"):
+            rows.append("     " + detail(step, draft.doc))
         for field in ("text", "find", "replace"):
             if field in step:
                 rows.append(f"     {field} = {step[field]!r}")

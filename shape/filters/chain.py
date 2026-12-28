@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from .source_files import python_script
 from .stages import Luna, Transform, legacy_stages
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
@@ -36,20 +37,21 @@ def has_manifest(path):
 
 
 @contextmanager
-def lock(home, *, timeout=None, follow_root=False):
+def lock(home, *, timeout=None, follow_root=False, shared=False):
     """Serialize compare-and-replace with other editors and preset mutations."""
     # Read-only recorder snapshots support dotfile links. Editors still
     # refuse to replace content under an aliased presets root.
     folder = home.presets.resolve(strict=True) if follow_root else home.presets
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    operation = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     try:
         if timeout is None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, operation)
         else:
             deadline = time.monotonic() + timeout
             while True:
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fd, operation | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
@@ -153,7 +155,7 @@ class _Resolver:
         self.compiled = {}
         self.sources = {}
 
-    def expand(self, path, stages=None, ancestors=()):
+    def expand(self, path, stages=None, ancestors=(), *, files=None):
         if path in ancestors:
             raise ValueError(f'Circular filter reference: {path.name}')
         if len(ancestors) >= _MAX_DEPTH:
@@ -163,7 +165,8 @@ class _Resolver:
             if len(ancestors) + depth > _MAX_DEPTH:
                 raise ValueError('Filter nesting exceeds 32 levels')
             return result, depth
-        files = _files(path)
+        if files is None:
+            files = _files(path)
         if stages is None:
             stages = _read(path)
         _validate(stages)
@@ -214,14 +217,22 @@ def _target(home, name):
     return preset_path(home, name)
 
 
-def check_unreferenced(home, name):
+def check_unreferenced(home, name, *, skip_malformed=False):
     # A disabled single-file filter can be re-enabled with chmod; its references persist.
     for path in home.presets.iterdir():
         other = path.name
         if (other == name or other.startswith('.') or path.is_symlink()
                 or not (path.is_dir() or path.is_file()) or not has_manifest(path)):
             continue
-        if any(s['type'] == 'preset' and s['name'] == name for s in _read(path)):
+        try:
+            stages = _read(path)
+        except ValueError as exc:
+            # Two corrupt JSON documents must not prevent each other's
+            # recovery through Studio Trash. A readable reference still wins.
+            if skip_malformed and isinstance(exc.__cause__, (json.JSONDecodeError, UnicodeDecodeError)):
+                continue
+            raise
+        if any(s['type'] == 'preset' and s['name'] == name for s in stages):
             raise ValueError(f'Filter {name!r} is used by {other!r}; remove that reference first')
 
 
@@ -233,7 +244,7 @@ def _identity(path):
 def _revision(sources):
     # Include executable edits and referenced manifests, not just the visible order.
     snapshot = []
-    for source, (spec, available) in sources.items():
+    for source, (spec, available) in sorted(sources.items()):
         sidecar = manifest(source)
         snapshot.append((source.name, source.lstat().st_ino, spec,
                          _identity(sidecar) if has_manifest(source) else None,
@@ -255,7 +266,12 @@ def _available(home, name, resolver):
 
 def _in_use(home, path):
     """Whether dictation runs this filter now, directly or through the active one."""
+    from .library import active_path
     active = home.preset()
+    if home.active_preset.is_symlink():
+        direct = active_path(home)
+        if direct is not None and direct.is_relative_to(path.resolve()):
+            return True
     if active is None or active == path.name:
         return active is not None
     resolver = _Resolver(home)
@@ -276,11 +292,12 @@ def load(home, name):
         if resolved and isinstance(resolved[0], Luna):
             continue
         presets.append({'name': candidate.name, 'action': bool(resolved and resolved[-1].suffix == '.action')})
-        if candidate.suffix == '.py' and candidate.is_file() and not has_manifest(candidate):
+        if python_script(candidate) and not has_manifest(candidate):
             presets[-1]['script'] = True
     return {'name': name, 'active': _in_use(home, path), 'input': home.input_method() or DEFAULT_INPUT,
             'revision': _revision(resolver.sources), 'stages': stages, 'presets': presets,
-            'files': [{'name': n, 'action': p.suffix == '.action'} for n, p in files.items()]}
+            'files': [{'name': n, 'action': p.suffix == '.action',
+                       **({'script': True} if python_script(p) else {})} for n, p in files.items()]}
 
 
 def save(home, name, revision, stages):

@@ -39,7 +39,7 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
   });
   const editor = h('section', { class: 'pyEdit' }, row(name, state, save, add),
     h('div', { class: 'pyCode' }, paint, code),
-    row(run, 'Python runs locally. Review before running or saving.'),
+    row(run, 'Samples run in isolation without keys, network or companion files. Saved scripts have normal access.'),
     h('div', { class: 'pySamples' }, h('label', {}, 'Sample text', sample), h('label', {}, 'Output', output)));
   dialog.append(row(h('strong', {}, 'Python Node'), list, create, clone,
     button('Close', () => { if (discard()) dialog.close(); })), error, h('div', { class: 'pyBody' }, editor, author.panel));

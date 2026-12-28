@@ -23,14 +23,17 @@ def title(stage):
     return stage["name"] if "name" in stage else TOOLS[stage["type"]][0]
 
 
-def detail(stage):
+def detail(stage, doc=None):
     kind = stage["type"]
     if kind == "luna":
         options = "Commands and spelling" if stage["repairs"] else "Commands"
         history = "Recent context · 60 s" if stage["context"] else "Current recording only"
         return f"OpenAI · {options} · {history}"
+    if doc is not None and kind in ("file", "preset"):
+        if any(row["name"] == stage["name"] and row.get("script") for row in doc[kind+"s"]):
+            return "Python script" if kind == "file" else "Shared Python script"
     if kind == "file":
-        return "Python script" if stage["name"].endswith(".py") else "Executable"
+        return "Executable"
     if kind == "preset":
         return "Linked pipeline"
     if kind == "replace":
@@ -80,6 +83,7 @@ class Draft:
                 stage = {"type": kind, "name": row["name"]}
                 action = row["action"]
                 item = ("Final action · handles delivery" if action else
+                        "Python script" if kind == "file" and row.get("script") else
                         "Shared Python script" if row.get("script") else detail(stage))
                 yield Entry(stage, group, item, action)
         for kind, (_, description, fields) in TOOLS.items():

@@ -286,13 +286,13 @@ class Timeline(Page):
                 elif step["mode"] == "preview" and not (self.home.root / "show-words").exists():
                     timing, when = "Enable word display", "off"
                 lanes.append(Track(index, title(step), "OpenAI", timing, when=when,
-                                   color=MUTED if when == "off" else GOLD, tip=detail(step)))
+                                   color=MUTED if when == "off" else GOLD, tip=detail(step, draft.doc)))
                 continue
             action = draft.action(step)
-            kind = "Command" if action else "Python" if title(step).endswith(".py") else (
+            kind = "Command" if action else "Python" if step in nodes.scripts(draft.doc) else (
                 "Pipeline" if step["type"] == "preset" else "Script" if step["type"] == "file" else "Text")
             lanes.append(Track(index, title(step), kind, "Final action" if action else "Process text",
-                               when=processing, color=GOLD if action else VIOLET, tip=detail(step)))
+                               when=processing, color=GOLD if action else VIOLET, tip=detail(step, draft.doc)))
         if not draft.terminal:
             self.method = delivery_name(self.home.input_method() or "Unset")
             order = "Each phrase" if self.per_phrase else "In recording order"
@@ -341,7 +341,7 @@ class Timeline(Page):
             action = draft.action(step)
             self.up.setEnabled(key > int(bool(draft.luna)) and not action)
             self.down.setEnabled(step["type"] != "luna" and key < len(draft.steps)-1-int(draft.terminal))
-            lane_title, description = title(step), detail(step)
+            lane_title, description = title(step), detail(step, draft.doc)
             group = "Delivery   /   Final action" if action else f"Processing   /   Step {key+1}"
             if step["type"] == "luna":
                 action_text = "Configure Luna"

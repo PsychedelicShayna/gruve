@@ -1,0 +1,170 @@
+"""Classify real Studio files without importing a user's program or running a command."""
+import ast
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+
+from ...core.files import executable
+
+MAX_SOURCE = 256 * 1024
+
+
+def python_header(line):
+    """Recognize direct and env Python 3 interpreters, including the -PS fast path."""
+    if not line.startswith('#!') or len(line) > 255:
+        return False
+    try:
+        words = shlex.split(line[2:])
+    except ValueError:
+        return False
+    if not words or not words[0].startswith('/'):
+        return False
+    if words[0] in ('/bin/env', '/usr/bin/env'):
+        words = words[1:]
+        if words[:1] == ['-S']:
+            words = words[1:]
+        elif len(words) != 1:
+            return False
+    return bool(words and re.fullmatch(r'python(?:3(?:\.\d+)?)?', Path(words[0]).name)
+                and all(re.fullmatch('-[BbEIOPqSsux]+', option) for option in words[1:]))
+
+
+def _open(path):
+    def regular(name, flags):
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            os.close(fd)
+            raise ValueError('Only regular, unlinked Studio files are editable')
+        return fd
+    return open(path, 'rb', opener=regular)
+
+
+def python_script(path):
+    if path.suffix == '.action' or path.is_symlink() or not executable(path):
+        return False
+    try:
+        with _open(path) as source:
+            return python_header(source.readline(256).decode('ascii').rstrip('\r\n'))
+    except (OSError, ValueError):
+        return False
+
+
+def read(path):
+    with _open(path) as source:
+        data = source.read(MAX_SOURCE + 1)
+    if len(data) > MAX_SOURCE:
+        raise ValueError(f'{path.name} exceeds the 256 KiB Studio limit')
+    if b'\0' in data:
+        raise ValueError('Studio can edit text files only')
+    return data.decode('utf-8')
+
+
+def check_python(name, source):
+    if not isinstance(source, str) or not python_header(source.partition('\n')[0]):
+        raise ValueError('Start the script with a Python 3 interpreter such as #!/usr/bin/env python3')
+    if len(source.encode('utf-8')) > MAX_SOURCE:
+        raise ValueError('Python scripts must fit in 256 KiB')
+    compile(source, name, 'exec', dont_inherit=True)
+
+
+def paired_prompt(source):
+    """Only associate a neighbor if this script addresses its same-stem prompt."""
+    try:
+        tree = ast.parse(source)
+        return any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                   and node.func.attr == 'with_suffix'
+                   and ast.unparse(node) == "Path(__file__).with_suffix('.md')" for node in ast.walk(tree))
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+
+
+def companion(path):
+    """Only a named, non-executable Markdown companion belongs to a shared script."""
+    if not python_script(path):
+        return None
+    prompt = path.with_suffix('.md')
+    if prompt == path or prompt.is_symlink() or not prompt.is_file() or executable(prompt):
+        return None
+    try:
+        if not paired_prompt(read(path)):
+            return None
+    except (OSError, ValueError):
+        return None
+    siblings = [p for p in path.parent.iterdir() if not p.name.startswith('.')
+                and p != path and p.with_suffix('.md') == prompt and python_script(p)]
+    return None if siblings else prompt
+
+
+def kind(path):
+    if path.is_dir():
+        return 'pipeline'
+    if executable(path):
+        if path.suffix == '.action':
+            return 'action'
+        return 'python' if python_script(path) else 'executable'
+    return 'file'
+
+
+def entry(path, *, prompt=False):
+    what = 'prompt' if prompt else kind(path)
+    info = path.lstat()
+    editable = (what in ('python', 'prompt') and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and info.st_size <= MAX_SOURCE)
+    return dict(name=path.name, kind=what, editable=editable)
+
+
+def model_info(source):
+    """Only describe the exact built-in adapter. Never infer a model from a folder name."""
+    if len(source.encode('utf-8')) > MAX_SOURCE:
+        return None
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    body = tree.body[int(ast.get_docstring(tree) is not None):]
+    imports = []
+    while body and isinstance(body[0], (ast.Import, ast.ImportFrom)):
+        imports.append(ast.unparse(body.pop(0)))
+    local = 'from gruve.shape.filters.cleanup import clean, instructions, run'
+    shared = 'from gruve.shape.filters.cleanup import clean, run'
+    if (not set(imports).intersection((local, shared))
+            or set(imports) - {local, shared, 'from pathlib import Path', 'import os'}):
+        return None
+    if len(body) != 2 or not isinstance(body[0], ast.FunctionDef) or body[0].name != 'transform':
+        return None
+    function, main = body
+    if (function.decorator_list or ast.unparse(function.args) != 'text: str'
+            or len(function.body) != 1 or not isinstance(function.body[0], ast.Return)
+            or ast.unparse(main) != "if __name__ == '__main__':\n    raise SystemExit(run(transform))"):
+        return None
+    call = function.body[0].value
+    if (not isinstance(call, ast.Call) or ast.unparse(call.func) != 'clean'
+            or len(call.args) != 1 or ast.unparse(call.args[0]) != 'text'):
+        return None
+    args = {item.arg: item.value for item in call.keywords}
+    prompt = args.pop('prompt', None)
+    if prompt is None or ast.unparse(prompt) not in (
+            'instructions(__file__)', "Path(__file__).with_suffix('.md').read_text(encoding='utf-8')"):
+        return None
+    if (ast.unparse(prompt) == 'instructions(__file__)' and local not in imports
+            or ast.unparse(prompt).startswith('Path(') and 'from pathlib import Path' not in imports):
+        return None
+    if set(args) - {'provider', 'model', 'tier', 'effort', 'thinking'}:
+        return None
+    details = {}
+    for key, value in args.items():
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            details[key] = value.value
+        elif key in ('effort', 'thinking') and ast.unparse(value) in (
+                "os.getenv('CLEANUP_EFFORT', 'low')", "os.getenv('CLEANUP_THINKING', 'disabled')"):
+            details[key] = value.args[1].value
+        else:
+            return None
+    if details.get('provider') not in ('openai', 'anthropic'):
+        return None
+    if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,96}', details.get('model', '')):
+        return None
+    return details

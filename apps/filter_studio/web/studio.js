@@ -287,7 +287,7 @@ async function api(method, path, body) {
 }
 function normalizeDoc(d) {
   if (!d || typeof d !== 'object' || !Array.isArray(d.stages)) throw new ApiError(0, 'Filter Studio sent a reply this page does not understand.');
-  const named = v => (Array.isArray(v) ? v : []).filter(x => x && typeof x.name === 'string').map(x => ({ name: x.name, action: !!x.action }));
+  const named = v => (Array.isArray(v) ? v : []).filter(x => x && typeof x.name === 'string').map(x => ({ name: x.name, action: !!x.action, script: !!x.script }));
   return { name: String(d.name ?? ''), active: !!d.active, input: String(d.input ?? ''), revision: String(d.revision ?? ''),
     stages: d.stages.map(clean), files: named(d.files), presets: named(d.presets) };
 }
@@ -1172,7 +1172,8 @@ function stagePanel(it) {
       d.action ? ' It ends in an endpoint, so it has to be the last step.' : ''),
     field('Filter', null, refSelect(it, 'preset')));
   }
-  if (s.name?.endsWith('.py')) kids.push(h('button', { class: 'btn', onclick: () => python.open(s) }, 'Edit Python Node'));
+  const info = s.type === 'file' ? fileInfo(s.name) : s.type === 'preset' ? presetInfo(s.name) : null;
+  if (info?.script) kids.push(h('button', { class: 'btn', onclick: () => python.open(s) }, 'Edit Python Node'));
   if (describe(s).kc === 'unknown') kids.push(h('p', { class: 'says e' }, 'This step type is not supported here. Remove it before saving.'));
   const pv = h('div', { class: 'pv' });
   const iss = h('div');
