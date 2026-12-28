@@ -425,7 +425,10 @@ class Workspace(unittest.TestCase):
         def providers(dialog):
             return [dialog.provider.itemText(i) for i in range(dialog.provider.count())]
         text = ModelDialog(self.page, calls(studio.NEW_MODEL)[0])
-        self.assertEqual(providers(text), ["openai", "anthropic"])
+        self.assertEqual(providers(text), ["openai", "anthropic", "openrouter"])
+        text.provider.setCurrentText("openrouter")
+        self.assertEqual(text.model.findText("typesafe/jev-1.16"), -1)
+        self.assertEqual(text.model.currentText(), "openai/gpt-6-luna")
         scoring, = calls(studio.NEW_SCORE)
         dialog = ModelDialog(self.page, scoring)
         self.assertEqual(providers(dialog), ["openai", "openrouter"])
@@ -437,6 +440,22 @@ class Workspace(unittest.TestCase):
         dialog.provider.setCurrentText("openai")
         self.assertEqual(dialog.model.count(), 1)
         self.assertEqual(dialog.model.currentText(), "gpt-6-luna")
+
+    def test_decisions_keep_their_own_menu_in_a_mixed_file(self):
+        source = """from gruve.post import Model, DecisionModel, score, ask
+editor = Model("openrouter", "openai/gpt-6-luna")
+classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
+"""
+        editor, classifier = calls(source)
+        self.assertEqual((editor.operation, classifier.operation), ("ask", "score"))
+        dialog = ModelDialog(self.page, classifier)
+        self.assertEqual(dialog.model.count(), 1)
+        self.assertEqual(dialog.model.currentText(), "typesafe/jev-1.16")
+        self.assertEqual(classifier.rewrite(source, dialog.options()), source)
+        dialog.provider.setCurrentText("openai")
+        rewritten = classifier.rewrite(source, dialog.options())
+        self.assertIn("DecisionModel('openai', 'gpt-6-luna')", rewritten)
+        self.assertEqual(calls(rewritten)[0], editor)
 
     def test_create_edit_test_and_save_linked_code_without_leaving_the_graph(self):
         p = self.page

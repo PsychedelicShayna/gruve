@@ -260,7 +260,8 @@ class Actions:
             "folder": ("Folder", "functions", "", ""),
             "prompt": ("Prompt", "instructions", ".md", "Describe the task here.\n"),
             "function": ("Python function", "format_text", ".py", studio.NEW_FUNCTION),
-            "model": ("Model function", "rewrite", ".py", studio.NEW_MODEL),
+            "model": ("Generation function", "rewrite", ".py", studio.NEW_MODEL),
+            "score": ("Decision function", "classify", ".py", studio.NEW_SCORE),
         }[kind]
         proposed = studio.unique(parent, base, ext).name
         where = parent.relative_to(self.root.parent)
@@ -633,7 +634,8 @@ class Actions:
                 return
             if insert_label:
                 menu = menu.addMenu(insert_label)
-        for label, kind in (("New Python function…", "function"), ("New model function…", "model")):
+        for label, kind in (("New Python function…", "function"), ("Generate text…", "model"),
+                            ("Score a decision…", "score")):
             menu.addAction(label).triggered.connect(
                 lambda _, mode=kind: self.flush(
                     lambda: self.new_document(mode, add_to=self.doc, origin=origin, point=point)))

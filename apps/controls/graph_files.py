@@ -266,7 +266,8 @@ class Sidebar(QFrame):
             menu.addAction("New post-processor…").triggered.connect(
                 lambda: self.action.emit("new-here", folder))
         for title, key in (("New Python function…", "function"),
-                           ("New model function…", "model"), ("New prompt…", "prompt"), ("New folder…", "folder")):
+                           ("Generate text…", "model"), ("Score a decision…", "score"),
+                           ("New prompt…", "prompt"), ("New folder…", "folder")):
             menu.addAction(title).triggered.connect(lambda _, option=key: self.action.emit("new", option))
 
     def new_menu(self):

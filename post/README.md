@@ -91,12 +91,41 @@ Older selections can refer to a folder. For a single executable, Studio shows th
 
 A path such as `prompt("../shared.md")` is relative to the file containing that call. Moving a file through Studio updates recognized literal GRUVE references. Check calculated paths and custom file access yourself. **Show uses** lists direct links. Studio refreshes unedited files when you select their nodes. If another program edits a file that has a draft, right-click the file and choose **Duplicate** to keep your version before reloading.
 
-Double-click a literal `Model(...)` in Source or choose **Model…**. **Update draft** changes only that call. The form suggests providers for `ask` or `score` when the file uses one of them. Model names remain editable. **Reference** has snippets and opens the installed definitions.
+Double-click a literal `Model(...)` or `DecisionModel(...)` in Source or choose **Model…**. **Update draft** changes only that call. Model names remain editable. **Reference** has snippets and opens the installed definitions. **Generate text** and **Score a decision** create ordinary editable Python files. Both use GRUVE’s saved provider keys and can incur charges.
 
-- **Rewrite text** uses `ask` with OpenAI or Anthropic.
-- **Decision score** uses `score` with OpenAI or OpenRouter. It keeps the original text and attaches a probability to `value.data["question"]`. Inspect it with **{ }**. Your Python chooses how to act on the score.
+### Text, earlier turns and cache controls
 
-Both use GRUVE’s saved provider keys and can incur charges.
+```python
+from gruve.post import LUNA, prompt, respond
+
+async def process(value):
+    turns = value.data.get("turns", ())  # A role/content list from your own earlier node.
+    reply = await respond(LUNA, value.text, instructions=prompt("clean.md"), history=turns,
+                          body={"prompt_cache_key": "dictation-v1"})
+    return value.with_text(reply.text).with_data(usage=reply.usage, response_id=reply.id)
+```
+
+`ask(...)` returns only the text. `respond(...)` also gives you the ID, usage and native response in `.raw`. You choose how to assemble and retain history. Responses defaults to `store=False`. To use [server-side conversation state](https://developers.openai.com/api/docs/guides/conversation-state), explicitly set `body={"store": True}` on the first call and pass `{"store": True, "previous_response_id": previous.id}` on the next. This allows the provider to store those responses. Keep sending the instructions you want applied. [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) reuses computation for a matching prefix. A cache key alone cannot restore a conversation. Inspect `reply.usage` to see what the provider actually reused.
+
+- The defaults are OpenAI Responses, Anthropic Messages and OpenRouter Chat Completions. Pass `api="chat/completions"` or `api="responses"` to select either format with OpenAI or OpenRouter.
+- Use `headers={"anthropic-beta": ...}` and `body={...}` for new provider features. A body field replaces the entire top-level default. Passing `None` removes that field. GRUVE sets the host and authentication. Store keys with `gruve keys`, outside scripts.
+- For native payloads use `await request(model, payload, api=..., headers=...)`. It returns the full JSON object. Use JSON for Chat and Messages. Streamed Responses check the complete text against the final event.
+
+### Decide how to act on scores
+
+```python
+from gruve.post import LUNA_DECISIONS, rank, score
+
+async def process(value):
+    evidence = await score(LUNA_DECISIONS, value.text,
+                           addressed="Is the speaker talking to the editor?",
+                           quoted="Is the speaker quoting a command?")
+    subjects = {"studio": "Designing a graph editor", "other": "An unrelated subject"}
+    matches = await rank(LUNA_DECISIONS, value.text, subjects, rubric="Does this continue the topic?")
+    return value.with_data(evidence=evidence, matches=matches)
+```
+
+`score` asks named predicate questions together. `judge(model, text, questions)` accepts a dictionary plus optional headers and body fields. `rank` returns all independent scores ordered from highest to lowest. Its rubric can also be a function of the candidate. The scores need not sum to one. Keep them, compare them across turns or choose a port in Python. Use `JEV` to score through OpenRouter instead. To request a single distribution over mutually exclusive choices or ordered rubric levels, use `request(LUNA_DECISIONS, payload)` with the [Decisions API question format](https://developers.openai.com/api/docs/guides/decisions).
 
 Try a top-level file from the repository root or with the installed command. The trace includes the test text and intermediate values.
 
