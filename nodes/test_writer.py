@@ -376,6 +376,18 @@ class Files(SketchCase):
         sketch.delete("paste")
         self.assertEqual(writer.read_pins(sketch.finish()), {"process": {"urgent": (5, 6), "shout": (7, 8)}})
 
+    def test_a_function_can_be_taken_out(self):
+        for text, name, left in (
+                ("import re\n\n\ndef a(x):\n    return x\n\n\ndef b(x):\n    return x\n", "a",
+                 "import re\n\n\ndef b(x):\n    return x\n"),
+                ("import re\n\n\n@graph\ndef b(x):\n    return x\n", "b", "import re\n"),
+                ("def a(x): return x\n# about b\ndef b(x): return x", "a", "# about b\ndef b(x): return x"),
+                ("def a(x): return x\n", "a", "")):
+            with self.subTest(text):
+                self.assertEqual(writer.remove_function(text, name), left)
+        with self.assertRaisesRegex(CannotEdit, "no function `c`"):
+            writer.remove_function("def a(x): return x\n", "c")
+
 
 if __name__ == "__main__":
     unittest.main()

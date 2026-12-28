@@ -760,6 +760,20 @@ def add_graph(text, name="process"):
     return text
 
 
+def remove_function(text, name):
+    """Take a function out of a file, together with the empty lines after it."""
+    function = _read(text).functions.get(name)
+    if not function:
+        raise CannotEdit(f"There is no function `{name}` in this file.")
+    before, after = text[:function.start], text[function.end:]
+    rest = after.lstrip("\r\n")
+    if after == rest and rest:  # Something else follows on the same line.
+        return before + rest
+    if rest.strip() or not before.strip():
+        return before + rest
+    return before.rstrip() + ("\r\n" if "\r\n" in text else "\n")
+
+
 def _read(text):
     try:
         return reader.read(text)
