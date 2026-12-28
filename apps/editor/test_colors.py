@@ -64,6 +64,15 @@ class ColorTests(SurfaceCase):
         self.surface.text.write(0, 2, [])
         self.assertEqual([row for row in range(3) if self.find_colored(row)], [1])
 
+    def test_rows_of_a_long_change_get_their_colors_again(self):
+        """Even those that look the same as before. Qt has dropped what they had."""
+        rows, spans = ['one', 'two', 'two', 'two', 'six', ''], [[row, 0, row, 3, 'keyword'] for row in range(5)]
+        self.surface.load('\n'.join(rows))
+        self.surface.syntax.paint(0, 5, spans)
+        self.surface.text.write(0, 5, ['eno', 'two', 'two', 'two', 'xis'])
+        self.surface.syntax.paint(0, 5, spans)
+        self.assertEqual([row for row in range(5) if not self.find_colored(row)], [])
+
     def test_colors_move_with_the_letters_of_a_line(self):
         """The new ones can take a moment, and until then nothing should flicker."""
         for new, expected in (
