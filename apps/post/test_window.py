@@ -772,7 +772,9 @@ class SavingAndUsingTests(WindowCase):
         QTest.mouseClick(window.use_button, Qt.LeftButton)
         using = window.using
         self.addCleanup(using.close)
-        self.assertEqual(using.command.text(), f"printf '%s' 'some text' | {LAUNCHER} run {self.mine}")
+        self.assertEqual(using.command.toPlainText(), f"printf '%s' 'some text' | {LAUNCHER} run {self.mine}")
+        QTest.mouseClick(using.copy, Qt.LeftButton)
+        self.assertEqual((QApplication.clipboard().text(), using.copy.text()), (using.command.toPlainText(), 'Copied'))
         self.assertTrue(os.access(LAUNCHER, os.X_OK))
         self.assertIn('not saved', using.findChild(QLabel, 'notice').text())
         self.assertEqual(using.write.text(), 'Write cleanup.post.py there')

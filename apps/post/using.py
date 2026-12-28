@@ -7,7 +7,9 @@ from pathlib import Path
 import shlex
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+from PySide6.QtGui import QTextOption
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+                               QPushButton, QVBoxLayout)
 
 from ...shape.post.daily import Unusable, bridge_paths, write_bridge
 from . import theme
@@ -44,10 +46,14 @@ class Using(QDialog):
             label.setWordWrap(True)
             return label
 
-        self.command = QLineEdit(f"printf '%s' 'some text' | {command_for(home, self.path)}")
+        self.command = QPlainTextEdit(f"printf '%s' 'some text' | {command_for(home, self.path)}")
         self.command.setFont(theme.mono(12))
         self.command.setReadOnly(True)
-        self.command.setCursorPosition(0)
+        self.command.setWordWrapMode(QTextOption.WrapAnywhere)   # A long path is shown whole, not cut off.
+        self.command.setFixedHeight(self.command.fontMetrics().lineSpacing() * 3 + 18)
+        self.copy = QPushButton('Copy')
+        self.copy.setAutoDefault(False)
+        self.copy.clicked.connect(self._copy)
         self.folder = QLineEdit(self._remembered())
         self.folder.setFont(theme.mono(12))
         self.folder.setPlaceholderText('The folder GRUVE keeps its post-processors in, usually ~/.config/gruve/presets')
@@ -67,6 +73,9 @@ class Using(QDialog):
         self.write.setAutoDefault(False)
         browse.setAutoDefault(False)
 
+        first = QHBoxLayout()
+        first.addWidget(self.command, 1)
+        first.addWidget(self.copy, 0, Qt.AlignTop)
         row = QHBoxLayout()
         row.addWidget(self.folder, 1)
         row.addWidget(browse)
@@ -85,7 +94,7 @@ class Using(QDialog):
         layout.addWidget(heading('As a command'))
         layout.addWidget(words('Text goes in on standard input, and what the post-processor pastes comes out. '
                                'Add --test for the stand-in models, or --trace to see what every node gave.'))
-        layout.addWidget(self.command)
+        layout.addLayout(first)
         layout.addSpacing(12)
         layout.addWidget(heading('In GRUVE dictation'))
         layout.addWidget(words(f'Two small files are written into the folder you name. GRUVE then offers “{name}” among its '
@@ -102,6 +111,10 @@ class Using(QDialog):
             return (self.home.root / REMEMBERED).read_text(encoding='utf-8').strip()
         except OSError:
             return ''
+
+    def _copy(self):
+        QApplication.clipboard().setText(self.command.toPlainText())
+        self.copy.setText('Copied')
 
     def _browse(self):
         chosen = QFileDialog.getExistingDirectory(self, 'The folder GRUVE keeps its post-processors in',
