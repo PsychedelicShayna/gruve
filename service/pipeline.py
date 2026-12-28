@@ -129,6 +129,7 @@ class Execution:
         self.ready = self.delivering = self.locked = False
         self.trace = []
         self.raw_fallback = False
+        self.retained = None
 
     def start_live(self):
         self.live_started = True
@@ -137,6 +138,8 @@ class Execution:
     def reason(self, candidate):
         if self.delivering:
             return 'Delivery has already started.'
+        if self.retained is not None:
+            return 'This post-processor finished without a paste.'
         if self.locked:
             return 'This listener has already processed speech.'
         if self.plan.action != candidate.action:
@@ -155,7 +158,7 @@ class Execution:
 
     def result(self):
         return dict(started_preset=self.original.preset, preset=self.plan.preset,
-                    delivery=self.plan.delivery_name,
+                    delivery=None if self.retained is not None else self.plan.delivery_name,
                     editing=self.plan.luna.mode if self.plan.luna else 'off',
                     plan_revision=self.plan.plan_revision, step_info=self.plan.step_info,
                     trace=list(self.trace), raw_fallback=self.raw_fallback)
@@ -207,6 +210,23 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
                 execution.record(stage, began, 'skipped' if edited is None else 'ok')
             continue
         await publish(pipeline=f'processing {stage.name}')
+        if stage.suffix == ".post.py":
+            from ..post.worker import execute, output
+            try:
+                reply = await execute(stage, processed)
+            except Exception:
+                # A graph owns its effects. An error must never turn its input into a paste.
+                execution.record(stage, began, 'failed')
+                execution.retained = ("Processing failed", text)
+                execution.ready = True
+                return "Post-processor failed. No paste was requested from GRUVE."
+            execution.record(stage, began, 'ok')
+            processed = output(reply)
+            if not reply["delivery"]:
+                execution.retained = ("Processed" if processed is not None else "No text output", processed or "")
+                execution.ready = True
+                return None
+            continue
         try:
             output = await run_stage(stage, processed, expected)
         except Exception as exc:

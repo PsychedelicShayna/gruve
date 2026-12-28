@@ -36,6 +36,8 @@ def adapter(path, identity):
 
 def describe(stage, identity):
     name = label(stage)
+    if stage.suffix == ".post.py":
+        return dict(name=name, kind="graph" if stage.graph else "function", providers=stage.providers)
     if isinstance(stage, Luna):
         return dict(name=name, kind='luna', provider='openai', model='gpt-6-luna')
     if not isinstance(stage, Path):

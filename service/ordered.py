@@ -215,6 +215,12 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
         if not plan.action and not ident and not owner._withheld(phrase):
             service.recovery.add(started, owner.state["engine"], execution.plan.preset, phrase.text, final_text)
         raise
+    if execution.retained is not None:
+        if ident:
+            await update(*execution.retained)
+        elif not owner._withheld(phrase) and execution.retained[0] == "Processing failed":
+            service.recovery.add(started, owner.state["engine"], execution.plan.preset, phrase.text, phrase.text)
+        return history_problem or warning
     if ident:
         await update("Delivered")
     return "; ".join(filter(None, (warning, history_problem))) or None

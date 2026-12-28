@@ -136,6 +136,58 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         choice = choices.review(self.home, name, kw.pop('method', None))
         return await self.call(**choices.command(self.home, choice, current=take, **kw))
 
+    async def test_graph_decides_whether_to_paste_and_history_can_retry_without_delivery(self):
+        from ..post.syntax import HEADER, FOOTER
+        from . import reprocess
+        from ..shape.filters import gallery
+        part = self.home.presets / "sentence.py"
+        part.write_text("def process(v): return v.map(str.title)")
+        for name, ending in [("notes", "sentence"), ("letter", "deliver")]:
+            path = self.home.presets / f"{name}.post.py"
+            path.write_text(HEADER + "said = source()\nsentence = node('sentence.py', said)\n"
+                            f"deliver = paste(sentence)\nprocess = graph({ending})\n" + FOOTER)
+            path.chmod(0o700)
+        self.home.select_preset("notes.post.py")
+        self.ready("history", "before")
+        await self.record("history")
+        await self.delivered()
+        row, = self.history.recent()
+        self.assertEqual((row["text"], row["status"]), ("History", "Processed"))
+        self.assertIsNone(row["delivery"])
+        self.assertFalse(self.file.exists())
+        take = await self.begin("before")
+        receipt = await self.change("letter.post.py", take["recording_plan"])
+        self.assertEqual(receipt["applied"], "current")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture Before\n")
+        plan = reprocess.inspect(self.home, "letter.post.py")
+        self.assertEqual((await reprocess.process(self.home, plan, "new words"))[0], "New Words")
+        self.assertEqual(self.file.read_text(), "capture Before\n")
+        self.assertTrue(gallery.catalog(self.home))
+        self.assertTrue(gallery.document(self.home, "cleanup-haiku"))
+
+    async def test_changed_node_or_failed_graph_never_pastes_the_original_words(self):
+        from ..post.syntax import HEADER, FOOTER
+        part = self.home.presets / "my.py"
+        part.write_text("def process(v): return v")
+        path = self.home.presets / "check.post.py"
+        path.write_text(HEADER + "said = source()\nbody = node('my.py', said)\n"
+                        "out = paste(body)\nprocess = graph(out)\n" + FOOTER)
+        path.chmod(0o700)
+        self.home.select_preset(path.name)
+        await self.begin("old")
+        part.write_text("def process(v): raise ValueError(v.text)")
+        self.ready("old", "later")
+        await self.call("toggle")
+        await self.delivered()
+        await self.record("later")
+        await self.delivered()
+        self.assertFalse(self.file.exists())
+        for row in self.history.recent():
+            self.assertEqual(row["status"], "Processing failed")
+            self.assertEqual(row["raw"], row["text"])
+
     async def test_apply_before_cleanup_and_during_recognition_changes_this_and_next(self):
         for name in ('terra', 'haiku'):
             script(self.home.presets/name/'10-cleanup.py', f"print('{name}', sys.stdin.read(), end='')")

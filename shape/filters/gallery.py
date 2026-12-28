@@ -241,7 +241,8 @@ class Library(_Index):
                    stages=row['stages'], files=[_link(n, [p], source_files.python_script(p))
                                                 for n, p in local.items()],
                    presets=[_link(n, self.resolver.compiled[self.paths[n]][0], r['kind'] == 'python')
-                            for n, r in self.rows.items() if n != name and not r['error'] and r['editing'] == 'off'])
+                            for n, r in self.rows.items() if n != name and not r['error'] and r['editing'] == 'off'
+                            and not n.endswith(".post.py")])
         return {**row, **doc, 'entries': row['files'], 'stamp': row['revision'],
                 'references': {k: r['revision'] for k, r in self.rows.items() if k != name}}
 

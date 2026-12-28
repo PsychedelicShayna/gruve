@@ -157,6 +157,13 @@ class _Resolver:
         self.sources = {}
 
     def expand(self, path, stages=None, ancestors=(), *, files=None):
+        if path.name.endswith(".post.py") and path.is_file():
+            from ...post.files import program
+            if ancestors or stages is not None or has_manifest(path):
+                raise ValueError("Use node() in a graph to call another Python post-processor.")
+            self.sources[path] = _read(path), _files(path)
+            self.compiled[path] = (program(path.parent, path),), 1
+            return self.compiled[path]
         if path in ancestors:
             raise ValueError(f'Circular filter reference: {path.name}')
         if len(ancestors) >= _MAX_DEPTH:
@@ -293,6 +300,8 @@ def load(home, name):
     stages, files = resolver.sources[path]
     presets = []
     for candidate, resolved in _available(home, name, resolver):
+        if candidate.name.endswith(".post.py"):
+            continue
         if resolved and isinstance(resolved[0], Luna):
             continue
         presets.append({'name': candidate.name, 'action': bool(resolved and resolved[-1].suffix == '.action')})
