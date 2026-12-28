@@ -11,4 +11,4 @@ Put a file with that name beside this graph to give this one its own.
     pasted  := ready | paste,
 )
 
-# layout: heard=40,150 words=230,134 cleaned=420,50 ready=700,134 pasted=940,134
+# layout: heard=40,150 words=230,134 cleaned=420,50 ready=740,134 pasted=970,134
