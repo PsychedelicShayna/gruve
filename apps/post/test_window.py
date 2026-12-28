@@ -587,6 +587,10 @@ class TryingTests(WindowCase):
     def test_a_test_run_shows_what_would_be_pasted_and_what_every_node_gave(self):
         window = self.window
         self.assertEqual(window.trying.said.toPlainText(), '')    # No canned sample: the text is the user's.
+        self.assertEqual(window.trying.out_caption.text(), 'WOULD PASTE')
+        window.trying.real.setChecked(True)
+        self.assertEqual(window.trying.out_caption.text(), 'PASTES')
+        window.trying.real.setChecked(False)
         take = self.run_it('um so I think   we should uh ship it it today')
         self.assertEqual(take.result.text, 'So I think we should ship it today.')
         self.assertEqual((window.trying.out_caption.text(), window.trying.pasted.toPlainText()),

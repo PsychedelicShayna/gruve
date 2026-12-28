@@ -87,7 +87,8 @@ class Trying(QWidget):
         self.status = QLabel(IDLE)
         self.status.setObjectName('muted')
         self.status.setFont(theme.font(12))
-        self.out_caption = _caption('PASTES')
+        self.out_caption = _caption('WOULD PASTE')
+        self.real.toggled.connect(lambda on: self._render())
         self.trace = QTextBrowser()
         self.trace.setOpenLinks(False)
         self.trace.setLineWrapMode(QTextBrowser.NoWrap)   # One name on one line, like the source.
@@ -189,8 +190,8 @@ class Trying(QWidget):
         return ''.join(texts) if texts else None
 
     def _render(self):
-        real = any(effect.done for effect, _ in self.effects)
-        self.out_caption.setText('PASTES' if real or not self.effects else 'WOULD PASTE')
+        real = any(effect.done for effect, _ in self.effects) if self.effects else self.real.isChecked()
+        self.out_caption.setText('PASTES' if real else 'WOULD PASTE')
         self.pasted.setPlainText(self.result() or '')
         self.pasted.setPlaceholderText('What it pastes shows here.' if self.heard is None or self.runner.running
                                        else 'It pasted nothing.')
