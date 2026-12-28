@@ -73,9 +73,10 @@ def through(text, *program_and_arguments):
 
     through("fmt", "-w", "72")    or as one string:    through("tr a-z A-Z")
 
-    The program runs in a test too, as your own Python does. No shell is involved.
+    The program runs in a test too, as your own Python does. No shell is involved. The line breaks
+    at the end of what it prints are left out, as a shell does with $(...).
     """
-    return program(argv_of(program_and_arguments), text)
+    return program(argv_of(program_and_arguments), text).rstrip('\n')
 
 
 # Models.

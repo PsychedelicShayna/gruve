@@ -50,6 +50,15 @@ class ProgramTest(Case):
         with self.assertRaisesRegex(ValueError, 'which program'):
             argv_of(())
 
+    def test_what_a_program_prints_comes_back_without_the_line_break_at_its_end(self):
+        path = self.graph('''
+            (
+                wrapped := heard | through("fmt", "-w", "12"),
+                pasted  := wrapped | paste,
+            )
+        ''')
+        self.assertEqual(daily.deliver(path, self.root, 'one two three four'), 'one two\nthree four')
+
     def test_a_program_that_is_missing_or_fails_says_so(self):
         with self.assertRaisesRegex(RuntimeError, 'no-such-program-here: No such file'):
             program(['no-such-program-here'], '')
