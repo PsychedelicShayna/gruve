@@ -4,12 +4,14 @@ A failing or empty text stage falls back to the raw transcript. A terminal
 action owns delivery instead; its pipeline never falls back to pasting.
 """
 from dataclasses import dataclass, field
+import hashlib
 from time import monotonic
 from pathlib import Path
 
 from ..core.process import run
 from ..deliver.input_methods import INPUT_TIMEOUT, InputMethods
-from ..shape.filters import chain
+from ..shape.filters import chain, inspection
+from ..shape.filters.inspection import label
 from ..shape.filters.presets import Presets
 from ..shape.filters.stages import Luna, Transform
 
@@ -29,7 +31,7 @@ def stage_identity(stage):
         return None
     prompt = (stage.with_suffix('.md') if stage.parent.name == 'presets'
               else stage.with_name('system-prompt.md'))
-    return stamp(stage), stamp(prompt)
+    return stamp(stage), stamp(prompt), stamp(stage.with_suffix('.md'))
 
 
 @dataclass(frozen=True)
@@ -39,9 +41,16 @@ class Pipeline:
     input_method: Path
     method: str | None = None
     identities: tuple = field(init=False)
+    step_info: tuple = field(init=False, compare=False, repr=False)
+    plan_revision: str = field(init=False, compare=False, repr=False)
 
     def __post_init__(self):
-        object.__setattr__(self, 'identities', tuple(map(stage_identity, self.stages)))
+        ids = tuple(map(stage_identity, self.stages))
+        object.__setattr__(self, 'identities', ids)
+        object.__setattr__(self, 'step_info', tuple(inspection.describe(s, info[0] if info else None)
+                                                   for s, info in zip(self.stages, ids)))
+        version = repr((self.preset, self.stages, ids, self.method, self.input_method, stamp(self.input_method)))
+        object.__setattr__(self, 'plan_revision', hashlib.sha256(version.encode()).hexdigest())
 
     @property
     def delivery_name(self):
@@ -79,13 +88,6 @@ class Home(Presets, InputMethods):
             if plan.luna:
                 self.check_luna(plan.preset, plan.luna)
             return plan
-
-
-def label(stage):
-    """Identify the owning folder without publishing arguments or absolute paths."""
-    if isinstance(stage, Path) and stage.parent.name != 'presets':
-        return f'{stage.parent.name}/{stage.name}'
-    return stage.name
 
 
 class Execution:
@@ -129,10 +131,16 @@ class Execution:
         return dict(started_preset=self.original.preset, preset=self.plan.preset,
                     delivery=self.plan.delivery_name,
                     editing=self.plan.luna.mode if self.plan.luna else 'off',
+                    plan_revision=self.plan.plan_revision, step_info=self.plan.step_info,
                     trace=list(self.trace), raw_fallback=self.raw_fallback)
 
     def record(self, stage, started, outcome):
-        self.trace.append(dict(name=label(stage), ms=round((monotonic() - started) * 1000), outcome=outcome))
+        item = dict(name=label(stage), ms=round((monotonic() - started) * 1000), outcome=outcome)
+        if outcome == 'empty':
+            item['reason'] = 'No text returned'
+        elif outcome == 'failed':
+            item['reason'] = 'Editing did not finish' if isinstance(stage, Luna) else 'Step failed'
+        self.trace.append(item)
 
 
 async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, edited=None, execution=None):
@@ -197,6 +205,8 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             warning = f'{stage.name} produced no text; delivered raw transcript'
         processed = text
         execution.raw_fallback = True
+        for rest in execution.plan.stages[index:]:
+            execution.trace.append(dict(name=label(rest), ms=0, outcome='skipped', reason='Using original words'))
         break
     execution.ready = True
     if before_delivery:

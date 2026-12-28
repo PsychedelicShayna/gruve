@@ -16,7 +16,7 @@ from .editing import Editors
 from .history import Recovery
 from .pipeline import Execution, deliver
 from ..core.control import peer
-from ..core.engines import RECOGNITION, SEGMENTED, STREAMING
+from ..core.engines import RECOGNITION, STREAMING
 from ..core.menu_window import current as controls_window
 from ..core.process import run
 from ..deliver.guarded import Destination, focus
@@ -233,7 +233,7 @@ class Take(Controller):
         streaming = bool(route and route.mode == STREAMING)
         self.editor = self.parent.editors.begin(ident, self.selected_pipeline, self.target,
                                                 (self.home.root / "show-words").exists(), streaming=streaming)
-        if route and route.mode in (SEGMENTED, STREAMING):
+        if route and route.words_during_capture:
             self.execution.start_live()
             if self.editor:
                 return {"draft": True}
@@ -347,6 +347,7 @@ class OrderedController(Controller):
     def row(take):
         progress = take.execution
         return dict(id=take.recording, started=take.started, engine=take.state["engine"],
+                    luna_timing=choices.timing(take.state["engine"]),
                     state=take.state["state"], pipeline=take.state["pipeline"],
                     can_hold=isinstance(take, Take) and take.holdable(), history_only=getattr(take, 'history_only', False),
                     started_preset=progress.original.preset if progress else None,

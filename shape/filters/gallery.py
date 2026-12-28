@@ -12,7 +12,7 @@ from contextlib import contextmanager, ExitStack, nullcontext, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
-from . import chain, library, source_files
+from . import chain, inspection, library, source_files
 from .stages import Luna
 from ...core import files
 from ...core.files import executable
@@ -148,7 +148,7 @@ class Library:
     def _scan(self, name):
         row = dict(name=name, kind='pipeline', folder=False, files=[], stages=[], error='',
                    action=False, editing='off', needs_approval=False, legacy=False,
-                   repairable=False, models=[])
+                   repairable=False, models=[], step_info=[])
         try:
             path = library.preset_path(self.home, name, allow_links=True)
             row['folder'] = path.is_dir()
@@ -164,6 +164,8 @@ class Library:
             self.graph[name] = [s['name'] for s in stages if s['type'] == 'preset']
             row['repairable'] = True
             resolved, _ = self.resolver.expand(path)
+            row['step_info'] = [inspection.describe(s, chain._identity(s) if isinstance(s, Path) else None)
+                                for s in resolved]
             row['action'] = bool(resolved and resolved[-1].suffix == '.action')
             if resolved and isinstance(resolved[0], Luna):
                 row['editing'] = resolved[0].mode

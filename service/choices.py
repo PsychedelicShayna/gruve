@@ -5,14 +5,23 @@ import hashlib
 import os
 
 from ..core import files
+from ..core.engines import RECOGNITION
 from ..shape.filters import chain, library
 from ..shape.filters.stages import preset_stages
 from .pipeline import Pipeline, label, stamp
 
 
+def timing(engine):
+    route = RECOGNITION.get(engine)
+    if route and route.provider == 'listener':
+        return 'Unavailable'
+    return 'While speaking' if route and route.words_during_capture else 'After stop'
+
+
 def describe(plan):
     return dict(preset=plan.preset, delivery=plan.delivery_name,
                 action=plan.action, steps=[label(stage) for stage in plan.stages],
+                step_info=list(plan.step_info), plan_revision=plan.plan_revision,
                 editing=plan.luna.mode if plan.luna else 'off')
 
 
