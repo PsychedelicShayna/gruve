@@ -48,7 +48,7 @@ def _read(home, name, method):
 def review(home, name, method=None):
     """Build the confirmation from saved data, independently of the active pointer."""
     home.ensure()
-    with chain.lock(home, timeout=.5):
+    with chain.lock(home, timeout=.5, shared=True):
         return _read(home, name, method).public()
 
 

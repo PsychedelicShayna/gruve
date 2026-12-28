@@ -37,20 +37,21 @@ def has_manifest(path):
 
 
 @contextmanager
-def lock(home, *, timeout=None, follow_root=False):
+def lock(home, *, timeout=None, follow_root=False, shared=False):
     """Serialize compare-and-replace with other editors and preset mutations."""
     # Read-only recorder snapshots support dotfile links. Editors still
     # refuse to replace content under an aliased presets root.
     folder = home.presets.resolve(strict=True) if follow_root else home.presets
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    operation = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
     try:
         if timeout is None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, operation)
         else:
             deadline = time.monotonic() + timeout
             while True:
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fd, operation | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
@@ -235,7 +236,7 @@ def _identity(path):
 def _revision(sources):
     # Include executable edits and referenced manifests, not just the visible order.
     snapshot = []
-    for source, (spec, available) in sources.items():
+    for source, (spec, available) in sorted(sources.items()):
         sidecar = manifest(source)
         snapshot.append((source.name, source.lstat().st_ino, spec,
                          _identity(sidecar) if has_manifest(source) else None,
@@ -257,7 +258,12 @@ def _available(home, name, resolver):
 
 def _in_use(home, path):
     """Whether dictation runs this filter now, directly or through the active one."""
+    from .library import active_path
     active = home.preset()
+    if home.active_preset.is_symlink():
+        direct = active_path(home)
+        if direct is not None and direct.is_relative_to(path.resolve()):
+            return True
     if active is None or active == path.name:
         return active is not None
     resolver = _Resolver(home)

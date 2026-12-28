@@ -8,7 +8,7 @@ import json
 import os
 import shutil
 import stat
-from contextlib import contextmanager, ExitStack, nullcontext
+from contextlib import contextmanager, ExitStack, nullcontext, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
@@ -67,17 +67,23 @@ def _entries(path):
 
 
 def _revision(path):
-    """A changed prompt, unreferenced script or nested resource also dirties a save."""
-    paths = [path]
+    """Review editable files and execution inputs. Ignore logs and runtime caches."""
     if path.is_dir():
-        paths.extend(sorted(path.rglob('*')))
+        info = path.lstat()
+        snapshot = [(path.name, (info.st_dev, info.st_ino, info.st_mode))]
+        paths = sorted(p for p in path.iterdir() if p.name in ('.chain.json', 'system-prompt.md')
+                       or not p.name.startswith('.') and (p.is_symlink() or executable(p)))
     else:
-        if prompt := _companion(path):
-            paths.append(prompt)
+        snapshot = []
+        paths = _paths(path)
         if chain.has_manifest(path):
             paths.append(chain.manifest(path))
-    data = [(str(p.relative_to(path.parent)), chain._identity(p)) for p in paths]
-    return hashlib.sha256(repr(data).encode()).hexdigest()
+        # Remember name collisions even when a script's prompt is absent.
+        neighbor = path.with_suffix('.md')
+        if os.path.lexists(neighbor) and neighbor not in paths:
+            paths.append(neighbor)
+    snapshot.extend((p.name, chain._identity(p)) for p in paths)
+    return hashlib.sha256(repr(snapshot).encode()).hexdigest()
 
 
 def _reachable(name, graph):
@@ -120,11 +126,21 @@ class Library:
         self.active = home.preset()
         for name in home.preset_names():
             self.rows[name] = self._scan(name)
-        current = _reachable(self.active, self.graph)
+        self.callers = {}
+        for caller, deps in self.graph.items():
+            for child in set(deps):
+                self.callers.setdefault(child, []).append(caller)
+        direct = library.active_path(home) if home.active_preset.is_symlink() else None
+        owner = self.active
+        if direct and direct.is_relative_to(root := home.presets.resolve()) and direct != root:
+            owner = direct.relative_to(root).parts[0]
+        self.selection = (self.active, chain._identity(home.active_preset)) if direct else self.active
+        current = _reachable(owner, self.graph)
         for name, row in self.rows.items():
             row['active'] = name in current
             row['selected'] = name == self.active
-            row['used_by'] = [p for p, deps in self.graph.items() if name in deps]
+            row['used_by'] = self.callers.get(name, [])
+            row['callers'] = sorted(_reachable(name, self.callers) - {name})
             row['revision'] = self.stamp(name)
             local = {p['name']: p for p in row['files'] if p['kind'] in ('python', 'action', 'executable')}
             row['problems'] = [_problem(s, local, self.rows) for s in row['stages']]
@@ -134,9 +150,11 @@ class Library:
                    action=False, editing='off', needs_approval=False, legacy=False,
                    repairable=False, models=[])
         try:
-            path = chain._target(self.home, name)
-            self.paths[name] = path
+            path = library.preset_path(self.home, name, allow_links=True)
             row['folder'] = path.is_dir()
+            if row['folder'] and any(p.is_symlink() for p in path.iterdir()):
+                raise ValueError(f'Pipeline {name!r} contains symlinks. Remove the links before editing.')
+            self.paths[name] = path
             row['legacy'] = not chain.has_manifest(path)
             row['kind'] = source_files.kind(path) if row['legacy'] else 'pipeline'
             row['files'] = list(_entries(path))
@@ -158,11 +176,14 @@ class Library:
         return row
 
     def stamp(self, name):
-        covered = [(n, self.versions.get(n)) for n in sorted(_reachable(name, self.graph))]
-        row = self.rows[name]
-        # Saving under a new set of callers or a newly active selection has
-        # different consequences. Make that visible before accepting the write.
-        return hashlib.sha256(repr((covered, row['active'], row['used_by'])).encode()).hexdigest()
+        # Editing a linked child can affect the complete calling graph, including
+        # a sibling which may already deliver an action. Unrelated folders stay independent.
+        covered = set()
+        for caller in _reachable(name, self.callers):
+            covered.update(_reachable(caller, self.graph))
+        versions = [(n, self.versions.get(n)) for n in sorted(covered)]
+        selection = self.selection if self.rows[name]['active'] else None
+        return hashlib.sha256(repr((versions, selection)).encode()).hexdigest()
 
     def document(self, name):
         row = self.rows.get(name)
@@ -172,26 +193,27 @@ class Library:
             raise ValueError(row['error'])
         path = self.paths[name]
         if not row['error']:
-            doc = chain.load(self.home, name)
+            local = self.resolver.sources[path][1]
+            revision = chain._revision(self.resolver.sources)
         else:
             # A missing reference should be removable without hand-editing JSON.
-            files = chain._files(path)
-            doc = dict(name=name, input=self.home.input_method() or DEFAULT_INPUT, revision=None,
-                       stages=row['stages'], files=[_link(n, [p], source_files.python_script(p))
-                                                  for n, p in files.items()],
-                       presets=[_link(n, self.resolver.compiled[self.paths[n]][0], r['kind'] == 'python')
-                                for n, r in self.rows.items() if n != name and not r['error'] and r['editing'] == 'off'])
+            local, revision = chain._files(path), None
+        doc = dict(name=name, input=self.home.input_method() or DEFAULT_INPUT, revision=revision,
+                   stages=row['stages'], files=[_link(n, [p], source_files.python_script(p))
+                                                for n, p in local.items()],
+                   presets=[_link(n, self.resolver.compiled[self.paths[n]][0], r['kind'] == 'python')
+                            for n, r in self.rows.items() if n != name and not r['error'] and r['editing'] == 'off'])
         return {**row, **doc, 'entries': row['files'], 'stamp': row['revision'],
                 'references': {k: r['revision'] for k, r in self.rows.items() if k != name}}
 
 
 def catalog(home):
-    with chain.lock(home):
+    with chain.lock(home, shared=True):
         return list(Library(home).rows.values())
 
 
 def document(home, name):
-    with chain.lock(home):
+    with chain.lock(home, shared=True):
         return Library(home).document(name)
 
 
@@ -203,7 +225,7 @@ def _file(path, doc, filename):
 
 
 def read(home, name, filename):
-    with chain.lock(home):
+    with chain.lock(home, shared=True):
         library_view = Library(home)
         doc = library_view.document(name)
         path = library_view.paths[name]
@@ -254,6 +276,8 @@ def _prepare(path, doc, changes):
             raise ValueError('Expected text up to 256 KiB')
         elif kind == 'python':
             source_files.check_python(name, source)
+            if path.is_file() and source_files.paired_prompt(source) and not _companion(path):
+                _check_stem(path, paired=True, exclude=path)
         if source != original:
             prepared[name] = (target, source, 0o700 if kind == 'python' else 0o600)
     return prepared
@@ -356,7 +380,7 @@ def _copy_folder(path, dest):
     chain._files(dest)  # Also reject a link that appeared during staging.
 
 
-def save(home, name, stamp, stages, changes, *, native=True, allow_luna=False, allow_action=False, references=None):
+def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_action=False, references=None):
     """Commit one document. Capture legacy order before adding a file to a folder."""
     with chain.lock(home):
         view = Library(home)
@@ -372,6 +396,10 @@ def save(home, name, stamp, stages, changes, *, native=True, allow_luna=False, a
                     references[target] != doc['references'].get(target)):
                 raise Changed(f'Review the saved version of {target} before linking it')
         prepared = _prepare(path, doc, changes)
+        direct = library.active_path(home) if home.active_preset.is_symlink() else None
+        if direct and any(source is None and target.resolve() == direct
+                          for target, source, _ in prepared.values()):
+            raise ValueError('This file is selected directly. Switch pipelines before removing it.')
         write_order = proposed != doc['stages'] or bool(path.is_dir() and doc['legacy'] and prepared)
         if not prepared and not write_order:
             return doc
@@ -401,6 +429,8 @@ def save(home, name, stamp, stages, changes, *, native=True, allow_luna=False, a
 
 def _checked(home, name, stamp):
     view = Library(home)
+    if name in view.rows and name not in view.paths:
+        raise ValueError(view.rows[name]['error'])
     if name not in view.paths or view.rows[name]['revision'] != stamp:
         raise Changed('The selected item changed since it was reviewed')
     return view.paths[name]
@@ -417,6 +447,19 @@ def create(home, name):
         return Library(home).document(name)
 
 
+def _check_stem(target, *, paired, exclude=None):
+    """Do not adopt a stranger's text or displace the owner of a paired prompt."""
+    neighbor = target.with_suffix('.md')
+    if paired and (target == neighbor or os.path.lexists(neighbor)):
+        raise ValueError('Choose a different name to keep the paired prompt separate')
+    for other in target.parent.iterdir():
+        if (other == exclude or other.name.startswith('.') or other.with_suffix('.md') != neighbor
+                or not source_files.python_script(other)):
+            continue
+        if paired or _companion(other):
+            raise ValueError('That name conflicts with another script’s prompt')
+
+
 def _parts(source, target):
     """Keep a standalone program, its order and its prompt together."""
     pairs = [(source, target)]
@@ -425,6 +468,8 @@ def _parts(source, target):
             raise ValueError('Keep the final command designation when renaming')
         if chain.has_manifest(source):
             pairs.append((chain.manifest(source), chain.manifest(target)))
+        if source_files.python_script(source):
+            _check_stem(target, paired=source_files.paired_prompt(source_files.read(source)))
         if prompt := _companion(source):
             sibling = target.with_suffix('.md')
             if (sibling == target or sibling == prompt or os.path.lexists(sibling)
@@ -525,6 +570,7 @@ def create_script(home, name, source):
     source_files.check_python(name, source)
     with chain.lock(home), TemporaryDirectory(dir=home.presets, prefix='.script-') as directory:
         target = library.new_path(home, name)
+        _check_stem(target, paired=source_files.paired_prompt(source))
         staged = Path(directory) / name
         files.save(staged, source)
         staged.chmod(0o700)

@@ -37,6 +37,7 @@ class LibraryTests(TestCase):
         return gallery.document(self.home, name)
 
     def save(self, doc, stages=None, changes=(), **kwargs):
+        kwargs.setdefault('native', True)
         return gallery.save(self.home, doc['name'], doc['stamp'], stages, list(changes),
                             references=doc['references'], **kwargs)
 
@@ -242,3 +243,75 @@ class LibraryTests(TestCase):
                      '#!/usr/bin/env no-python', '#!/bin/echo python3', '#!python3'):
             self.assertFalse(source_files.python_header(line), line)
         self.assertIsNone(source_files.model_info('raise RuntimeError("do not execute")'))
+
+    def test_nested_selection_and_broken_callers_stay_protected(self):
+        self.home.active_preset.unlink(missing_ok=True)
+        self.home.active_preset.symlink_to(self.script)
+        doc = self.doc()
+        self.assertTrue(doc['active'])
+        self.assertFalse(doc['selected'])
+        self.assertTrue(chain.load(self.home, doc['name'])['active'])
+        with self.assertRaises(gallery.NativeOnly):
+            self.save(doc, [], native=False)
+        with self.assertRaisesRegex(ValueError, 'selected directly'):
+            self.save(doc, [], [edit(self.script.name, None, self.script.read_text())])
+        self.home.select_preset('none')
+        parent = self.save(gallery.create(self.home, 'parent'), [link('cleanup-luna'), dict(type='trim')])
+        self.home.select_preset('parent')
+        (self.home.presets/'parent'/'.chain.json').write_text(
+            '{"version":1,"stages":[{"type":"preset","name":"cleanup-luna"},{"type":"preset","name":"lost"}]}')
+        self.assertTrue(self.doc()['active'])
+        self.assertEqual(parent['stages'][0], link('cleanup-luna'))
+
+    def test_impact_stamps_include_callers_and_selection_identity_but_ignore_runtime_files(self):
+        for name in ('first', 'other'):
+            self.save(gallery.create(self.home, name), [link('cleanup-luna')])
+        self.home.select_preset('first')
+        draft = self.doc()
+        self.home.select_preset('other')
+        with self.assertRaises(gallery.Changed):
+            self.save(draft, [])
+        draft = self.doc()
+        self.save(self.doc('first'), [dict(type='trim'), link('cleanup-luna')])
+        with self.assertRaises(gallery.Changed):
+            self.save(draft, [])
+        draft = self.doc()
+        self.save(gallery.create(self.home, 'parent'), [link('first')])
+        with self.assertRaises(gallery.Changed):
+            self.save(draft, [])
+        draft = self.doc()
+        self.assertEqual(draft['callers'], ['first', 'other', 'parent'])
+        (self.folder/'__pycache__').mkdir()
+        (self.folder/'run.log').write_text('runtime only')
+        self.save(draft, [STEP, dict(type='upper')])
+        self.assertEqual((self.folder/'run.log').read_text(), 'runtime only')
+
+    def test_draft_cannot_take_a_prompt_by_choosing_an_existing_stem(self):
+        paired = CODE + "from pathlib import Path\nprompt = Path(__file__).with_suffix('.md')\n"
+        doc = gallery.create_script(self.home, 'one.py', paired)
+        neighbor = self.home.presets/'two.md'
+        neighbor.write_text('independent')
+        for operation in (gallery.rename, gallery.duplicate):
+            with self.assertRaisesRegex(ValueError, 'prompt'):
+                operation(self.home, 'one.py', doc['stamp'], 'two.py')
+        with self.assertRaisesRegex(ValueError, 'prompt'):
+            gallery.create_script(self.home, 'two.py', paired)
+        other = gallery.create_script(self.home, 'two.py', CODE)
+        with self.assertRaisesRegex(ValueError, 'prompt'):
+            self.save(other, changes=[edit('two.py', paired, CODE)])
+        doc = self.save(doc, changes=[edit('one.md', 'instructions')])
+        with self.assertRaisesRegex(ValueError, 'prompt'):
+            gallery.duplicate(self.home, 'two.py', self.doc('two.py')['stamp'], 'one')
+        self.assertEqual(neighbor.read_text(), 'independent')
+        self.assertEqual(self.doc('one.py')['stamp'], doc['stamp'])
+
+    def test_bad_links_are_explained_and_reads_share_the_recording_lock(self):
+        with chain.lock(self.home, shared=True):
+            self.assertTrue(self.home.resolve())
+            self.assertTrue(gallery.catalog(self.home))
+        (self.folder/'link').symlink_to('system-prompt.md')
+        row = next(r for r in gallery.catalog(self.home) if r['name'] == self.folder.name)
+        self.assertTrue(row['folder'])
+        self.assertIn('symlinks', row['error'])
+        with self.assertRaisesRegex(ValueError, 'symlinks'):
+            gallery.trash(self.home, row['name'], row['revision'])

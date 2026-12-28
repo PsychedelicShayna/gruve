@@ -74,7 +74,7 @@ class Home(Presets, InputMethods):
 
     def resolve(self):
         self.ensure()
-        with chain.lock(self, timeout=.5, follow_root=True):
+        with chain.lock(self, timeout=.5, follow_root=True, shared=True):
             plan = Pipeline(self.preset(), self.stages(), self.resolve_input(), self.input_method())
             if plan.luna:
                 self.check_luna(plan.preset, plan.luna)
