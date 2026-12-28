@@ -1,0 +1,97 @@
+"""The tree, graph, recorder and worker must agree after a file move."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ..service.pipeline import Home, stage_identity
+from ..shape.filters import chain, library
+from . import syntax, worker
+from .files import identity, program
+from .library import entries, mkdir, move, save, uses
+
+
+class Files(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.home = Home(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.root = self.home.presets
+        self.root.mkdir()
+        self.folder = mkdir(self.home, self.root, "Notes")
+        self.prompt = self.folder/"system-prompt.md"
+        self.script = self.folder/"10-cleanup.py"
+        self.graph = self.root/"notes.post.py"
+        self.local = (
+            "#!/usr/bin/env python3\nfrom gruve.shape.filters.cleanup import instructions\n"
+            "def transform(text):\n    return '✔ ' + instructions(__file__) + text  # keep\n"
+        )
+        self.prompt.write_text("word ")
+        self.script.write_text(self.local)
+        self.script.chmod(0o700)
+        self.draft = syntax.create(syntax.read(syntax.create()).diagram.add("Notes/10-cleanup.py", "said")[0])
+
+    def change(self, old, new):
+        stamp = next(entry.stamp for entry in entries(self.root) if entry.path == old)
+        return move(self.home, old, new, stamp)
+
+    async def test_new_draft_has_no_effect_on_disk(self):
+        before = entries(self.root)
+        result = await worker.launch(self.root, self.graph, "one", draft=self.draft)
+        self.assertEqual(worker.output(result), "✔ word one")
+        self.assertEqual(entries(self.root), before)
+
+    async def test_prompt_at_top_level_and_stale_recording(self):
+        save(self.home, self.graph, self.draft, None)
+        shared = self.root/"system-prompt.md"
+        self.assertEqual(self.change(self.prompt, shared), 1)
+        self.assertEqual(uses(self.root, shared), (self.script,))
+        self.assertEqual(self.script.read_text(), self.local.replace("instructions(__file__)",
+                                                                  "instructions(__file__, '../system-prompt.md')"))
+        self.assertTrue(os.access(self.script, os.X_OK))
+        plan = program(self.root, self.graph)
+        old = stage_identity(self.script)
+        self.assertEqual(worker.output(await worker.execute(plan, "two")), "✔ word two")
+        save(self.home, shared, "number ", identity(shared))
+        self.assertNotEqual(old, stage_identity(self.script))
+        self.assertNotEqual(plan, program(self.root, self.graph))
+
+    async def test_folder_moves_retarget_only_real_calls_and_keep_selection(self):
+        save(self.home, self.graph, self.draft + "# Notes/10-cleanup.py\n", None)
+        self.home.select_preset(self.folder.name)
+        self.assertEqual(self.change(self.folder, self.root/"Daily notes"), 1)
+        self.assertEqual(self.home.preset(), "Daily notes")
+        self.assertIn("# Notes/10-cleanup.py", self.graph.read_text())
+        self.assertEqual(worker.output(await worker.execute(program(self.root, self.graph), "three")),
+                         "✔ word three")
+        self.assertEqual(self.change(self.graph, self.root/"new.post.py"), 0)
+
+    def test_no_lost_edits_links_or_clobbers(self):
+        stamp = save(self.home, self.graph, self.draft, None)
+        self.graph.write_text("# changed\n")
+        with self.assertRaises(ValueError):
+            save(self.home, self.graph, self.draft, stamp)
+        with self.assertRaises(FileExistsError):
+            save(self.home, self.graph, self.draft, None)
+        with self.assertRaises(ValueError):
+            save(self.home, self.root.parent/"outside.py", self.draft, None)
+        (self.root/"other").symlink_to(self.folder)
+        with self.assertRaises(ValueError):
+            save(self.home, self.root/"other"/"copy.py", self.draft, None)
+        with chain.scripts_in_use(self.home):
+            with self.assertRaises(ValueError):
+                self.change(self.prompt, self.root/"shared.md")
+        self.assertEqual(self.graph.read_text(), "# changed\n")
+
+    def test_move_rolls_back_all_replacements(self):
+        original = library.rename
+
+        def refuse(src, dst, **kw):
+            if src == self.prompt:
+                raise PermissionError
+            original(src, dst, **kw)
+
+        with patch.object(library, "rename", refuse), self.assertRaises(PermissionError):
+            self.change(self.prompt, self.root/"shared.md")
+        self.assertEqual(self.script.read_text(), self.local)
+        self.assertTrue(self.prompt.exists())
+        self.assertFalse(list(self.root.rglob(".studio-*")))

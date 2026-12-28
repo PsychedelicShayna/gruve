@@ -54,8 +54,13 @@ def _entries(path, candidates=None):
             try:
                 entry['model'], prompt_name = inspection.adapter(item, chain._identity(item))
                 if entry['model']:
-                    expected = item.with_name(prompt_name)
-                    entry['prompt'] = expected.name
+                    expected = item.parent / prompt_name
+                    if not expected.resolve().is_relative_to(path.parent.resolve()):
+                        raise ValueError('The prompt is outside this library')
+                    if expected.parent == item.parent:
+                        entry['prompt'] = expected.name
+                    else:
+                        entry['prompt_reference'] = prompt_name
                     if expected.is_symlink() or not expected.is_file() or executable(expected):
                         entry['problem'] = f'Missing or invalid prompt · {expected.name}'
             except (OSError, ValueError, RecursionError):

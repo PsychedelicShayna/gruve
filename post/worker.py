@@ -30,7 +30,7 @@ async def launch(root, file, text, *, revision="", draft=None, trace=True):
 
 
 async def evaluate(root, entry, data):
-    entry = checked(root, entry)
+    entry = checked(root, entry, exists=data["draft"] is None)
     if data["revision"] and program(root, entry).revision != data["revision"]:
         raise ValueError("A referenced file changed.")
     engine = Runtime(root, trace=data["trace"])

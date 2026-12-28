@@ -50,7 +50,7 @@ class Runtime:
             self.events.append(data)
 
     def load(self, path):
-        path = inside(self.root, path)
+        path = self.address(path)
         if path not in self.modules:
             namespace = {"__file__": str(path), "__name__": "gruve_post_processor"}
             source = self.drafts[path] if path in self.drafts else path.read_bytes()
@@ -65,8 +65,18 @@ class Runtime:
             self.modules[path] = function
         return self.modules[path]
 
+    def address(self, path):
+        # A new graph can be tested at its eventual path without publishing a
+        # temporary executable or changing what the recorder can select.
+        if path in self.drafts:
+            from .files import checked
+            if path.suffix != ".py":
+                raise ValueError("Choose a Python file.")
+            return checked(self.root, path, exists=False)
+        return inside(self.root, path)
+
     async def invoke(self, file, value, name, stack=()):
-        path = inside(self.root, file)
+        path = self.address(file)
         if path in stack or len(stack) >= 32:
             raise ValueError(f"Recursive post-processor at {path.name}.")
         function = self.load(path)
@@ -84,7 +94,7 @@ class Runtime:
         if isinstance(entry, Graph):
             result = await self._flow(entry, value, "", (entry.path,))
         else:
-            path = inside(self.root, Path(entry))
+            path = self.address(Path(entry))
             function = self.load(path)
             if isinstance(function, Graph):
                 result = await self._flow(function, value, "", (path,))

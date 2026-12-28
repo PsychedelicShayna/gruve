@@ -184,10 +184,13 @@ def _template(source):
     if len(args) != len(call.keywords):
         return None
     prompt = args.pop('prompt', None)
-    if prompt is None or ast.unparse(prompt) not in (
+    linked = (isinstance(prompt, ast.Call) and ast.unparse(prompt.func) == 'instructions'
+              and not prompt.keywords and len(prompt.args) == 2 and ast.unparse(prompt.args[0]) == '__file__'
+              and isinstance(prompt.args[1], ast.Constant) and isinstance(prompt.args[1].value, str))
+    if prompt is None or not linked and ast.unparse(prompt) not in (
             'instructions(__file__)', "Path(__file__).with_suffix('.md').read_text(encoding='utf-8')"):
         return None
-    if (ast.unparse(prompt) == 'instructions(__file__)' and local not in imports
+    if ((linked or ast.unparse(prompt) == 'instructions(__file__)') and local not in imports
             or ast.unparse(prompt).startswith('Path(') and 'from pathlib import Path' not in imports):
         return None
     if set(args) - {'provider', 'model', 'tier', 'effort', 'thinking'}:

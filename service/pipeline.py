@@ -4,6 +4,7 @@ A failing or empty text stage falls back to the raw transcript. A terminal
 action owns delivery instead; its pipeline never falls back to pasting.
 """
 from dataclasses import dataclass, field
+from functools import lru_cache
 import hashlib
 import stat
 from time import monotonic
@@ -31,6 +32,19 @@ def stamp(path):
         return None
 
 
+@lru_cache(maxsize=256)
+def _shared_prompts(stage, ident):
+    # Keep only literal dependency paths in the cache. Never load a program to inspect it.
+    if not ident or stage.suffix != '.py' or not isinstance(ident[0], int) or ident[3] > 16 * 1024:
+        return ()
+    from ..post.files import references
+    try:
+        text = source_files.read(stage, expected=ident)
+        return tuple(stage.parent / r.path for r in references(text) if r.kind == 'prompt' and '\0' not in r.path)
+    except (OSError, ValueError, RecursionError):
+        return ()
+
+
 def stage_identity(stage):
     if not isinstance(stage, Path):
         return None
@@ -38,7 +52,9 @@ def stage_identity(stage):
     # own same-stem file. Track both, including for legacy aliases.
     prompt = stage.with_name('system-prompt.md')
     alternate = stage.with_suffix('.md')
-    return stamp(stage), stamp(prompt), stamp(alternate) if alternate != prompt else None
+    ident = stamp(stage)
+    return (ident, stamp(prompt), stamp(alternate) if alternate != prompt else None,
+            tuple(map(stamp, _shared_prompts(stage, ident))))
 
 
 @dataclass(frozen=True)
