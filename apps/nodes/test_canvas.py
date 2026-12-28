@@ -115,6 +115,13 @@ class CanvasTests(WindowCase):
         self.press(Qt.Key_Return, on=self.canvas.card.field)
         self.assertIn("paste(prefer(tidy, said), keys='ctrl+v'),", self.body)
 
+    def test_a_wire_is_not_offered_where_it_would_lead_back_into_itself(self):
+        self.canvas.add(self.window.shelf.library['trim'], (900, 200), after=End('tidy'))
+        added = next(part.id for part in self.canvas.drawing.parts if part.calls == 'trim')
+        self.canvas.pick({added})
+        self.press(Qt.Key_W)
+        self.assertEqual([name for name, *_ in self.canvas.card.items], ['paste', 'Comes out'])
+
     def test_a_name_that_cannot_be_used_is_explained_and_changes_nothing(self):
         heard = []
         self.canvas.said.connect(lambda text, is_problem: heard.append((text, is_problem)))

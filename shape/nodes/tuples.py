@@ -383,6 +383,16 @@ def sort_parts(parts: Iterable[Part]) -> list[Part]:
     return result
 
 
+def find_sources(drawing: Drawing, id: str) -> set[str]:
+    """The part itself and all it needs. A wire from it to one of these would be a loop."""
+    found, left = set(), [id]
+    while left:
+        if (part := drawing.part(left.pop())) and part.id not in found:
+            found.add(part.id)
+            left += [end.part for socket in part.sockets for end in socket.ends]
+    return found
+
+
 def find_free_name(wanted: str, taken) -> str:
     wanted = re.sub(r'\W+', '_', wanted.strip().lower()).strip('_') or 'part'
     wanted = f'{wanted}_' if keyword.iskeyword(wanted) or wanted[0].isdigit() else wanted

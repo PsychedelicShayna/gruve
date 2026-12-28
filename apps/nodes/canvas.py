@@ -507,12 +507,12 @@ class Canvas(QGraphicsView):
             card.chosen.connect(lambda name: self.open_wiring(id, name))
             return self._show_card(card, self.mapFromScene(piece.pos() + QPointF(piece.width + 14, 0)), id)
         start = Start(id, outputs[0] if pin is None else pin)
-        items = []
+        items, sources = [], tuples.find_sources(self.drawing, id)
         for part in self.drawing.parts:
             other = self.pieces[part.id]
             names = dict.fromkeys(row.name for row in other.rows if row.kind in ('input', 'more'))
             taken = {socket.name for socket in part.sockets if start in socket.ends}
-            if part.id != id:
+            if part.id not in sources:
                 title = f'{part.calls} ({part.id})' if part.is_named else part.calls
                 items += [(title, 'node', name, (part.id, name)) for name in names if name not in taken]
         items.append(('Comes out', 'act', '', ('', '')))
