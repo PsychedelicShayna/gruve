@@ -670,8 +670,7 @@ class Canvas(QWidget):
         if found[0] == "in":
             port = next(port for port in card.look.ports if port.name == found[2])
             return f"{port.name} has to be connected" if port.is_needed else port.name
-        result = card.describe_result()
-        return "\n\n".join(filter(None, [card.look.tip, result and card.result.text]))[:1500]
+        return "\n\n".join(filter(None, [card.look.problem, card.look.tip, card.result and card.result.text]))[:1500]
 
     # What is on the screen -------------------------------------------------------------------
 
@@ -681,6 +680,7 @@ class Canvas(QWidget):
             place, scale = self.to_view(self.places[id]), self.scale
             yield {"kind": "node", "name": id, "title": card.look.title, "selected": id in self.selection,
                    "state": card.result.state if card.result else "idle", "shown": card.describe_result(),
+                   "problem": card.look.problem or None,
                    "rect": QRectF(place.x(), place.y(), card.width * scale, card.height * scale)}
             for kind, ends in ("in", card.ins), ("out", card.outs):
                 for key, end in ends.items():

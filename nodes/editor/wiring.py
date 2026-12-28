@@ -9,6 +9,7 @@ from collections import namedtuple
 from PySide6.QtCore import QObject, Signal
 
 from gruve.nodes import reader
+from gruve.nodes.check import Check
 from gruve.nodes.ports import choose_port, find_ports
 from gruve.nodes.writer import CannotEdit, Sketch, read_pins
 
@@ -118,7 +119,7 @@ class Wiring(QObject):
         """Draw the graph as the text has it now."""
         if not self.trail:
             return
-        self.problem = None
+        self.problem, check = None, Check(self.folder)
         try:
             module = self.folder.read_module(self.file)
         except reader.Refused as problem:
@@ -126,18 +127,18 @@ class Wiring(QObject):
         except (OSError, UnicodeDecodeError):
             self.problem = reader.Refused(0, "the file is gone.")
         else:
-            self._draw(module)
+            self._draw(module, check)
         self.canvas.is_old = bool(self.problem)
         if not self.graph:
             self.canvas.clear()
-        elif not self.problem and self.graph.missing:
-            name, line = self.graph.missing[0]
-            self.problem = reader.Refused(line, f"nothing here is called `{name}`.")
+        elif not self.problem:
+            self.problem = check.find_stop(self.file) or \
+                check.find_graph_problem(self.file, self.module, self.graph)
         self.canvas.update()
         self._check_trail()
         self.shown.emit()
 
-    def _draw(self, module):
+    def _draw(self, module, check):
         name = self._find_name(module)
         graph = module.graphs.get(name)
         self.is_plain = name in module.functions and name not in module.graphs
@@ -151,7 +152,8 @@ class Wiring(QObject):
         if self.is_plain:
             graph = draw_plain(module.functions[name]).graphs[name]
         self.module, self.graph = module, graph
-        looks = {id: self._make_look(node) for id, node in graph.nodes.items()}
+        gaps = check.find_gaps(self.file, module, graph)
+        looks = {id: self._make_look(node, gaps.get(id, "")) for id, node in graph.nodes.items()}
         self.canvas.show_graph(graph, looks, {} if self.is_plain else read_pins(module.text).get(name, {}))
 
     def _find_name(self, module):
@@ -195,13 +197,13 @@ class Wiring(QObject):
             return self.folder.find(self.file, self.module, self.name)
         return self.folder.find(self.file, self.module, node.title)
 
-    def _make_look(self, node):
+    def _make_look(self, node, problem):
         found = self.find_function(node)
         kind = KINDS.get(node.kind, node.kind)
         tip = ""
         if node.kind == "call":
             kind = {"class": "function"}.get(found.function.kind, found.function.kind) if found else "unknown"
-            tip = explain(found.function) if found else f"Nothing is known about `{node.title}`."
+            tip = explain(found.function) if found else "" if problem else f"Nothing is known about `{node.title}`."
         elif node.kind == "expression":
             tip = node.title
         elif node.kind == "or":
@@ -210,7 +212,7 @@ class Wiring(QObject):
         ports = [port._replace(is_needed=port.is_needed or port.argument is not None and any(
                      name.id in missing for name in find_setting_names(node.arguments[port.argument])))
                  for port in find_ports(node, found and found.function)]
-        return Look(kind, node.title, ports, tip)
+        return Look(kind, node.title, ports, tip, problem)
 
     def find_users_of(self, path, name):
         """The nodes on the canvas that call this function."""

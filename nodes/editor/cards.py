@@ -7,14 +7,14 @@ from PySide6.QtGui import QColor, QFontMetricsF, QPainterPath, QPen
 from .look import CARD, CARD_LIT, FAINT, GOLD, INK, LINE, MINT, MUTED, RED, SKY, VIOLET, font, mono
 
 # What a node is, for its color: 'input', 'function', 'graph', 'effect', 'expression', 'choice', 'return' or
-# 'unknown'. `ports` are its inputs from ports.py, and `tip` explains it.
-Look = namedtuple("Look", "kind title ports tip", defaults=("",))
+# 'unknown'. `ports` are its inputs from ports.py, and `tip` explains it. `problem` is why it cannot work, or ''.
+Look = namedtuple("Look", "kind title ports tip problem", defaults=("", ""))
 # What a run gave. `state` is 'value', 'nothing', 'failed', 'cancelled', 'idle' or 'running'. `parts` has the
 # value of each wire of a tuple.
 Result = namedtuple("Result", "state text parts", defaults=("", None))
 
 ACCENTS = {"input": INK, "function": MINT, "graph": VIOLET, "effect": GOLD, "expression": SKY, "choice": SKY,
-           "return": MUTED, "unknown": RED}
+           "return": MUTED, "unknown": MUTED}
 STATES = {"value": INK, "nothing": MUTED, "failed": RED, "cancelled": FAINT, "idle": FAINT, "running": GOLD}
 HEAD, ROW, NARROWEST, WIDEST, SIDE = 32, 21, 128, 320, 14
 REACH = 11  # How far from the middle of a port it can still be hit.
@@ -29,7 +29,8 @@ class Card:
 
     def __init__(self, node, look, result=None, sources=()):
         """`sources` says for each input what the wire is called that ends there."""
-        self.node, self.look, self.result, self.sources = node, look, result, sources
+        self.node, self.look, self.sources = node, look, sources
+        self.result = None if look.problem else result  # What it gave before does not count any more.
         self.title_font = mono(12) if look.kind == "expression" else font(13, 600)
         self.small, self.code = font(12), mono(11)
         self.rows = [self._describe_port(port) for port in look.ports]
@@ -51,6 +52,8 @@ class Card:
         return port, title, value, argument is None
 
     def _describe_result(self):
+        if self.look.problem:
+            return [("", self.look.problem, "failed")]
         if not self.result:
             return []
         state, text, parts = self.result
@@ -70,6 +73,8 @@ class Card:
             beside = right[number + 1] if number + 1 < len(right) else 0
             said = code.horizontalAdvance(value) + 24 if value else 0
             widths.append(24 + small.horizontalAdvance(name) + said + beside)
+        if self.look.problem:
+            widths.append(code.horizontalAdvance(self.look.problem) + 2 * SIDE)
         # What a run gave is cut off to fit, so that the graph stays where it is when words run through it.
         self.width = min(max(*widths, NARROWEST if not is_pill else 100), WIDEST)
         count = max(len(self.rows), len(self.names) - 1)
@@ -87,9 +92,10 @@ class Card:
 
     def draw(self, painter, *, is_selected=False, is_hovered=False, wired=(), taken=(), result_opacity=1):
         """Draw at the painter's origin. `wired` are the names of inputs with a wire, `taken` the used outputs."""
-        accent = QColor(ACCENTS[self.look.kind])
+        problem = self.look.problem
+        accent = QColor(RED if problem else ACCENTS[self.look.kind])
         frame = QRectF(0, 0, self.width, self.height)
-        edge = QColor(MINT if is_selected else "#506179" if is_hovered else LINE)
+        edge = QColor(MINT if is_selected else RED if problem else "#506179" if is_hovered else LINE)
         painter.setPen(QPen(edge, 2 if is_selected else 1.2))
         painter.setBrush(QColor(CARD_LIT if is_selected else CARD))
         painter.drawRoundedRect(frame, 9, 9)
@@ -102,7 +108,7 @@ class Card:
             self._draw_row(painter, HEAD + number * ROW, *row, row[0].name in wired)
         self._draw_outputs(painter, accent, taken)
         if self.lines:
-            painter.setOpacity(painter.opacity() * result_opacity)
+            painter.setOpacity(painter.opacity() * (1 if problem else result_opacity))
             self._draw_result(painter)
 
     def _draw_head(self, painter, accent):
@@ -113,7 +119,7 @@ class Card:
             painter.setBrush(accent)
             painter.drawPath(self._make_mark(QPointF(15, HEAD / 2)))
         painter.setFont(self.title_font)
-        painter.setPen(accent if is_pill or self.look.kind == "unknown" else QColor(INK))
+        painter.setPen(accent if is_pill or self.look.problem else QColor(INK))
         right = QFontMetricsF(self.small).horizontalAdvance(self.names[0]) + 20 if self.names else 8
         room = self.width - left - right
         painter.drawText(QRectF(left, 0, room, HEAD), Qt.AlignVCenter,
@@ -187,5 +193,5 @@ class Card:
                              shorten(text, metrics, self.width - left - 6) or "(empty)")
 
     def describe_result(self):
-        """The text under the node, as it is shown."""
+        """The text at the foot of the node, as it is shown."""
         return "\n".join(name + " ".join(text.split()) for name, text, _ in self.lines)

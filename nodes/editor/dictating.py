@@ -2,6 +2,7 @@
 from PySide6.QtCore import QFileSystemWatcher, QObject, QPoint
 
 from gruve.nodes import reader, take
+from gruve.nodes.check import Check
 from gruve.nodes.dictation import Dictation
 from gruve.nodes.writer import CannotEdit
 
@@ -94,13 +95,9 @@ class Dictating(QObject):
 
     def find_problem(self, path):
         """What keeps a saved file from running, or None."""
-        try:
-            graph = self.folder.read_module(path).graphs.get("process")
-        except reader.Refused as problem:
-            return problem
-        except (OSError, UnicodeDecodeError) as error:
-            return reader.Refused(0, str(error))
-        return graph if isinstance(graph, reader.Refused) else None
+        problem = Check(self.folder).find_stop(path)
+        graph = None if problem else self.folder.read_module(path).graphs.get("process")
+        return graph if isinstance(graph, reader.Refused) else problem
 
     def use(self, path, called=""):
         """Let GRUVE dictate through a file. Everything is saved first, because GRUVE reads what is on the disk."""
@@ -111,7 +108,7 @@ class Dictating(QObject):
                 return  # What is in the way was said already.
             problem = self.find_problem(path)
             if problem:
-                window.say(f"{path} cannot be used yet. Line {problem.line}: {problem.why}", is_bad=True)
+                window.say(f"{path} cannot be used yet. {problem.tell(path)}", is_bad=True)
                 return
             try:
                 link = self.dictation.use(path, called)

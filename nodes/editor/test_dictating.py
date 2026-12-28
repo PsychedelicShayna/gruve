@@ -55,6 +55,9 @@ class Dictating(WindowCase, DictationCase):
         self.type("gg/upper<CR>cwupper(<Esc>")
         self.push("Use for dictation")
         self.assertIn("notes.py cannot be used yet. Line 5", self.window.drawing.said)
+        self.type("uggOfrom words import tidy<Esc>")
+        self.push("Use for dictation")
+        self.assertIn("notes.py cannot be used yet. Line 1: there is no words.py", self.window.drawing.said)
         self.assertEqual(self.list_presets(), {})
 
     def test_a_name_that_gruve_has_already_is_asked_for(self):

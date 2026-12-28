@@ -49,7 +49,6 @@ class Begin(WindowCase):
         self.assertIn("Python already has a module `json`", self.read_label("Problem with the name"))
         self.assertFalse(self.find_widget("Create").isEnabled())
 
-
     def test_a_folder_opens_with_the_post_processor_that_was_changed_last(self):
         for when, path in enumerate(("old.py", "newer.py", "newest.py", "shared/text.py")):
             text = "def tidy(text):\n    return text\n" if "/" in path else NOTES
@@ -78,6 +77,7 @@ class Begin(WindowCase):
 
     def test_a_post_processor_with_a_syntax_error_says_so_until_it_is_mended(self):
         self.write("notes.py", NOTES.replace("process(heard)", "process(heard"))
+        self.write("shared/text.py", "def tidy(text):\n    return text.strip()\n")
         self.start()
         self.assertEqual((self.wiring.file, self.wiring.problem.line), ("notes.py", 16))
         self.assertEqual(self.read_label("Welcome"), "This cannot be drawn yet")

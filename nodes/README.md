@@ -74,6 +74,8 @@ Files can be renamed and moved in the list on the left. Whatever imports or name
 
 ## When something goes wrong
 
+A node that needs something that is not there turns red before anything runs. It may be a file, a function or a prompt, and the node says which. The file turns red in the list as well, as it does if its graph cannot be drawn.
+
 ![The last dictation failed in one line, and the results name it](docs/failed.png)
 
 If a post-processor fails while you dictate, a notification names the file and the line. GRUVE keeps your words in its history, unless you turned that off. **Last dictation** shows what became of them on every wire, and puts them into the field so that you can try again.
@@ -128,6 +130,7 @@ The text is all there is. Typing and drawing both change the text of an open edi
 | `reader.py`, `ports.py` | From Python to a graph, or to the line that is in the way. The inputs of a node. |
 | `writer.py` | From something done on the canvas to the smallest change of the text. |
 | `folder.py`, `links.py` | The files: moving, deleting, restoring, and the imports that follow. |
+| `check.py`, `outside.py` | What is missing, and what a file can use although it is not in the folder. |
 | `engine.py`, `loader.py`, `worker.py` | Running a graph in a process of its own, also with texts that are not saved. |
 | `dictation.py`, `take.py` | What GRUVE gets, and the record of the last dictation. |
 | `editor/window.py` | The window, which connects all of the following. |

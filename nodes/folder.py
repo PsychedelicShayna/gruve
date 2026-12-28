@@ -14,14 +14,15 @@ import tempfile
 import time
 
 from . import links, reader
+from .check import Check
 from .outside import LIBRARY_FILE, Found, find_in_python, is_known_to_python, library_names, read_library
 from .writer import CannotEdit, is_name, make_post_processor
 
 EXAMPLES = Path(__file__).with_name("examples")
 TRASH = ".trash"
 # Something in the folder. `kind` is 'folder', 'post-processor', 'python', 'text' or 'other'. `items` are what
-# is in a folder, and `functions` those of a Python file. `problem` says why it cannot be read.
-Entry = namedtuple("Entry", "path kind items functions problem", defaults=((), (), None))
+# is in a folder, and `functions` those of a Python file. `problem` says what is in the way of using it, or ''.
+Entry = namedtuple("Entry", "path kind items functions problem", defaults=((), (), ""))
 # Something deleted: when, and where it was.
 Deleted = namedtuple("Deleted", "place path when")
 # A post-processor to begin from: what it does, words to try, and its file.
@@ -121,30 +122,35 @@ class Folder:
 
     def scan(self, folder=""):
         """Everything that is shown of a folder: folders first, then files."""
-        try:
-            found = [one for one in os.scandir(self.place(folder)) if self.is_shown(one.name)]
-        except OSError:
-            return ()
-        entries = []
-        for one in sorted(found, key=lambda one: (not one.is_dir(), one.name.lower())):
-            path = f"{folder}/{one.name}" if folder else one.name
-            if one.is_dir():
-                entries.append(Entry(path, "folder", self.scan(path)))
-            elif one.is_file():
-                entries.append(self.describe(path))
-        return tuple(entries)
+        check = Check(self)
 
-    def describe(self, path):
+        def look(folder):
+            try:
+                found = [one for one in os.scandir(self.place(folder)) if self.is_shown(one.name)]
+            except OSError:
+                return ()
+            entries = []
+            for one in sorted(found, key=lambda one: (not one.is_dir(), one.name.lower())):
+                path = f"{folder}/{one.name}" if folder else one.name
+                if one.is_dir():
+                    entries.append(Entry(path, "folder", look(path)))
+                elif one.is_file():
+                    entries.append(self.describe(path, check))
+            return tuple(entries)
+        return look(folder)
+
+    def describe(self, path, check=None):
         """One file. After a syntax error, its functions are those from before it."""
         if not path.endswith(".py"):
             return Entry(path, "text" if Path(path).suffix.lower() in TEXTS else "other")
-        problem = None
+        problem = (check or Check(self)).find_problem(path)
+        problem = problem.tell(path) if problem else ""
         try:
             module = self.read_module(path)
-        except reader.Refused as error:
-            module, problem = self.last_good.get(path), error
-        except (OSError, UnicodeDecodeError) as error:
-            return Entry(path, "python", problem=reader.Refused(0, str(error)))
+        except reader.Refused:
+            module = self.last_good.get(path)
+        except (OSError, UnicodeDecodeError):
+            return Entry(path, "python", problem=problem)
         functions = tuple(module.functions.values()) if module else ()
         is_runnable = any(one.name == "process" and one.kind != "class" for one in functions) if module \
             else RUNNABLE.search(self.read(path))

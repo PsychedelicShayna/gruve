@@ -47,7 +47,17 @@ class Tree(Case):
         self.folder.scan()
         self.folder.drafts["notes.py"] = "def tidy(text):\n    return (\n"
         entry = self.folder.scan()[0]
-        self.assertEqual(([one.name for one in entry.functions], entry.problem.line), (["tidy"], 2))
+        self.assertEqual([one.name for one in entry.functions], ["tidy"])
+        self.assertTrue(entry.problem.startswith("Line 2: "), entry.problem)
+
+    def test_a_file_that_cannot_work_says_why(self):
+        self.write("notes.py", "from shared.text import tidy\n@graph\ndef process(heard): return tidy(heard)\n")
+        self.write("other.py", "@graph\ndef process(heard):\n    if heard: pass\n")
+        self.assertEqual([one.problem for one in self.folder.scan()], [
+            "Line 1: there is no shared/text.py, and Python has no module `shared`.",
+            "Line 3: `if` is not wiring. Put it in a function, and call that here."])
+        self.write("shared/text.py", "def tidy(text): return text\n")
+        self.assertEqual(self.folder.describe("notes.py").problem, "")
 
     def test_a_call_leads_to_the_function_it_means(self):
         self.write("shared/text.py", "def tidy(text): pass\n")
@@ -166,7 +176,7 @@ class Examples(FolderCase):
         folder, pasted, effects = Folder(self.home), {}, {}
         for example in find_examples():
             path = folder.add_example(example)
-            self.assertIsNone(folder.describe(path).problem)
+            self.assertEqual(folder.describe(path).problem, "")
             run = self.run_file(path, words=example.words)
             self.assertNotEqual(run.done["state"], "failed", run.done)
             pasted[example.title] = run.pasted

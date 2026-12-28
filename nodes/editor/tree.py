@@ -14,7 +14,7 @@ from .look import FAINT, GOLD, INK, MINT, MUTED, RED, SKY, VIOLET, font, name
 # What a row stands for. `kind` is 'folder', 'file' or 'function'. `function` is its name, or ''.
 Row = namedtuple("Row", "kind path function", defaults=("",))
 FILE = "application/x-gruve-file"  # What is dragged from one folder to another: a path.
-DATA = Qt.UserRole
+DATA, PROBLEM = Qt.UserRole, Qt.UserRole + 1
 
 
 def make_icon(shape, color):
@@ -50,17 +50,17 @@ def make_icon(shape, color):
 
 class Icons:
     """Made once there is an application, and only once."""
+    SHAPES = {"folder": ("folder", MUTED), "post-processor": ("graph", MINT), "python": ("python", MUTED),
+              "text": ("text", SKY), "other": ("text", FAINT), "function": ("function", MINT),
+              "graph": ("graph", VIOLET), "effect": ("effect", GOLD), "class": ("python", SKY)}
     made = {}
 
     @classmethod
-    def get(cls, kind):
-        if not cls.made:
-            cls.made = {"folder": make_icon("folder", MUTED), "post-processor": make_icon("graph", MINT),
-                        "python": make_icon("python", MUTED), "text": make_icon("text", SKY),
-                        "other": make_icon("text", FAINT), "function": make_icon("function", MINT),
-                        "graph": make_icon("graph", VIOLET), "effect": make_icon("effect", GOLD),
-                        "class": make_icon("python", SKY)}
-        return cls.made[kind]
+    def get(cls, kind, *, is_bad=False):
+        if (kind, is_bad) not in cls.made:
+            shape, color = cls.SHAPES[kind]
+            cls.made[kind, is_bad] = make_icon(shape, RED if is_bad else color)
+        return cls.made[kind, is_bad]
 
 
 def make_function_data(path, function):
@@ -125,10 +125,11 @@ class FileTree(QTreeWidget):
         for entry in entries:
             item = QTreeWidgetItem(parent, [entry.path.rpartition("/")[2], marks.get(entry.path, "")])
             item.setData(0, DATA, Row("folder" if entry.kind == "folder" else "file", entry.path))
-            item.setIcon(0, Icons.get(entry.kind))
+            item.setIcon(0, Icons.get(entry.kind, is_bad=bool(entry.problem)))
             item.setForeground(0, QColor(RED if entry.problem else INK if entry.kind == "post-processor" else MUTED))
             item.setForeground(1, QColor(MINT if "in use" in marks.get(entry.path, "") else GOLD))
-            item.setToolTip(0, f"Line {entry.problem.line}: {entry.problem.why}" if entry.problem else entry.path)
+            item.setToolTip(0, entry.problem or entry.path)
+            item.setData(0, PROBLEM, entry.problem or None)
             self._add(item, entry.items, marks)
             for function in entry.functions:
                 row = QTreeWidgetItem(item, [function.name])

@@ -29,7 +29,7 @@ from .memory import Memory
 from .palette import QuickAdd
 from .sheet import Sheet
 from .source import SourcePane
-from .tree import FileTree, FunctionList, Row
+from .tree import PROBLEM, FileTree, FunctionList, Row
 from .trying import Trying
 from .wiring import Wiring, find_main
 
@@ -231,7 +231,8 @@ class Window(QMainWindow):
         wiring, drawing, trying = self.wiring, self.drawing, self.trying
         has_graph = bool(wiring.graph)
         drawing.show_trail(wiring.trail)
-        drawing.show_problem(wiring.problem, self.canvas.is_old and has_graph)
+        drawing.show_problem(wiring.problem.tell(wiring.file) if wiring.problem else "",
+                             self.canvas.is_old and has_graph)
         drawing.stack.setCurrentWidget(self.canvas if has_graph else drawing.welcome)
         drawing.add_button.setVisible(has_graph and not wiring.is_plain)
         if not has_graph:
@@ -291,7 +292,7 @@ class Window(QMainWindow):
                 module = self.folder.read_module(path)
             except reader.Refused as problem:
                 line = problem.line
-                self.say(f"{path}, line {problem.line}: {problem.why}", is_bad=True)
+                self.say(problem.tell(), is_bad=True)
                 module = self.folder.last_good.get(path)
             except (OSError, UnicodeDecodeError) as error:
                 self.say(f"{path} cannot be read: {error}.", is_bad=True)
@@ -363,7 +364,7 @@ class Window(QMainWindow):
     def go_to_problem(self):
         problem = self.wiring.problem
         if problem and problem.line:
-            self.show_source(self.wiring.file, problem.line, focuses=True)
+            self.show_source(problem.file or self.wiring.file, problem.line, focuses=True)
 
     def go_to_body(self, path, function):
         """Go to the first line of a function's body, to write it."""
@@ -675,14 +676,14 @@ class Window(QMainWindow):
         self.buffers.save(wanted, finish)
 
     def say_saved(self, paths):
-        """Say what was saved, and which of it cannot run like that."""
+        """Say what was saved, and what is wrong with it."""
+        said = f"Saved {', '.join(paths)}" if paths else "There is nothing to save"
         for path in paths:
-            problem = path.endswith(".py") and self.folder.describe(path).problem
+            problem = self.folder.describe(path).problem
             if problem:
-                self.say(f"Saved {', '.join(paths)}. Line {problem.line} of {path} keeps it from running: "
-                         f"{problem.why}", is_bad=True)
+                self.say(f"{said}, with a problem{f' in {path}' if len(paths) > 1 else ''}. {problem}", is_bad=True)
                 return
-        self.say(f"Saved {', '.join(paths)}." if paths else "There is nothing to save.")
+        self.say(f"{said}.")
 
     def follow_moves(self, move):
         """Files have other paths now. `move` gives the new one, or None."""
@@ -707,14 +708,15 @@ class Window(QMainWindow):
         wiring, problem, tree, table = self.wiring, self.wiring.problem, self.tree, self.bench.table
         state = {"file": wiring.file, "graph": wiring.name, "selection": self.canvas.selection,
                  "dirty": self.buffers.find_changed(), "status": self.drawing.said,
-                 "problem": f"line {problem.line}: {problem.why}" if problem else None,
+                 "problem": problem.tell(wiring.file) if problem else None,
                  "source": str(self.source.buffer.path) if self.source.buffer else None,
                  "running": self.trying.runner.is_running}
         things = []
         for item in tree.each():
             row, rect = item.data(0, Qt.UserRole), tree.visualItemRect(item)
             title = f"{row.path}::{row.function}" if row.function else row.path
-            things.append((tree.viewport(), {"kind": "tree", "name": title, "rect": rect, "text": item.text(1)}))
+            things.append((tree.viewport(), {"kind": "tree", "name": title, "rect": rect, "text": item.text(1),
+                                             "problem": item.data(0, PROBLEM)}))
         library = self.library.list
         for number in range(library.count()):
             item = library.item(number)

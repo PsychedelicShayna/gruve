@@ -45,6 +45,12 @@ class FilesCase(WindowCase):
     def read_saved(self, path):
         return (self.home / path).read_text(encoding="utf-8")
 
+    def list_problems(self):
+        """What the window says about each node and each file that cannot work, and under '' about the graph."""
+        state, things = self.window.describe()
+        found = {thing["name"]: thing["problem"] for _, thing in things if thing.get("problem")}
+        return found | ({"": state["problem"]} if state["problem"] else {})
+
 
 class Files(FilesCase):
     def test_a_file_that_moves_takes_its_users_with_it_saved_or_not(self):
@@ -85,10 +91,26 @@ class Files(FilesCase):
         self.push("Delete")
         self.assertFalse((self.home / "shared/text.py").exists())
         self.assertEqual(self.canvas.looks["tidied"].kind, "unknown")
+        why = "there is no shared/text.py."
+        self.assertEqual(self.list_problems(), {"tidied": why, "notes.py": f"Line 2: {why}", "": f"Line 2: {why}"})
+        self.assertFalse(self.canvas.is_old)
         self.choose(menus.make_tree_menu(self.window, None), "Restore deleted",
                     self.filing.describe_deleted(self.window.folder.find_deleted()[0]))
         self.assertEqual(self.read_saved("shared/text.py"), "def tidy(text):\n    return text.strip()\n")
         self.assertEqual(self.canvas.looks["tidied"].kind, "function")
+        self.assertEqual(self.list_problems(), {})
+
+    def test_a_mistake_in_another_file_is_said_with_its_place(self):
+        self.window.show_source("shared/text.py", 2)
+        self.settle()
+        self.type("Ox = (<Esc>")
+        said = "line 2: '(' was never closed."
+        self.assertEqual(self.list_problems(), {"shared/text.py": said.capitalize(), "": f"shared/text.py, {said}",
+                                                "notes.py": f"shared/text.py, {said}"})
+        self.window.show_source("notes.py", 1)
+        self.find_widget("Problem").click()
+        self.settle()
+        self.assertEqual(self.window.source.buffer.path, "shared/text.py")
 
     def test_the_menu_of_a_file_makes_new_things_in_it(self):
         self.choose(menus.make_tree_menu(self.window, Row("file", "shared/text.py")), "New graph…")
