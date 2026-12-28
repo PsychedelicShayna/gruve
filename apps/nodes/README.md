@@ -43,7 +43,7 @@ It is also a filter for any shell, script or shortcut. It reads words and writes
 echo "um call the the plumber" | apps/nodes/gruve-post-processors run field_notes.py
 ```
 
-The file is looked for where you are, and then in your usual folder. `--rehearse` asks no model and does nothing outside; it writes what it would have done to stderr. The exit code is 1 if something failed on the way to the end and nothing came out. If nothing was meant to come out, there is no output and the exit code is 0.
+The file is looked for where you are, and then in your usual folder. Only the result is written to stdout. What a node prints goes to stderr. `--rehearse` asks no model or program and does nothing outside; it writes what it would have done to stderr. The exit code is 1 if something failed on the way to the end and nothing came out. If nothing was meant to come out, there is no output and the exit code is 0.
 
 The window needs PySide6 and was built with Python 3.14. Vim keys, checking and names while you type come from [the editor](../editor/README.md) and need what is listed there. Your folder is `~/.local/share/gruve-post-processors-trial/post_processors`, or the one in `GRUVE_POST_PROCESSORS`.
 
@@ -106,7 +106,7 @@ A failure is nothing, with a reason. `prefer` goes on to the next.
 
 The right button offers what can be done with whatever is under it, with the keys for the same things. The Keys button lists all of them. Only taking off a single wire needs the mouse, or the code.
 
-Without **Ask models**, no model is asked in the window. Words pass by a model unchanged, a decision takes its first option, and the results say so. Your own Python code always runs for real, so what it does by itself does not wait for a click. Use the nodes that act, such as `append`, for whatever should.
+Without **Ask models and programs**, no model is asked in the window and no `command` is run. Words pass by them unchanged, a decision takes its first option, and the results say so. Your own Python code always runs for real, also in a rehearsal, so what it does by itself does not wait for a click. Use the nodes that act, such as `append`, for whatever should.
 
 ## Files
 
@@ -116,7 +116,9 @@ The tree shows what is on disk, and nothing else. Drag files between folders, an
 
 ## In dictation
 
-**Use in dictation…** writes `presets/NAME.post.py` and `presets/NAME/run.py` into the settings folder of GRUVE and selects them, as its own menu does. They run `gruve-post-processors run` with your file. Nothing else there is changed, and taking it out of the menu removes both.
+**Use in dictation…** writes `presets/NAME.post.py` and `presets/NAME/run.py` into the settings folder of GRUVE and selects them, as its own menu does. They run `gruve-post-processors run` with one node of your file, always the same one. Nothing else there is changed, and taking it out of the menu removes both. The entry follows the file when you move it in the window. If you give the node another name in the code, use it in dictation again; until then nothing is pasted.
+
+When you stop, GRUVE goes back to what it used before anything from here. A pipeline that sends your words to a model while you speak has to be chosen in the menu of GRUVE itself each time, so then you get your words as you say them.
 
 - What comes out is pasted. If nothing comes out, nothing is pasted. If it fails or takes longer than 85 seconds, nothing is pasted either, and GRUVE keeps your words in its history.
 - This needs a GRUVE that has `gruve.post`. An older one pastes your words as you said them.
