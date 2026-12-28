@@ -16,7 +16,8 @@ def parse(arguments):
     if arguments[:1] == ["run"]:
         parser = argparse.ArgumentParser(prog="gruve-nodes run", description=(
             "Run a post-processor on the words from standard input. What it would paste goes to standard output. "
-            "Other effects are only named, unless you say --real."))
+            "GRUVE previews @effect functions unless you use --real. Other Python runs normally. "
+            "Model calls send text to providers and may cost money."))
         parser.add_argument("file", type=Path, help="the post-processor, from here or from the folder")
         parser.add_argument("--home", type=Path,
                             help="where its imports start (default: your folder, or the one that the file is in)")

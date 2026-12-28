@@ -15,7 +15,7 @@ The folder starts empty. The post-processors that GRUVE already has stay where t
 
 1. Press **New post-processor** and give it a name. `heard` is what you say, and `paste` puts it at the cursor.
 2. Double-click the wire between them, type `tidy` and press Enter. There is no function with this name yet, so one is written, and the cursor is in it. Make it `return " ".join(text.split())`.
-3. Type a sentence into the field below the graph and press **Run** or Ctrl+Enter. Every wire says what went through it. Nothing is really pasted or written.
+3. Type a sentence into the field below the graph and press **Run** or Ctrl+Enter. Every wire shows its value. GRUVE previews the paste. Run executes your Python, including unsaved edits. Only run code you trust.
 4. Press **Use for dictation**. From now on, what you say goes through this file. A change counts from the next dictation on, as soon as it is saved.
 
 **New ▸ Examples** copies a finished one into your folder: a dictated list, notes that go into a file, or names that are often misheard.
@@ -98,7 +98,7 @@ Only the last dictation is kept, in a private folder that is gone when you log o
 | `ask(text, instructions)` | Ask a model to work on the text. |
 | `score(text, urgent="Is it urgent?")["urgent"]` | Ask a model a yes-or-no question. The answer is a number from 0 to 1. |
 
-**Run** holds back what would change something: `paste`, `copy`, `notify` and `append`. If a function of your own writes or sends something, put `@effect` above it, and it is held back, too. Everything else really runs. So `ask` and `score` do send your words to the provider, with the keys that GRUVE has, and cost what they cost.
+**Run** previews `paste`, `copy`, `notify`, `append` and your own functions marked `@effect`. Other Python executes normally. It can write files and contact services. In particular, `ask` and `score` send text to the provider using your GRUVE keys and may incur charges. These rules also apply to the command-line runner.
 
 Words are ordinary text. They can carry more with them: `return Value(text, language="en")` in one function, and `text.data["language"]` in a later one. `text.origin` names the node that made them, also after `or` and `first`.
 

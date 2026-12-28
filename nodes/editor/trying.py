@@ -102,7 +102,7 @@ class Trying(QObject):
         elif kind == "done":
             self.done = event
             self.note = f"Failed after {event['ms']} ms." if event["state"] == "failed" \
-                else f"Took {event['ms']} ms. Nothing was really pasted or written."
+                else f"Took {event['ms']} ms. GRUVE previewed @effect actions."
         else:
             (self.effects if kind == "effect" else self.printed).append(event)
         if not self.redraw.isActive():

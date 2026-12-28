@@ -37,8 +37,9 @@ class Bench(QWidget):
         self.words.setTabChangesFocus(True)
         self.words.setFixedHeight(62)
         self.words.run_wanted.connect(self.run_wanted)
-        self.run = make_button("Run", self._press, "primary", tip="Run these words through the graph (Ctrl+Enter).\n"
-                               "Nothing is pasted, copied or written: effects are only named.")
+        self.run = make_button("Run", self._press, "primary", tip="Run the current code, including unsaved changes (Ctrl+Enter).\n"
+                               "GRUVE previews paste, copy, notify, append and other @effect functions.\n"
+                               "Other Python runs normally and can write files or send data.")
         self.last = make_button("Last dictation", self.last_wanted.emit, "flat",
                                 tip="Show what the last real dictation did in this graph")
         self.last.hide()
@@ -50,6 +51,8 @@ class Bench(QWidget):
         row = box(gap=8)
         row.addWidget(self.words, 1)
         row.addLayout(side)
+        notice = make_label("Run executes Python. Model calls send text to providers and may cost money.",
+                            12, MUTED, called="Run notice", wraps=True)
         self.head = make_label("", 12, MUTED, called="Result note")
 
         self.table = name(QTableWidget(0, 3), "Results")
@@ -72,6 +75,7 @@ class Bench(QWidget):
         column.setContentsMargins(12, 8, 12, 6)
         column.setSpacing(6)
         column.addLayout(row)
+        column.addWidget(notice)
         column.addWidget(self.head)
         column.addWidget(self.table, 1)
 
@@ -93,6 +97,7 @@ class Bench(QWidget):
     def show_rows(self, rows, note, *, is_stale=False):
         """Fill the list from (name, text, state, milliseconds, target), where a target is a node or (file, line)."""
         self.head.setText(note)
+        self.head.setVisible(bool(note))
         self.rows = [(title, text) for title, text, *_ in rows]
         top = self.table.verticalScrollBar().value()
         self.table.setRowCount(len(rows))

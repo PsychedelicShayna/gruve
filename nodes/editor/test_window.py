@@ -206,6 +206,31 @@ class Files(FilesCase):
 
 
 class Runs(FilesCase):
+    def test_run_distinguishes_real_python_from_previewed_actions(self):
+        self.assertIn("send text", self.read_label("Run notice"))
+        self.assertIn("write files", self.find_widget("Run").toolTip())
+        self.write("probe.py", """from pathlib import Path
+from gruve.nodes import *
+
+def remember(text):
+    Path("ordinary.txt").write_text(text)
+    return text
+
+@graph
+def process(heard):
+    kept = remember(heard)
+    append(kept, "preview.txt")
+    return paste(kept)
+""")
+        self.window.open_file("probe.py")
+        self.settle()
+        rows = self.try_words("local")
+        self.assertEqual(self.read_saved("ordinary.txt"), "local")
+        self.assertFalse((self.home / "preview.txt").exists())
+        self.assertEqual(rows["would paste"], "local")
+        self.assertIn("@effect", self.read_label("Result note"))
+        self.assertIn("send text", self.read_label("Run notice"))
+
     def try_words(self, words):
         self.window.bench.words.setPlainText(words)
         self.window.trying.run()
