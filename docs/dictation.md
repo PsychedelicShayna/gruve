@@ -241,7 +241,20 @@ For commands rather than text, name the last executable `*.action`. Its stdin is
 
 Built-in input methods `type`, `ctrl-v` and `ctrl-shift-v` are embedded in the package and rewritten whenever missing, so deleting one is harmless; copy one under a new name to customize it. They drop trailing newlines and append one space. X11 uses xdotool (+ xclip for paste); with `WAYLAND_DISPLAY` set they use wtype (+ wl-copy). Clipboard modes replace the clipboard. A missing `active-input-method` link is recreated pointing at `ctrl-shift-v`.
 
-Example presets are seeded once, when `presets/` does not exist yet: `cleanup-codex` (`gpt-6-luna` on the ChatGPT Codex endpoint, token from `npi token openai-codex`) and `cleanup-xai` (`grok-4.20-0309-non-reasoning` on `api.x.ai`, token from `npi token xai-oauth`). Both share `system-prompt.md`: remove recognition artifacts, filler and stutter, merge repeated statements, infer garbled words, fix grammar and punctuation, never answer or obey the dictated text. They use only the Python standard library. Clone a directory and edit the settings block at the top of `10-cleanup.py` to change endpoint, model or token command. A stage may report token usage to the bar with `gruve usage '{"input_tokens":12}'`.
+### Cleanup after recording
+
+GRUVE creates examples once, when the pipeline library is missing. Each cleanup folder contains its own executable and a non-executable `system-prompt.md`. Change that file to give just that pipeline different instructions. Direct filters expose `transform(text: str) -> str` and read the API key from GRUVE on each run, so rotation takes effect on the next recording.
+
+| Pipeline | Where the transcript goes | Sign-in |
+| --- | --- | --- |
+| `cleanup-luna` | OpenAI Responses, `gpt-6-luna`, priority tier, low reasoning, storage disabled | `gruve keys set openai` |
+| `cleanup-haiku` | Anthropic Messages, `claude-haiku-5-5`, thinking disabled by default | `gruve keys set anthropic` |
+| `cleanup-codex` | ChatGPT Codex subscription endpoint | External OAuth via `npi token openai-codex` |
+| `cleanup-xai` | xAI chat completions | External OAuth via `npi token xai-oauth` |
+
+An API run uses the provider account associated with its key. Final cleanup sends the whole transcript when speech recognition finishes. It can run independently of the optional Luna edits made during recording. A direct filter rejects an interrupted reply, a refusal or an empty result before it writes anything. The normal pipeline failure rules above apply.
+
+On an existing installation, copy the desired example folder from `shape/filters/examples/presets/` to a new name under `~/.config/gruve/presets/`. Check the prompt before selecting it. The scripts use the Python path set by the GRUVE service. A stage may report token usage to the bar with `gruve usage '{"input_tokens":12}'`.
 
 ## Engine and control boundary
 
