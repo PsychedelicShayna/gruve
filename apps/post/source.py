@@ -10,7 +10,7 @@ import json
 import keyword
 import re
 
-from PySide6.QtCore import QRect, QSize, QStringListModel, Qt, Signal
+from PySide6.QtCore import QRect, QSignalBlocker, QSize, QStringListModel, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QKeySequence, QPainter, QSyntaxHighlighter, QTextCharFormat, QTextCursor,
                            QTextFormat)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QFormLayout, QFrame, QLabel, QPlainTextEdit,
@@ -123,7 +123,18 @@ class ModelForm(QFrame):
                 for name, box in self.inputs.items()}
 
     def _describe(self):
-        known = MODELS.get(self.values().get('name'))
+        name = self.values().get('name', '')
+        if 'tier' in self.inputs:
+            # Dictation forces the default Anthropic tier. Remember the choice for other providers.
+            tier = self.inputs['tier']
+            editable = not name.startswith('anthropic/')
+            if tier.isEnabled() != editable:
+                with QSignalBlocker(tier):
+                    if not editable:
+                        self.other_tier = tier.currentText()
+                    tier.setCurrentText(self.other_tier if editable else 'default')
+                    tier.setEnabled(editable)
+        known = MODELS.get(name)
         self.about.setText(known[0] if known else 'Not in the list of this build. It is written as you typed it.')
 
     def _changed(self, *_):

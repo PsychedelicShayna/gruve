@@ -11,6 +11,7 @@ from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QVBoxLayout)
 
+from ...core.paths import config_home
 from ...shape.post.daily import Unusable, bridge_for, bridge_paths, write_bridge
 from . import theme
 
@@ -72,7 +73,9 @@ class Using(QDialog):
         self.copy = QPushButton('Copy')
         self.copy.setAutoDefault(False)
         self.copy.clicked.connect(self._copy)
-        self.folder = QLineEdit(remembered(home))
+        installed = config_home() / 'gruve' / 'presets'
+        destination = remembered(home) or (str(installed) if installed.is_dir() else '')
+        self.folder = QLineEdit(destination)
         self.folder.setFont(theme.mono(12))
         self.folder.setPlaceholderText('The folder GRUVE keeps its post-processors in, usually ~/.config/gruve/presets')
         browse = QPushButton('Browse…')
@@ -80,7 +83,6 @@ class Using(QDialog):
         self.write = QPushButton(f'Write {bridge_paths(self.path, ".")[0].name} there')
         self.write.setObjectName('primary')
         self.write.clicked.connect(self.write_files)
-        self.folder.returnPressed.connect(self.write_files)
         self.told = QLabel()
         self.told.setFont(theme.font(13))
         self.told.setWordWrap(True)
@@ -89,6 +91,7 @@ class Using(QDialog):
         close.clicked.connect(self.accept)
         close.setAutoDefault(False)
         self.write.setAutoDefault(False)
+        self.write.setDefault(False)
         browse.setAutoDefault(False)
 
         first = QHBoxLayout()
@@ -115,10 +118,9 @@ class Using(QDialog):
         layout.addLayout(first)
         layout.addSpacing(12)
         layout.addWidget(heading('In GRUVE dictation'))
-        layout.addWidget(words(f'Two small files are written into the folder you name. GRUVE then offers “{name}” among its '
-                               f'post-processors. Each dictation runs {self.path.name} as it is saved here, GRUVE pastes '
-                               'what it pastes, and models are asked by GRUVE with its own keys. '
-                               'Nothing else of GRUVE is touched. Delete the two files to undo it.'))
+        layout.addWidget(words(f'Write two files to make “{name}” available in GRUVE. Your current selection stays active '
+                               f'until you choose it there. Dictation uses the saved {self.path.name} and can send text '
+                               'to the providers in your code using GRUVE’s keys. Delete the two files to undo this.'))
         layout.addLayout(row)
         layout.addWidget(self.told)
         layout.addSpacing(6)

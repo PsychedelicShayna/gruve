@@ -48,6 +48,7 @@ class WindowCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix='gruve-post-')
         self.addCleanup(folder.cleanup)
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=folder.name))
         self.home = Home(Path(folder.name) / 'post')
         self.home.ensure()
         self.window = Window(self.home)
@@ -611,12 +612,20 @@ class MenuTests(WindowCase):
         self.assertEqual(write_call(made, {'name': 'openai/gpt-6-luna', 'effort': Model().effort}), 'Model("openai/gpt-6-luna")')
         self.assertIsNone(find_call(text, text.index('asset')))
         form = ModelForm(made, values)
+        self.assertEqual(form.inputs['tier'].currentText(), 'default')
+        self.assertFalse(form.inputs['tier'].isEnabled())
         said = []
         form.chosen.connect(said.append)
         form.inputs['name'].setCurrentText('openai/gpt-6-luna')
         self.assertEqual(said[-1], 'Model("openai/gpt-6-luna")')   # low is the usual effort, so it is not written.
+        self.assertTrue(form.inputs['tier'].isEnabled())
         form.inputs['thinking'].setChecked(True)
         self.assertEqual(said[-1], 'Model("openai/gpt-6-luna", thinking=True)')
+        form.inputs['tier'].setCurrentText('flex')
+        form.inputs['name'].setCurrentText('anthropic/claude-haiku-5-5')
+        self.assertEqual(form.inputs['tier'].currentText(), 'default')
+        form.inputs['name'].setCurrentText('openai/gpt-6-luna')
+        self.assertEqual(form.inputs['tier'].currentText(), 'flex')
 
     def test_names_are_offered_while_typing(self):
         self.write('system-prompt.md', 'Be brief.')
@@ -710,7 +719,9 @@ class TryingTests(WindowCase):
         done = []
         trying.done.connect(done.append)
         trying.start()
-        QTest.qWait(60)
+        until = time.monotonic() + 3
+        while window.canvas.nodes['luna'].state != 'running' and not done and time.monotonic() < until:
+            QTest.qWait(5)
         self.assertEqual(trying.go.text(), 'Stop')
         self.assertEqual(window.canvas.nodes['luna'].state, 'running')
         trying.toggle()
@@ -976,6 +987,18 @@ class SavingAndUsingTests(WindowCase):
         (self.home.root / 'shared.py').write_text('def loud(text):\n    return text.upper()\n')
         window.look_again()                                            # This one it may use: the run is not shown as current.
         self.assertEqual(shown(), ('waiting', ''))
+
+    def test_use_finds_gruves_folder_but_waits_for_an_explicit_write(self):
+        presets = self.home.root.parent / 'gruve' / 'presets'
+        presets.mkdir(parents=True)
+        self.window.use(self.mine)
+        using = self.window.using
+        self.addCleanup(using.close)
+        self.assertEqual(using.folder.text(), str(presets))
+        QTest.keyClick(using.folder, Qt.Key_Return)
+        self.assertEqual(list(presets.iterdir()), [])
+        QTest.mouseClick(using.write, Qt.LeftButton)
+        self.assertTrue((presets / 'cleanup.post.py').is_file())
 
     def test_use_gives_the_command_and_writes_the_files_for_dictation(self):
         window = self.window

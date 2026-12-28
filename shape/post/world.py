@@ -1,8 +1,7 @@
 """The world a graph acts in: the models it can ask and the things it can do with text.
 
-Nodes never paste, run a program or call a provider themselves. They ask the world of the run. So
-the same graph can be tested, where models are stand-ins and nothing leaves the program, and used
-for real, where what it pastes is handed to whoever started it.
+Built-in effects use the world of the run. A test simulates the model and delivery, while a real
+run hands pasted text to the caller. Custom Python and through() execute in both modes.
 """
 from dataclasses import dataclass, field
 import io

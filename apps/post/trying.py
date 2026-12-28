@@ -83,8 +83,10 @@ class Trying(QWidget):
         self.go.clicked.connect(self.toggle)
         self.real = QCheckBox('For real')
         self.real.setFont(theme.font(12))
-        self.real.setToolTip('Off: a test. Models are stand-ins, and paste, log, notify and command are only written down.\n'
-                             'On: models are asked and programs run. What is pasted is still only shown here.')
+        self.real.setToolTip('Your Python and through() run in either mode. Use trusted files only.\n'
+                             'Off simulates built-in models, logging, notifications and commands.\n'
+                             'On runs effects. Text generation needs the GRUVE dictation client.\n'
+                             'Paste output stays in this editor.')
         self.status = QLabel(IDLE)
         self.status.setObjectName('muted')
         self.status.setFont(theme.font(12))
@@ -183,7 +185,7 @@ class Trying(QWidget):
             self.values[name] = (step.state, best)
         self._render()
         self.status.setText(f'{take.seconds:.2f} s  ·  ' + ('for real' if world.real else
-                                                             'a test: stand-in models, and nothing left this window'))
+                                                             'a test  ·  models simulated, Python runs'))
         self.done.emit(take)
 
     def result(self):

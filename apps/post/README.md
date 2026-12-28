@@ -8,8 +8,7 @@ GRUVE dictation.
 
 It keeps your post-processors in a folder of its own, `gruve-post` in your data folder
 (`~/.local/share/gruve-post`), and opens the one you changed last. `--home FOLDER` keeps them
-somewhere else. It never reads or writes the folders of the GRUVE you dictate with, unless you
-name one in "Use".
+somewhere else. The editor writes to GRUVE’s dictation folder only when you choose Write in “Use…”.
 
 Open only folders of Python you trust. Drawing a graph evaluates its top-level code and looks up
 shared Python in the same folder and its parents within the workspace. This happens before F5.
@@ -140,8 +139,9 @@ It ends with 0 if something was pasted or nothing failed, with 1 if a node faile
 pasted, and with 2 if the file cannot be run. Standard output carries only what is pasted. What a
 node prints goes to standard error.
 
-**In GRUVE dictation.** "Use…" asks for the folder GRUVE keeps its post-processors in and writes
-two small files there, `NAME.post.py` and `NAME.editor.py`. GRUVE then offers `NAME` like any
+**In GRUVE dictation.** “Use…” suggests the last destination or your installed GRUVE folder
+if it exists. The Write button adds two small files there, `NAME.post.py` and `NAME.editor.py`.
+Your active choice stays the same until you change it. GRUVE then offers `NAME` like any
 other post-processor. Each dictation runs your file as it is saved, GRUVE pastes what it pastes,
 and a model is asked by GRUVE itself, with its keys. Nothing of the installed GRUVE is changed, and
 deleting the two files undoes it. `gruve-post use FILE FOLDER` does the same without the window.
