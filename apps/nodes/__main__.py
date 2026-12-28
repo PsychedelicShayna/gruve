@@ -2,10 +2,7 @@
 import argparse
 import os
 from pathlib import Path
-import shutil
 import sys
-
-STARTER = Path(__file__).resolve().parent / 'starter'
 
 
 def find_home():
@@ -15,19 +12,11 @@ def find_home():
     return Path(given) if given else data / 'gruve-post-processors-trial/post_processors'
 
 
-def prepare(home):
-    """A new folder begins with one post-processor and the text that it uses."""
-    if not home.exists():
-        shutil.copytree(STARTER, home, ignore=shutil.ignore_patterns('__pycache__'))
-        from ...shape.nodes.shelf import Shelf
-        Shelf(home).remember('state', {'in_use': 'everyday.py'})
-
-
 def main(arguments=None):
     arguments = sys.argv[1:] if arguments is None else arguments
     if arguments[:1] == ['run']:
         from ...shape.nodes import run
-        return run.main(arguments[1:], home=find_home(), prepare=prepare)
+        return run.main(arguments[1:], home=find_home())
     parser = argparse.ArgumentParser(prog='gruve-post-processors', description=__doc__)
     parser.add_argument('file', nargs='?', type=Path, help='What to open: a file in your folder')
     parser.add_argument(
@@ -37,7 +26,7 @@ def main(arguments=None):
     from PySide6.QtWidgets import QApplication
     from ...shape.nodes.shelf import Shelf
     from .window import Window
-    prepare(options.home)
+    options.home.mkdir(parents=True, exist_ok=True)
     application = QApplication(sys.argv[:1])
     application.setApplicationName('gruve-post-processors')
     application.setApplicationDisplayName('')
