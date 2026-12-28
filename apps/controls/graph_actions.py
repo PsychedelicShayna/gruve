@@ -420,6 +420,8 @@ class Actions:
     def reload_file(self):
         def restore():
             d = self.source.doc
+            if d.pending and d is not self.doc:
+                raise ValueError("This file exists in your draft only. Remove its node or save the graph first.")
             if d.dirty and not self.confirm("Discard unsaved changes to " + d.name + "?", "Reopen the saved file."):
                 return
             if d is not self.doc:
@@ -560,7 +562,8 @@ class Actions:
 
     def node_path(self, b):
         root = studio.EXAMPLES if self.doc.path.is_relative_to(studio.EXAMPLES) else self.root
-        return checked(root, self.doc.path.parent / b.path)
+        path = Path(os.path.abspath(self.doc.path.parent / b.path))
+        return checked(root, path, exists=not (path in self.docs and self.docs[path].pending))
 
     def modify(self, diagram, key, positions=None, *, new_file=None):
         doc = self.doc

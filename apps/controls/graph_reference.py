@@ -65,7 +65,8 @@ class Reference(QWidget):
     def __init__(self):
         super().__init__()
         column = box(self, vertical=True)
-        column.addWidget(caption("gruve.post"))
+        self.guide = Button("Guide", lambda: self.definition.emit("guide"), "link", name="Open authoring guide")
+        column.addLayout(line(caption("gruve.post"), None, self.guide, gap=3))
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find a function…")
         self.search.setAccessibleName("Search library reference")
@@ -119,6 +120,9 @@ class Reference(QWidget):
 
 
 def definition(name):
+    if name == "guide":
+        from ...post.author import GUIDE
+        return GUIDE.resolve(), 0
     obj = ENTRIES[name][0]
     return Path(inspect.getfile(obj)).resolve(), inspect.getsourcelines(obj)[1] - 1
 

@@ -14,6 +14,7 @@ from ...core import files
 from ...post import library, studio, syntax
 from ...post.files import checked
 from .graph_actions import Actions
+from .graph_assist import Assist
 from .graph_canvas import Canvas
 from .graph_code import Source
 from .graph_files import Sidebar
@@ -56,7 +57,9 @@ class Studio(Actions, Owner):
         self.body.addWidget(self.side, 1)
         self.reference = Reference()
         self.sidebar = Sidebar(self, self.reference)
-        self.side.addWidget(self.sidebar)
+        self.left = QStackedWidget()
+        self.left.addWidget(self.sidebar)
+        self.side.addWidget(self.left)
         self.book = QStackedWidget()
         self.side.addWidget(self.book)
         self.desk = desk = QWidget()
@@ -90,8 +93,11 @@ class Studio(Actions, Owner):
         self.tag = label("", 13, MINT, 500)
         self.save_button = Button("Save", self.save)
         self.apply_button = Button("Apply", self.apply, "primary", name="Apply post-processor")
+        self.assist_button = Button("Assist", self.toggle_assist, name="Draft changes with a model")
+        self.assist_button.setCheckable(True)
+        self.assist_button.setToolTip("Ask a model to edit this file or the whole graph")
         self.file_menu = Button("•••", self.document_menu, name="Document actions")
-        content.addLayout(line(self.prev, (self.heading, 1), self.tabs, self.tag, self.save_button,
+        content.addLayout(line(self.prev, (self.heading, 1), self.tabs, self.tag, self.assist_button, self.save_button,
                                self.apply_button, self.file_menu, gap=7))
 
         self.graph_tab = Button("Graph", lambda: self.layout_mode("graph"))
@@ -137,7 +143,10 @@ class Studio(Actions, Owner):
         self.workspace.setSizes([225, 245])
         self.bench = Bench(self)
         self.vertical.addWidget(self.bench)
-        self.vertical.setSizes([525, 153])
+        self.assist = Assist(self)
+        self.assist.hide()
+        self.vertical.addWidget(self.assist)
+        self.vertical.setSizes([525, 153, 153])
         self.vertical.setStretchFactor(0, 1)
         self.vertical.setStretchFactor(1, 0)
 
@@ -157,7 +166,7 @@ class Studio(Actions, Owner):
         self.follow = QTimer(self, singleShot=True, interval=0)
         self.follow.timeout.connect(self.follow_selection)
         self.side.splitterMoved.connect(self.arrange_panes)
-        for key, callback in (("Ctrl+S", self.save), ("Ctrl+Return", self.test_file), ("F5", self.test_file),
+        for key, callback in (("Ctrl+S", self.save), ("Ctrl+Return", self.enter), ("F5", self.test_file),
                               # Ctrl+N is Vim completion in the editor. Keep it elsewhere.
                               ("Ctrl+Shift+N", self.new_processor), ("Ctrl+N", self.new_processor),
                               ("F12", self.definition), ("Ctrl+Shift+S", self.save_as),
@@ -172,6 +181,8 @@ class Studio(Actions, Owner):
             self.open_processor(name or self.active)
 
     def new_processor(self):
+        if self.book.currentWidget() is self.assist.reader:
+            return
         if self.creating():
             self.creator.name.setFocus()
         else:
@@ -199,7 +210,10 @@ class Studio(Actions, Owner):
             self.status()
 
     def find(self):
-        self.sidebar.find()
+        if self.book.currentWidget() is self.assist.reader:
+            self.assist.reader.files.setFocus()
+        else:
+            self.sidebar.find()
 
     def load(self, name):
         """A change to the recording steps may have replaced the single entry."""
@@ -269,7 +283,7 @@ class Studio(Actions, Owner):
         example = d.path.is_relative_to(studio.EXAMPLES)
         active = d.owner and d.owner == self.active
         changed = [other for other in self.docs.values() if other.dirty]
-        self.full_title = self.display_name(d) if not d.pending else "New post-processor"
+        self.full_title = self.display_name(d) if not d.pending or d.dirty else "New post-processor"
         self.heading.setToolTip(str(d.path) if not d.pending else "Save to choose a filename")
         self.prev.setEnabled(bool(self.trail))
         self.tabs.setText("● ▾" if any(item.path not in self.source_paths for item in changed) else "▾")
@@ -309,7 +323,13 @@ class Studio(Actions, Owner):
             btn.setVisible(graph and self.mode != "source")
         python = d.python and (graph or self.callable) and (not d.readonly or example)
         self.test.setVisible(python)
-        self.bench.setVisible(python and self.test.isChecked())
+        self.assist_button.setVisible(not d.readonly or bool(self.assist.proposal or self.assist.task))
+        self.assist_button.setEnabled(not self.busy)
+        using_assist = self.assist_button.isChecked() and not self.assist_button.isHidden()
+        self.assist.setVisible(using_assist)
+        if using_assist:
+            self.assist.set_target()
+        self.bench.setVisible(python and self.test.isChecked() and not using_assist)
         self.bench.go.setEnabled(python and not self.drawing_error)
         if self.drawing_error:
             description = self.drawing_error
@@ -394,7 +414,7 @@ class Studio(Actions, Owner):
     def buffer(self, path):
         example = path.is_relative_to(studio.EXAMPLES)
         root = studio.EXAMPLES if example else self.root
-        path = checked(root, path)
+        path = checked(root, path, exists=not (path in self.docs and self.docs[path].pending))
         cached = self.docs.get(path)
         if cached is None or cached is not self.doc and cached.outdated:
             if cached:
@@ -580,9 +600,29 @@ class Studio(Actions, Owner):
         reply = self.bench.reply
         self.canvas.receipts_for(reply["events"] if reply and self.test.isChecked() else ())
 
+    def toggle_assist(self):
+        if self.assist_button.isChecked():
+            self.test.setChecked(False)
+            self.status()
+            self.assist.input.setFocus()
+        else:
+            self.status()
+        self.refresh_receipts()
+
     def toggle(self):
+        if self.test.isChecked():
+            self.assist_button.setChecked(False)
+            self.assist.hide()
         self.bench.setVisible(self.test.isChecked())
         self.refresh_receipts()
+
+    def enter(self):
+        if self.assist.isVisible() and self.assist.isAncestorOf(self.focusWidget()):
+            if not self.assist.task:
+                action = self.assist.review if self.assist.proposal else self.assist.preview
+                action.click()
+            return
+        self.test_file()
 
     def test_file(self):
         if not self.editing() or self.test.isHidden():
@@ -599,6 +639,9 @@ class Studio(Actions, Owner):
         self.bench.run(root, doc.path, doc.source, linked)
 
     def can_leave(self):
+        if self.book.currentWidget() is self.assist.reader:
+            self.assist.back()
+            return False
         if self.creating() and self.doc:
             self.cancel_create()
             return False
@@ -613,5 +656,6 @@ class Studio(Actions, Owner):
         self.follow.stop()
         self.redraw.stop()
         self.bench.stop()
+        self.assist.stop()
         self.source.code.dispose()
         super().dispose()

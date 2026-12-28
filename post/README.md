@@ -2,6 +2,8 @@
 
 Open **Studio** in the native GRUVE menu. **Edit** beside the selected post-processor opens the same workspace. **Post-processor** is the quick picker for dictation.
 
+The [authoring guide](AUTHORING.md) has a complete entry, editable functions and the provider and Decisions interfaces. **Reference → Guide** opens the same file in Studio.
+
 ## Make a post-processor from scratch
 
 1. In **Studio**, choose **+ New post-processor** or press Ctrl+Shift+N. Name it `Journal`, pick **Tidy spaces** and choose **Create and edit**. The two filenames in the preview are the files GRUVE writes. Nothing gets selected for dictation yet.
@@ -84,6 +86,15 @@ async def process(value):
 ```
 
 Ordinary branches finish before a paste. A deferred coroutine can outlive the paste and overlap the next recording. Its return value is ignored. The recorder supervises the worker under the same 90-second total limit. Shutdown can cancel it. A background error cannot recall text already delivered. Studio and History wait for the work and report errors. Each take allows up to 64 deferred calls. Pass self-contained inputs and coordinate concurrent edits to shared files in your code.
+
+## Ask for a draft
+
+Use **Assist** while editing to request a change from OpenAI Luna or Anthropic Haiku. These use your GRUVE provider keys. Typing a request and pressing Ctrl+Enter here opens a preview. F5 still tests the current post-processor.
+
+1. Select **Only** to share just the file open in the editor. Choose **Whole graph** for a change across nodes. This includes the entry and the functions and prompts linked by literal paths, including your unsaved edits. It excludes unrelated files and the Test input.
+2. **Preview request** lists every file, the request and the authoring guide. Check the contents before you choose **Send**. A follow-up for the same target and model can include your last accepted request and its summary. Uncheck that option to omit them.
+3. You can keep typing while the request runs. **Review changes** lists each proposed edit and new file. Switch between the diff and **Full source**. The model can add linked files in the entry folder. Removing a node leaves its files alone.
+4. **Use as draft** updates the open buffers. If a file changed in the meantime, keep your edits and ask again. Inspect the code, make manual changes and try it on a test phrase. **Save** writes the graph and edited dependencies together. Generated Python has the same access and side effects as your own code.
 
 ## Files, prompts and models
 

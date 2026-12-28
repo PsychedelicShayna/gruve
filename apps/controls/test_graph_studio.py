@@ -597,6 +597,125 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         self.assertIn(p.doc.path.parent/"clean.md", p.source_paths)
         self.assertEqual(self.home.preset(), "cleanup-haiku")
 
+    def test_assist_previews_changes_then_tests_manual_edits_before_save(self):
+        import json
+        p = self.page
+        p.visit(studio.make_folder(self.home, "Journal"))
+        p.assist_button.click()
+        a = p.assist
+        self.settle()
+        self.assertTrue(a.isVisible())
+        self.assertFalse(p.bench.isVisible())
+        self.assertEqual(a.scope.currentText(), "Only edit.py")
+        a.scope.setCurrentIndex(1)
+        a.input.setPlainText("Add a title after tidying spaces.")
+        reply = json.dumps(dict(summary="Add the editable title in heading.py.", files={
+            "Journal/main.post.py": syntax.HEADER + """said = source()
+tidy = node("edit.py", said)
+heading = node("heading.py", tidy)
+deliver = paste(heading)
+process = graph()
+""" + syntax.FOOTER,
+            "Journal/heading.py": 'def process(v): return v.with_text("Title · " + v.text)\n',
+        }))
+        with patch("gruve.post.models.ask", return_value=reply) as call:
+            a.preview.click()
+            self.settle()
+            call.assert_not_called()
+            self.assertTrue(a.reader.isVisible())
+            self.assertIn("2 files", a.reader.count.text())
+            self.assertIn("source()", a.reader.source.toPlainText())
+            a.reader.send.click()
+            self.settle()
+            call.assert_awaited_once()
+        heading = self.files/"Journal"/"heading.py"
+        self.assertFalse(heading.exists())
+        self.assertFalse(p.doc.dirty)
+        a.review.click()
+        self.settle()
+        self.assertIn("+heading =", a.reader.source.toPlainText())
+        a.reader.files.setCurrentRow(1)
+        self.assertIn("+def process", a.reader.source.toPlainText())
+        a.reader.accept.click()
+        self.settle()
+        self.assertIn("heading", p.canvas.diagram.names)
+        self.assertTrue(p.docs[heading].pending)
+        self.assertIn("draft", p.sidebar.tree.items[heading].text(0))
+        p.browse(heading)
+        self.settle()
+        self.assertIs(p.source.doc, p.docs[heading])
+        p.source.code.replace_all(p.source.code.text().replace("Title", "Chapter"))
+        p.test.click()
+        p.bench.input.setPlainText("Violet   book")
+        p.bench.go.click()
+        self.settle()
+        self.assertEqual(p.bench.output.toPlainText(), "Chapter · Violet book")
+        self.assertFalse(heading.exists())
+        self.assertTrue(p.save_button.isEnabled())
+        p.assist_button.click()
+        a.input.setPlainText("Which step does the cleanup?")
+        with patch("gruve.post.models.ask", return_value=json.dumps(dict(summary="tidy", files={}))) as call:
+            a.preview.click()
+            a.reader.send.click()
+            self.settle()
+            payload = json.loads(call.await_args.args[1])
+            self.assertIn("Chapter", payload["files"]["Journal/heading.py"])
+            self.assertIn("Add a title", payload["previous"][0])
+            a.review.click()
+            self.assertTrue(a.reader.accept.isHidden())
+            a.reader.reject.click()
+        p.save_button.click()
+        self.settle()
+        self.assertIn("Chapter", heading.read_text())
+        self.assertNotIn("draft", p.sidebar.tree.items[heading].text(0))
+        self.assertFalse(p.doc.dirty)
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+
+    def test_assist_shortcut_previews_instead_of_running_the_graph(self):
+        p = self.page
+        p.visit(studio.make_folder(self.home, "Edit"))
+        p.assist_button.click()
+        p.assist.input.setPlainText("Make the text clearer.")
+        p.assist.input.setFocus()
+        self.settle()
+        with patch.object(p.bench, "run") as run, patch("gruve.post.models.ask") as ask:
+            QTest.keyClick(p.assist.input, Qt.Key_Return, Qt.ControlModifier)
+            self.settle()
+            self.assertTrue(p.assist.reader.isVisible())
+            run.assert_not_called()
+            ask.assert_not_called()
+            self.assertFalse(p.can_leave())
+        self.assertTrue(p.editing())
+        p.sidebar.api.click()
+        p.reference.guide.click()
+        self.settle()
+        self.assertTrue(p.doc.readonly)
+        self.assertIn("Write a GRUVE post-processor", p.source.code.text())
+
+    def test_assist_keeps_manual_edits_made_before_review(self):
+        import json
+        p = self.page
+        p.visit(studio.make_folder(self.home, "Edit"))
+        a = p.assist
+        p.assist_button.click()
+        a.input.setPlainText("Shorten this function.")
+        reply = json.dumps(dict(summary="Simplify.", files={"Edit/edit.py": "def process(v): return v\n"}))
+        with patch("gruve.post.models.ask", return_value=reply):
+            a.preview.click()
+            a.reader.send.click()
+            self.settle()
+        new = "def process(v): return v.map(str.lower)\n"
+        p.source.code.replace_all(new)
+        a.review.click()
+        a.reader.accept.click()
+        self.assertTrue(a.reader.isVisible())
+        self.assertIn("changed", a.reader.warning.text())
+        self.assertEqual(p.source.doc.source, new)
+        a.reader.reject.click()
+        self.assertTrue(p.editing())
+        self.assertTrue(p.sidebar.isEnabled())
+        self.assertEqual(p.source.code.text(), new)
+
     def test_creator_names_files_without_leaving_fragments_or_resetting_the_previous_file(self):
         p = self.page
         before = p.doc

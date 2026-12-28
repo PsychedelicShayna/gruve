@@ -62,6 +62,33 @@ process = graph()
         self.assertIsNone(self.home.preset())
         self.assertEqual(asyncio.run(worker.launch(self.root, self.entry.path, " done"))["delivery"], "Chapter · DONE")
 
+    def test_twelve_functions_then_a_manual_edit_and_a_shorter_graph(self):
+        def entry(count):
+            lines = ["said = source()"]
+            prev = "said"
+            for i in range(count):
+                lines.append(f'n{i} = node("step{i}.py", {prev})')
+                prev = f"n{i}"
+            return syntax.HEADER + "\n".join(lines) + f"\ndeliver = paste({prev})\nprocess = graph()\n" + syntax.FOOTER
+
+        additions = {"Book/main.post.py": entry(12)}
+        for i in range(12):
+            additions[f"Book/step{i}.py"] = f'def process(v): return v.with_text(v.text + " {i}")\n'
+        author.parse(self.context, answer(additions)).stage(self.opened)
+        self.opened[self.folder/"step1.py"].edit('def process(v): return v.with_text(v.text + " one")\n')
+        second = author.collect(self.root, self.entry, self.opened, whole=True)
+        self.assertEqual(len(second.files), 13)
+        self.assertIn(" one", second.payload("Combine the last four steps."))
+        reply = answer({"Book/main.post.py": entry(9),
+                        "Book/step8.py": 'def process(v): return v.with_text(v.text + " 8 9 10 11")\n'})
+        author.parse(second, reply).stage(self.opened)
+        members = studio.related(self.root, self.entry, self.opened, testing=True)
+        self.assertEqual(len(members), 10)
+        out = asyncio.run(worker.launch(self.root, self.entry.path, "Notes", draft=self.entry.source,
+                                        linked={d.path: d.source for d in members[1:]}))
+        self.assertEqual(out["delivery"], "Notes 0 one 2 3 4 5 6 7 8 9 10 11")
+        self.assertEqual(len(list(self.folder.iterdir())), 2)
+
     def test_preserve_manual_edits_and_concurrent_external_changes(self):
         draft = author.parse(self.context, answer(self.generation))
         self.edit.edit(self.edit.source + "\n# mine")
