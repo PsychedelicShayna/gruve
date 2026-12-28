@@ -1,0 +1,58 @@
+"""Small things to do with words. None of them needs a model."""
+from __future__ import annotations
+
+import re
+
+from .running import node
+
+
+@node(makes='trimmed')
+def trim(said: str):
+    """Take off spaces and line breaks at both ends, and make several spaces one."""
+    return re.sub(r'[ \t]+', ' ', said).strip()
+
+
+@node(makes='replaced')
+def replace(said: str, old: str = '', new: str = ''):
+    """Put `new` wherever `old` stands. Capitals count."""
+    return said.replace(old, new) if old else said
+
+
+@node(makes='swapped')
+def swap(said: str, words: str = 'cash: cache, jason: JSON'):
+    """Correct names that are often heard wrong, as `heard: meant` with commas between them."""
+    pairs = [pair.split(':', 1) for pair in words.split(',') if ':' in pair]
+    for heard, meant in pairs:
+        said = re.sub(rf'\b{re.escape(heard.strip())}\b', meant.strip().replace('\\', r'\\'), said, flags=re.I)
+    return said
+
+
+@node(makes='without_stumbles')
+def unstumble(said: str):
+    """Leave out um, uh, and words that were said twice in a row."""
+    from .world import tidy
+    return tidy(said)
+
+
+@node(makes='framed')
+def around(said: str, before: str = '', after: str = ''):
+    """Put something before and after the words."""
+    return f'{before}{said}{after}'
+
+
+@node(makes='joined')
+def join(said: tuple, between: str = '\n\n'):
+    """Make one text of several. Wire them in under the rule `every`."""
+    return between.join(map(str, said)) if isinstance(said, tuple) else said
+
+
+@node(makes='lines')
+def split(said: str):
+    """Pass on each line as a value of its own, one after another."""
+    yield from filter(None, map(str.strip, said.splitlines()))
+
+
+@node(makes='kept')
+def only_if(said: str, contains: str = ''):
+    """Pass the words on only if this is in them. Otherwise nothing goes on."""
+    return said if contains.lower() in said.lower() else None
