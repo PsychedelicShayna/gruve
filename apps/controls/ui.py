@@ -35,6 +35,10 @@ class Page(QScrollArea):
         if self.initial is not None:
             self.initial.setFocus()
 
+    def find(self):
+        """Ctrl+K searches the launcher unless a Studio page has its own search."""
+        self.shell.global_search()
+
     def can_leave(self):
         return True
 
@@ -142,12 +146,17 @@ class Shell(QDialog):
         self.expire.start(delay)
 
     def search(self):
+        self.current.find()
+
+    def global_search(self):
         while self.stack.count() > 1:
             if not self.pop():
                 return
         self._display()
-        self.current.search.setFocus()
-        self.current.search.selectAll()
+        search = getattr(self.current, "search", None)
+        if search is not None:
+            search.setFocus()
+            search.selectAll()
 
     def open(self, page, *args, **kwargs):
         try:
@@ -189,6 +198,10 @@ class Shell(QDialog):
             self._display()
 
     def reject(self):
+        search = getattr(self.current, "search", None)
+        if hasattr(search, "text") and hasattr(search, "clear") and search.hasFocus() and search.text():
+            search.clear()
+            return
         self.back()
 
     def closeEvent(self, event):
