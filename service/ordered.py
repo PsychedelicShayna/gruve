@@ -17,7 +17,7 @@ from .history import Recovery
 from .pipeline import Execution, deliver
 from ..core.control import peer
 from ..core.engines import RECOGNITION, STREAMING
-from ..core.menu_window import current as controls_window
+from ..core.menu_window import auxiliary_pids, current as controls_window
 from ..core.process import run
 from ..deliver.guarded import Destination, focus
 from ..shape.filters import chain
@@ -31,13 +31,18 @@ MENU_WAIT = 20
 
 async def in_menu(runtime, window):
     """The menu is never a destination or a source of destinations."""
-    if window and (menu := controls_window(runtime)):
-        pid, main = menu
-        if window == main:
-            return True
+    if not window:
+        return False
+    menu = controls_window(runtime)
+    if menu and window == menu[1]:
+        return True
+    owners = auxiliary_pids(runtime)
+    if menu:
+        owners.add(menu[0])
+    if owners:
         try:
-            # A confirmation dialog can take focus on behalf of the menu.
-            if (await run(["xdotool", "getwindowpid", window], "", timeout=1)).strip() == pid:
+            # A confirmation dialog can take focus on behalf of any controls window.
+            if (await run(["xdotool", "getwindowpid", window], "", timeout=1)).strip() in owners:
                 return True
         except (OSError, RuntimeError):
             return None  # The window disappeared or has no reliable owner.

@@ -58,8 +58,11 @@ def decide(home, runtime, proposal, closing):
 
 if __name__ == '__main__':
     from ..controls.web_review import review
+    from ...core.menu_window import auxiliary
     from ...service.pipeline import Home
     data = json.loads(sys.stdin.buffer.read(12 << 20))
-    answer = review(Home(Path(data['root'])), Path(data['runtime']), data['proposal'])
+    runtime = Path(data['runtime'])
+    with auxiliary(runtime):
+        answer = review(Home(Path(data['root'])), runtime, data['proposal'])
     if answer is True:
         sys.stdout.buffer.write(b'approved\n')
