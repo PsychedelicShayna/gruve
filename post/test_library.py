@@ -82,6 +82,22 @@ class Files(unittest.IsolatedAsyncioTestCase):
                 self.change(self.prompt, self.root/"shared.md")
         self.assertEqual(self.graph.read_text(), "# changed\n")
 
+    def test_move_only_updates_unambiguous_gruve_calls(self):
+        shared = self.root / "shared.md"
+        other = self.folder / "other.py"
+        unrelated = "from tools import prompt\nlabel = prompt('system-prompt.md')\n"
+        other.write_text(unrelated)
+        custom = self.folder / "private.py"
+        shadow = "from gruve.post import prompt\ndef f(prompt): return prompt('system-prompt.md')\n"
+        custom.write_text(shadow)
+        renamed = self.local.replace("import instructions", "import instructions as read").replace(
+            "instructions(__file__)", "read(__file__)")
+        self.script.write_text(renamed)
+        self.assertEqual(self.change(self.prompt, shared), 1)
+        self.assertEqual(custom.read_text(), shadow)
+        self.assertEqual(other.read_text(), unrelated)
+        self.assertIn("read(__file__, '../shared.md')", self.script.read_text())
+
     def test_move_rolls_back_all_replacements(self):
         original = library.rename
 

@@ -19,6 +19,40 @@ class Reference:
     kind: str
     start: int
     end: int
+    callee: str
+
+
+def bindings(tree):
+    """Direct imports safe to offer as editable GRUVE calls, including aliases.
+
+    Prefer missing a dynamic link to rewriting a different Python function that
+    happens to be called prompt, node, instructions or Model.
+    """
+    exports = {
+        "gruve.post": ("node", "prompt", "Model", "graph"),
+        "gruve.post.diagram": ("node", "graph"),
+        "gruve.post.models": ("prompt", "Model"),
+        "gruve.shape.filters.cleanup": ("instructions",),
+    }
+    imports = {a for stmt in tree.body if isinstance(stmt, ast.ImportFrom) and not stmt.level
+               for a in stmt.names if a.name in exports.get(stmt.module, ())}
+    names = {}
+    for item in imports:
+        key = item.asname or item.name
+        names[key] = item.name if key not in names else None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.pop(node.id, None)
+        elif isinstance(node, ast.arg):
+            names.pop(node.arg, None)
+        elif isinstance(node, ast.alias) and node not in imports:
+            if node.name == "*":
+                return {}
+            names.pop(node.asname or node.name.split(".")[0], None)
+        elif isinstance(node, (ast.ClassDef, ast.AsyncFunctionDef, ast.FunctionDef,
+                               ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            names.pop(node.name, None)
+    return {key: value for key, value in names.items() if value}
 
 
 def references(text):
@@ -27,6 +61,7 @@ def references(text):
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
         return ()
+    names = bindings(tree)
     offsets = [0]
     for line in text.splitlines(keepends=True):
         offsets.append(offsets[-1] + len(line.encode()))
@@ -34,7 +69,7 @@ def references(text):
     for call in ast.walk(tree):
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or not call.args:
             continue
-        name = call.func.id
+        name = names.get(call.func.id)
         arg = call.args[0]
         if name == "instructions" and isinstance(arg, ast.Name) and arg.id == "__file__":
             if len(call.args) == 1 and not call.keywords:
@@ -49,7 +84,7 @@ def references(text):
             continue
         if isinstance(value, str):
             result.append(Reference(value, name, offsets[arg.lineno-1] + arg.col_offset,
-                                    offsets[arg.end_lineno-1] + arg.end_col_offset))
+                                    offsets[arg.end_lineno-1] + arg.end_col_offset, call.func.id))
     return tuple(result)
 
 
@@ -79,8 +114,10 @@ def describe(path, stamp):
         tree = ast.parse(text)
     except SyntaxError as error:
         raise ValueError(f"{path.name}, line {error.lineno} · {error.msg}") from None
+    names = bindings(tree)
     graph = any(isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
-                and isinstance(n.value.func, ast.Name) and n.value.func.id == "graph" for n in tree.body)
+                and isinstance(n.value.func, ast.Name) and names.get(n.value.func.id) == "graph"
+                and any(isinstance(t, ast.Name) and t.id == "process" for t in n.targets) for n in tree.body)
     if graph:
         syntax.read(text).diagram.validate(runnable=True)
     functions = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -91,7 +128,7 @@ def describe(path, stamp):
     for expr in ast.walk(tree):
         if isinstance(expr, ast.Name) and expr.id in known:
             models.add(known[expr.id])
-        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "Model":
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and names.get(expr.func.id) == "Model":
             provider = next((k.value for k in expr.keywords if k.arg == "provider"), expr.args[0] if expr.args else None)
             if isinstance(provider, ast.Constant) and type(provider.value) is str and provider.value in (
                     "openai", "anthropic", "openrouter"):
