@@ -37,7 +37,8 @@ class Palette(QFrame):
         self.find.installEventFilter(self)
         self.list = QListWidget()
         self.list.setFont(theme.mono(12))
-        self.list.setMinimumSize(360, 300)
+        self.list.setFixedSize(440, 300)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.itemClicked.connect(lambda item: self._choose(item.data(Qt.UserRole)))
         title = QLabel(f'Add a node fed by {fed_by}' if fed_by else 'Add a node')
         title.setObjectName('muted')
@@ -58,7 +59,7 @@ class Palette(QFrame):
         holds = [(name, node) for name, node in self.nodes if typed in name.lower() and (name, node) not in starts]
         for name, node in starts + holds:
             first = ' '.join((node.__doc__ or '').split('\n\n')[0].split())
-            item = QListWidgetItem(f'{name:<15} {first[:58]}')
+            item = QListWidgetItem(f'{name:<18} {first[:41]}{"…" if len(first) > 41 else ""}')
             item.setData(Qt.UserRole, name)
             item.setForeground(QColor(theme.KINDS.get(node.kind, theme.KINDS['python'])[0]))
             item.setToolTip(f'{node.signature}\n\n{node.__doc__ or ""}')

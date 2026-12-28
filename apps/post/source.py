@@ -109,6 +109,7 @@ class ModelForm(QFrame):
             self.inputs[part.name] = box
             label = QLabel(part.name)
             label.setObjectName('muted')
+            label.setFont(theme.mono(12))
             layout.addRow(label, box)
         self.about = QLabel()
         self.about.setObjectName('muted')
@@ -445,7 +446,7 @@ class Source(QPlainTextEdit):
         self._span = [start, end]
         self.form = ModelForm(made, values, self)
         self.form.chosen.connect(self._write_form)
-        self.form.move(where.x() - 30, where.y() + 16)
+        theme.place_on_screen(self.form, where.x() - 30, where.y() + 16)
         self.form.show()
 
     def _write_form(self, text):

@@ -1,6 +1,7 @@
 """Colors, fonts and the style sheet of the post-processor editor. The same night blue, mint and
 periwinkle as the GRUVE menu, so the two look like one program."""
-from PySide6.QtGui import QColor, QFont, QFontDatabase
+from PySide6.QtCore import QPoint
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication
 
 GROUND = '#11151c'   # Behind everything, and the canvas.
 PANEL = '#171c25'
@@ -63,6 +64,15 @@ def mono(px=13, weight=400):
     made.setWeight(QFont.Weight(weight))
     made.setStyleHint(QFont.StyleHint.Monospace)
     return made
+
+
+def place_on_screen(widget, x, y):
+    """Move a popup to a point, as near as the edges of its screen allow."""
+    widget.adjustSize()
+    screen = QGuiApplication.screenAt(QPoint(int(x), int(y))) or QGuiApplication.primaryScreen()
+    area = screen.availableGeometry()
+    widget.move(max(area.left() + 6, min(int(x), area.right() - widget.width() - 6)),
+                max(area.top() + 6, min(int(y), area.bottom() - widget.height() - 6)))
 
 
 STYLE = f"""

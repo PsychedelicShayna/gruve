@@ -8,8 +8,8 @@ import inspect
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from ...shape.post import prelude
 from ...shape.post.wiring import Node
@@ -53,6 +53,7 @@ class Library(QWidget):
         self.card.setFont(theme.font(12))
         self.card.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.card.setMinimumHeight(96)
+        self.card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # Long text wraps or is cut, the side stays.
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
@@ -135,7 +136,8 @@ class Library(QWidget):
             f'<div style="font-family:monospace;color:{theme.INK}"><b>{html.escape(written)}</b></div>'
             f'<div style="color:{theme.FAINT};margin-top:3px">{html.escape(kind)}</div>'
             f'<div style="margin-top:6px">{html.escape(" ".join(first.split()))}</div>'
-            + (f'<pre style="color:{theme.MUTED};margin-top:6px">{html.escape(rest.strip())}</pre>' if rest else ''))
+            + (f'<div style="color:{theme.MUTED};margin-top:6px;font-family:monospace;white-space:pre-wrap">'
+               f'{html.escape(inspect.cleandoc(rest))}</div>' if rest.strip() else ''))
         self._buttons()
 
     def _place(self, item, _=None):

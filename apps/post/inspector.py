@@ -193,9 +193,7 @@ class Inspector(QWidget):
         self.about.setText(
             f'<div style="font-size:16px;font-weight:600">{html.escape(graph.name)}</div>'
             f'<div style="color:{theme.MUTED};margin-top:2px">{count} node{"s" if count != 1 else ""}  ·  {gives}</div>'
-            + (f'<div style="margin-top:7px">{doc}</div>' if doc else '')
-            + f'<div style="color:{theme.FAINT};margin-top:9px">Drag from a dot to wire. Drop on empty canvas, '
-              'double-click it or press A to add a node. Delete removes what is selected.</div>')
+            + (f'<div style="margin-top:7px">{doc}</div>' if doc else ''))
         shown = []
         if take is not None:
             self.value.setText(_envelope_card('The graph gave', take.result, take.seconds))
@@ -305,8 +303,8 @@ class Inspector(QWidget):
             button.setChecked(button.text() == spec.gate)
             button.setEnabled(not locked)
         many = len(spec.inputs) > 1
-        self.gate_about.setText(GATES.get(spec.gate, '') + ('' if many or spec.gate != 'each' else
-                                '  With one edge this only matters if that edge brings more than one envelope.'))
+        self.gate_about.setText(GATES.get(spec.gate, '') + ('' if many or spec.gate not in ('each', 'queue') else
+                                '  With one edge this only matters when that edge brings more than one envelope.'))
 
     def _options(self, node):
         """The answers a decision node can be told to give in a rehearsal, or None if it is not one."""
@@ -348,8 +346,8 @@ class Inspector(QWidget):
         self._span = [found[0], found[1]]
         self.form = ModelForm(found[2], found[3], self)
         self.form.chosen.connect(self._form_chose)
-        self.form.move(self.model.mapToGlobal(self.model.rect().bottomLeft()).x() - 300,
-                       self.model.mapToGlobal(self.model.rect().bottomLeft()).y() + 6)
+        below = self.model.mapToGlobal(self.model.rect().bottomLeft())
+        theme.place_on_screen(self.form, below.x() - 300, below.y() + 6)
         self.form.show()
 
     def _form_chose(self, written):

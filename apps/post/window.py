@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QPushButton, QSplitter,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QPushButton, QScrollArea, QSplitter,
                                QVBoxLayout, QWidget)
 
 from ...shape.post import prelude
@@ -234,16 +234,23 @@ class Window(QWidget):
         head.addWidget(self.one_file)
         under.addLayout(head)
         under.addWidget(self.source, 1)
+        selected = QScrollArea()
+        selected.setObjectName('right')
+        selected.setWidget(self.inspector)
+        selected.setWidgetResizable(True)
+        selected.setFrameShape(QFrame.NoFrame)
+        selected.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        selected.setStyleSheet(f'QScrollArea#right {{ background:{theme.PANEL}; }}')
         right = QSplitter(Qt.Vertical)
-        right.addWidget(self.inspector)
+        right.addWidget(selected)
         right.addWidget(editor)
-        right.setSizes([330, 620])
+        right.setSizes([400, 550])
         right.setCollapsible(0, False)
 
         across = QSplitter(Qt.Horizontal)
         for part in (left, center, right):
             across.addWidget(part)
-        across.setSizes([250, 990, 440])
+        across.setSizes([240, 920, 520])
         across.setStretchFactor(1, 1)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -690,10 +697,7 @@ class Window(QWidget):
         self.palette = Palette(self._names(), self, fed)
         self.palette.chosen.connect(lambda text: self.add(text, where, source, output))
         spot = self.canvas.viewport().mapToGlobal(self.canvas.mapFromScene(where))
-        screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
-        self.palette.adjustSize()
-        self.palette.move(max(screen.left(), min(spot.x(), screen.right() - self.palette.width())),
-                          max(screen.top(), min(spot.y() - 20, screen.bottom() - self.palette.height())))
+        theme.place_on_screen(self.palette, spot.x(), spot.y() - 20)
         self.palette.show()
         self.palette.find.setFocus()
 
