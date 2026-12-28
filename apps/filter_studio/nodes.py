@@ -169,7 +169,7 @@ def network_imports(source):
                'openai', 'anthropic', 'gruve.shape.filters.cleanup'}
     try:
         tree = ast.parse(source)
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return False
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
