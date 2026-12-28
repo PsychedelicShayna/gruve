@@ -34,10 +34,11 @@ class BenchTests(WindowCase):
         self.canvas.document.replace(LOGGED)
         self.run_it('um hello')
         self.assertFalse((self.home / 'log.md').exists())
+        self.assertEqual(self.shown.count('Hello.'), 1)  # Once, although it goes to two places.
         self.find_button('Add to log.md').click()
-        wait(lambda: any(event.get('done') for event in self.bench.acts), 10, 'adding it')
+        wait(lambda: any(event.get('is_done') for event in self.bench.acts), 10, 'adding it')
         self.assertEqual((self.home / 'log.md').read_text(), 'Hello.\n')
-        self.assertFalse(self.find_button('Done').isEnabled())
+        self.assertFalse(self.find_button('Added to log.md').isEnabled())
         self.assertTrue(self.canvas.states['append'].is_done)
         self.assertEqual((self.home / 'main.py').read_text(), SOURCE)  # It ran without having been saved.
 
@@ -67,11 +68,12 @@ class BenchTests(WindowCase):
         self.assertEqual(self.canvas.states['tidy'].phase, 'let go')
 
     def test_an_error_in_a_node_is_shown_on_it(self):
-        self.window.open(self.home / 'words/names.py')
-        self.canvas.document.replace(NAMES.replace('said.replace("jason", "JSON")', 'said.nothing()'))
+        self.canvas.document.replace(SOURCE.replace('unstumble(said)', 'fix(said)').replace(
+            'import *\n', 'import *\nfrom mine.words.names import fix\n'))
+        (self.home / 'words/names.py').write_text(NAMES.replace('said.replace("jason", "JSON")', 'said.nothing()'))
         self.run_it()
-        self.assertIn("no attribute 'nothing'", self.shown)
-        self.assertEqual(self.canvas.pieces['fix'].state.phase, 'failed')
+        self.assertIn("no attribute 'nothing' (line 7)", self.shown)
+        self.assertEqual(self.canvas.pieces['tidy'].state.phase, 'failed')
 
 
 if __name__ == '__main__':

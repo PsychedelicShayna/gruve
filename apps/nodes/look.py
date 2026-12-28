@@ -21,8 +21,9 @@ STYLE = f'''
 QWidget {{ color: {INK}; selection-background-color: #315a57; }}
 QWidget#window, QSplitter {{ background: {BACK}; }}
 QWidget#side, QWidget#bench, QWidget#bar {{ background: #141b25; }}
+QWidget#page {{ background: transparent; }}
 QSplitter::handle {{ background: #26313f; }}
-QTreeWidget, QTextBrowser, QPlainTextEdit, QScrollArea, QListWidget {{ background: transparent;
+QTreeWidget, QPlainTextEdit, QScrollArea, QListWidget {{ background: transparent;
     border: 0; outline: 0; }}
 QTreeWidget::item {{ padding: 3px 0; border-radius: 5px; }}
 QTreeWidget::item:hover, QListWidget::item:hover {{ background: #1f2a38; }}
@@ -44,9 +45,6 @@ QPushButton#quiet, QToolButton#quiet {{ background: transparent; border-color: t
     padding: 4px 8px; }}
 QPushButton#quiet:hover, QToolButton#quiet:hover {{ background: #1f2a38; }}
 QPushButton#quiet:focus, QToolButton#quiet:focus {{ border-color: {SKY}; }}
-QDoubleSpinBox {{ background: {INSET}; border: 1px solid #33425a; border-radius: 7px; padding: 4px 6px; }}
-QDoubleSpinBox:focus {{ border-color: {SKY}; }} QDoubleSpinBox:disabled {{ color: #6d7c91; }}
-QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; }}
 QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid #55678a; border-radius: 4px;
     background: {INSET}; }}
@@ -56,7 +54,7 @@ QPushButton#quiet:disabled, QToolButton#quiet:disabled {{ color: #56657b; }}
 QToolButton::menu-indicator {{ image: none; width: 0; }}
 QPushButton:checked {{ background: #1e3b3b; border-color: #4b9682; color: #aef5dc; }}
 QFrame#card {{ background: #1b2432; border: 1px solid #44566f; border-radius: 12px; }}
-QPushButton, QToolButton, QTreeWidget, QTextBrowser, QLineEdit, QCheckBox, QDoubleSpinBox, QPlainTextEdit#say,
+QPushButton, QToolButton, QTreeWidget, QLineEdit, QCheckBox, QPlainTextEdit#say,
 QListWidget, QMenu, QToolTip {{ font-family: "Fira Sans"; font-size: 14px; }}
 QLabel {{ font-family: "Fira Sans"; font-size: 14px; }}
 QLabel#code, QLineEdit#code, QPlainTextEdit#code {{ font-family: {CODE}; font-size: 13px; }}

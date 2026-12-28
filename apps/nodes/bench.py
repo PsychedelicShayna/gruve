@@ -20,20 +20,21 @@ from . import look
 PACKAGE = Path(__file__).resolve().parents[2] / 'core/python'
 
 
-def name_act(kind, details):
-    """What the button for an act says."""
+def name_act(kind, details, is_done=False):
+    """What the button for an act says, before and after."""
+    file = details.get('file')
     return {
-        'append': f'Add to {details.get("file")}',
-        'copy': 'Copy',
-        'speak': 'Speak it',
-        'show': 'Show it',
-    }.get(kind, kind.capitalize())
+        'append': (f'Add to {file}', f'Added to {file}'),
+        'copy': ('Copy', 'Copied'),
+        'speak': ('Speak it', 'Spoken'),
+        'show': ('Show it', 'Shown'),
+    }.get(kind, (kind.capitalize(), 'Done'))[is_done]
 
 
 class Entry(QFrame):
     """One thing that came of the words: what it is, the text, and what can be done with it."""
 
-    def __init__(self, title, text, tone=look.MUTED, button=None, size=14):
+    def __init__(self, title, text, tone=look.MUTED, buttons=(), size=14):
         super().__init__()
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
@@ -43,7 +44,7 @@ class Entry(QFrame):
         name = QLabel(title)
         name.setStyleSheet(f'color: {tone}; font-size: 13px')
         head.addWidget(name)
-        if button:
+        for button in buttons:
             head.addWidget(button)
         head.addStretch(1)
         box.addLayout(head)
@@ -210,51 +211,68 @@ class Bench(QWidget):
 
     def _show(self):
         self.title.setText('Running…' if self.is_running else 'What came of it' if self.last else 'What comes of it')
-        page = QWidget()
-        box = QVBoxLayout(page)
-        box.setContentsMargins(0, 0, 8, 0)
+        page = QWidget(objectName='page')
+        columns = QHBoxLayout(page)
+        columns.setContentsMargins(0, 0, 8, 0)
+        columns.setSpacing(24)
+        columns.addLayout(self._show_results(), 3)
+        listed = {self.last.get('words'), *(event['text'] for event in self.acts)}
+        if self.detail and (self.detail[2] or self.detail[1] not in listed):
+            columns.addLayout(self._show_details(*self.detail), 2)
+        self.area.setWidget(page)
+
+    def _show_results(self):
+        """What leaves, by its text. The same words for two places stand here once, with both buttons."""
+        box, leaving = QVBoxLayout(), {}
         box.setSpacing(12)
-        if self.detail:
-            title, text, scores = self.detail
-            box.addWidget(Entry(title, text, look.SKY))
-            if scores:
-                best = max(scores.values())
-                for name, value in scores.items():
-                    line = QLabel(f'{"▇" * max(1, round(14 * value))}  {name}  {value:.2f}')
-                    line.setStyleSheet(f'color: {look.MINT if value == best else look.MUTED}; font-size: 12px')
-                    box.addWidget(line)
-        if self.last.get('words'):
+        if words := self.last.get('words'):
             copy = QPushButton('Copy')
-            copy.clicked.connect(lambda: (QApplication.clipboard().setText(self.last['words']), copy.setText('Copied')))
-            box.addWidget(Entry('For your window', self.last['words'], look.MINT, copy, 16))
+            copy.clicked.connect(lambda: (QApplication.clipboard().setText(words), copy.setText('Copied')))
+            leaving[words] = [copy]
         for event in self.acts:
             if event['act'] != 'paste':
-                box.addWidget(self._show_act(event))
+                leaving.setdefault(event['text'], []).append(self._make_button(event))
+        for text, buttons in leaving.items():
+            box.addWidget(Entry('For your window' if text == words else 'Waits for you', text, look.MINT, buttons, 15))
         for at, text in self.problems:
             box.addWidget(Entry(at, text, look.RED))
         if self.has_unasked:
             ask = QPushButton('Ask them')
             ask.setToolTip(self.asks.toolTip())
             ask.clicked.connect(lambda: (self.asks.setChecked(True), self.start()))
-            box.addWidget(Entry('No model was asked, so the words passed by them unchanged', '', look.GOLD, ask))
+            box.addWidget(Entry('No model was asked, so the words passed by them unchanged', '', look.GOLD, [ask]))
         if not box.count():
             box.addWidget(Entry(
                 '' if self.is_running else 'Nothing came of these words' if self.last else 'Ctrl+Enter runs it. What '
                 'would leave the graph, such as a line for a file, waits here for your click.', '', look.FAINT))
         box.addStretch(1)
-        self.area.setWidget(page)
+        return box
 
-    def _show_act(self, event):
-        name = name_act(event['act'], event['details'])
-        button = QPushButton(event.get('done') or name, enabled=not event.get('done'))
+    @staticmethod
+    def _show_details(title, text, scores):
+        box = QVBoxLayout()
+        box.setSpacing(4)
+        box.addWidget(Entry(title, text, look.SKY))
+        best = max(scores.values(), default=0)
+        for name, value in scores.items():
+            line = QLabel(f'{"▇" * max(1, round(14 * value))}  {name}  {value:.2f}')
+            line.setStyleSheet(f'color: {look.MINT if value == best else look.MUTED}; font-size: 12px')
+            box.addWidget(line)
+        box.addStretch(1)
+        return box
+
+    def _make_button(self, event):
+        is_done = event.get('is_done', False)
+        button = QPushButton(name_act(event['act'], event['details'], is_done), enabled=not is_done)
         button.clicked.connect(lambda: self.carry_out(event, button))
-        return Entry('Waits for you', event['text'], look.MINT, button)
+        return button
 
     def carry_out(self, event, button):
         """Do what a node would do. Some of it takes long, such as speaking, so it gets a thread."""
         if event['act'] == 'copy':
             QApplication.clipboard().setText(event['text'])
             return self._finish_act((event, button), '')
+        self.area.setFocus()  # Or else Qt gives the keyboard to whatever comes next in the window.
         button.setEnabled(False)
 
         def work():
@@ -275,7 +293,7 @@ class Bench(QWidget):
         if problem:
             self.problems.append((name_act(event['act'], event['details']), problem))
         else:
-            event['done'] = 'Done'
+            event['is_done'] = True
             self.done.emit(event['at'])
         self._show()
 
