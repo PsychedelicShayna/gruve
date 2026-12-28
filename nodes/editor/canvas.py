@@ -136,11 +136,13 @@ class Canvas(QWidget):
         self.update()
 
     def choose(self, ids):
-        """Choose nodes because the person did."""
-        if ids != self.selection or self.chosen_line:
-            self.selection, self.chosen_line = ids, None
-            self.update()
-            self.selection_changed.emit()
+        """Choose nodes because the person did.
+
+        That tells the window even if they were chosen already, because it may show something else by now.
+        """
+        self.selection, self.chosen_line = ids, None
+        self.update()
+        self.selection_changed.emit()
 
     # The view ------------------------------------------------------------------------------
 
@@ -345,12 +347,15 @@ class Canvas(QWidget):
             self._start_pull(*found, point)
         elif kind == "node":
             id = found[1]
-            if modifiers & (Qt.ControlModifier | Qt.ShiftModifier):
+            is_chosen, adds = id in self.selection, modifiers & (Qt.ControlModifier | Qt.ShiftModifier)
+            if adds:
                 rest = [one for one in self.selection if one != id]
-                self.choose(rest if id in self.selection else [*rest, id])
-            elif id not in self.selection:
+                self.choose(rest if is_chosen else [*rest, id])
+            elif not is_chosen:
                 self.choose([id])
-            self.pressed |= {"id": id, "from": {one: QPointF(self.places[one]) for one in self.selection}}
+            # With one that is chosen already, all of them can be dragged. Only without that it was a click.
+            self.pressed |= {"id": id, "may_drag": is_chosen and not adds,
+                             "from": {one: QPointF(self.places[one]) for one in self.selection}}
         elif kind == "wire":
             self.selection, self.chosen_line = [], (found[1].target, found[1].port)
             self.selection_changed.emit()
@@ -414,7 +419,7 @@ class Canvas(QWidget):
         elif pressed["kind"] == "node" and pressed["moved"]:
             self.follows = False
             self.moved.emit({id: (self.places[id].x(), self.places[id].y()) for id in pressed["from"]})
-        elif pressed["kind"] == "node" and not event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+        elif pressed["kind"] == "node" and pressed["may_drag"]:
             self.choose([pressed["id"]])
         self.update()
 

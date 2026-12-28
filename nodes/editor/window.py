@@ -301,8 +301,8 @@ class Window(QMainWindow):
                 self.wiring.file, self.wiring.name):
             self.wiring.open(path, target)
         self.show_source(path, line, last, focuses=focuses)
-        if found and found.kind != "graph":
-            self.select_users(path, target)
+        shown = self.find_function_at(path, line)
+        self.select_users(path, shown.name if shown else "")
 
     def open_place(self, path, line):
         """Go to a line of a file, and show the graph that it is in."""
@@ -343,7 +343,6 @@ class Window(QMainWindow):
 
     def go_to_code(self, id):
         self.canvas.choose([id])
-        self.follow_selection()
         if self.source.buffer:
             self.source.editor.setFocus()
 

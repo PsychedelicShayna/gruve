@@ -1,9 +1,11 @@
 """The source and the canvas show the same text, and follow each other."""
 import unittest
 
-from .testing import WindowCase, drag, press  # This skips all tests where there is no Qt.
+from .testing import WindowCase, click, drag, press  # This skips all tests where there is no Qt.
 
 from PySide6.QtWidgets import QLineEdit
+
+from gruve.nodes.editor.tree import Row
 
 NOTES = '''\
 from gruve.nodes import *
@@ -66,6 +68,23 @@ class Both(WindowCase):
         self.assertEqual(self.window.source.title.text(), "The library, gruve.nodes")
         self.assertTrue(self.window.source.editor.read_only)
         self.assertEqual(self.find_line(), "return paste(made)")
+
+    def test_a_click_on_a_node_shows_its_code_although_it_was_selected_already(self):
+        click(self.canvas, self.find_middle("tidy"))
+        self.settle()
+        self.window.show_source("notes.py", 1)
+        self.settle()
+        self.assertEqual(self.canvas.selection, ["tidy"])
+        click(self.canvas, self.find_middle("tidy"))
+        self.settle()
+        self.assertEqual(self.window.source.buffer.path, "shared/text.py")
+
+    def test_a_file_from_the_list_selects_the_nodes_that_use_what_it_shows(self):
+        self.canvas.choose(["made"])
+        self.window.choose_row(Row("file", "shared/text.py"))
+        self.assertEqual((self.canvas.selection, self.find_line()), (["tidy"], "made = polish(tidy(heard))"))
+        self.window.choose_row(Row("file", "notes.py"))
+        self.assertEqual((self.canvas.selection, self.find_line()), ([], ""))
 
     def test_the_cursor_in_the_source_selects_the_node(self):
         self.type("gg/made = <CR>")
