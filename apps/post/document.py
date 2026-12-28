@@ -1,13 +1,17 @@
-"""One open graph file, and every change the canvas can make to it.
+"""One open post-processor, and every change the canvas can make to it.
 
 The text of the file is the only state. A change on the canvas is made to the list of nodes read
 from the text, written back into the text and read again, so the canvas can never show an edge the
 source does not have. A change that the source would not accept is refused and nothing happens.
+
+Nothing reaches the disk until `save`. The saved file is what dictation and the command run, so a
+half-made change is never in use.
 """
 import ast
+import builtins
 import re
 
-from ...shape.post.folders import GATES, Spec, in_order, rewrite, would_loop
+from ...shape.post.folders import GATES, NEW_NODE, Spec, functions_in, in_order, rewrite, would_loop
 from ...shape.post.wiring import unused_name
 
 # A new node is named for what leaves it, as the edge is what the name stands for.
@@ -15,8 +19,8 @@ VALUE_NAMES = {
     'tidy': 'words', 'strip_fillers': 'plain', 'sentences': 'prose', 'replace': 'replaced', 'prefix': 'led',
     'suffix': 'ended', 'lower': 'small', 'upper': 'loud', 'rewrite': 'rewritten', 'ask': 'asked',
     'judge': 'kind', 'score': 'scored', 'when': 'passed', 'branch': 'split', 'best': 'chosen',
-    'paste': 'pasted', 'type_out': 'typed', 'copy': 'copied', 'speak': 'spoken', 'log': 'logged',
-    'notify': 'shown', 'command': 'ran', 'same': 'point', 'tap': 'seen',
+    'paste': 'pasted', 'log': 'logged', 'notify': 'shown', 'command': 'ran', 'through': 'piped',
+    'same': 'point', 'tap': 'seen',
 }
 # How a node that needs arguments is first written, so that it runs before anything is filled in.
 STARTING_TEXT = {
@@ -25,7 +29,7 @@ STARTING_TEXT = {
     'ask': 'ask("What is this about?")', 'judge': 'judge("What is this?", ("yes", "no"))',
     'score': 'score("Is this clear?")', 'when': 'when(lambda envelope: True)',
     'branch': 'branch(lambda envelope: True)', 'log': 'log("~/dictation.log")',
-    'command': 'command("cat")', 'tap': 'tap(print)',
+    'command': 'command("true")', 'through': 'through("cat")', 'tap': 'tap(print)',
 }
 _NAME = re.compile(r'[A-Za-z_]\w*')
 
@@ -43,6 +47,7 @@ class Document:
 
     def _take(self, text):
         self.text = text
+        self.functions = functions_in(text)   # The functions written in this file, and their lines.
         self.loaded = self.home.load(self.path, text)
         self.specs = self.loaded.specs()
         self.result = self.loaded.result
@@ -53,10 +58,6 @@ class Document:
     @property
     def unsaved(self):
         return self.text != self.saved
-
-    @property
-    def read_only(self):
-        return self.home.read_only(self.path)
 
     @property
     def graph(self):
@@ -93,8 +94,6 @@ class Document:
             self._take(text)
 
     def save(self):
-        if self.read_only:
-            raise Refused('An example cannot be changed. Duplicate it to make it yours.')
         self.path.write_text(self.text, encoding='utf-8')
         self.saved = self.text
         self.home.forget()
@@ -116,17 +115,14 @@ class Document:
     def _step(self, source, other):
         if not source:
             return False
-        was_saved = not self.unsaved
         other.append(self.text)
         self._take(source.pop())
-        if was_saved and not self.read_only:
-            self.save()
         return True
 
     # Changes from the canvas.
 
-    def _change(self, specs, result=None, layout=None):
-        """Write the nodes back into the text. Saved at once if nothing typed was waiting to be saved."""
+    def _change(self, specs, result=None, layout=None, above=()):
+        """Write the nodes back into the text, with the lines `above` put in front of the tuple."""
         if self.loaded.graph is None:
             raise Refused('Fix the source first: ' + (str(self.problems[0]) if self.problems else 'it has no graph'))
         if self.problems:   # Only a part of the graph may have been read: writing it back would lose the rest.
@@ -134,18 +130,15 @@ class Document:
         if self.loaded.cannot_rewrite:
             raise Refused(self.loaded.cannot_rewrite)
         try:
-            text = rewrite(self.loaded, specs, result, layout if layout is not None else self.layout)
+            text = rewrite(self.loaded, specs, result, layout if layout is not None else self.layout, above)
         except ValueError as error:
             raise Refused(str(error)) from None
         loaded = self.home.load(self.path, text)
         if loaded.problems:
             raise Refused(loaded.problems[0].message)
-        was_saved = not self.unsaved
         self.past.append(self.text)
         self.future.clear()
         self._take(text)
-        if was_saved:
-            self.save()
 
     def _copy(self):
         return [Spec(spec.name, spec.text, list(spec.inputs), spec.gate) for spec in self.specs]
@@ -156,30 +149,91 @@ class Document:
             raise Refused(f'There is no node called {name}')
         return found
 
-    def name_for(self, text):
-        """A free name for a new node written as `text`."""
+    def name_for(self, text, above=()):
+        """A free name for a new node written as `text`. It is none of the functions in the lines `above`."""
         base = _NAME.match(text.strip())
         base = base.group() if base else 'node'
         taken = {spec.name for spec in self.specs} | set(self.loaded.names) | {'heard', 'unwired'}
-        return unused_name(VALUE_NAMES.get(base, base), taken)
+        return unused_name(VALUE_NAMES.get(base, base), taken | set(functions_in('\n'.join(above))))
 
-    def add(self, text, position, source=None, output=None):
+    def add(self, text, position, source=None, output=None, above=()):
         """Place a node written as `text` at `position`, fed by `source` if one is given."""
         text = STARTING_TEXT.get(text, text)
-        name = self.name_for(text)
+        name = self.name_for(text, above)
         specs = self._copy()
         specs.append(Spec(name, text, [(source, output)] if source else []))
-        self._change(specs, self.result or (name if source else None), {**self.layout, name: position})
+        self._change(specs, self.result or (name if source else None), {**self.layout, name: position}, above)
         return name
 
+    def insert(self, text, source, output, target, places, above=()):
+        """Place a node written as `text` into the edge from `source` to `target`.
+
+        `places` says where it goes, by the name '' as it has none yet, and may move other nodes to make room.
+        """
+        text = STARTING_TEXT.get(text, text)
+        name = self.name_for(text, above)
+        specs = self._copy()
+        spec = self._find(specs, target)
+        if (source, output) not in spec.inputs:
+            raise Refused('That edge is not there')
+        spec.inputs[spec.inputs.index((source, output))] = (name, None)
+        specs.append(Spec(name, text, [(source, output)]))
+        layout = {**self.layout, **{(key or name): place for key, place in places.items()}}
+        self._change(specs, self.result, layout, above)
+        return name
+
+    def function_stub(self, name):
+        """The lines of a new function for this file, to be given to `add` or `insert` as `above`."""
+        name = name.strip()
+        if not name.isidentifier() or name in ('heard', 'unwired'):
+            raise Refused(f'{name!r} cannot be the name of a function. Use letters, digits and _.')
+        if name in self.loaded.names:
+            raise Refused(f'There is already something called {name}. Choose another name.')
+        return NEW_NODE.format(name=name).rstrip('\n').split('\n')
+
+    def lines_of(self, name):
+        """(first, last) line of the function `name` if it is written in this file."""
+        return self.functions.get(name)
+
+    def adopt(self, name, code):
+        """Write the code of a node that lies elsewhere into this file, where it can be changed.
+
+        It keeps its name, and a name written in the file is found before any other, so every node
+        of this graph that uses it uses the copy from then on.
+        """
+        if self.lines_of(name):
+            raise Refused(f'{name} is already written in this file')
+        missing = self.missing_for(code)
+        if missing:
+            raise Refused(f'{name} uses {", ".join(missing)}, which only the library has. '
+                          'Write a function of your own instead: it can call the library.')
+        self._change(self._copy(), self.result, None, code.rstrip('\n').split('\n'))
+
+    def missing_for(self, code):
+        """The names `code` uses that a file here does not have, so that it would not run as a copy."""
+        known = set(self.loaded.names) | set(dir(builtins))
+        tree = ast.parse(code)
+        own = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+        own |= {arg.arg for node in ast.walk(tree) if isinstance(node, ast.arguments)
+                for arg in (*node.posonlyargs, *node.args, *node.kwonlyargs, node.vararg, node.kwarg) if arg}
+        return sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
+                       and isinstance(node.ctx, ast.Load)} - known - own)
+
     def remove(self, names):
+        """Take nodes away. Where one stood between two others in a row, the gap is closed: what fed it
+        feeds the next one. Where edges meet, the edge from a removed node only goes."""
         names = set(names) - {'heard'}
-        specs = [spec for spec in self._copy() if spec.name not in names]
-        for spec in specs:
-            kept = [(source, output) for source, output in spec.inputs if source not in names]
-            if len(kept) < 2 and len(kept) != len(spec.inputs) and spec.gate != 'queue':
-                spec.gate = 'each'   # One edge is left: there is nothing to choose between any more.
-            spec.inputs = kept
+        specs = self._copy()
+        for name in names:
+            gone = self._find(specs, name)
+            feed = gone.inputs[0] if len(gone.inputs) == 1 else None
+            for spec in specs:
+                in_a_row = feed and spec.inputs == [(name, None)]
+                kept = [feed] if in_a_row else [edge for edge in spec.inputs if edge[0] != name]
+                if len(kept) < 2 and len(kept) != len(spec.inputs) and spec.gate != 'queue':
+                    spec.gate = 'each'   # One edge is left: there is nothing to choose between any more.
+                spec.inputs = kept
+        specs = [spec for spec in specs if spec.name not in names]
         result = None if self.result in names else self.result
         self._change(specs, result, {name: place for name, place in self.layout.items() if name not in names})
 
@@ -250,15 +304,12 @@ class Document:
         layout = {**self.layout, **{name: (round(x), round(y)) for name, (x, y) in places.items()}}
         if layout == self.layout:
             return
-        if self.loaded.graph is None or self.loaded.span is None or self.read_only:
+        if self.loaded.graph is None or self.loaded.span is None:
             self.layout = layout  # Kept for as long as the graph is open.
             return
-        was_saved = not self.unsaved
-        self.text = _with_layout(self.text, layout)
+        self.text = _with_layout(self.text, layout)   # The layout line is the last one: no other line moves.
         self.loaded.text = self.text
         self.layout = layout
-        if was_saved:
-            self.save()
 
     def order(self):
         return [spec.name for spec in in_order(self.specs)]
