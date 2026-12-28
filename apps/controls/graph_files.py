@@ -171,9 +171,9 @@ class Sidebar(QFrame):
         self.search.setFocus()
         self.search.selectAll()
 
-    def fill(self, entries, active, selected=None):
+    def fill(self, entries, active):
         tree = self.tree
-        prev = selected or self.path()
+        prev = self.path()
         opened = {path for path, item in tree.items.items() if item.isExpanded()}
         tree.clear()
         tree.items = {}

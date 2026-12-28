@@ -106,7 +106,8 @@ def save_many(home, changes, *, entry=None):
             else:
                 mode = expected[2]
                 if identity(file) != expected:
-                    raise ValueError(f"{file.name} changed on disk. Save a copy or reload it.")
+                    raise ValueError(f"{file.name} changed on disk. Right-click it and choose Duplicate "
+                                     "to keep your draft, or reload.")
             staged[file] = (_stage(stack, file, text, mode), expected)
         if entry is not None:
             validate_edits(root, entry, {path: text for path, (text, _) in changes.items()})

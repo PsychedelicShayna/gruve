@@ -185,7 +185,7 @@ class Studio(Actions, Owner):
             active = studio.direct_file(self.root, self.active) if self.active else None
         except (OSError, ValueError):
             active = None
-        self.sidebar.fill(self.items, active, self.source.doc.path if self.source.doc else None)
+        self.sidebar.fill(self.items, active)
 
     def active_changed(self):
         if not self.departed:
@@ -391,7 +391,10 @@ class Studio(Actions, Owner):
         example = path.is_relative_to(studio.EXAMPLES)
         root = studio.EXAMPLES if example else self.root
         path = checked(root, path)
-        if path not in self.docs:
+        cached = self.docs.get(path)
+        if cached is None or cached is not self.doc and cached.outdated:
+            if cached:
+                self.bench.reset()
             doc = studio.open_file(root, path, readonly=example)
             if not example:
                 doc.owner = studio.owner_of(root, path)
@@ -576,7 +579,7 @@ class Studio(Actions, Owner):
         if doc.graph:
             syntax.read(doc.source).diagram.validate(runnable=True)
         root = studio.EXAMPLES if doc.path.is_relative_to(studio.EXAMPLES) else self.root
-        linked = {d.path: d.source for d in studio.related(root, doc, self.docs)[1:]}
+        linked = {d.path: d.source for d in studio.related(root, doc, self.docs, testing=True)[1:]}
         self.bench.run(root, doc.path, doc.source, linked)
 
     def can_leave(self):

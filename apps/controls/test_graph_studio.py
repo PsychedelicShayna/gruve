@@ -206,6 +206,88 @@ class Workspace(unittest.TestCase):
         self.assertEqual(p.canvas.diagram.outputs, ("deliver", "stats"))
         self.assertFalse(p.canvas.blocks["stats"].collidesWithItem(p.canvas.blocks["deliver"]))
 
+    def test_refusing_a_fork_insert_does_not_leave_a_file(self):
+        p = self.copy()
+        self.assertEqual(p.doc.focus, "sort")
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("greet", True)):
+            p.safe(lambda: p.new_document("function", add_to=p.doc))
+        self.assertIn("wire", self.shell.footer.text())
+        self.assertFalse((self.files / "greet.py").exists())
+        self.assertFalse(p.doc.dirty)
+
+    def test_new_function_and_insert_edge_succeed_or_fail_together(self):
+        p = self.page
+        p.visit(studio.make_processor(self.home, "Journal"))
+        before = p.doc.source
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("greet", True)):
+            with patch.object(studio, "insert", side_effect=ValueError("cannot attach")):
+                with self.assertRaisesRegex(ValueError, "cannot attach"):
+                    p.new_document("function", add_to=p.doc)
+            self.assertFalse((self.files / "greet.py").exists())
+            with patch("gruve.post.library.save", side_effect=OSError("full")):
+                with self.assertRaisesRegex(OSError, "full"):
+                    p.new_document("function", add_to=p.doc)
+            self.assertEqual(p.doc.source, before)
+            p.new_document("function", add_to=p.doc)
+            self.assertEqual(p.source.doc.path, self.files / "greet.py")
+            self.assertEqual(p.source.doc.source, p.source.doc.path.read_text())
+            self.assertIn("greet.py", p.doc.source)
+
+    def test_the_next_new_file_belongs_to_the_folder_just_created(self):
+        p = self.page
+        p.sidebar.reveal(self.files)
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText",
+                   side_effect=[("functions", True), ("greet", True)]):
+            p.file_action("new", "folder")
+            self.settle()
+            p.file_action("new", "function")
+        self.assertEqual(p.doc.path, self.files / "functions" / "greet.py")
+        self.assertTrue(p.doc.path.is_file())
+
+    def test_node_reselection_reads_external_changes_but_protects_a_draft(self):
+        p = self.page
+        p.visit(studio.make_processor(self.home, "Journal"))
+        self.settle()
+        code = self.files / "Journal.py"
+
+        def reselect():
+            p.file_action("browse", p.doc.path)
+            p.file_action("browse", code)
+            self.settle()
+
+        changed = "def process(v): return v.map(str.upper)\n"
+        code.write_text(changed)
+        reselect()
+        self.assertEqual(p.source.code.text(), changed)
+        draft = changed.replace("upper", "title")
+        p.source.code.replace_all(draft)
+        self.settle()
+        code.write_text(studio.STARTER)
+        reselect()
+        self.assertEqual(p.source.code.text(), draft)
+        p.save()
+        self.assertIn("Duplicate", self.shell.footer.text())
+        self.assertEqual(code.read_text(), studio.STARTER)
+
+    def test_unsaved_prompt_read_directly_from_disk_cannot_give_a_misleading_test_result(self):
+        p = self.page
+        prompt = self.files / "Journal.md"
+        prompt.write_text("before")
+        disk = ("from pathlib import Path\ndef process(value):\n"
+                "    return value.with_text(Path(__file__).with_suffix('.md').read_text())\n")
+        p.visit(studio.make_processor(self.home, "Journal", source=disk))
+        self.settle()
+        p.file_action("browse", prompt)
+        p.source.code.replace_all("after")
+        self.settle()
+        p.bench.load("some words")
+        p.test_file()
+        self.assertIn("Save Journal.md", self.shell.footer.text())
+        self.assertNotIn("before", p.bench.output.toPlainText())
+        p.save()
+        p.test_file()
+        self.assertEqual(p.bench.output.toPlainText(), "after")
+
     def test_a_changed_file_does_not_overwrite_the_outside_edit(self):
         p = self.copy()
         p.diagram_action("remove", "dates")

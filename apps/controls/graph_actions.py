@@ -106,8 +106,7 @@ class Actions:
         example = path.is_relative_to(studio.EXAMPLES)
         if path in self.docs:
             doc = self.docs[path]
-            if not doc.dirty and not doc.pending and not doc.readonly and (
-                    source_files.identity(path.lstat()) != doc.stamp):
+            if doc.outdated:
                 self.docs.pop(path)
             else:
                 self.visit(doc)
@@ -253,6 +252,8 @@ class Actions:
         parent = self.root if path is None else path if path.is_dir() else path.parent
         if add_to:
             parent = add_to.path.parent
+            if origin is None:
+                studio.insertion_point(self.canvas.diagram, add_to.focus)
         title, base, ext, source = {
             "folder": ("Folder", "functions", "", ""),
             "prompt": ("Prompt", "instructions", ".md", "Describe the task here.\n"),
@@ -271,14 +272,15 @@ class Actions:
         if kind == "folder":
             library.mkdir(self.home, parent, name)
         else:
-            if kind != "graph" and name.endswith(".post.py"):
+            if name.endswith(".post.py"):
                 raise ValueError("Use a .py filename for a function.")
-            library.save(self.home, target, source, None)
+            if add_to:
+                self.attach(target, origin, point, create=source)
+            else:
+                library.save(self.home, target, source, None)
         self.refresh()
         self.sidebar.reveal(target)
-        if add_to:
-            self.attach(target, origin, point)
-        elif kind != "folder":
+        if not add_to and kind != "folder":
             self.open_path(target)
         self.session.saved.emit()
         self.shell.notify("Created " + name)
@@ -558,12 +560,17 @@ class Actions:
         root = studio.EXAMPLES if self.doc.path.is_relative_to(studio.EXAMPLES) else self.root
         return checked(root, self.doc.path.parent / b.path)
 
-    def modify(self, diagram, key, positions=None):
+    def modify(self, diagram, key, positions=None, *, new_file=None):
         doc = self.doc
         if doc.readonly or self.busy:
             return
         rewrite = syntax.read(doc.source).write(diagram)
         syntax.read(rewrite)
+        if new_file:
+            # A declined insertion must leave neither an unused file nor an
+            # unsaved call to a function we failed to create.
+            path, code = new_file
+            library.save(self.home, path, code, None)
         doc.edit(rewrite, focus=key, positions=positions)
         self.bench.reset()
         self.canvas.show_diagram(diagram, doc.positions, key, fit=not bool(doc.positions))
@@ -571,39 +578,34 @@ class Actions:
         self.display_selection()
         self.status()
 
-    def attach(self, path, origin=None, point=None, *, paste=False):
+    def attach(self, path, origin=None, point=None, *, paste=False, create=None):
         d = self.doc
         if d.readonly:
             raise ValueError("Make a copy to edit this graph.")
         if not d.graph or self.drawing_error:
             raise ValueError("Open a graph before attaching a function.")
         diagram = self.canvas.diagram
-        new_branch = origin is not None
-        if origin is None:
-            origin = d.focus
-            if origin is None:
-                targets = [b.name for b in diagram.boxes if b.kind == "paste" and len(b.wires) == 1]
-                origin = targets[0] if len(targets) == 1 else next(b.name for b in diagram.boxes if b.kind == "source")
         if paste:
+            origin = origin or d.focus or next(b.name for b in diagram.boxes if b.kind == "source")
             if isinstance(origin, tuple) or diagram.names[origin].kind == "paste":
                 raise ValueError("Choose the function whose output you want to paste.")
             updated, key = diagram.add(origin=origin, kind="paste")
         else:
-            file = checked(self.root, path)
+            file = checked(self.root, path, exists=create is None)
             if file == d.path:
                 raise ValueError("A graph cannot call itself.")
-            content = self.docs[file].source if file in self.docs else source_files.read(file)
+            content = self.buffer(file).source if create is None else create
             if file.suffix != ".py" or not studio.callable_source(content):
                 raise ValueError("Choose a graph or a file with process(value) or transform(text).")
             relative = os.path.relpath(file, d.path.parent)
             # Drawing from a socket creates a branch. The Add button inserts
             # into the route to Paste so that editing a simple chain stays easy.
-            if new_branch:
+            if origin is not None:
                 updated, key = diagram.add(relative, origin)
             else:
-                updated, key = studio.insert(diagram, relative, origin)
+                updated, key = studio.insert(diagram, relative, d.focus)
         positions = self.canvas.placement(updated, key, point) if point is not None or d.positions else {}
-        self.modify(updated, key, positions)
+        self.modify(updated, key, positions, new_file=(path, create) if create is not None else None)
         if positions:
             self.canvas.ensureVisible(self.canvas.blocks[key])
 
@@ -618,7 +620,18 @@ class Actions:
             return False
         return True
 
-    def populate_nodes(self, menu, origin=None, point=None):
+    def populate_nodes(self, menu, origin=None, point=None, *, insert_label=None):
+        if origin is None:
+            key = self.doc.focus
+            try:
+                studio.insertion_point(self.canvas.diagram, key)
+            except ValueError:
+                menu.addAction("Select a wire to insert a node").setEnabled(False)
+                if not insert_label and key and self.canvas.diagram.names[key].kind != "paste":
+                    self.populate_nodes(menu.addMenu("Add branch"), key, point)
+                return
+            if insert_label:
+                menu = menu.addMenu(insert_label)
         for label, kind in (("New Python function…", "function"), ("New model function…", "model")):
             menu.addAction(label).triggered.connect(
                 lambda _, mode=kind: self.flush(
@@ -662,7 +675,7 @@ class Actions:
                 edge = isinstance(key, tuple)
                 target = self.canvas.diagram.names[key[0] if edge else key]
                 mode = "Insert on wire" if edge else "Insert before paste" if target.kind == "paste" else "Insert after"
-                self.populate_nodes(menu.addMenu(mode))
+                self.populate_nodes(menu, insert_label=mode)
                 if not edge and target.kind != "paste":
                     self.populate_nodes(menu.addMenu("Add branch"), key)
                 menu.addSeparator()

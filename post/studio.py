@@ -111,6 +111,10 @@ class Document:
         return self.stamp is None and not self.readonly
 
     @property
+    def outdated(self):
+        return not (self.dirty or self.pending or self.readonly) and identity(self.path) != self.stamp
+
+    @property
     def name(self):
         return self.owner or self.path.name
 
@@ -184,22 +188,28 @@ def owner_of(root, path):
         return ""
 
 
-def linked_paths(doc):
+def linked_paths(doc, *, testing=None):
     if not doc.python:
         return ()
     paths = [Path(os.path.abspath(doc.path.parent / item.path)) for item in references(doc.source)]
     if source_files.paired_prompt(doc.source):
-        paths.append(doc.path.with_suffix(".md"))
+        prompt = doc.path.with_suffix(".md")
+        if testing and prompt in testing and testing[prompt].dirty:
+            raise ValueError(f"Save {prompt.name} before running. {doc.path.name} reads it directly from disk.")
+        paths.append(prompt)
     return tuple(dict.fromkeys(paths))
 
 
-def related(root, doc, opened):
+def related(root, doc, opened, *, testing=False):
     """Find linked drafts, including those behind an unopened saved graph."""
     dirty = {path: d for path, d in opened.items() if d is not doc and d.dirty}
     if not dirty or not doc.path.is_relative_to(root):
         return [doc]
-    result, seen, todo = [doc], {doc.path}, list(linked_paths(doc))
-    while dirty and todo:
+    # A shared prompt might be read through prompt() on one path and directly
+    # from disk on another. Check both paths before accepting a test run.
+    drafts = opened if testing else None
+    result, seen, todo = [doc], {doc.path}, list(linked_paths(doc, testing=drafts))
+    while todo and (dirty or testing):
         path = todo.pop()
         if path in seen:
             continue
@@ -210,10 +220,12 @@ def related(root, doc, opened):
             result.append(item)
         if path.suffix == ".py":
             try:
-                item = opened.get(path) or open_file(root, path)
+                item = opened.get(path)
+                if not item or item.outdated:
+                    item = open_file(root, path)
             except (OSError, ValueError):
                 continue
-            todo.extend(linked_paths(item))
+            todo.extend(linked_paths(item, testing=drafts))
     return result
 
 
@@ -242,24 +254,31 @@ def make_processor(home, name, *, use=None, folder=None, source=STARTER):
     return doc
 
 
+def insertion_point(diagram, parent):
+    """Resolve an unambiguous wire before prompting for or creating a file."""
+    if parent is None:
+        targets = [b.name for b in diagram.boxes if b.kind == "paste" and len(b.wires) == 1]
+        parent = targets[0] if len(targets) == 1 else next(b.name for b in diagram.boxes if b.kind == "source")
+    if isinstance(parent, tuple):
+        return parent
+    node = diagram.names[parent]
+    if node.kind == "paste":
+        if len(node.wires) != 1:
+            raise ValueError("Select the wire to edit before adding a node here.")
+        return node.name, 0
+    edges = [(b.name, i) for b in diagram.consumers(parent)
+             for i, w in enumerate(b.wires) if w.name == parent]
+    if len(edges) > 1:
+        raise ValueError("Select a wire to insert here, or add a branch.")
+    return edges[0] if edges else parent
+
+
 def insert(diagram: Diagram, path, parent):
     """Splice into one chosen wire, preserving the output port and the input order."""
-    if isinstance(parent, tuple):
-        target, index = parent
-    else:
-        node = diagram.names[parent]
-        if node.kind == "paste":
-            if len(node.wires) != 1:
-                raise ValueError("Select the wire to edit before adding a node here.")
-            target, index = node.name, 0
-        else:
-            edges = [(b.name, i) for b in diagram.consumers(parent)
-                     for i, w in enumerate(b.wires) if w.name == parent]
-            if not edges:
-                return diagram.add(path, parent)
-            if len(edges) != 1:
-                raise ValueError("Select a wire to insert here, or add a branch.")
-            target, index = edges[0]
+    point = insertion_point(diagram, parent)
+    if isinstance(point, str):
+        return diagram.add(path, point)
+    target, index = point
     destination = diagram.names[target]
     wire = destination.wires[index]
     result, key = diagram.add(path, wire.name)

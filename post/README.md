@@ -9,7 +9,7 @@ Open **Studio** in the native GRUVE menu. **Edit** beside the selected post-proc
 3. Open the **Journal.post.py** tab to see the wiring. Right-click the wire into **Paste in order** and choose **Insert on wire** to add another function. A new file is created immediately. The wiring and subsequent code edits stay in the draft until saved.
 4. Press Ctrl+S to save the entry and its edited dependencies. **Apply** selects the saved entry for dictation. If an active post-processor already uses a file you edited, saving affects its future runs too. The menu shows the current and next selections separately when they differ.
 
-**Run** uses the open entry and the edited Python and prompt files linked through GRUVE. A script that opens files itself still reads the disk. To test just one function, right-click its node and choose **Run just this file**. The test status names the file that ran.
+**Run** uses the open entry and the edited Python and prompt files linked through GRUVE. A script that opens files itself reads the disk. For a same-name Markdown file opened directly with `Path(__file__).with_suffix(".md")`, Studio asks you to save the prompt before running. To test just one function, right-click its node and choose **Run just this file**. The test status names the file that ran.
 
 For a multi-output example, choose **Examples → Inbox** and press **Run**. Select a wire to see the value that travelled along it. **Make a copy** creates a graph and its functions folder. Change the dates node from **One at a time** to **First only** to drop the second calendar entry. **Reading card** demonstrates a join and one held paste. Both examples work offline.
 
@@ -67,7 +67,7 @@ Older selections can refer to a folder. For a single executable, Studio shows th
 
 **Move to Trash** hands one file or empty folder to your desktop. Restore it in the file manager. The editor protects active selections and recognized links. It cannot infer every use by arbitrary Python.
 
-A path such as `prompt("../shared.md")` is relative to the file containing that call. Moving a file through Studio updates recognized literal GRUVE references. Check calculated paths and custom file access yourself. **Show uses** lists direct links. If another program edits the same file, reopen it or save your draft as a copy.
+A path such as `prompt("../shared.md")` is relative to the file containing that call. Moving a file through Studio updates recognized literal GRUVE references. Check calculated paths and custom file access yourself. **Show uses** lists direct links. Studio refreshes unedited files when you select their nodes. If another program edits a file that has a draft, right-click the file and choose **Duplicate** to keep your version before reloading.
 
 Double-click a literal `Model(...)` in Source or choose **Model…**. **Update draft** changes only that call. The form suggests providers for `ask` or `score` when the file uses one of them. Model names remain editable. **Reference** has snippets and opens the installed definitions.
 
