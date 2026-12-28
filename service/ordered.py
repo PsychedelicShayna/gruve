@@ -8,7 +8,7 @@ import asyncio
 import contextlib
 import os
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from . import choices
 from .controller import Controller
@@ -56,10 +56,22 @@ class SentToStudio(Exception):
     """Studio explicitly claimed a stopped dictation. Skip all desktop input."""
 
 
-async def ready_to_deliver(owner, target, turn, text):
+@dataclass(frozen=True)
+class WaitingResult:
+    text: str
+    raw: str
+    saved: bool
+
+
+async def ready_to_deliver(owner, target, turn, result):
     if target is None or (turn and owner.history_only):
         return
-    deadline = time.monotonic() + MENU_WAIT
+    if turn and owner.claimed:
+        # An unusual engine can emit multiple final records for one take.
+        # A claim consumes one record only. Never paste the remainder behind Studio.
+        raise RuntimeError("Additional text from this recording is available for recovery.")
+    began = time.monotonic()
+    deadline = began + MENU_WAIT
     waiting = False
     can_claim = bool(turn and not owner.selected_pipeline.action)
     try:
@@ -73,18 +85,26 @@ async def ready_to_deliver(owner, target, turn, text):
                 break
             if not waiting:
                 if can_claim:
-                    owner.waiting_text = text
+                    owner.waiting_result = result
                 await owner.publish(pipeline="waiting for you to return to the original window")
                 waiting = True
             if time.monotonic() >= deadline or (can_claim and owner.claimed):
                 break
-            await asyncio.sleep(.12)
+            interval = .12 if time.monotonic() - began < 1 else .25
+            if not can_claim:
+                await asyncio.sleep(interval)
+                continue
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(interval):
+                    await owner.wake_delivery.wait()
+            if owner.claimed:
+                break
         raise RuntimeError("Window changed or unavailable. Dictation held for manual recovery.")
     finally:
         # focus() and in_menu() can both yield. A claim that won while either
         # was pending must defeat every exit path, including a matching target.
         if can_claim:
-            owner.waiting_text = None
+            owner.waiting_result = None
             if owner.claimed:
                 raise SentToStudio()
 
@@ -131,12 +151,11 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     async def before(text):
         nonlocal final_text
         final_text = text
-        if ident:
-            await update("Waiting", text)
+        saved = bool(ident and await update("Waiting", text))
         if turn and not turn.is_set():
             await owner.publish(pipeline="waiting for earlier dictation")
             await turn.wait()
-        await ready_to_deliver(owner, target, turn, text)
+        await ready_to_deliver(owner, target, turn, WaitingResult(text, phrase.text, saved))
         if owner.abandoned:
             raise RuntimeError("Delivery cancelled at shutdown")
         if turn:
@@ -178,7 +197,7 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     except SentToStudio:
         if ident:
             await update("Sent to Studio", final_text)
-        return history_problem
+        return history_problem or ('A filter failed. Studio received the original words.' if execution.raw_fallback else None)
     except HistoryOnly:
         if not await update("Kept in history"):
             raise RuntimeError(history_problem or "Held dictation cleared or expired before it finished")
@@ -205,8 +224,9 @@ class Take(Controller):
         self.turn = asyncio.Event()
         self.settled = asyncio.Event()
         self.history_only = self.committed = False
-        self.editor = self.waiting_text = None
+        self.editor = self.waiting_result = None
         self.claimed = False
+        self.wake_delivery = asyncio.Event()
 
     def start_options(self, ident):
         route = RECOGNITION.get(self.state["engine"])
@@ -333,7 +353,7 @@ class OrderedController(Controller):
                     next_phrase=choices.describe(take.selected_pipeline) if progress and take.listener
                                 and take.listener.segments is None else None,
                     begun=progress.begun if progress else 0, delivering=bool(progress and progress.delivering),
-                    can_insert=getattr(take, 'waiting_text', None) is not None and not take.history_only,
+                    can_insert=getattr(take, 'waiting_result', None) is not None and not take.history_only,
                     **(choices.describe(progress.plan) if progress else {}))
 
     def release_scripts(self):
@@ -522,12 +542,22 @@ class OrderedController(Controller):
         for take in self.pending_takes:
             if (type(request.get("id")) is int and take.recording == request["id"]
                     and take.started == request.get("started")
-                    and take.waiting_text is not None and not take.claimed and not take.committed
+                    and take.waiting_result is not None and not take.claimed and not take.committed
                     and not take.history_only and not take.abandoned):
-                take.claimed = take.committed = True
-                text, take.waiting_text = take.waiting_text, None
+                result, take.waiting_result = take.waiting_result, None
+                take.claimed = take.committed = take.execution.delivering = True
+                take.wake_delivery.set()
+                reply = dict(text=result.text)
+                if take.execution.raw_fallback:
+                    reply["raw_fallback"] = True
+                if not result.saved:
+                    # The socket can close before the reply or the page can
+                    # disappear before insertion. Acknowledge only after success.
+                    reply["receipt"] = self.recovery.add(take.started, take.state["engine"],
+                                                        take.execution.plan.preset, result.raw, result.text,
+                                                        claimed=True)
                 await self.refresh()
-                return dict(text=text)
+                return reply
         raise ValueError("That recording is no longer waiting here")
 
     async def dispatch(self, request):
@@ -555,6 +585,7 @@ class OrderedController(Controller):
                     if request.get("started", take.started) != take.started:
                         break  # Stale menu from an earlier service instance.
                     take.history_only = True
+                    take.wake_delivery.set()
                     self.advance()
                     await self.refresh()
                     return self.state.copy()
@@ -644,7 +675,8 @@ class OrderedController(Controller):
         take.execution = None
         take.started = time.time()
         take.history_only = take.committed = take.claimed = False
-        take.waiting_text = None
+        take.waiting_result = None
+        take.wake_delivery.clear()
         take.turn.clear()
         take.settled.clear()
         self.pending_takes.append(take)

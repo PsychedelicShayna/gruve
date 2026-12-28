@@ -60,6 +60,9 @@ for line in sys.stdin:
         clip = dict(ms=100, peaks=[3, 5], path="discard")
         speech.sendall((json.dumps(dict(label="speech", text=word, start_ms=0, end_ms=1, clip=clip))+"\n").encode())
         sent += 1
+        if word == "two-results":
+            speech.sendall((json.dumps(dict(label="speech", text="other-words", start_ms=1, end_ms=2))+"\n").encode())
+            sent += 1
         if word == "partial-result":
             send(type="completion", state="error", error="lost the tail", emitted_segments=sent)
             continue
@@ -927,6 +930,50 @@ sys.stdout.write(text.upper())''')
             await self.delivered()
         self.assertFalse(self.file.exists())
         self.assertEqual(self.history.recent()[0]["status"], "Sent to Studio")
+
+    async def test_lost_insert_reply_remains_recoverable_and_does_not_consume_a_second_result(self):
+        self.history.set_enabled(self.home, False)
+        self.ready("two-results")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            row = (await self.begin("two-results"))["recording_plan"]
+            active.return_value = "88"
+            with register(self.run_dir, 88):
+                await self.call("toggle")
+                await self.until(lambda: self.controller.state["queue"][0]["can_insert"])
+                _, writer = await asyncio.open_unix_connection(self.run_dir/"control.sock")
+                message = dict(command="insert-here", id=row["id"], started=row["started"])
+                writer.write((json.dumps(message) + "\n").encode())
+                await writer.drain()
+                writer.close()
+                await writer.wait_closed()
+                await self.until(lambda: self.controller.state["unsent"])
+                active.return_value = "42"
+                await self.delivered()
+        later, first = (await self.call("status"))["unsent"]
+        self.assertTrue(first["awaiting_insert"])
+        self.assertFalse(later["awaiting_insert"])
+        self.assertEqual((await self.call("unsent-text", id=first["id"]))["text"], "two-results")
+        self.assertEqual((await self.call("unsent-text", id=later["id"]))["text"], "other-words")
+        self.assertFalse(self.history.path.exists() or self.file.exists())
+
+    async def test_successful_insert_with_saving_off_acknowledges_one_specific_result(self):
+        self.history.set_enabled(self.home, False)
+        self.ready("words")
+        script(self.home.presets/"fail", "sys.exit(9)")
+        self.home.select_preset("fail")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            row = (await self.begin("words"))["recording_plan"]
+            active.return_value = "88"
+            with register(self.run_dir, 88):
+                await self.call("toggle")
+                await self.until(lambda: self.controller.state["queue"][0]["can_insert"])
+                reply = await self.call("insert-here", id=row["id"], started=row["started"])
+                self.assertEqual(reply["text"], "words")
+                self.assertTrue(reply["raw_fallback"])
+                await self.call("discard-unsent", id=reply["receipt"])
+                await self.delivered()
+        self.assertFalse((await self.call("status"))["unsent"])
+        self.assertFalse(self.history.path.exists() or self.file.exists())
 
     async def test_script_errors_cannot_echo_text_to_status(self):
         script(self.home.presets/"fail", "sys.stderr.write(sys.stdin.read()); sys.exit(9)")
