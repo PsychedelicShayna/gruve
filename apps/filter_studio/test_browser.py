@@ -93,10 +93,11 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(self.save(empty, [luna], status=409)['kind'], 'native')
         self.call('save', dict(name='empty', stamp=empty['stamp'], changes=[], stages=[luna], native=True,
                                allow_luna=True), status=400)
-        self.assertEqual(self.call('node/save', {}, status=409)['kind'], 'native')
+        self.call('node/save', {}, status=400)
         chain = self.call('chain')
-        self.assertEqual(self.call('chain', dict(revision=chain['revision'], stages=[]), status=409)['kind'],
-                         'native')
+        with patch.object(browser.handoff, 'decide', return_value=False):
+            self.assertEqual(self.call('chain', dict(revision=chain['revision'], stages=[]), status=409)['kind'],
+                             'declined')
         self.call('send', {}, status=404)
         self.call('keys', {}, status=404)
         self.call('keys', status=400)
@@ -271,3 +272,42 @@ class BrowserTest(unittest.TestCase):
             self.assertEqual(self.native('restore', dict(id=receipt['id']), status=409)['kind'], 'changed')
         self.assertTrue(target.exists())
         self.assertFalse((self.home.presets/'old.py').exists())
+
+    def test_canvas_preserves_the_reviewed_owners_and_linked_document(self):
+        (self.home.presets/'shared.md').write_text('Synthetic instructions')
+        for owner, stage in [('cleanup-haiku', dict(type='file', name='10-cleanup.py')),
+                             ('shared.py', dict(type='preset', name='shared.py'))]:
+            selected = 'cleanup-haiku'
+            doc = self.call('chain?name=' + selected)
+            original = self.call('node/open', dict(selected=selected, stage=stage))['source']
+            pending = dict(selected=selected, revision=doc['revision'], stage=stage, original=original,
+                           source=original + '# checked\n', name='wrong.py')
+            with patch.object(browser.handoff, 'decide', return_value=False) as ask:
+                self.assertEqual(self.call('node/save', pending, status=409)['kind'], 'declined')
+                self.assertEqual(ask.call_args.args[2]['name'], owner)
+                self.assertEqual(ask.call_args.args[2]['changes'][0]['name'], stage['name'])
+            self.assertEqual(self.call('node/open', dict(selected=selected, stage=stage))['source'], original)
+            with patch.object(browser.handoff, 'decide', return_value=True) as ask:
+                result = self.call('node/save', pending)
+                self.assertEqual(result['doc']['name'], selected)
+                self.assertEqual(result['stage'], stage)
+                self.assertFalse(result['changed'])
+                self.assertEqual(self.call('node/save', pending, status=409)['kind'], 'changed')
+                ask.assert_called_once()
+        self.assertFalse((self.home.presets/'wrong.py').exists())
+
+    def test_unnamed_studio_opens_on_gallery_and_old_canvas_keeps_one_name(self):
+        self.server.name = self.server.browser.selected = self.server.browser.canvas = None
+        self.assertIsNone(self.call('gallery')['selected'])
+        doc = self.call('chain')
+        self.assertEqual(doc['name'], 'parent')
+        self.home.select_preset('empty')
+        self.assertEqual(self.call('chain')['name'], 'parent')
+        with patch.object(browser.handoff, 'decide', return_value=True) as ask:
+            result = self.call('node/save', dict(stage=None, source=nodes.STARTER, name='mine.py',
+                                                original='', revision=doc['revision']))
+            self.assertEqual(result['stage'], dict(type='preset', name='mine.py'))
+            self.assertEqual(ask.call_args.args[2]['op'], 'create-script')
+        with self.server.browser.sample('ongoing'):
+            self.assertEqual(self.call('node/try', dict(source=nodes.STARTER, sample='test'),
+                                       status=409)['kind'], 'busy')

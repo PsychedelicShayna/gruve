@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from threading import Event, Lock
 
-from . import handoff, trials
+from . import handoff, nodes, trials
 from ...core.control import request
 from ...core.engines import RECOGNITION
 from ...core.paths import DICTATION, runtime_folder, settings_folder
@@ -28,7 +28,7 @@ def _row(row):
 class Browser:
     def __init__(self, home, selected, runtime=None):
         self.home = home
-        self.selected = selected
+        self.selected = self.canvas = selected
         self.runtime = runtime or runtime_folder(DICTATION)
         self.lock = Lock()
         self.samples = {}
@@ -141,6 +141,46 @@ class Browser:
             return dict(stopped=bool(stop))
         raise LookupError('Unknown resource')
 
+    def canvas_name(self):
+        """Pick one usable initial pipeline for the original, single-document canvas."""
+        with self.lock:
+            if self.canvas is None:
+                items = [r['name'] for r in gallery.catalog(self.home) if not r['error']]
+                if not items:
+                    raise ValueError('Create a pipeline in Studio first')
+                active = self.home.preset()
+                self.canvas = active if active in items else items[0]
+            return self.canvas
+
+    def node(self, name, action, body):
+        if action == 'try':
+            with self.sample('canvas') as stop:
+                return nodes.preview(body['source'], body['sample'], stop)
+        if action != 'save':
+            return nodes.request(self.home, name, action, body)
+        # Older canvases submit a file or shared step relative to the open
+        # document. The owner of the edit must be named in the native dialog.
+        fields(body, ('revision', 'stage', 'source', 'name', 'original'), ('selected',))
+        stage = body['stage']
+        with chain.lock(self.home, shared=True):
+            old = chain.load(self.home, name)
+            changed = old['revision'] != body['revision']
+            if stage is not None:
+                if changed:
+                    raise gallery.Changed('The document changed. Copy your edits before reloading.')
+                path = nodes._path(self.home, name, old, stage)
+                owner = stage['name'] if stage['type'] == 'preset' else name
+                doc = gallery.Library(self.home).document(owner)
+                if body['original'] != source_files.read(path):
+                    raise gallery.Changed('The saved script changed. Copy your edits before reloading.')
+                edit = dict(name=path.name, original=body['original'], source=body['source'])
+        if stage is None:
+            created = self.native('create-script', dict(name=body['name'], source=body['source']))
+            stage = dict(type='preset', name=created['name'])
+        else:
+            self.save(dict(name=owner, stamp=doc['stamp'], stages=None, changes=[edit]))
+        return dict(stage=stage, doc=chain.load(self.home, name), changed=changed)
+
     def chain_save(self, name, body):
         """Adapt the old canvas's version field to the same reviewed write path."""
         fields(body, ('revision', 'stages'))
@@ -153,7 +193,11 @@ class Browser:
             chain._validate(proposed)
             if proposed and proposed[0]['type'] == 'luna' and proposed[:1] != old['stages'][:1]:
                 raise ValueError('Enable or change Luna in the native Studio')
-        gallery.save(self.home, name, doc['stamp'], proposed, [], native=False, references=doc['references'])
+        data = dict(name=name, stamp=doc['stamp'], stages=proposed, changes=[], references=doc['references'])
+        try:
+            self.post('/api/save', data)
+        except gallery.NativeOnly:
+            self.save(data)
         return chain.load(self.home, name)
 
     def confirm(self, proposal):
@@ -205,6 +249,7 @@ class Browser:
             return self.save(data)
         if op == 'create-script':
             fields(data, ('name', 'source'))
+            nodes._name(data['name'])
             library.new_path(self.home, data['name'])
             source_files.check_python(data['name'], data['source'])
             self.confirm(dict(op=op, name=data['name'], source=data['source']))

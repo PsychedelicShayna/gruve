@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import author, handoff, nodes
+from . import author, handoff
 from .browser import Browser
 from ...shape.filters import chain, gallery
 
@@ -85,6 +85,8 @@ class _Handler(BaseHTTPRequestHandler):
                 if set(query) != {'name'}:
                     raise ValueError('Choose a pipeline name')
                 selected = query['name'][0]
+            if selected is None and (path == '/api/chain' or path.startswith('/api/node/')):
+                selected = server.browser.canvas_name()
             if self.command == 'GET':
                 doc = chain.load(server.home, selected) if path == '/api/chain' else server.browser.get(path)
             else:
@@ -98,9 +100,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if path.startswith('/api/chat/'):
                     doc = server.conversations.request(path[10:], body)
                 elif path.startswith('/api/node/'):
-                    if path == '/api/node/save':
-                        raise gallery.NativeOnly('Review executable scripts in the native Studio.')
-                    doc = nodes.request(server.home, body.get('selected', selected), path[10:], body)
+                    doc = server.browser.node(body.get('selected', selected), path[10:], body)
                 elif path == '/api/chain':
                     doc = server.browser.chain_save(selected, body)
                 else:
