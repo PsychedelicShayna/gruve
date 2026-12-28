@@ -173,6 +173,18 @@ def _find_paths(call):
             yield one
 
 
+def find_imports(module, path):
+    """The files of the folder that a file may import. Whether they exist is another question."""
+    for node in ast.walk(module.tree):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            package = _find_package(path, node)
+            names = [package, *(f"{package}.{alias.name}" for alias in node.names)]
+        yield from (name.strip(".").replace(".", "/") + ".py" for name in names)
+
+
 # Functions ---------------------------------------------------------------------------------
 
 
