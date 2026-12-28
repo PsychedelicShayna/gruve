@@ -1,0 +1,147 @@
+"""Static references used both when a file moves and when a take pins its scripts."""
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+from functools import lru_cache
+import hashlib
+import os
+from pathlib import Path
+import stat
+
+from ..shape.filters import source_files
+from . import syntax
+
+
+@dataclass(frozen=True)
+class Reference:
+    path: str
+    kind: str
+    start: int
+    end: int
+
+
+def references(text):
+    """Spans are UTF-8 bytes, the coordinate system of Python's AST."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return ()
+    offsets = [0]
+    for line in text.splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(line.encode()))
+    result = []
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or not call.args:
+            continue
+        name = call.func.id
+        arg = call.args[0]
+        if name == "instructions" and isinstance(arg, ast.Name) and arg.id == "__file__":
+            if len(call.args) == 1 and not call.keywords:
+                name, arg, value = "local", call, "system-prompt.md"
+            elif len(call.args) == 2 and isinstance(call.args[1], ast.Constant):
+                name, arg, value = "prompt", call.args[1], call.args[1].value
+            else:
+                continue
+        elif name in ("node", "prompt") and isinstance(arg, ast.Constant):
+            value = arg.value
+        else:
+            continue
+        if isinstance(value, str):
+            result.append(Reference(value, name, offsets[arg.lineno-1] + arg.col_offset,
+                                    offsets[arg.end_lineno-1] + arg.end_col_offset))
+    return tuple(result)
+
+
+def checked(root, path, *, exists=True):
+    """Restrict the editor to regular paths in the library, including new destinations."""
+    root = Path(root).absolute()
+    path = Path(os.path.abspath(path))
+    if not path.is_relative_to(root) or path == root or path.resolve(strict=exists) != path:
+        raise ValueError("Use a file or folder inside the post-processor library, without links.")
+    if any(part.startswith(".") or part == "__pycache__" for part in path.relative_to(root).parts):
+        raise ValueError("Use a visible name in the library.")
+    return path
+
+
+def identity(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Choose an ordinary file without links.")
+    return source_files.identity(info)
+
+
+@lru_cache(maxsize=1024)
+def describe(path, stamp):
+    """Remember names and dependency paths only. Do not cache program or prompt text."""
+    text = source_files.read(path, expected=stamp)
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as error:
+        raise ValueError(f"{path.name}, line {error.lineno} · {error.msg}") from None
+    graph = any(isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                and isinstance(n.value.func, ast.Name) and n.value.func.id == "graph" for n in tree.body)
+    if graph:
+        syntax.read(text).diagram.validate(runnable=True)
+    functions = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    if not graph and not functions.intersection(("process", "transform")):
+        raise ValueError(f"{path.name} needs a process(value) function.")
+    models = set()
+    known = {"LUNA": "OpenAI", "HAIKU": "Anthropic", "JEV": "OpenRouter"}
+    for expr in ast.walk(tree):
+        if isinstance(expr, ast.Name) and expr.id in known:
+            models.add(known[expr.id])
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "Model":
+            provider = next((k.value for k in expr.keywords if k.arg == "provider"), expr.args[0] if expr.args else None)
+            if isinstance(provider, ast.Constant) and type(provider.value) is str and provider.value in (
+                    "openai", "anthropic", "openrouter"):
+                models.add({"openai": "OpenAI", "anthropic": "Anthropic", "openrouter": "OpenRouter"}[provider.value])
+    if info := source_files.model_info(text):
+        models.add({"openai": "OpenAI", "anthropic": "Anthropic"}.get(info["provider"], info["provider"]))
+    refs = [(ref.path, ref.kind == "node") for ref in references(text)]
+    if source_files.paired_prompt(text):
+        refs.append((path.with_suffix(".md").name, False))
+    return tuple(refs), tuple(sorted(models)), graph
+
+
+@dataclass(frozen=True)
+class Program:
+    file: Path
+    root: Path
+    revision: str
+    providers: tuple
+    graph: bool
+    suffix = ".post.py"
+
+    @property
+    def name(self):
+        return self.file.name
+
+
+def program(root, entry):
+    """Pin all statically addressed files, including nested graphs and shared prompts."""
+    root = Path(root).resolve(strict=True)
+    files, expanded, providers = {}, set(), set()
+
+    def visit(path, ancestors, python=True):
+        path = checked(root, path)
+        if path in ancestors or len(ancestors) > 32:
+            raise ValueError(f"Recursive reference or too many levels at {path.name}.")
+        stamp = files.setdefault(path, identity(path))
+        if len(files) > 1024:
+            raise ValueError("Too many referenced files.")
+        if not python or path in expanded:
+            return
+        if path.suffix != ".py":
+            raise ValueError("Choose a Python file for this node.")
+        expanded.add(path)
+        dependencies, names, graph = describe(path, stamp)
+        providers.update(names)
+        for child, code in dependencies:
+            visit(path.parent / child, (*ancestors, path), code)
+        return graph
+
+    entry = checked(root, entry)
+    graph = visit(entry, ())
+    revision = hashlib.sha256(repr(sorted(files.items())).encode()).hexdigest()
+    return Program(entry, root, revision, tuple(sorted(providers)), graph)

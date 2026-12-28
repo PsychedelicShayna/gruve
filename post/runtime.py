@@ -31,6 +31,7 @@ class Runtime:
         self.root = Path(root).resolve(strict=True)
         self.trace, self.observe = trace, observe
         self.modules = {}
+        self.drafts = {}
         self.events = []
         self.delivery = None
         self.started = monotonic()
@@ -52,7 +53,8 @@ class Runtime:
         path = inside(self.root, path)
         if path not in self.modules:
             namespace = {"__file__": str(path), "__name__": "gruve_post_processor"}
-            exec(compile(path.read_bytes(), str(path), "exec"), namespace)
+            source = self.drafts[path] if path in self.drafts else path.read_bytes()
+            exec(compile(source, str(path), "exec", dont_inherit=True), namespace)
             function = namespace.get("process")
             if function is None and callable(transform := namespace.get("transform")):
                 # Existing GRUVE text functions can participate without a second interpreter.
