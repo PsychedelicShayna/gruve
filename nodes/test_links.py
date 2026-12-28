@@ -35,7 +35,8 @@ class Moves(unittest.TestCase):
                          "from shared import words as t")
 
     def test_a_folder_takes_everything_in_it_along(self):
-        text = "from shared.text import tidy\nfrom shared import other\nimport shared.more.deep\nx = shared.more.deep.y\n"
+        text = "from shared.text import tidy\n" \
+               "from shared import other\nimport shared.more.deep\nx = shared.more.deep.y\n"
         self.assertEqual(follow(text, {"shared": "common"}), text.replace("shared", "common"))
 
     def test_relative_imports_are_written_out_when_their_file_moves(self):
