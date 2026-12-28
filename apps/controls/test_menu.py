@@ -16,12 +16,11 @@ from . import home
 from .devices import Assistant, REGULAR, TRIAL
 from .extras import Overlay, Privacy
 from .launcher_stand_in import Recorder
-from .launcher_studio import StudioHome
+from .graph_studio import Studio
 from .pipelines import Pipelines
 from .recognize import Recognize, MODES
 from .results import HistoryPage, QueuePage, changes
 from .session import Session
-from .timeline import Timeline
 from .ui import Shell
 from .voices import Voices
 from ...core.engines import AFTER_STOP, SEGMENTED, STREAMING, RECOGNITION
@@ -345,7 +344,7 @@ class MenuTests(unittest.TestCase):
         self.session.saved.emit()
         self.assertEqual(self.menu.now.text(), "Recording now: one")
         self.assertEqual(self.menu.next.text(), "Next recording: two")
-        self.assertEqual(self.menu.rows["Pipeline"].value.text(), "two")
+        self.assertEqual(self.menu.rows["Post-processor"].value.text(), "two")
         recorder.advance(1)
         self.assertEqual(self.menu.now.text(), "Finishing now: one")
         recorder.finish()
@@ -369,21 +368,21 @@ class MenuTests(unittest.TestCase):
         self.assertFalse(self.menu.matches())
         self.assertFalse(self.menu.empty.isHidden())
 
-    def test_studio_and_the_timeline_open_from_the_menu(self):
-        (self.home.presets / "tidy").mkdir()
-        self.home.select_preset("tidy")
+    def test_studio_and_edit_open_the_same_native_graph_for_the_active_folder(self):
+        from ...post import studio
+        graph = studio.example_copy(self.home, "tidy")
+        self.home.select_preset(graph.name)
         for words in ("studio", "scripts", "timeline"):
             self.menu.search.setText(words)
             self.assertIn(self.menu.rows["Studio"], self.menu.matches())
         self.menu.rows["Studio"].click()
-        self.assertIsInstance(self.shell.current, StudioHome)
+        self.assertIsInstance(self.shell.current, Studio)
+        self.assertEqual(self.shell.current.doc.path, graph)
         self.shell.back()
         self.menu.search.clear()
         self.menu.more.click()
-        self.assertIsInstance(self.shell.current, Timeline)
-        self.assertEqual(self.shell.current.name, "tidy")
-        self.shell.back()
-        self.assertIsInstance(self.shell.current, Pipelines)
+        self.assertIsInstance(self.shell.current, Studio)
+        self.assertEqual(self.shell.current.doc.path, graph)
         self.shell.back()
         self.assertIs(self.shell.current, self.menu)
         self.menu.search.setText("API keys")

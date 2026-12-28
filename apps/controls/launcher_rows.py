@@ -103,7 +103,10 @@ def entry(row, delivery):
     # A step's own problem is more useful than the error that stopped the whole pipeline.
     problem = next(filter(None, row["problems"]), "") or row["error"]
     files = " ".join(item["name"] for item in row["files"])
-    plan = dict(action=row["action"], delivery=steps[-1]["name"] if row["action"] and steps else delivery)
+    plan = dict(action=row["action"], step_info=steps,
+                delivery=steps[-1]["name"] if row["action"] and steps else delivery)
+    if steps and steps[0]["kind"] in ("graph", "function"):
+        kind = "Python graph" if steps[0]["kind"] == "graph" else "Python function"
     if row["folder"] and not row["stages"]:
         problem = ""
     return Entry(row["name"], route(steps, row["editing"]), "" if problem else ending(plan),

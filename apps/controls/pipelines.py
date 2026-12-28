@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QInputDialog, QWidget
+from PySide6.QtWidgets import QWidget
 
 from .launcher_apply import COMMAND, Decision, Owner, active_plan
 from .launcher_parts import Watch
@@ -16,7 +16,7 @@ __all__ = ("COMMAND", "Pipelines", "delivery_name", "listener_busy", "pipeline_n
 
 
 class Pipelines(Owner):
-    title = "Pipeline"
+    title = "Post-processor"
     width_hint = 660
     height_hint = 768
     hint = "↑ ↓  Choose     ↵  Apply     ⇧↵  Next recording only     Ctrl O  Edit"
@@ -30,18 +30,20 @@ class Pipelines(Owner):
         self.body.setAlignment(Qt.AlignmentFlag(0))
         self.strip = NowNext()
         self.body.addWidget(self.strip)
-        self.initial = self.search = Search("Find a pipeline or script")
+        self.initial = self.search = Search("Find a post-processor")
         self.process = Switch("Process my words")
         self.process.setAccessibleDescription("Off delivers your words as recognized. Apply confirms the change.")
         words = label("Process my words", 14)
         words.setBuddy(self.process)
         self.body.addLayout(line((self.search, 1), words, self.process, gap=10))
-        self.picker = Picker("Pipelines")
+        self.picker = Picker("Post-processors")
         self.picker.setMinimumHeight(128)
         self.body.addWidget(self.picker, 1)
         self.decision = Decision(self, self.editor, self.explain)
         self.use, self.edit = self.decision.use, self.decision.edit
-        self.edit.setToolTip("Change its steps, or how every pipeline delivers your words")
+        self.edit.setText("Edit")
+        self.edit.setAccessibleName("Edit post-processor")
+        self.edit.setToolTip("Open the selected post-processor in Studio")
         self.body.addWidget(self.decision)
         # A pipeline's timeline ends in Deliver, which chooses the method. With processing off there
         # is no timeline to open, so the choice is here.
@@ -53,9 +55,8 @@ class Pipelines(Owner):
         space = self.raw.sizePolicy()
         space.setRetainSizeWhenHidden(True)  # The list keeps its size when the switch moves.
         self.raw.setSizePolicy(space)
-        self.create = Button("+  New", self.new, name="New pipeline")
-        self.open_studio = Button("Studio   ›", self.studio_home, "link", name="Open Studio")
-        self.body.addLayout(line((self.raw, 1), self.create, self.open_studio, gap=10))
+        self.create = Button("+  New graph", self.new, name="New post-processor")
+        self.body.addLayout(line((self.raw, 1), self.create, gap=10))
         self.fill_methods()
         for key, callback in (("Ctrl+O", self.editor), ("Ctrl+N", self.new)):
             QShortcut(QKeySequence(key), self, activated=callback, context=Qt.WidgetWithChildrenShortcut)
@@ -76,7 +77,7 @@ class Pipelines(Owner):
 
     def names(self):
         """Folders first, then scripts that also run on their own. A folder's name proves nothing."""
-        names = self.home.preset_names()
+        names = self.home.processor_names()
         return sorted(names, key=lambda n: (not self.is_folder(n), n.casefold()))
 
     def is_folder(self, name):
@@ -85,7 +86,7 @@ class Pipelines(Owner):
 
     def load(self, selection):
         """Show a selection without applying it. None means processing off."""
-        names = self.home.preset_names()
+        names = self.home.processor_names()
         self.unavailable = selection if selection and selection not in names else None
         self.switch(selection is not None)
         self.fill(selection or self.remembered())
@@ -110,7 +111,7 @@ class Pipelines(Owner):
             item = entry(row, method) if row else Entry(name, steps="…", terms=name.casefold(), folder=self.is_folder(name))
             if all(word in item.terms or word in item.name.casefold() for word in terms):
                 (folders if item.folder else scripts).append(item)
-        rows = folders + (["Scripts on their own", *scripts] if scripts else [])
+        rows = folders + (["Python graphs and scripts", *scripts] if scripts else [])
         self.picker.show_entries(rows, selected)
         self.mark()
 
@@ -234,18 +235,12 @@ class Pipelines(Owner):
 
     def editor(self):
         if self.edit.isEnabled() and (name := self.picker.currentData()):
-            self.edit_named(name)
-
-    def studio_home(self):
-        from .launcher_studio import StudioHome
-        self.shell.open(StudioHome)
+            from .graph_studio import Studio
+            if self.rows.get(name, {}).get("error") and not name.endswith(".post.py"):
+                self.edit_named(name)
+            else:
+                self.shell.open(Studio, name)
 
     def new(self):
-        name, ok = QInputDialog.getText(self, "New pipeline", "Pipeline name")
-        if ok:
-            self.run(lambda: gallery.create(self.home, name), lambda doc: self.created(doc["name"]))
-
-    def created(self, name):
-        self.load(name)
-        if self.shell.current is self:
-            self.editor()
+        from .graph_studio import Studio
+        self.shell.open(Studio, new=True)

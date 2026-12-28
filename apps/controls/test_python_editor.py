@@ -215,4 +215,6 @@ class CheckingTests(ScriptPageCase):
         self.write(page.code.text().replace('prompt=', 'promppt='))
         self.wait(lambda: page.code.problems, 20)
         self.assertIn('promppt', ' '.join(problem[2] for problem in page.code.problems))
-        self.assertEqual(page.code.services.language_server.libraries.keys(), {'gruve/shape/filters/cleanup.py'})
+        self.assertEqual(page.code.services.language_server.libraries.keys(), {
+            'gruve/shape/filters/cleanup.py', 'gruve/post/__init__.py', 'gruve/post/diagram.py',
+            'gruve/post/value.py', 'gruve/post/models.py', 'gruve/post/runtime.py'})

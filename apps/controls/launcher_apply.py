@@ -305,7 +305,7 @@ class Decision(QFrame):
         if choice["action"]:
             command = choice["step_info"][-1]["name"].rpartition("/")[2]
             self.question.setText(f"Let {command} act on your words?")
-            self.terms.setText(f"This pipeline ends in a command. {command} runs as you with the finished text. "
+            self.terms.setText(f"This post-processor ends in a command. {command} runs as you with the finished text. "
                                "Nothing is pasted, and the command decides what happens to your words.")
             self.approve.setText("Allow and apply")
         else:

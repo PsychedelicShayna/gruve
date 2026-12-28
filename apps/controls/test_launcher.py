@@ -545,21 +545,22 @@ class RealTimelineTests(LauncherCase):
         self.recorder.record()
         page = self.chooser("cleanup-haiku")
         page.edit.click()
-        timeline = self.shell.current
-        timeline.apply.click()
+        studio = self.shell.current
+        self.assertEqual(studio.doc.adapter, "cleanup-haiku")
+        studio.apply_button.click()
         self.assertIsInstance(self.shell.current, ApplyPage)
         self.assertEqual(self.home.preset(), "cleanup-luna")
         QTest.keyClick(self.shell.current.decision.use, ENTER)
-        self.assertIs(self.shell.current, timeline)
+        self.assertIs(self.shell.current, studio)
         self.assertEqual(self.recorder.take.plan.preset, "cleanup-haiku")
-        self.assertFalse(timeline.apply.isVisible())
+        self.assertFalse(studio.apply_button.isEnabled())
         self.shell.back()
         self.assertIs(self.shell.current, page)
         self.assertEqual(self.marks(page, "cleanup-haiku"), ["In use"])
 
     def test_the_rows_follow_a_method_chosen_in_its_deliver_step(self):
         page = self.chooser("cleanup-haiku")
-        page.edit.click()
+        page.edit_named("cleanup-haiku")
         self.shell.current.set_delivery("type")
         self.shell.back()
         self.assertEqual(self.home.input_method(), "type")

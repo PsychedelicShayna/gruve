@@ -32,7 +32,12 @@ def joined(names):
 
 def known(steps):
     """Providers a step is known to use, in order and without repeats."""
-    return list(dict.fromkeys(PROVIDERS.get(s["provider"], s["provider"]) for s in steps or () if s.get("provider")))
+    names = []
+    for step in steps or ():
+        if name := step.get("provider"):
+            names.append(PROVIDERS.get(name, name))
+        names.extend(step.get("providers", ()))
+    return list(dict.fromkeys(names))
 
 
 def custom(steps):
@@ -54,6 +59,8 @@ def route(steps, editing="off"):
 
 def ending(plan):
     """Delivery follows the last step. A final command takes its place."""
+    if any(step["kind"] in ("graph", "function") for step in plan.get("step_info", ())):
+        return "Script decides"
     if plan.get("action"):
         return "Runs " + str(plan.get("delivery") or "its command").rpartition("/")[2]
     return delivery_name(plan.get("delivery") or "Unset")

@@ -133,7 +133,7 @@ class Reprocess(Page):
             self.processors.setEnabled(bool(names))
             self.review()
 
-        self.run(lambda: (home.preset_names(), home.preset()), populate,
+        self.run(lambda: (home.processor_names(), home.preset()), populate,
                  failed=self.description.setText, button=self.reload)
 
     def review(self, *_):
