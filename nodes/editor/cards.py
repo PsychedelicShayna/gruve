@@ -45,8 +45,9 @@ class Card:
         if not port.parameter and argument is not None:
             title = "" if is_setting else self.sources[port.argument]
         value = argument.text if is_setting else ""
-        if argument is None and port.parameter and port.parameter.default is not None:
-            value = port.parameter.default
+        default = port.parameter and port.parameter.default
+        if argument is None and default and not default.startswith("_"):  # Such a name says nothing out here.
+            value = default
         return port, title, value, argument is None
 
     def _describe_result(self):

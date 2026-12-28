@@ -2,7 +2,7 @@
 from collections import namedtuple
 
 # `argument` is an index into node.arguments, or None while the input is open. `parameter` is the one of the
-# function, as far as that is known. Without a needed input the function does not run.
+# function, as far as that is known. An input that is needed has to get something before the function can run.
 Port = namedtuple("Port", "name argument parameter is_needed")
 
 
@@ -40,7 +40,7 @@ def _find_call_ports(node, function):
     for one in function.parameters:
         if one.kind == "rest":
             ports += [Port(f"{one.name}#{number}", index, one, False) for number, index in enumerate(rest, 1)]
-            ports.append(Port(one.name, None, one, not rest and not has_spread))
+            ports.append(Port(one.name, None, one, not rest and not has_spread and not plain))
         elif one.kind != "others":
             index = given.get(one.name)
             ports.append(Port(one.name, index, one, index is None and one.default is None and not has_spread))
