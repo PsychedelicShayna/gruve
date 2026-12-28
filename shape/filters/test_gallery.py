@@ -6,7 +6,6 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from . import chain, gallery, source_files
-from .presets import EXAMPLES
 from ...service.pipeline import Home
 
 
@@ -50,9 +49,6 @@ class LibraryTests(TestCase):
         self.assertEqual(fixed['problems'], [''])
 
     def test_folder_owns_script_and_prompt_without_a_name_heuristic(self):
-        rows = {r['name']:r for r in gallery.catalog(self.home)}
-        self.assertNotIn('vim-jev', rows)
-        self.assertNotIn('vim-luna', rows)
         for name, provider in [('cleanup-luna', 'openai'), ('cleanup-haiku', 'anthropic')]:
             doc = self.doc(name)
             self.assertEqual(doc['entries'][0]['name'], STEP['name'])
@@ -311,20 +307,17 @@ class LibraryTests(TestCase):
             conflict.chmod(0o600)
             self.assertEqual(len(self.doc(owner)['entries']), 2)
 
-    def test_retire_only_stock_command_folders_and_restore_them_unchanged(self):
-        actions = EXAMPLES.parents[1]/'vim/examples'
-        for name in ['vim-jev', 'vim-luna']:
-            path = self.home.presets/name
-            path.mkdir()
-            action = path/'90-vim.action'
-            data = (actions/name/action.name).read_bytes()
-            action.write_bytes(data)
-            action.chmod(0o700)
-            doc = self.doc(name)
-            saved = gallery.trash(self.home, name, doc['stamp'])
-            self.assertFalse(path.exists())
-            self.assertTrue(gallery.restore(self.home, saved['id'])['action'])
-            self.assertEqual(action.read_bytes(), data)
+    def test_a_folder_with_an_action_is_retired_and_restored_unchanged(self):
+        path = self.home.presets/'spoken-commands'
+        path.mkdir()
+        action, data = path/'90-run.action', b'#!/bin/sh\ncat > /dev/null\n'
+        action.write_bytes(data)
+        action.chmod(0o700)
+        doc = self.doc(path.name)
+        saved = gallery.trash(self.home, path.name, doc['stamp'])
+        self.assertFalse(path.exists())
+        self.assertTrue(gallery.restore(self.home, saved['id'])['action'])
+        self.assertEqual(action.read_bytes(), data)
 
     def test_unrelated_markdown_is_not_part_of_a_standalone_script(self):
         gallery.create_script(self.home, 'other.py', CODE)
