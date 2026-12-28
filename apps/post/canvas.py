@@ -16,6 +16,7 @@ from . import theme
 
 GRID = 10
 PIN = 5.5
+PLUS = 9         # Radius of the plus in the middle of an edge that puts a node there.
 STRIP = 26       # Height of the value shown under a node after a run.
 OUTPUT_ROW = 20
 
@@ -289,10 +290,27 @@ class EdgeItem(QGraphicsPathItem):
     def shape(self):
         stroker = QPainterPathStroker()
         stroker.setWidth(12)
-        return stroker.createStroke(self.path())
+        shape = stroker.createStroke(self.path())
+        if self.target is not None:
+            shape.addEllipse(self.middle(), PLUS + 2, PLUS + 2)
+        return shape
 
     def boundingRect(self):
-        return self.path().boundingRect().adjusted(-10, -10, 10, 10)
+        return self.path().boundingRect().adjusted(-PLUS - 3, -PLUS - 3, PLUS + 3, PLUS + 3)
+
+    def middle(self):
+        return self.path().pointAtPercent(0.5)
+
+    def offers_plus(self):
+        """Whether the plus that puts a node into this edge is shown: under the pointer, and on the
+        only edge of a graph, where putting something in between is nearly always what comes next."""
+        canvas = self.canvas
+        return self.target is not None and not canvas.stale and (canvas.hot_edge is self or len(canvas.edges) == 1)
+
+    def on_plus(self, point):
+        """Whether a point of the scene is on the plus."""
+        away = point - self.middle()
+        return self.offers_plus() and away.x() ** 2 + away.y() ** 2 <= (PLUS + 2) ** 2
 
     def paint(self, painter, option, widget=None):
         painter.setRenderHint(QPainter.Antialiasing)
@@ -314,6 +332,14 @@ class EdgeItem(QGraphicsPathItem):
             painter.setPen(Qt.NoPen)
             painter.setBrush(theme.color(theme.INK))
             painter.drawEllipse(self.path().pointAtPercent(self.dot), 4.5, 4.5)
+        elif self.offers_plus():
+            middle, hot = self.middle(), self.canvas.hot_edge is self
+            painter.setPen(QPen(theme.color(theme.MINT if hot else theme.WIRE), 1.4))
+            painter.setBrush(theme.color(theme.GROUND))
+            painter.drawEllipse(middle, PLUS, PLUS)
+            painter.setPen(QPen(theme.color(theme.MINT if hot else theme.MUTED), 1.6, Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(middle - QPointF(PLUS - 4.5, 0), middle + QPointF(PLUS - 4.5, 0))
+            painter.drawLine(middle - QPointF(0, PLUS - 4.5), middle + QPointF(0, PLUS - 4.5))
 
     def carry(self):
         """An envelope went along this edge: color it and let a dot travel over it once."""
@@ -377,8 +403,8 @@ class Canvas(QGraphicsView):
         self.nodes, self.edges = {}, []
         self.phase, self.hint = 0.0, ''
         self.stale = False   # The source has a mistake: what is drawn is the last graph that could be read.
-        self.foot = 'Right-click adds and changes   ·   drag from a dot to wire   ·   Ctrl+0 shows all'
-        self.hot_node = self.hot_pin = self.wiring = self.wiring_target = None
+        self.foot = 'Click the plus on a line to put a node there   ·   right-click for the rest   ·   drag from a dot to wire   ·   Ctrl+0 shows all'
+        self.hot_node = self.hot_pin = self.hot_edge = self.wiring = self.wiring_target = None
         self._drag_from = None
         self._pulse = QTimer(self)
         self._pulse.setInterval(40)
@@ -393,7 +419,7 @@ class Canvas(QGraphicsView):
         chosen, before = self.selection(), set(self.nodes)
         self.scene().blockSignals(True)
         self.scene().clear()
-        self.nodes, self.edges = {}, []
+        self.nodes, self.edges, self.hot_edge = {}, [], None
         specs = document.specs if document else []
         places = auto_layout(specs, document.layout if document else {})
         if document is not None and document.graph is not None:
@@ -609,6 +635,9 @@ class Canvas(QGraphicsView):
                 return item
         return None
 
+    def _edge_at(self, position):
+        return next((item for item in self.items(position) if isinstance(item, EdgeItem) and item.target is not None), None)
+
     def mousePressEvent(self, event):
         if self.stale:
             return
@@ -630,6 +659,10 @@ class Canvas(QGraphicsView):
                 self.gate_wanted.emit(node.name, event.globalPosition().toPoint())
                 return
             self._drag_from = {item.name: item.pos() for item in self.nodes.values()}
+        elif event.button() == Qt.LeftButton:
+            edge = self._edge_at(event.position().toPoint())
+            if edge is not None and edge.on_plus(self.mapToScene(event.position().toPoint())):
+                return self.insert_wanted.emit(edge.key)
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -643,11 +676,13 @@ class Canvas(QGraphicsView):
                 self.viewport().update()
             return
         part = node.part_at(node.mapFromScene(scene_point)) if node is not None else None
-        if (node, part) != (self.hot_node, self.hot_pin):
-            self.hot_node, self.hot_pin = node, part
-            self.viewport().setCursor(Qt.CrossCursor if part and part[0] == 'out' else
-                                      Qt.PointingHandCursor if part else Qt.ArrowCursor)
+        edge = self._edge_at(event.position().toPoint()) if node is None and not event.buttons() else None
+        if (node, part, edge) != (self.hot_node, self.hot_pin, self.hot_edge):
+            self.hot_node, self.hot_pin, self.hot_edge = node, part, edge
             self.viewport().update()
+        self.viewport().setCursor(Qt.CrossCursor if part and part[0] == 'out' else
+                                  Qt.PointingHandCursor if part or (edge is not None and edge.on_plus(scene_point))
+                                  else Qt.ArrowCursor)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):

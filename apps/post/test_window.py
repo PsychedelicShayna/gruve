@@ -115,6 +115,21 @@ class StartTests(WindowCase):
         QTest.qWait(30)                                                # The source has just appeared beside the canvas,
         canvas = window.canvas                                         # and the graph is still all in view.
         self.assertTrue(canvas.mapToScene(canvas.viewport().rect()).boundingRect().contains(canvas.scene().itemsBoundingRect()))
+        # The one edge shows a plus without being asked, as a node in between is what comes next. A click puts one there.
+        (edge,) = canvas.edges
+        self.assertTrue(edge.offers_plus())
+        QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=canvas.mapFromScene(edge.middle()))
+        self.assertEqual(window.finder.findChild(QLabel).text(), 'Put a node between heard and pasted')
+        window.finder.find.setText('strip')
+        window.finder.accept_typed()
+        self.assertIn('plain  := heard | strip_fillers,\n    pasted := plain | paste,', window.document.text)
+        first, second = canvas.edges                                   # With more than one edge, the one under the pointer has it.
+        QTest.mouseMove(canvas.viewport(), QPoint(4, 4))
+        QTest.qWait(20)
+        self.assertEqual((first.offers_plus(), second.offers_plus()), (False, False))
+        QTest.mouseMove(canvas.viewport(), canvas.mapFromScene(second.middle()))
+        QTest.qWait(20)
+        self.assertEqual((first.offers_plus(), second.offers_plus()), (False, True))
 
     def test_a_name_that_cannot_be_used_or_is_taken_is_refused(self):
         window = self.window
