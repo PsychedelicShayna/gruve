@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import author, nodes
+from . import author, handoff, nodes
 from .browser import Browser
 from ...shape.filters import chain, gallery
 
@@ -105,6 +105,8 @@ class _Handler(BaseHTTPRequestHandler):
                     doc = server.browser.chain_save(selected, body)
                 else:
                     doc = server.browser.post(path, body)
+        except handoff.Declined as exc:
+            return self._reply(409, {'kind': 'declined', 'error': str(exc)})
         except (gallery.NativeOnly, gallery.Busy, gallery.Changed) as exc:
             kind = 'native' if isinstance(exc, gallery.NativeOnly) else 'busy' if isinstance(exc, gallery.Busy) else 'changed'
             return self._reply(409, {'kind': kind, 'error': str(exc)})

@@ -670,14 +670,36 @@ def trash(home, name, stamp):
                 return dict(id=folder.name, name=name)
 
 
-def restore(home, ident):
+def _trash_folder(home, ident):
     _validate_filename(ident)
     if not ident.startswith('item-'):
         raise ValueError('Choose a Studio Trash item')
+    folder = _trash_root(home) / ident
+    if not os.path.lexists(folder):
+        raise Changed('That item is no longer in Trash')
+    return folder
+
+
+def _restore_stamp(folder):
+    inventory = chain._identity(folder), sorted(_inventory(folder).items())
+    return hashlib.sha256(repr(inventory).encode()).hexdigest()
+
+
+def review_restore(home, ident):
+    """Bind a later approval to this receipt and every file it contains."""
+    with chain.lock(home, shared=True):
+        folder = _trash_folder(home, ident)
+        receipt = _read_receipt(folder)
+        return receipt, _restore_stamp(folder)
+
+
+def restore(home, ident, *, expected=None):
     with chain.lock(home):
-        folder = _trash_root(home) / ident
+        folder = _trash_folder(home, ident)
         contents = folder / 'files'
         receipt = _read_receipt(folder)
+        if expected is not None and expected != _restore_stamp(folder):
+            raise Changed('The item in Trash changed during review. Review it again.')
         name, member = receipt['name'], receipt['filename']
         if member:
             owner = library.preset_path(home, name)

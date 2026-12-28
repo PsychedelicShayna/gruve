@@ -152,3 +152,122 @@ class BrowserTest(unittest.TestCase):
         receipt = self.call('trash', dict(name='renamed', stamp=renamed['stamp']))
         self.assertEqual(self.call('trash')['items'][0]['id'], receipt['id'])
         self.assertEqual(gallery.document(self.home, 'new')['name'], 'new')
+
+    def native(self, operation, data, **kw):
+        return self.call('native', dict(op=operation, data=data), **kw)
+
+    def test_native_dialog_receives_the_owned_script_and_cannot_publish_a_stale_review(self):
+        name = 'cleanup-haiku'
+        doc = self.document(name)
+        source = self.call('read', dict(name=name, filename='10-cleanup.py'))['source']
+        new = source + '# command approved in the native client\n'
+        data = dict(name=name, stamp=doc['stamp'], stages=None,
+                    changes=[dict(name='10-cleanup.py', original=source, source=new)])
+        other = self.home.presets/'cleanup-luna'/'10-cleanup.py'
+        other_source = other.read_text()
+        with patch.object(browser.handoff, 'decide', return_value=False) as review:
+            self.assertEqual(self.native('save', data, status=409)['kind'], 'declined')
+            proposal = review.call_args.args[2]
+            self.assertEqual(proposal['name'], name)
+            self.assertTrue(proposal['active'])
+            self.assertIn('parent', proposal['callers'])
+            self.assertEqual(proposal['changes'], data['changes'])
+        path = self.home.presets/name/'10-cleanup.py'
+        self.assertEqual(path.read_text(), source)
+
+        def move_while_reading(*_):
+            path.write_text(source + '# changed in another window')
+            return True
+        with patch.object(browser.handoff, 'decide', side_effect=move_while_reading):
+            self.assertEqual(self.native('save', data, status=409)['kind'], 'changed')
+        self.assertTrue(path.read_text().endswith('another window'))
+        path.write_text(source)
+        data['stamp'] = self.document(name)['stamp']
+        with patch.object(browser.handoff, 'decide', return_value=True):
+            self.assertEqual(self.native('save', data)['name'], name)
+        self.assertEqual(path.read_text(), new)
+        self.assertEqual(other.read_text(), other_source)
+        self.assertEqual(self.home.preset(), 'parent')
+
+    def test_apply_checks_the_reviewed_version_and_keeps_the_real_landing_receipt(self):
+        choice = self.call('review', dict(name='cleanup-luna'))
+        current = {'id': 1, 'started': 2.5}
+        data = dict(name='cleanup-luna', method=choice['method'], revision=choice['revision'], current=current)
+        forecast = dict(applied='current', recording_plan=current, reason='Available')
+        landed = dict(applied='next', recording_plan=None, reason='That recording ended')
+        with patch.object(browser, 'request', side_effect=[forecast, landed]) as wire, \
+                patch.object(browser.handoff, 'decide', return_value=True):
+            reply = self.native('apply', data)
+            self.assertEqual(reply['applied'], 'next')
+            self.assertEqual(reply['reason'], landed['reason'])
+            self.assertEqual(wire.call_args_list[0].args[1]['current'], current)
+            self.assertTrue(wire.call_args_list[0].args[1]['preview'])
+            self.assertEqual(wire.call_args_list[1].args[1]['current'], current)
+            self.assertFalse(wire.call_args_list[1].args[1]['preview'])
+        with patch.object(browser, 'request', side_effect=[landed, landed]) as wire, \
+                patch.object(browser.handoff, 'decide', return_value=True):
+            self.native('apply', data)
+            self.assertIsNone(wire.call_args_list[1].args[1]['current'])
+        with patch.object(browser.handoff, 'decide') as review:
+            self.native('apply', {**data, 'revision':'stale'}, status=409)
+            self.native('apply', {**data, 'allow_luna':True}, status=400)
+            self.native('apply', {**data, 'current':{'id':True,'started':0}}, status=400)
+            self.native('send', {}, status=400)
+            review.assert_not_called()
+
+    def test_an_offline_preview_is_read_only_until_confirmed_on_the_desktop(self):
+        choice = self.call('review', dict(name=None))
+        data = dict(name=None, method=choice['method'], revision=choice['revision'])
+        self.assertEqual(self.call('preview', data)['applied'], 'next')
+        self.assertEqual(self.home.preset(), 'parent')
+        with patch.object(browser.handoff, 'decide', return_value=False):
+            self.native('apply', data, status=409)
+        self.assertEqual(self.home.preset(), 'parent')
+        with patch.object(browser.handoff, 'decide', return_value=True):
+            self.assertEqual(self.native('apply', data)['applied'], 'next')
+        self.assertIsNone(self.home.preset())
+
+    def test_no_key_entry_or_arbitrary_file_command_is_accepted_by_the_handoff(self):
+        with patch.object(browser.handoff, 'decide', return_value=True) as review:
+            for data in (dict(page='shell'), dict(page='keys', value='x'), dict(page='studio', name='parent',
+                        filename='../key'), dict(page='studio', name='parent', command='other')):
+                self.native('open', data, status=400)
+            review.assert_not_called()
+            self.assertTrue(self.native('open', dict(page='studio', name='cleanup-haiku',
+                                                   filename='10-cleanup.py'))['opened'])
+            self.assertTrue(self.native('open', dict(page='keys'))['opened'])
+            self.assertEqual(review.call_count, 2)
+
+    def test_native_creation_and_restore_return_to_the_originating_document(self):
+        payload = dict(name='greeting.py', source=nodes.STARTER)
+        with patch.object(browser.handoff, 'decide', return_value=False):
+            self.native('create-script', payload, status=409)
+        self.assertFalse((self.home.presets/'greeting.py').exists())
+        with patch.object(browser.handoff, 'decide', return_value=True):
+            created = self.native('create-script', payload)
+            receipt = self.call('trash', dict(name='greeting.py', stamp=created['stamp']))
+            restored = self.native('restore', dict(id=receipt['id']))
+            self.assertEqual(restored['name'], created['name'])
+        self.assertEqual(self.call('gallery')['selected'], 'parent')
+        self.assertEqual(self.home.preset(), 'parent')
+
+    def test_one_open_review_cannot_be_displaced_by_another_tab(self):
+        with self.server.browser.dialog:
+            self.assertEqual(self.native('open', dict(page='keys'), status=409)['kind'], 'busy')
+        with patch.object(browser.handoff, 'decide', return_value=True):
+            self.server.browser.close()
+            self.assertEqual(self.native('open', dict(page='privacy'), status=409)['kind'], 'declined')
+
+    def test_restore_approval_covers_the_file_seen_in_trash(self):
+        doc = gallery.create_script(self.home, 'old.py', nodes.STARTER)
+        receipt = gallery.trash(self.home, doc['name'], doc['stamp'])
+        target = self.home.presets / '.trash' / receipt['id'] / 'files' / 'old.py'
+
+        def replace_during_review(*_):
+            target.write_text(nodes.STARTER + '# another edit')
+            return True
+
+        with patch.object(browser.handoff, 'decide', side_effect=replace_during_review):
+            self.assertEqual(self.native('restore', dict(id=receipt['id']), status=409)['kind'], 'changed')
+        self.assertTrue(target.exists())
+        self.assertFalse((self.home.presets/'old.py').exists())
