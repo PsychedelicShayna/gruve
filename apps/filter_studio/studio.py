@@ -1,13 +1,15 @@
-"""One loopback editor session, scoped to the preset chosen in rofi."""
+"""One private loopback session for the validated Studio library."""
 import json
 import secrets
 import subprocess
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from . import author, nodes
-from ...shape.filters import chain
+from .browser import Browser
+from ...shape.filters import chain, gallery
 
 _ASSETS = {'/': ('index.html', 'text/html'), '/studio.js': ('studio.js', 'text/javascript'),
            '/studio.css': ('studio.css', 'text/css'), '/nodes.js': ('nodes.js', 'text/javascript'),
@@ -16,9 +18,10 @@ _ASSETS = {'/': ('index.html', 'text/html'), '/studio.js': ('studio.js', 'text/j
 
 
 class Studio(ThreadingHTTPServer):
-    def __init__(self, home, name):
+    def __init__(self, home, name=None, *, runtime=None):
         self.home = home
         self.name = name
+        self.browser = Browser(home, name, runtime)
         self.conversations = author.Conversations(home)
         self.token = secrets.token_urlsafe(32)
         self.last_seen = time.monotonic()
@@ -28,6 +31,7 @@ class Studio(ThreadingHTTPServer):
 
     def server_close(self):
         super().server_close()
+        self.browser.close()
         self.conversations.close()
 
     def get_request(self):
@@ -70,40 +74,56 @@ class _Handler(BaseHTTPRequestHandler):
         server.last_seen = time.monotonic()
         if self.path == '/api/ping' and self.command == 'GET':
             return self._reply(200, {'ok': True})
-        node = self.command == 'POST' and self.path.startswith('/api/node/')
-        chat = self.command == 'POST' and self.path.startswith('/api/chat/')
-        if not node and not chat and self.path != '/api/chain':
-            return self._reply(404, {'error': 'Unknown resource'})
         try:
+            route = urlsplit(self.path)
+            path = route.path
+            selected = server.name
+            if route.scheme or route.netloc or route.fragment or route.query and path != '/api/chain':
+                raise ValueError('Invalid Studio address')
+            if route.query:
+                query = parse_qs(route.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+                if set(query) != {'name'}:
+                    raise ValueError('Choose a pipeline name')
+                selected = query['name'][0]
             if self.command == 'GET':
-                doc = chain.load(server.home, server.name)
+                doc = chain.load(server.home, selected) if path == '/api/chain' else server.browser.get(path)
             else:
                 size = int(self.headers.get('Content-Length', '0'))
-                if not 0 < size <= 512 * 1024 or self.headers.get_content_type() != 'application/json':
-                    raise ValueError('Expected JSON of at most 512 KiB')
+                limit = 4 * 1024 * 1024 if path in ('/api/save', '/api/try', '/api/native') else 512 * 1024
+                if not 0 < size <= limit or self.headers.get_content_type() != 'application/json':
+                    raise ValueError(f'Expected JSON of at most {limit // 1024} KiB')
                 body = json.loads(self.rfile.read(size))
-                if chat and isinstance(body, dict):
-                    return self._reply(200, server.conversations.request(self.path[10:], body))
-                if node and isinstance(body, dict):
-                    return self._reply(200, nodes.request(server.home, server.name, self.path[10:], body))
-                if not isinstance(body, dict) or set(body) != {'revision', 'stages'}:
-                    raise ValueError('Expected a revision and stages')
-                proposed = body['stages']
-                if (isinstance(proposed, list) and proposed and isinstance(proposed[0], dict)
-                        and proposed[0].get('type') == 'luna'
-                        and chain.load(server.home, server.name)['stages'][:1] != proposed[:1]):
-                    raise ValueError('Enable or change Luna in the native pipeline timeline')
-                doc = chain.save(server.home, server.name, body['revision'], body['stages'])
-        except (OSError, ValueError, RecursionError, SyntaxError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+                if not isinstance(body, dict):
+                    raise ValueError('Expected a JSON object')
+                if path.startswith('/api/chat/'):
+                    doc = server.conversations.request(path[10:], body)
+                elif path.startswith('/api/node/'):
+                    if path == '/api/node/save':
+                        raise gallery.NativeOnly('Review executable scripts in the native Studio.')
+                    doc = nodes.request(server.home, body.get('selected', selected), path[10:], body)
+                elif path == '/api/chain':
+                    doc = server.browser.chain_save(selected, body)
+                else:
+                    doc = server.browser.post(path, body)
+        except (gallery.NativeOnly, gallery.Busy, gallery.Changed) as exc:
+            kind = 'native' if isinstance(exc, gallery.NativeOnly) else 'busy' if isinstance(exc, gallery.Busy) else 'changed'
+            return self._reply(409, {'kind': kind, 'error': str(exc)})
+        except (AttributeError, KeyError, TypeError, SyntaxError, RecursionError, MemoryError):
+            return self._reply(400, {'error': 'Invalid Studio document or request'})
+        except LookupError:
+            return self._reply(404, {'error': 'Unknown resource'})
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
             return self._reply(400, {'error': str(exc)})
         self._reply(200, doc)
 
     do_GET = do_POST = _handle
 
 
-def open_editor(home, name, *, python_node=False):
-    chain.load(home, name)  # Surface invalid filters in rofi before launching a tab.
-    with Studio(home, name) as server:
+def open_editor(home, name=None, *, python_node=False, runtime=None):
+    home.ensure()
+    if name is not None:
+        gallery.document(home, name)  # A missing link can still be repaired in Studio.
+    with Studio(home, name, runtime=runtime) as server:
         url = server.url + ('/python' if python_node else '')
         opener = subprocess.Popen(['xdg-open', url], start_new_session=True)
         server.timeout = 2

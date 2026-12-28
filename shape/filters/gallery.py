@@ -468,6 +468,8 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
         doc, proposed, prepared = plan.document, plan.stages, plan.edits
         path = view.paths[name]
         _check_prompts(doc, prepared)
+        if not native and any(mode == 0o700 for _, _, mode in prepared.values()):
+            raise NativeOnly('Review changes to executable scripts in the native Studio.')
         direct = library.active_path(home) if home.active_preset.is_symlink() else None
         if direct and any(source is None and target.resolve() == direct
                           for target, source, _ in prepared.values()):
