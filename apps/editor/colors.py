@@ -6,6 +6,8 @@ from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextLayout
 from .columns import measure, to_column
 from .mirror import find_difference
 
+KEPT = 2  # Rows of a change that keep their colors until the new ones arrive.
+
 # Names are those of Tree-sitter highlight queries. "markup.heading.2" falls back to "markup.heading".
 SYNTAX = {
     'comment': '#9aa9bc italic', 'string': '#82e6c1', 'string.escape': '#ffda80', 'none': '#edeff6',
@@ -109,13 +111,13 @@ class SyntaxColors:
                 self._put(block, self.rows[row])
 
     def _follow(self, first, old, new_end):
-        """Rows keep their old colors until the new ones arrive."""
+        """Rows keep their old colors until the new ones arrive, but Qt drops those of many rows at once."""
         old_end = first + len(old)
-        kept = self.rows[first:old_end]
+        kept = self.rows[first:old_end][:KEPT]
         if len(old) == 1 == new_end - first:
             kept = [move_spans(kept[0], old[0], self.text.lines[first])]
-        self.rows[first:old_end] = [*kept, *[()] * (new_end - old_end)][:new_end - first]
-        for row in {first - 1, *range(first, min(new_end, first + 2)), new_end}:
+        self.rows[first:old_end] = [*kept, *[()] * (new_end - first)][:new_end - first]
+        for row in {first - 1, *range(first, min(new_end, first + KEPT)), new_end}:
             self.restore(row)
 
     def _divide(self, first, last, spans):

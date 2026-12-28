@@ -60,10 +60,12 @@ class FindBar(QWidget):
         self._search()
 
     def close_bar(self):
+        was_open = not self.isHidden()
         self.hide()
         self.found = []
         self.surface.set_matches([])
-        self.closed.emit()
+        if was_open:  # Or else the editor would take the keyboard from whoever has it.
+            self.closed.emit()
 
     def _search(self, *_):
         self.found = find_all(self.surface.text.lines, self.field.text())
