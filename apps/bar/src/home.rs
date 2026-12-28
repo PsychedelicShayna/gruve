@@ -44,7 +44,7 @@ impl Home {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err),
         };
-        guard.try_lock_shared()?;
+        guard.try_lock()?;
         let names = list_dir(&presets, true)?;
         let mut list: Vec<Option<OsString>> = Vec::with_capacity(names.len() + 1);
         list.push(None);
@@ -75,6 +75,15 @@ impl Home {
     }
 
     pub fn cycle_input(&mut self, step: i32) -> io::Result<()> {
+        // The recorder snapshots both pointers under this same directory lock.
+        let guard = match fs::File::open(self.root.join("presets")) {
+            Ok(file) => Some(file),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err),
+        };
+        if let Some(guard) = guard.as_ref() {
+            guard.try_lock()?;
+        }
         let names = list_dir(&self.root.join("input-methods"), false)?;
         let current = match self.read_input() {
             LinkRead::Absent => None,

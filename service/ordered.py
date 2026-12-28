@@ -8,11 +8,13 @@ import asyncio
 import contextlib
 import os
 import time
+from dataclasses import replace
 
+from . import choices
 from .controller import Controller
 from .editing import Editors
 from .history import History
-from .pipeline import deliver
+from .pipeline import Execution, deliver
 from ..core.control import peer
 from ..core.engines import RECOGNITION, SEGMENTED, STREAMING
 from ..core.menu_window import current as controls_window
@@ -81,7 +83,13 @@ class HistoryOnly(Exception):
 
 
 async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
-    plan = owner.selected_pipeline if turn else owner.home.resolve()
+    # Bind listener phrases at arrival, before any focus or queue wait.
+    plan = phrase.plan or owner.selected_pipeline or owner.home.resolve()
+    execution = owner.execution if turn else Execution(plan)
+    if not turn and owner.execution:
+        owner.execution = execution
+        execution.locked = True
+    execution.start_live()
     editor = owner.editor if turn and plan.luna and owner.editor and not owner.editor.done else None
     if plan.action:
         await owner._permit_action(phrase)
@@ -100,9 +108,12 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     if not plan.action:
         ident = await save(history.start, started, owner.state["engine"], plan.preset, phrase.text, phrase.clip)
 
+    async def update(status, text=None):
+        return await save(history.update, ident, status, text, execution.result())
+
     async def before(text):
         if ident:
-            await save(history.update, ident, "Waiting", text)
+            await update("Waiting", text)
         if turn and not turn.is_set():
             await owner.publish(pipeline="waiting for earlier dictation")
             await turn.wait()
@@ -119,12 +130,13 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     async def send(method, text):
         destination = owner.parent.destination if turn else owner.destination
         await destination.send(method, text, target)
-        if editor and target == editor.target and remembered == text:
+        if editor and editor.plan == execution.plan and target == editor.target and remembered == text:
             # Never feed text added by a later script back to the model.
             owner.parent.editors.remember(editor, text)
 
     try:
         edited = remembered = None
+        began = time.monotonic()
         if editor and editor.preview:
             # A preview never changes delivery. Transfer the editor out
             # of this take so its view can finish independently of paste.
@@ -132,22 +144,28 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
             if not editor.hidden_preview() and not editor.invalid:
                 remembered = phrase.text
             owner.parent.monitor(owner.parent.finish_preview(editor, phrase.text, target))
+            # Preview is detached. Handing it off says nothing about the
+            # eventual model result and must not be reported as a successful edit.
+            execution.record(plan.luna, began, 'preview started')
             edited = Result(phrase.text)
         elif editor:
             await owner.publish(pipeline="finishing Luna edits")
             edited = await editor.finish(phrase.text, target)
             remembered = editor.remembered
-        warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send, edited=edited)
+        if edited is not None and not editor.preview:
+            execution.record(plan.luna, began, 'failed' if edited.warning else 'ok')
+        warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send,
+                                edited=edited, execution=execution)
     except HistoryOnly:
-        if not await save(history.update, ident, "Kept in history"):
+        if not await update("Kept in history"):
             raise RuntimeError(history_problem or "Held dictation cleared or expired before it finished")
         return None
     except BaseException:
         if ident:
-            await save(history.update, ident, "Not delivered")
+            await update("Not delivered")
         raise
     if ident:
-        await save(history.update, ident, "Delivered")
+        await update("Delivered")
     return "; ".join(filter(None, (warning, history_problem))) or None
 
 
@@ -169,8 +187,10 @@ class Take(Controller):
         streaming = bool(route and route.mode == STREAMING)
         self.editor = self.parent.editors.begin(ident, self.selected_pipeline, self.target,
                                                 (self.home.root / "show-words").exists(), streaming=streaming)
-        if self.editor and route and route.mode in (SEGMENTED, STREAMING):
-            return {"draft": True}
+        if route and route.mode in (SEGMENTED, STREAMING):
+            self.execution.start_live()
+            if self.editor:
+                return {"draft": True}
         return {}
 
     def draft_update(self, packet):
@@ -241,18 +261,41 @@ class OrderedController(Controller):
         self.standby = None
         self.priming = False
         self.selection = 0
+        # A process listener can hold the lifecycle lock all through its final
+        # recognition. Apply excludes starts and other choices, never a stop.
+        self.choice_lock = asyncio.Lock()
         self.problem = None
         self.failure = None
         self.state["queue"] = []
+        self.state["recording_plan"] = None
         self.destination = Destination()
         self.editors = Editors()
+        self.starting_recording = False
         self.script_lock = None
 
     async def publish(self, **changes):
-        if (self.script_lock and changes.get("state") in ("idle", "error") and not self.pending_takes
+        if (self.script_lock and not self.starting_recording and not self.pending_takes
+                and changes.get("state") in ("idle", "error")
                 and not self.capture_active and not self.delivering and self.queue.empty()):
             self.release_scripts()
+        if not self.pending_takes:
+            phase = changes.get("state", self.state["state"])
+            changes["recording_plan"] = (self.row(self) if self.execution and phase not in ("idle", "error")
+                                         else None)
         await super().publish(**changes)
+
+    @staticmethod
+    def row(take):
+        progress = take.execution
+        return dict(id=take.recording, started=take.started, engine=take.state["engine"],
+                    state=take.state["state"], pipeline=take.state["pipeline"],
+                    can_hold=isinstance(take, Take) and take.holdable(), history_only=getattr(take, 'history_only', False),
+                    started_preset=progress.original.preset if progress else None,
+                    next_phrase=choices.describe(take.selected_pipeline) if progress and take.listener
+                                and take.listener.segments is None else None,
+                    begun=progress.begun if progress else 0, delivering=bool(progress and progress.delivering),
+                    can_insert=getattr(take, 'waiting_text', None) is not None,
+                    **(choices.describe(progress.plan) if progress else {}))
 
     def release_scripts(self):
         if self.script_lock:
@@ -342,9 +385,8 @@ class OrderedController(Controller):
                            connected=bool(current and current.connected.is_set()),
                            pipeline=current.state["pipeline"] if current else "idle",
                            error=(current and current.state["error"]) or self.problem,
-                           queue=[dict(id=t.recording, started=t.started, engine=t.state["engine"],
-                                       can_hold=t.holdable(), history_only=t.history_only,
-                                       state=t.state["state"], pipeline=t.state["pipeline"]) for t in takes])
+                           recording_plan=self.row(current) if current else None,
+                           queue=[self.row(t) for t in takes])
 
     def advance(self):
         for take in self.pending_takes:
@@ -359,7 +401,83 @@ class OrderedController(Controller):
         self.state["engine"] = name
         await self.refresh()
 
+    def foreground(self):
+        if self.pending_takes:
+            take = self.pending_takes[-1]
+            if (take.execution and take.recording == self.recording and not take.settled.is_set()
+                    and not take.history_only and not take.abandoned):
+                return take
+        elif self.execution and self.state["recording_plan"]:
+            return self
+
+    async def apply_pipeline(self, request):
+        # Serialize requests against starts. The event loop still services audio
+        # and advances filters while the filesystem part waits on an editor.
+        async with self.choice_lock:
+            if self.shutdown_deadline is not None or self.abandoned:
+                raise RuntimeError("Controller is shutting down")
+
+            def cancelled():
+                return self.shutdown_deadline is not None or self.abandoned or self.shutdown.is_set()
+
+            saved = await asyncio.to_thread(choices.apply, self.home, request, cancelled=cancelled)
+            plan = saved
+            # From here through the swap we do not yield. Every phase sets its
+            # cursor before the first await, including delivery and live edits.
+            owner = self.foreground()
+            expected = request.get("current")
+            if owner and request.get("keep_delivery"):
+                plan = replace(plan, input_method=owner.selected_pipeline.input_method,
+                               method=owner.selected_pipeline.method)
+            by_phrase = (owner is self and self.listener is not None and self.listener.segments is None
+                         and not self.listener.stopping and self.capture_active)
+            if not expected:
+                reason = "For the next recording."
+            elif not owner or expected != dict(id=owner.recording, started=owner.started):
+                reason = "That recording is no longer in front."
+            elif owner is self and owner.selected_pipeline.luna != plan.luna:
+                reason = "This listener cannot change Luna while recording."
+            elif by_phrase and owner.selected_pipeline.action == plan.action:
+                reason = ""
+            elif (owner is not self and owner.execution.live_started and owner.selected_pipeline != plan
+                  and owner.editor and owner.editor.session and owner.editor.session.context):
+                reason = "Luna already started with the previous pipeline's context."
+            else:
+                reason = owner.execution.reason(plan)
+            switched = not reason
+            if switched:
+                progress = owner.execution
+                reason = (f"Switch from step {progress.begun + 1}." if progress.begun
+                          else "This recording can still switch.")
+                if by_phrase:
+                    reason = "From the next phrase. Already received phrases keep their pipeline."
+                if request.get("preview") is not True:
+                    if (owner is not self and owner.selected_pipeline != plan and not progress.live_started
+                            and (owner.editor or plan.luna)):
+                        # File engines only begin Luna with the final transcript.
+                        old = owner.editor
+                        try:
+                            owner.editor = self.editors.begin(owner.recording, plan, owner.target,
+                                                               (self.home.root / "show-words").exists())
+                        except Exception:
+                            return dict(applied="next", reason="Could not prepare Luna for this recording.",
+                                        recording_plan=self.state["recording_plan"],
+                                        next_pipeline=choices.describe(saved))
+                        if old:
+                            self.monitor(old.close())
+                    owner.selected_pipeline = plan
+                    if not by_phrase or not progress.locked:
+                        progress.plan = plan
+                    if owner is self:
+                        await self.publish()
+                    else:
+                        await self.refresh()
+            return dict(applied="current" if switched else "next", reason=reason,
+                        recording_plan=self.state["recording_plan"], next_pipeline=choices.describe(saved))
+
     async def dispatch(self, request):
+        if request.get("command") == "apply-pipeline":
+            return await self.apply_pipeline(request)
         if request.get("command") != "hold":
             return await super().dispatch(request)
         async with self.lock:
@@ -403,6 +521,20 @@ class OrderedController(Controller):
     async def start(self):
         if self.capture_active:
             return
+        async with self.choice_lock:
+            # A previous take can drain while we wait for Apply or retire a
+            # warm engine. Reserve after that wait and keep the reservation
+            # through the handoff to the newly registered recording.
+            self.starting_recording = True
+            try:
+                await self.reserve_scripts()
+                return await self.start_recording()
+            finally:
+                self.starting_recording = False
+                if not self.pending_takes and not self.capture_active and not self.delivering and self.queue.empty():
+                    self.release_scripts()
+
+    async def reserve_scripts(self):
         # A queued plan holds executable paths. Block shared script replacement
         # until the last take finishes. Only the atomic rename can delay a start.
         if self.script_lock is None:
@@ -417,12 +549,6 @@ class OrderedController(Controller):
                             raise RuntimeError("A script update is still in progress") from None
                         await asyncio.sleep(.005)
                 self.script_lock = lock.pop_all()
-        try:
-            return await self.start_recording()
-        except BaseException:
-            if not self.pending_takes and not self.capture_active and not self.delivering and self.queue.empty():
-                self.release_scripts()
-            raise
 
     async def start_recording(self):
         if self.spec()["protocol"] != "jsonl":
@@ -449,6 +575,7 @@ class OrderedController(Controller):
             self.engines.add(take)
         self.recording += 1
         take.recording = self.recording - 1  # Controller.start increments it.
+        take.execution = None
         take.started = time.time()
         take.history_only = take.committed = False
         take.turn.clear()
@@ -498,6 +625,9 @@ class OrderedController(Controller):
         await super().stop()
 
     async def accept(self, text, session=None, *, clip=None):
+        plan = self.selected_pipeline
+        if self.execution:
+            self.execution.locked = True
         if session is not None and session.segments is None:
             # Classic can keep listening while the user moves between apps.
             # Bind each phrase when it arrives, before any slow text filters.
@@ -506,10 +636,14 @@ class OrderedController(Controller):
             target = await capture_target(self.runtime)
         else:
             target = session.target if session is not None else self.process_target
-        await super().accept(text, session, target=target, clip=clip)
+        await super().accept(text, session, target=target, clip=clip, plan=plan)
 
     async def _deliver(self, phrase):
-        return await deliver_recording(self, phrase, started=time.time(), target=phrase.target)
+        try:
+            return await deliver_recording(self, phrase, started=time.time(), target=phrase.target)
+        finally:
+            if self.listener and self.listener.segments is None and self.selected_pipeline:
+                self.execution = Execution(self.selected_pipeline)
 
     async def retire(self, take, *, graceful=False):
         await take.close(graceful=graceful)

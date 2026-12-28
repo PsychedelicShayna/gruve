@@ -3,11 +3,13 @@
 A failing or empty text stage falls back to the raw transcript. A terminal
 action owns delivery instead; its pipeline never falls back to pasting.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from time import monotonic
 from pathlib import Path
 
 from ..core.process import run
 from ..deliver.input_methods import INPUT_TIMEOUT, InputMethods
+from ..shape.filters import chain
 from ..shape.filters.presets import Presets
 from ..shape.filters.stages import Luna, Transform
 
@@ -15,11 +17,35 @@ STAGE_TIMEOUT = 90
 ACTION_TIMEOUT = 210  # A decision can dispatch a separate 180 s code request.
 
 
+def stamp(path):
+    try:
+        return chain._identity(path)
+    except FileNotFoundError:
+        return None
+
+
+def stage_identity(stage):
+    if not isinstance(stage, Path):
+        return None
+    prompt = (stage.with_suffix('.md') if stage.parent.name == 'presets'
+              else stage.with_name('system-prompt.md'))
+    return stamp(stage), stamp(prompt)
+
+
 @dataclass(frozen=True)
 class Pipeline:
     preset: str | None
     stages: tuple[Path | Transform | Luna, ...]
     input_method: Path
+    method: str | None = None
+    identities: tuple = field(init=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, 'identities', tuple(map(stage_identity, self.stages)))
+
+    @property
+    def delivery_name(self):
+        return self.stages[-1].name if self.action else self.method or self.input_method.name
 
     @property
     def luna(self):
@@ -42,24 +68,99 @@ class Home(Presets, InputMethods):
         self.ensure_presets()
         self.ensure_inputs()
 
+    def activate_input(self, name):
+        with chain.lock(self, follow_root=True):
+            self.select_input(name)
+
     def resolve(self):
         self.ensure()
-        plan = Pipeline(self.preset(), self.stages(), self.resolve_input())
-        if plan.luna:
-            self.check_luna(plan.preset, plan.luna)
-        return plan
+        with chain.lock(self, timeout=.5, follow_root=True):
+            plan = Pipeline(self.preset(), self.stages(), self.resolve_input(), self.input_method())
+            if plan.luna:
+                self.check_luna(plan.preset, plan.luna)
+            return plan
 
 
-async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, edited=None):
-    """Run the preset stages then the input method; returns a warning or None."""
+def label(stage):
+    """Identify the owning folder without publishing arguments or absolute paths."""
+    if isinstance(stage, Path) and stage.parent.name != 'presets':
+        return f'{stage.parent.name}/{stage.name}'
+    return stage.name
+
+
+class Execution:
+    """The still-changeable suffix of one take. Mutated only on the service loop.
+
+    Read and advance the cursor without an await. An Apply arriving during any
+    await can therefore see the precise step already claimed by this execution.
+    """
+    def __init__(self, plan):
+        self.original = self.plan = plan
+        self.begun = 0
+        self.claimed = {}
+        self.live_started = False
+        self.ready = self.delivering = self.locked = False
+        self.trace = []
+        self.raw_fallback = False
+
+    def start_live(self):
+        self.live_started = True
+        self.begun = int(self.plan.luna is not None)
+
+    def reason(self, candidate):
+        if self.delivering:
+            return 'Delivery has already started.'
+        if self.locked:
+            return 'This listener has already processed speech.'
+        if self.plan.action != candidate.action:
+            return 'Changing between a command and pasted text requires a new recording.'
+        if self.live_started and self.plan.luna != candidate.luna:
+            return 'The live editing phase has already started.'
+        for i, old in enumerate(self.plan.stages[:self.begun]):
+            if i >= len(candidate.stages) or candidate.stages[i] != old:
+                return f'Step {i + 1} has already started.'
+            if i in self.claimed and self.claimed[i] != candidate.identities[i]:
+                return f'Step {i + 1} already started with different files.'
+        if self.ready and self.plan.stages != candidate.stages:
+            return 'The text is already ready for delivery.'
+        return ''
+
+    def result(self):
+        return dict(started_preset=self.original.preset, preset=self.plan.preset,
+                    delivery=self.plan.delivery_name,
+                    editing=self.plan.luna.mode if self.plan.luna else 'off',
+                    trace=list(self.trace), raw_fallback=self.raw_fallback)
+
+    def record(self, stage, started, outcome):
+        self.trace.append(dict(name=label(stage), ms=round((monotonic() - started) * 1000), outcome=outcome))
+
+
+async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, edited=None, execution=None):
+    """Run each claimed step once, then send with the last accepted delivery choice."""
+    execution = execution or Execution(pipeline)
     warning = None
     processed = text
     # An action owns delivery. A missing decision or failed prerequisite must
     # never turn an editing command into a paste in the focused application.
     action = pipeline.action
-    for index, stage in enumerate(pipeline.stages):
+    index = 0
+    while index < len(execution.plan.stages):
+        stage = execution.plan.stages[index]
+        if stage.suffix == '.action':
+            # Queue and focus waits are still before the command. A different
+            # approved command (or a new preceding step) may win during them.
+            if before_delivery:
+                await before_delivery(processed)
+            stage = execution.plan.stages[index]
+            if stage.suffix != '.action':
+                continue
+            execution.delivering = True
+        execution.claimed[index] = stage_identity(stage)
+        index += 1
+        execution.begun = index
+        began = monotonic()
         if isinstance(stage, Luna):
-            if index or action:
+            if index != 1 or action:
                 raise ValueError('Invalid Luna pipeline')
             if edited is None:
                 warning = 'Luna unavailable in this recording mode. Kept the original transcript'
@@ -67,9 +168,9 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
                 warning = edited.warning
                 if stage.mode == 'apply' and edited.text.strip():
                     processed = edited.text
+            if not execution.trace:
+                execution.record(stage, began, 'skipped' if edited is None else 'ok')
             continue
-        if stage.suffix == '.action' and before_delivery:
-            await before_delivery(processed)
         await publish(pipeline=f'processing {stage.name}')
         try:
             if isinstance(stage, Transform):
@@ -78,25 +179,33 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
                 timeout = ACTION_TIMEOUT if stage.suffix == '.action' else STAGE_TIMEOUT
                 output = await run([str(stage)], processed, timeout, cwd=stage.parent)
         except Exception as exc:
+            execution.record(stage, began, 'failed')
             if action:
                 raise
             warning = f'{stage.name} failed ({exc or type(exc).__name__}); delivered raw transcript'
         else:
             if stage.suffix == '.action':
+                execution.record(stage, began, 'ok')
                 return None
             if output.strip():
+                execution.record(stage, began, 'ok')
                 processed = output
                 continue
+            execution.record(stage, began, 'empty')
             if action:
                 raise RuntimeError(f'{stage.name} produced no text; action cancelled')
             warning = f'{stage.name} produced no text; delivered raw transcript'
         processed = text
+        execution.raw_fallback = True
         break
+    execution.ready = True
     if before_delivery:
         await before_delivery(processed)
+    execution.delivering = True
+    method = execution.plan.input_method
     await publish(pipeline='delivering')
     if send:
-        await send(pipeline.input_method, processed)
+        await send(method, processed)
     else:
-        await run([str(pipeline.input_method)], processed, INPUT_TIMEOUT, cwd=pipeline.input_method.parent)
+        await run([str(method)], processed, INPUT_TIMEOUT, cwd=method.parent)
     return warning

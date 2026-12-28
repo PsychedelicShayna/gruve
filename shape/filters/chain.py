@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -35,11 +36,25 @@ def has_manifest(path):
 
 
 @contextmanager
-def lock(home):
+def lock(home, *, timeout=None, follow_root=False):
     """Serialize compare-and-replace with other editors and preset mutations."""
-    fd = os.open(home.presets, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    # Read-only recorder snapshots support dotfile links. Editors still
+    # refuse to replace content under an aliased presets root.
+    folder = home.presets.resolve(strict=True) if follow_root else home.presets
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        if timeout is None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise ValueError('Pipelines are being edited. Try again.') from None
+                    time.sleep(.01)
         yield
     finally:
         os.close(fd)

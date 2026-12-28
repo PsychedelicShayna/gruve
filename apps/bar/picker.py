@@ -39,7 +39,7 @@ def configure(home, runtime):
         if kind == 'engine':
             request(runtime, {'command': 'engine', 'name': name})
         elif kind == 'input':
-            home.select_input(name)
+            home.activate_input(name)
         elif kind == 'preset':
             home.activate_preset(name, menu.confirm_luna)
         else:

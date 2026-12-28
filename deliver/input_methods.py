@@ -73,6 +73,10 @@ class InputMethods:
     def input_method(self):
         if not os.path.lexists(self.active_input):
             return None
+        if self.active_input.is_symlink():
+            direct = Path(os.path.abspath(self.root / self.active_input.readlink()))
+            if direct.parent == self.inputs.absolute():
+                return direct.name
         return Path(os.path.realpath(self.active_input)).name
 
     def resolve_input(self):

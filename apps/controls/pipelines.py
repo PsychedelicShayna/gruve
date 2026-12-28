@@ -121,7 +121,7 @@ class Pipelines(Page):
         action = bool(stages and stages[-1].suffix == ".action")
         if action and not self.confirm(
                 "Enable the final action?", "The last step runs a command instead of pasting text. "
-                "An active phrase listener can apply this to speech already recorded and awaiting delivery."):
+                "This selection affects future recordings. Phrases already received keep their original pipeline."):
             return
         if listener_busy(self.session.data):
             self.shell.warn("Wait for the listener to finish before changing the pipeline.")
