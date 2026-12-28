@@ -211,6 +211,14 @@ class CanvasAndSourceTests(WindowCase):
         self.assertGreater(words.pos().x(), plain.pos().x() + plain.width + 30)
         self.assertEqual(canvas.selection(), (['plain'], []))
 
+    def test_narrow_tile_keeps_source_and_graph_beside_the_tree(self):
+        window = self.window
+        window.resize(972, 791)
+        QTest.qWait(20)
+        self.assertLess(window.files.width(), window.width() // 5)
+        self.assertGreater(window.source.width(), 300)
+        self.assertGreater(window.canvas.width(), 400)
+
     def test_a_graph_that_grows_stays_in_view(self):
         window, canvas = self.window, self.window.canvas
         window.resize(1900, 900)

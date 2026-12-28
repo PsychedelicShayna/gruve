@@ -403,7 +403,7 @@ class Canvas(QGraphicsView):
         self.nodes, self.edges = {}, []
         self.phase, self.hint = 0.0, ''
         self.stale = False   # The source has a mistake: what is drawn is the last graph that could be read.
-        self.foot = 'Click the plus on a line to put a node there   ·   right-click for the rest   ·   drag from a dot to wire   ·   Ctrl+0 shows all'
+        self.foot = 'Click + to insert   ·   Right-click for actions   ·   Ctrl+wheel to zoom   ·   Ctrl+0 to fit'
         self.hot_node = self.hot_pin = self.hot_edge = self.wiring = self.wiring_target = None
         self._drag_from = None
         self._pulse = QTimer(self)
@@ -470,7 +470,9 @@ class Canvas(QGraphicsView):
         if bounds.isNull():
             return
         self.resetTransform()
-        room = self.viewport().rect().adjusted(30, 30, -30, -50)
+        viewport = self.viewport().rect()
+        side = 10 if viewport.width() < 600 else 30
+        room = viewport.adjusted(side, 30, -side, -50)
         scale = min(at_most, room.width() / max(bounds.width(), 1), room.height() / max(bounds.height(), 1))
         self.scale(max(scale, 0.5), max(scale, 0.5))
         self.centerOn(bounds.center())
@@ -512,9 +514,13 @@ class Canvas(QGraphicsView):
             painter.setFont(theme.font(15))
             painter.drawText(area.adjusted(40, 40, -40, -40), Qt.AlignCenter | Qt.TextWordWrap, self.hint)
         elif self.nodes and not self.stale:
-            painter.setPen(theme.color('#4c596d'))
+            painter.setPen(theme.color(theme.MUTED))
             painter.setFont(theme.font(12))
-            painter.drawText(area.adjusted(14, 0, -14, -9), Qt.AlignLeft | Qt.AlignBottom, self.foot)
+            room = area.adjusted(14, 0, -14, -9)
+            hint = self.foot
+            if painter.fontMetrics().horizontalAdvance(hint) > room.width():
+                hint = '+ Insert   ·   Right-click for actions   ·   Ctrl+0 to fit'
+            painter.drawText(room, Qt.AlignLeft | Qt.AlignBottom, hint)
         painter.restore()
 
     def set_stale(self, stale):

@@ -201,6 +201,7 @@ class Window(QWidget):
         where.setToolTip(f'{self.home.root}\nThe tree shows this folder and nothing else.')
         left = QWidget()
         left.setObjectName('side')
+        left.setMinimumWidth(154)
         side = QVBoxLayout(left)
         side.setContentsMargins(10, 8, 8, 8)
         side.setSpacing(5)
@@ -283,9 +284,8 @@ class Window(QWidget):
         across = QSplitter(Qt.Horizontal)
         for part in (left, center, self.right):
             across.addWidget(part)
-        across.setSizes([230, 830, 620])
-        across.setStretchFactor(1, 3)   # A smaller window takes from the graph and from the source, not from one.
-        across.setStretchFactor(2, 2)
+            across.setStretchFactor(across.indexOf(part), 1)
+        across.setSizes([230, 830, 620])   # Share the space with the source even on a narrow tile.
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
