@@ -145,8 +145,8 @@ class Trying(QWidget):
     def toggle(self):
         if self.runner.running:
             self.runner.stop()
-        elif self.graph is not None:
-            self.start()
+        else:
+            self.start()   # Also with no graph: what was just typed may have put the source right.
 
     def start(self):
         self.asked.emit()   # The window takes what was just typed, so that the run is of the source as it shows.

@@ -339,6 +339,18 @@ class CanvasAndSourceTests(WindowCase):
         self.assertTrue(window._typing.isActive())
         self.run_it('hello there', real=True)
         self.assertFalse(log.exists())                                 # What is no longer in the source did not run.
+        right = self.text()
+        window.source.setPlainText(right.replace('| paste', '| past'))
+        window._flush_typing()                                         # A slip: there is no graph to run now.
+        self.assertFalse(window.trying.go.isEnabled())
+        window.source.setPlainText(right)                              # Put right, and F5 pressed at once.
+        done = []
+        window.trying.done.connect(done.append)
+        QTest.keyClick(window, Qt.Key_F5)
+        until = time.monotonic() + 5
+        while not done and time.monotonic() < until:
+            QTest.qWait(10)
+        self.assertEqual((bool(done), window.trying.pasted.toPlainText()), (True, 'hello there'))
         window.save()
         window.source.setPlainText(self.text() + '\n# a last thought\n')
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.Cancel) as asked:
