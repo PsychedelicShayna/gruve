@@ -1,5 +1,7 @@
 """What becomes of values, of nothing and of failures on their way through a graph."""
+import os
 import unittest
+from unittest.mock import patch
 
 from gruve.nodes.testing import FolderCase
 
@@ -130,7 +132,15 @@ class Values(FolderCase):
         self.assertEqual((self.home / "sent.md").read_text(), "hello\n")
 
 
-class Library(unittest.TestCase):
+class Library(FolderCase):
+    def test_a_notification_that_nobody_can_show_says_why(self):
+        from gruve.nodes import library
+        self.write("bin/notify-send", "#!/bin/sh\necho 'There is no such service.' >&2\nexit 1\n")
+        (self.home / "bin/notify-send").chmod(0o755)
+        with patch.dict(os.environ, PATH=f"{self.home / 'bin'}:{os.environ['PATH']}"):
+            with self.assertRaisesRegex(RuntimeError, "nothing shows notifications here. There is no such service."):
+                library.notify("hello")
+
     def test_the_models_are_those_of_gruve(self):
         from gruve.nodes import library
         from gruve.post import models
@@ -139,7 +149,7 @@ class Library(unittest.TestCase):
         self.assertEqual(models.Model(*library.Model("openai", "x")), models.Model("openai", "x"))
 
     def test_without_a_run_everything_is_ordinary_python(self):
-        from gruve.nodes import first, graph, paste, within
+        from gruve.nodes import first, paste, within
         self.assertEqual(paste("a"), "a")
         self.assertEqual(first(None, "", within("b")), "b")
         self.assertEqual(example("x"), "X")

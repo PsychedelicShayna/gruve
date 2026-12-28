@@ -83,7 +83,10 @@ def copy(text):
 def notify(text, title="GRUVE"):
     """Show a desktop notification."""
     import subprocess
-    subprocess.run(["notify-send", "--app-name=GRUVE", "--", title, as_text(text)], check=True, timeout=10)
+    shown = subprocess.run(["notify-send", "--app-name=GRUVE", "--", title, as_text(text)], capture_output=True,
+                           text=True, timeout=10)
+    if shown.returncode:
+        raise RuntimeError(f"nothing shows notifications here. {shown.stderr.strip()}")
 
 
 @effect
