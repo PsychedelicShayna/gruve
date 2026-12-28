@@ -15,7 +15,7 @@ import re
 import shutil
 import time
 
-from .loading import ENDINGS, CannotLoad, to_module, to_python
+from .loading import to_module
 from .tuples import Drawing, Face, find_functions, read_drawing, read_face
 
 LIBRARY = Path(__file__).resolve().parent
@@ -39,21 +39,6 @@ BLANK_CODE = '''from gruve import *
 def {name}(said: str):
     """{doc}"""
     return said
-'''
-COCONUT = '''from gruve import *
-
-
-@node
-def {name}(said):
-    """{doc}"""
-    return said |> str.strip
-'''
-HY = '''(import gruve *)
-
-
-(defn [node] {name} [said]
-  "{doc}"
-  (.strip said))
 '''
 
 
@@ -118,21 +103,15 @@ class Shelf:
             return self.drafts[path]
         return path.read_bytes().decode('utf-8')
 
-    def python(self, path: Path) -> str:
-        """The text of a file as Python, which for Coconut and Hy is what they were turned into."""
-        if path.suffix == '.py':
-            return self.text(path)
-        return to_python(path, self.home, self.drafts.get(path)).read_text(encoding='utf-8')
-
     def faces(self, path: Path) -> dict[str, Face]:
         """The nodes in a file. What cannot be read has none."""
         try:
             mark = self.drafts[path] if path in self.drafts else path.stat().st_mtime_ns
             if self.cache.get(path, (None,))[0] != mark:
-                found = find_functions(ast.parse(self.python(path)))
+                found = find_functions(ast.parse(self.text(path)))
                 self.cache[path] = mark, {name: face for name, item in found.items() if (face := read_face(item))}
             return self.cache[path][1]
-        except (OSError, SyntaxError, UnicodeError, CannotLoad):
+        except (OSError, SyntaxError, UnicodeError):
             self.cache.pop(path, None)
             return {}
 
@@ -175,20 +154,20 @@ class Shelf:
         root = {'mine': self.home, 'gruve': LIBRARY}.get(first)
         if not root or not rest:
             return None
-        place = root.joinpath(*rest)
-        return next((path for ending in ENDINGS if (path := place.with_name(place.name + ending)).is_file()), None)
+        path = root.joinpath(*rest).with_suffix('.py')
+        return path if path.is_file() else None
 
     def names(self, path: Path) -> dict[str, Known]:
         """Everything that code in this file can call."""
         try:
-            source = self.python(path)
-        except (OSError, CannotLoad, UnicodeError):
+            source = self.text(path)
+        except (OSError, UnicodeError):
             return dict(self.library)
         return {**self.imports(source), **self._known(path)}
 
     def draw(self, path: Path, name: str) -> Drawing | None:
         known = self.names(path)
-        return read_drawing(self.python(path), name, lambda wanted: self.true_face(known.get(wanted)))
+        return read_drawing(self.text(path), name, lambda wanted: self.true_face(known.get(wanted)))
 
     def true_face(self, known: Known | None, depth=0) -> Face | None:
         """A face with the outputs it really has. What a drawn node gives depends on what is inside it."""
@@ -199,7 +178,7 @@ class Shelf:
             return face
         inner = self.names(known.path)
         drawing = read_drawing(
-            self.python(known.path), face.name, lambda wanted: self.true_face(inner.get(wanted), depth + 1)
+            self.text(known.path), face.name, lambda wanted: self.true_face(inner.get(wanted), depth + 1)
         )
         if drawing and not drawing.results:
             from dataclasses import replace
@@ -208,14 +187,14 @@ class Shelf:
 
     def all_nodes(self) -> list[Known]:
         """Every node there is: yours first, then those of the library, in its own order."""
-        mine = [known for path in self.files() if path.suffix in ENDINGS for known in self._known(path).values()]
+        mine = [known for path in self.files() if path.suffix == '.py' for known in self._known(path).values()]
         return mine + [self.library[name] for name in self.offered
                        if name in self.library and self.library[name].kind == 'node']
 
     def uses(self, path: Path, seen=None) -> set[Path]:
         """The files that this one needs, and those that they need."""
         seen = set() if seen is None else seen
-        for known in self.imports(self.python(path)).values():
+        for known in self.imports(self.text(path)).values():
             if known.path not in seen and not known.path.name in PUBLIC:
                 seen.add(known.path)
                 self.uses(known.path, seen)
@@ -227,7 +206,7 @@ class Shelf:
         module = to_module(path, self.home)
         found = []
         for file in self.files():
-            if file != path and file.suffix in ENDINGS:
+            if file != path and file.suffix == '.py':
                 text = self.text(file)
                 if re.search(rf'\b{re.escape(module)}\b', text) or f"'{place}'" in text or f'"{place}"' in text:
                     found.append(file)
@@ -285,7 +264,7 @@ class Shelf:
         if path.exists():
             raise CannotDo(f'{path.name} is already there')
         name = re.sub(r'\W+', '_', path.stem).strip('_').lower() or 'mine'
-        blank = {'.py': BLANK_CODE if is_code else BLANK, '.coco': COCONUT, '.hy': HY}.get(path.suffix)
+        blank = (BLANK_CODE if is_code else BLANK) if path.suffix == '.py' else ''
         if blank and not name.isidentifier():
             raise CannotDo('Begin the name with a letter')
         if blank:
@@ -301,16 +280,15 @@ class Shelf:
         if new.is_relative_to(old):
             raise CannotDo('A folder cannot go into itself')
         if (
-            new.suffix in ENDINGS
+            new.suffix == '.py'
             and not new.stem.isidentifier()
-            or new.suffix not in ENDINGS
-            and old.is_dir()
+            or old.is_dir()
             and not new.name.isidentifier()
         ):
             raise CannotDo(f'`{new.stem}` cannot be imported. Use letters, digits and _')
         before, after = old.relative_to(self.home), new.relative_to(self.home)
         changes = [(re.compile(rf"""(['"]){re.escape(str(before))}(?=['"/])"""), rf'\g<1>{after}')]
-        if old.is_dir() or old.suffix in ENDINGS:
+        if old.is_dir() or old.suffix == '.py':
             names = ('.'.join(['mine', *place.with_suffix('').parts]) for place in (before, after))
             start, end = names
             changes.append((re.compile(rf'\b{re.escape(start)}(?=[\s.]|$)', re.M), end))
@@ -318,7 +296,7 @@ class Shelf:
         new.parent.mkdir(parents=True, exist_ok=True)
         old.rename(new)
         for file in list(self.files()):
-            if file.suffix not in ENDINGS:
+            if file.suffix != '.py':
                 continue
             text = made = file.read_bytes().decode('utf-8')
             for pattern, put in changes:

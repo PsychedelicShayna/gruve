@@ -6,7 +6,6 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from ...shape.nodes.loading import ENDINGS
 from ..editor import CodeEditor
 from ..editor.languages import LANGUAGES
 from . import look
@@ -114,8 +113,7 @@ class Source(QWidget):
             if not document.is_library:
                 self.editor.mark_saved(document.saved_text)
         self.title.setText(document.path.name)
-        self.note.setText('comes with GRUVE, read only' if document.is_library else
-                          'counts once you save it' if document.path.suffix in ('.coco', '.hy') else '')
+        self.note.setText('comes with GRUVE, read only' if document.is_library else '')
         self.back.setVisible(is_side)
         self._set_chip(None)
 
@@ -186,7 +184,7 @@ class Source(QWidget):
             for name, start, end, call in find_calls(text):
                 if start <= (row, column) <= end:
                     found = name, start, end, call
-        if not found and self.document.path.suffix in ENDINGS:
+        if not found and self.document.path.suffix == '.py':
             known = self.document.shelf.names(self.document.path).get(find_word(text, row, column))
             found = known and ('name', known)
         self._set_chip(found)

@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QObject, Signal
 
 from ...shape.nodes import tuples
-from ...shape.nodes.loading import ENDINGS, CannotLoad
 from ...shape.nodes.shelf import LIBRARY
 
 MOST = 400  # Versions to keep.
@@ -47,22 +46,15 @@ class Document(QObject):
         return self.text != self.saved_text
 
     @property
-    def is_drawable(self):
-        """Whether the canvas can change it. It writes Python, and shows Coconut and Hy as they are."""
-        return self.path.suffix == '.py' and not self.is_library
-
-    @property
     def problem(self):
         """Why the text cannot be read as code, or ''."""
-        if self.path.suffix not in ENDINGS:
+        if self.path.suffix != '.py':
             return ''
         try:
-            ast.parse(self.shelf.python(self.path))
+            ast.parse(self.text)
             return ''
         except SyntaxError as problem:
             return f'Line {problem.lineno}: {problem.msg}'
-        except (CannotLoad, OSError, UnicodeError) as problem:
-            return str(problem)
 
     def find_face(self, name):
         return self.shelf.true_face(self.shelf.names(self.path).get(name))
@@ -74,7 +66,7 @@ class Document(QObject):
         """The drawing of a node, or None if it is code or cannot be read."""
         try:
             return self.shelf.draw(self.path, name)
-        except (SyntaxError, CannotLoad):
+        except SyntaxError:
             return None
 
     def _put(self, version, is_typed=False):
@@ -86,8 +78,7 @@ class Document(QObject):
 
     def keep_draft(self):
         """Let what is open count as what the file says, for the nodes that others see and for a run."""
-        # Coconut and Hy are turned into Python first, which takes too long for every key. They count once saved.
-        if self.is_changed and self.path.suffix not in ('.coco', '.hy'):
+        if self.is_changed:
             self.shelf.drafts[self.path] = self.text
         else:
             self.shelf.drafts.pop(self.path, None)
@@ -106,8 +97,6 @@ class Document(QObject):
     def replace(self, text, places=None):
         if self.is_library:
             raise tuples.CannotDraw('This belongs to GRUVE. Copy it to your folder to change it')
-        if self.path.suffix in ('.coco', '.hy') and text != self.text:
-            raise tuples.CannotDraw(f'The canvas writes Python. Change {self.path.name} in its code')
         if text != self.text or places is not None:
             self._put(Version(text, self.versions[self.now].places if places is None else places))
 

@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -93,9 +92,7 @@ class Shelves(InAFolder):
         self.assertEqual((self.home / 'words/names.py').read_text(), NAMES)
 
     def test_new_files_work_as_they_are(self):
-        for name in 'fresh.py', 'sub/deep.py', 'pipe.coco', 'lisp.hy':
-            if name.endswith('.coco') and not shutil.which('coconut'):
-                continue
+        for name in 'fresh.py', 'sub/deep.py':
             path = self.shelf.make(self.home / name)
             self.assertEqual(list(self.shelf.faces(path)), [path.stem], name)
             module = loading.load(path, self.home)
@@ -104,7 +101,7 @@ class Shelves(InAFolder):
     def test_the_examples_can_be_read_drawn_and_run(self):
         drawn = 0
         for path in sorted((LIBRARY / 'examples').iterdir()):
-            if path.suffix not in loading.ENDINGS or path.suffix == '.coco' and not shutil.which('coconut'):
+            if path.suffix != '.py':
                 continue
             faces = self.shelf.faces(path)
             self.assertTrue(faces, path.name)

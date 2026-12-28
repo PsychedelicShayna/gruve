@@ -12,7 +12,6 @@ from PySide6.QtGui import QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QPushButton, QSplitter, QToolButton,
                                QVBoxLayout, QWidget)
 
-from ...shape.nodes.loading import ENDINGS, CannotLoad
 from ...shape.nodes.shelf import LIBRARY, CannotDo
 from ..editor import EditorServices
 from . import look
@@ -103,7 +102,7 @@ def find_effects(shelf, path, name, seen=None):
     seen.add((path, name))
     try:
         drawing, known = shelf.draw(path, name), shelf.names(path)
-    except (SyntaxError, CannotLoad):
+    except SyntaxError:
         return []
     if not drawing:
         return [f'Your own code runs: {name}'] if not path.is_relative_to(LIBRARY) else []
@@ -320,7 +319,7 @@ class Window(QWidget):
             document = self.find_document(path)
         except (OSError, UnicodeError) as problem:
             return self.say(f'{path.name} cannot be opened: {problem}', True)
-        if path.suffix not in ENDINGS:
+        if path.suffix != '.py':
             self.source.show_document(document, is_side=bool(self.levels))
             self.folder.mark(path)
             return None
@@ -338,7 +337,7 @@ class Window(QWidget):
 
     def open_known(self, known):
         """Go to where a node is written. What is made of nodes opens on the canvas."""
-        if known.face.is_drawn and known.path.suffix in ENDINGS:
+        if known.face.is_drawn and known.path.suffix == '.py':
             return self.open(known.path, known.face.name)
         self.source.show_document(self.find_document(known.path), is_side=known.path != self.canvas.document.path)
         self.source.go_to(max(0, known.face.row - 1))
@@ -732,7 +731,7 @@ class Window(QWidget):
     # The rest -----------------------------------------------------------------------------------
 
     def find_anything(self):
-        examples = [known for path in sorted((LIBRARY / 'examples').iterdir()) if path.suffix in ENDINGS
+        examples = [known for path in sorted((LIBRARY / 'examples').iterdir()) if path.suffix == '.py'
                     for known in self.shelf._known(path).values()]
         card = AddCard(self, [*self.shelf.all_nodes(), *examples], 'Opens where it is written')
         card.search.setPlaceholderText('Open a node…')

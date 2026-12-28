@@ -135,7 +135,7 @@ post_processors/
 
 Drag files between folders. Every line that imports or names them is corrected. Delete moves to the trash. The library and its examples cannot be changed or deleted, and “Copy to my folder” gives you one that can.
 
-A file may be Python, Coconut (`.coco`) or Hy (`.hy`), and each can import the others. All of them become Python in one process. The canvas shows a graph in any of them and changes it in Python.
+
 
 ## Limits
 

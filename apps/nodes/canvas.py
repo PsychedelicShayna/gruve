@@ -13,7 +13,6 @@ from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView, QLabel
 
 from ...shape.nodes import tuples
-from ...shape.nodes.loading import CannotLoad
 from ...shape.nodes.shelf import BLANK, BLANK_CODE, CannotDo
 from ...shape.nodes.tuples import CannotDraw, Drawing, End as Start, Part, Socket
 from . import look
@@ -131,7 +130,7 @@ class Canvas(QGraphicsView):
             if face and face.is_drawn:
                 try:
                     inner = document.shelf.draw(owner.path, face.name)
-                except (SyntaxError, CannotLoad):
+                except SyntaxError:
                     pass
             self.pieces[part.id] = Card(part, face, inner, self._find_problem(part))
         self.pieces[''] = End('', drawing.results, 'comes out' if drawing.results else 'nothing comes out')
@@ -208,8 +207,6 @@ class Canvas(QGraphicsView):
         """Raise if nothing can be changed here now, with the reason."""
         if self.document.is_library:
             raise CannotDraw(NOT_YOURS)
-        if not self.document.is_drawable:
-            raise CannotDraw(f'The canvas writes Python. Change {self.document.path.name} in its code')
         if self.is_outside:
             raise CannotDraw('This node is written in Python. Its first line decides what it takes and gives')
         if not self.can_change:

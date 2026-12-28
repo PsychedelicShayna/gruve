@@ -7,7 +7,6 @@ from PySide6.QtCore import QFileSystemWatcher, QMimeData, QPoint, QPointF, QRect
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QMenu, QTreeWidget, QTreeWidgetItem
 
-from ...shape.nodes.loading import ENDINGS
 from ...shape.nodes.shelf import LIBRARY, PUBLIC
 from . import look
 from .cards import find_kind
@@ -88,10 +87,10 @@ class Folder(QTreeWidget):
         return item
 
     def _add_file(self, parent, path):
-        known = self.shelf._known(path) if path.suffix in ENDINGS else {}
+        known = self.shelf._known(path) if path.suffix == '.py' else {}
         main = find_main(self.shelf, path) if known else ''
         mark = ' •' if path in self.shelf.drafts else ''
-        is_code = path.suffix in ENDINGS
+        is_code = path.suffix == '.py'
         kind = find_kind(known[main]) if known else ''
         glyph = {'circuit': 'circuit', 'node': 'function', 'act': 'act'}.get(kind, 'file' if is_code else 'text')
         tone = look.SKY if kind == 'circuit' else look.MINT if kind == 'act' else look.MUTED
@@ -182,7 +181,7 @@ class Folder(QTreeWidget):
         kind, path, name = item.data(0, Qt.UserRole)
         if path.name in PUBLIC and path.parent == LIBRARY:
             return self.shelf.library.get(name)
-        if kind == NODE or kind == FILE and path.suffix in ENDINGS:
+        if kind == NODE or kind == FILE and path.suffix == '.py':
             return self.shelf._known(path).get(name or find_main(self.shelf, path))
         return None
 
@@ -232,8 +231,6 @@ class Folder(QTreeWidget):
         for text, kind in (
             ('Post-processor, made of nodes', 'nodes'),
             ('Python script', '.py'),
-            ('Coconut script', '.coco'),
-            ('Hy script', '.hy'),
             ('Text, such as rules for a model', '.md'),
             ('Folder', 'folder'),
         ):
@@ -273,7 +270,7 @@ class Folder(QTreeWidget):
         known = self.find_known(items[0])
         if known and known.kind == 'node':
             mime.setData('application/x-gruve-node', f'{known.module}:{known.face.name}'.encode())
-        if kind == FILE and path.suffix not in ENDINGS:
+        if kind == FILE and path.suffix != '.py':
             place = path.relative_to(self.shelf.home) if path.is_relative_to(self.shelf.home) else (
                 f'gruve/{path.relative_to(LIBRARY)}')
             mime.setData('application/x-gruve-text', str(place).encode())
