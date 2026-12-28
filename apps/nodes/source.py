@@ -1,13 +1,14 @@
-"""The code of what is open, in the editor with Vim keys, and what can be done at the cursor."""
+"""The code of what is selected, in its own file, and what can be done at the cursor."""
 import ast
 from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..editor import CodeEditor
 from ..editor.languages import LANGUAGES
+from ...shape.nodes.shelf import LIBRARY
 from . import look
 from .pieces import show_value
 
@@ -45,8 +46,9 @@ class Source(QWidget):
     model_wanted = Signal(str, object, object)  # The constructor, what to do with a new one, and where.
     definition_wanted = Signal(object)  # A Known.
     file_wanted = Signal(str)
-    looked_at = Signal(object)
     back_wanted = Signal()
+    copy_wanted = Signal()             # To change what belongs to GRUVE.
+    vim_wanted = Signal(bool)
 
     def __init__(self, services, parent=None):
         super().__init__(parent, objectName='side')
@@ -62,10 +64,13 @@ class Source(QWidget):
         self.title.setFont(look.sans(14, 600))
         self.note = QLabel()
         self.note.setStyleSheet(f'color: {look.FAINT}; font-size: 12px')
-        self.back = QPushButton('Back to the canvas', objectName='quiet')
+        self.mine = QPushButton('Copy to my folder', objectName='quiet')
+        self.mine.clicked.connect(self.copy_wanted)
+        self.back = QPushButton('Back to the graph', objectName='quiet')
         self.back.clicked.connect(self.back_wanted)
         head.addWidget(self.title)
         head.addWidget(self.note, 1)
+        head.addWidget(self.mine)
         head.addWidget(self.back)
         box.addLayout(head)
         self.editor = CodeEditor(services)
@@ -79,6 +84,11 @@ class Source(QWidget):
         self.chip.setFocusPolicy(Qt.NoFocus)
         strip.addWidget(self.chip)
         strip.addStretch(1)
+        self.vim = QCheckBox('Vim keys')
+        self.vim.setFocusPolicy(Qt.NoFocus)
+        self.vim.setChecked(True)
+        self.vim.toggled.connect(self.vim_wanted)
+        strip.addWidget(self.vim)
         self.strip = QWidget()
         self.strip.setLayout(strip)
         self.strip.setFixedHeight(38)
@@ -95,8 +105,8 @@ class Source(QWidget):
         self.editor.surface.installEventFilter(self)
         self._set_chip(None)
 
-    def show_document(self, document, is_side=False):
-        """`is_side` when this is not the file that is on the canvas."""
+    def show_document(self, document, name='', face=None, can_go_back=False):
+        """Show a file, at one node of it if a face is given."""
         self.take()
         if self.document is not document:
             if self.document:
@@ -112,10 +122,16 @@ class Source(QWidget):
             self.is_setting = False
             if not document.is_library:
                 self.editor.mark_saved(document.saved_text)
-        self.title.setText(document.path.name)
-        self.note.setText('comes with GRUVE, read only' if document.is_library else '')
-        self.back.setVisible(is_side)
+        place = f'gruve/{document.path.relative_to(LIBRARY)}, read only' if document.is_library else document.key
+        self.title.setText(name or document.path.name)
+        self.note.setText('' if place == self.title.text() else f'in {place}' if name else place)
+        self.note.setToolTip(str(document.path))
+        self.mine.setVisible(document.is_library and document.path.parent.name == 'examples')
+        self.back.setVisible(can_go_back)
         self._set_chip(None)
+        if face:  # First to its end and then to its beginning, so that as much of it as possible can be seen.
+            self.go_to(face.end_row - 1)
+            self.go_to(max(0, face.row - 1))
 
     def _note_change(self):
         if not self.is_setting:
@@ -171,11 +187,9 @@ class Source(QWidget):
         if self.is_setting or not self.document:
             return
         self.cursor = row, column
-        found = self._find_at_cursor()
+        self._find_at_cursor()
         if self.editor.surface.hasFocus() or self.editor.hasFocus():
             self.row_changed.emit(row + 1)
-            if found and found[0] == 'name':
-                self.looked_at.emit(found[1])
 
     def _find_at_cursor(self):
         """Offer what can be done with what is at the cursor."""
@@ -188,7 +202,6 @@ class Source(QWidget):
             known = self.document.shelf.names(self.document.path).get(find_word(text, row, column))
             found = known and ('name', known)
         self._set_chip(found)
-        return found
 
     def _set_chip(self, found):
         self.at = found

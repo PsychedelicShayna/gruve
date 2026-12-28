@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 
 from ...core import files, paths
@@ -65,7 +66,7 @@ def find_launcher() -> str:
 
 
 class Dictation:
-    """The menu of GRUVE. A post-processor is named here as its file and node: /…/everyday.py:everyday."""
+    """The menu of GRUVE. A post-processor is named here by its file, or as file:node if it is not the main one."""
 
     def __init__(self, root: Path | None = None):
         self.root = Path(root or paths.settings_folder())
@@ -87,13 +88,17 @@ class Dictation:
         except (OSError, UnicodeError):
             return False
 
+    def entries(self) -> dict[str, str]:
+        """Everything in the menu that was made here, as {name: what it runs}."""
+        found = {}
+        for entry in sorted(self.presets.presets.glob(f'*{ENDING}')) if self.is_there else ():
+            if self._is_ours(entry) and (runs := re.search(r'It runs (.+)$', entry.read_text(encoding='utf-8'), re.M)):
+                found[entry.name] = runs[1]
+        return found
+
     def find(self, target: str) -> str:
         """The name in the menu that runs this one, or ''."""
-        if self.is_there:
-            for entry in sorted(self.presets.presets.glob(f'*{ENDING}')):
-                if self._is_ours(entry) and f'It runs {target}\n' in entry.read_text(encoding='utf-8'):
-                    return entry.name
-        return ''
+        return next((name for name, runs in self.entries().items() if runs == target), '')
 
     def find_name(self, wanted: str) -> str:
         """A name that is free, both for the entry and for the folder with its step."""
@@ -106,7 +111,19 @@ class Dictation:
     def add(self, target: str, home: Path) -> str:
         """Put it into the menu, or write it again if it is there. Returns its name."""
         entry = self.find(target)
-        name = entry.removesuffix(ENDING) or self.find_name(target.rpartition(':')[2])
+        file, _, node = target.partition(':')
+        name = entry.removesuffix(ENDING) or self.find_name(node or Path(file).stem)
+        self._write(name, target, home)
+        return f'{name}{ENDING}'
+
+    def follow(self, old: Path, new: Path, home: Path) -> None:
+        """A file or a folder has moved. Whatever in the menu runs something in it runs that where it is now."""
+        for entry, target in self.entries().items():
+            file, colon, node = target.partition(':')
+            if Path(file).is_relative_to(old):
+                self._write(entry.removesuffix(ENDING), f'{new / Path(file).relative_to(old)}{colon}{node}', home)
+
+    def _write(self, name: str, target: str, home: Path) -> None:
         folder = self.presets.presets
         words = {
             'mark': MARK,
@@ -118,7 +135,6 @@ class Dictation:
         files.save(folder / name / 'run.py', STEP.format(**words))
         files.save(folder / f'{name}{ENDING}', ENTRY.format(**words))
         (folder / f'{name}{ENDING}').chmod(0o755)
-        return f'{name}{ENDING}'
 
     def use(self, name: str) -> None:
         """Choose this name in the menu. '' stands for your words as they are."""

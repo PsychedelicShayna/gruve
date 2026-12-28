@@ -2,7 +2,7 @@
 import unittest
 
 from .testing import NAMES, SOURCE, WindowCase  # First, because it skips these tests where there is no Qt.
-from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
 
 from ...shape.nodes.shelf import LIBRARY
 
@@ -33,7 +33,7 @@ class FolderTests(WindowCase):
         self.assertIn('# mine', (self.home / 'main.py').read_text())
 
     def test_new_copied_deleted_and_back(self):
-        self.window.make('nodes', self.home / 'fresh.py')
+        self.window.make('graph', self.home / 'fresh.py')
         self.assertEqual(self.canvas.name, 'fresh')
         self.window.copy_to_mine(LIBRARY / 'examples/never_lose_words.py')
         self.assertEqual(self.canvas.name, 'never_lose_words')
@@ -44,22 +44,47 @@ class FolderTests(WindowCase):
         self.window.shelf.restore(trashed)
         self.assertTrue((self.home / 'fresh.py').exists())
 
-    def test_a_node_that_is_code_is_shown_from_outside(self):
+    def test_a_file_without_a_graph_has_its_source_and_runs(self):
         self.window.open(self.home / 'words/names.py')
-        self.assertTrue(self.canvas.is_outside)
-        self.assertEqual(set(self.canvas.pieces), {'said', 'fix', ''})
-        self.canvas.pick({'fix'})
-        self.press(Qt.Key_Delete)
-        self.assertEqual(self.text, NAMES)
+        self.assertFalse(self.canvas.isVisible())
+        self.assertFalse(self.window.view_buttons['graph'].isEnabled())
+        self.assertEqual(self.window.source.path, self.home / 'words/names.py')
         self.run_it('jason')
         self.assertEqual(self.bench.last['words'], 'JSON')
+        self.window.open(self.home / 'main.py')
+        self.assertTrue(self.canvas.isVisible())
 
-    def test_a_double_click_on_code_goes_to_its_code(self):
+    def test_the_source_shows_what_is_selected(self):
+        source = self.window.source
+        self.canvas.setFocus()
+        self.canvas.pick({'tidy'})
+        self.assertEqual((source.path, source.title.text()), (self.home / 'words/names.py', 'fix'))
+        self.assertTrue(self.canvas.hasFocus())  # To look is not to go there.
+        self.canvas.pick({'paste'})
+        self.assertEqual(source.path, LIBRARY / 'acts.py')
+        self.assertTrue(source.editor.read_only)
+        source.back.click()
+        self.assertEqual(source.path, self.home / 'main.py')
         self.click(self.at('tidy'), twice=True)
-        self.assertEqual(self.window.source.path, self.home / 'words/names.py')
+        self.assertEqual(source.path, self.home / 'words/names.py')
+        self.assertTrue(source.isAncestorOf(QApplication.focusWidget()))
         self.assertEqual(self.canvas.name, 'main')
-        self.window.source.back.click()
-        self.assertEqual(self.window.source.path, self.home / 'main.py')
+
+    def test_a_function_that_becomes_a_graph_is_drawn(self):
+        self.window.open(self.home / 'words/names.py')
+        document = self.window.find_document(self.home / 'words/names.py')
+        document.replace(NAMES.replace('return said.replace("jason", "JSON")', 'return (a := trim(said), a)[-1]'))
+        self.assertTrue(self.canvas.isVisible())
+        self.assertIn('a', self.canvas.pieces)
+        document.replace(document.text.replace('def fix', 'def correct'))
+        self.assertEqual((self.window.levels[0].name, self.canvas.name), ('correct', 'correct'))
+
+    def test_only_what_is_on_disk_has_a_row(self):
+        tree = self.window.folder
+        rows = {tree.find_path(item) for item in tree._walk()}
+        mine = {path for path in self.home.rglob('*') if '.gruve' not in path.parts}
+        self.assertEqual({path for path in rows if path.is_relative_to(self.home)}, mine)
+        self.assertTrue(all(path.exists() for path in rows))
 
 
 if __name__ == '__main__':

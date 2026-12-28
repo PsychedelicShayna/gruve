@@ -30,8 +30,7 @@ class CodeTests(WindowCase):
         self.assertFalse(self.canvas.document.is_changed)
 
     def test_a_change_on_the_canvas_counts_before_the_editor_shows_it(self):
-        self.canvas.pick({'tidy'})
-        self.press(Qt.Key_Delete)
+        self.canvas.document.replace(SOURCE.replace('tidy := unstumble(said),\n        paste(tidy)', 'paste(said)'))
         self.window.source.take()
         self.assertEqual(self.body, ['paste(said),'])
         self.assertTrue(self.window.save_all())

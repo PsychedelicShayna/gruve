@@ -7,6 +7,7 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from ...shape.nodes.dictation import Dictation
 from ...shape.nodes.shelf import Shelf
 from ..editor.drive import wait
 from .window import Window
@@ -33,23 +34,32 @@ def fix(said):
 
 
 class WindowCase(QtCase):
+    """A folder with a graph, a Python file and a text in it, and a GRUVE to dictate with that is made up."""
     source = SOURCE
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name) / 'mine'
-        for name, text in (('main.py', self.source), ('words/names.py', NAMES), ('prompts/short.md', 'Be short.')):
-            (self.home / name).parent.mkdir(parents=True, exist_ok=True)
-            (self.home / name).write_text(text)
-        self.window = window = Window(Shelf(self.home))
+        self.gruve = Path(folder.name) / 'gruve'
+        (self.gruve / 'presets').mkdir(parents=True)
+        self.home.mkdir()
+        self.fill()
+        self.window = window = Window(Shelf(self.home), Dictation(self.gruve))
         self.addCleanup(self.close)
         window.resize(1500, 900)
         window.show()
-        window.open(self.home / 'main.py')
+        main = self.home / 'main.py'
+        window.open(main) if main.exists() else window.open_something()
         self.canvas, self.bench = window.canvas, window.bench
         QApplication.processEvents()
-        self.canvas.fit(at_once=True)
+        if window.levels:
+            self.canvas.fit(at_once=True)
+
+    def fill(self):
+        for name, text in (('main.py', self.source), ('words/names.py', NAMES), ('prompts/short.md', 'Be short.')):
+            (self.home / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.home / name).write_text(text)
 
     def close(self):
         self.window.may_close = True
