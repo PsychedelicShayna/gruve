@@ -184,7 +184,7 @@ class Home:
     """The folder of the user's post-processors, and the folder of examples that cannot be changed."""
 
     def __init__(self, root, examples=EXAMPLES):
-        self.root, self.examples = Path(root), Path(examples)
+        self.root, self.examples = Path(root).resolve(), Path(examples).resolve()  # One spelling for each file.
         self._nodes, self._graphs, self._loading = {}, {}, []
         self.assets_used = {}  # Graph file -> {name: path} of the assets it read.
 
