@@ -254,7 +254,7 @@ GRUVE creates examples once, when the pipeline library is missing. Each cleanup 
 
 An API run uses the provider account associated with its key. Final cleanup sends the whole transcript when speech recognition finishes. It can run independently of the optional Luna edits made during recording. A direct filter rejects an interrupted reply, a refusal or an empty result before it writes anything. The normal pipeline failure rules above apply.
 
-On an existing installation, copy the desired example folder from `shape/filters/examples/presets/` to a new name under `~/.config/gruve/presets/`. Check the prompt before selecting it. The scripts use the Python path set by the GRUVE service. A stage may report token usage to the bar with `gruve usage '{"input_tokens":12}'`.
+On an existing installation, copy the desired example folder from `shape/filters/examples/presets/` to a new name under `~/.config/gruve/presets/`. Check the prompt before selecting it. The scripts use the Python path set by the GRUVE service. The isolated Python sample runner has no network, prompt or private keys. It can test local transformations. A provider cleanup requires a real run. A stage may report token usage to the bar with `gruve usage '{"input_tokens":12}'`.
 
 ## Engine and control boundary
 

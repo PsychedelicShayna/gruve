@@ -1,8 +1,13 @@
 """Direct cleanup tests use made-up responses, a fake connection and no provider keys."""
+from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
 import runpy
+import signal
+import socket
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -92,6 +97,19 @@ class CleanupTest(unittest.TestCase):
                     self.example()
                 self.assertNotIn('invented-key', str(error.exception))
 
+    def test_missing_or_contradictory_confirmation_rejects_a_partial_answer(self):
+        partial = completed('partial')
+        partial['response']['output'][0]['status'] = 'incomplete'
+        missing = completed('partial')
+        del missing['response']['output']
+        done = {'type': 'response.output_text.done', 'text': 'whole'}
+        for events in [(partial,), (missing,), (done, completed('partial'))]:
+            self.reply(response(delta('partial'), *events))
+            with self.assertRaises(cleanup.CleanupError):
+                self.example()
+        self.reply(response(delta('whole'), done, completed('whole')))
+        self.assertEqual(self.example(), 'whole')
+
     def test_haiku_requires_end_turn(self):
         for stop in (None, 'max_tokens', 'refusal'):
             self.reply(json.dumps({'stop_reason': stop, 'content': [{'type': 'text', 'text': 'partial'}]}).encode())
@@ -107,6 +125,57 @@ class CleanupTest(unittest.TestCase):
         with self.assertRaises(cleanup.CleanupError) as error:
             self.example()
         self.assertNotIn('invented-key', str(error.exception))
+
+    def test_specific_key_error_is_safe(self):
+        self.key.side_effect = RuntimeError('invented-key')
+        for name, provider in [('luna', 'openai'), ('haiku', 'anthropic')]:
+            with self.assertRaisesRegex(cleanup.CleanupError, f'gruve keys set {provider}') as problem:
+                self.example(name)
+            self.assertNotIn('invented-key', str(problem.exception))
+        self.connect.assert_not_called()
+
+    def test_silent_or_trickling_peer_cannot_hold_open_the_program(self):
+        handler = signal.getsignal(signal.SIGALRM)
+        for active in (False, True):
+            with self.subTest(active=active), self.private_pair() as pair:
+                reader, writer = pair
+                def trickle():
+                    try:
+                        for _ in range(100):
+                            writer.sendall(b': ping\n\n')
+                            time.sleep(.012)
+                    except OSError:
+                        pass
+
+                thread = threading.Thread(target=trickle) if active else None
+                if thread:
+                    thread.start()
+                try:
+                    with reader.makefile('rb') as response_stream, patch.object(cleanup, 'TIMEOUT', .12), \
+                            patch.object(cleanup.sys, 'stdin', Mock(buffer=io.BytesIO(b'words'))), \
+                            patch.object(cleanup.sys, 'stdout', Mock(buffer=io.BytesIO())) as output, \
+                            patch.object(cleanup.sys, 'stderr', io.StringIO()) as errors:
+                        response_stream.status = 200
+                        self.connection.getresponse.return_value = response_stream
+                        start = time.monotonic()
+                        self.assertEqual(cleanup.run(lambda text: self.example(text=text)), 1)
+                        self.assertLess(time.monotonic() - start, 1)
+                        self.assertIn('timed out', errors.getvalue())
+                        self.assertEqual(output.buffer.getvalue(), b'')
+                        self.assertEqual(signal.getsignal(signal.SIGALRM), handler)
+                        self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+                finally:
+                    writer.close()
+                    if thread:
+                        thread.join()
+
+    @staticmethod
+    @contextmanager
+    def private_pair():
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            reader.settimeout(2)
+            yield reader, writer
 
     def test_blank_input_and_oversize_input_never_leave_the_machine(self):
         for text in [' \n', 'é' * (cleanup.MAX_INPUT // 2 + 1)]:

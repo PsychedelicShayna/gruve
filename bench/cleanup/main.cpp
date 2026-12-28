@@ -28,7 +28,7 @@
 #include <string>
 #include <string_view>
 
-// Fixed when the program is built. The tests build a copy that talks to a server of their own.
+// Fixed at build time. Override only in an isolated build with synthetic keys for a loopback test.
 #ifndef API_URL
 #define API_URL "https://api.openai.com/v1/responses"
 #endif
@@ -280,6 +280,8 @@ private:
             if (text_.empty()) timings_.mark("first_text_ms");
             text_ += event.at("delta").get_ref<const std::string&>();
         } else if (type == "response.output_text.done") {
+            done_ = true;
+            finished_ += event.at("text").get_ref<const std::string&>();
             timings_.mark("text_done_ms");
         } else if (type == "response.completed") {
             finish(event.at("response"));
@@ -311,12 +313,14 @@ private:
         std::string repeated;
         for (const json& item : response.value("output", json::array())) {
             if (item.at("type") != "message") continue;
+            if (item.value("status", "completed") != "completed")
+                throw Failure("OpenAI did not finish the answer");
             for (const json& part : item.at("content")) {
                 if (part.at("type") != "output_text") throw Failure("the model refused");
                 repeated += part.at("text").get_ref<const std::string&>();
             }
         }
-        if (response.contains("output") && repeated != text_) throw Failure("part of the answer was lost");
+        if (repeated != text_ || (done_ && finished_ != text_)) throw Failure("part of the answer was lost");
 
         timings_.mark("completed_ms");
         timings_.values["served_tier"] = plain_word(response.value("service_tier", json()));
@@ -339,6 +343,8 @@ private:
     std::string data_;     // of the event being received
     std::string text_;
     size_t received_ = 0;
+    std::string finished_;
+    bool done_ = false;
     bool complete_ = false;
 };
 
@@ -472,7 +478,9 @@ std::string clean(const char* recording, Timings& timings) {
     timings.mark("stdin_ms");
     const auto transcript = strip(input);
     if (transcript.empty()) throw Failure("the transcript is empty");
-    const std::string body = make_request(read_prompt(), transcript);
+    const std::string prompt = read_prompt();
+    if (strip(prompt).empty()) throw Failure("the cleanup instructions are empty");
+    const std::string body = make_request(prompt, transcript);
     timings.mark("request_ms");
 
     Answer answer(timings);
