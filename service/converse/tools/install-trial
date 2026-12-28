@@ -25,8 +25,9 @@ def prepare_settings(config):
     if regular.is_file():
         settings = tomllib.loads(regular.read_text()).get("converse", {})
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x") as output:
-        print('[converse]\nenabled = true\nwake_words = true', file=output)
+    with path.open("x", encoding="utf-8") as output:
+        print('[converse] # Number One · Codex trial', file=output)
+        print('enabled = true\nwake_words = true', file=output)
         print('model = "openai-codex/gpt-6.3-astra"\nthinking = "low"', file=output)
         for key in ("voice_model", "scout_model", "scout_model_at", "pause_media"):
             if key in settings:
