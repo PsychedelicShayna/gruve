@@ -1,0 +1,8 @@
+#!/bin/sh
+# Open the post-processor editor, or run a post-processor on words, from this source tree.
+#
+# This is a shell script because somebody may start it as one. In a Python file, a shell takes `import` for
+# the program of that name, which holds the mouse of the whole desktop until somebody clicks.
+here=$(readlink -f -- "$0")
+export PYTHONPATH="${here%/nodes/*}/core/python${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -P -m gruve.nodes "$@"
