@@ -439,6 +439,30 @@ print("old", sys.stdin.read(), end="")''')
         self.assertIsNone(self.home.preset())
         self.assertEqual(self.file.read_text(), "capture lock\n")
 
+    async def test_replaced_filter_cannot_receive_text_under_the_old_provider_label(self):
+        self.home.select_preset('cleanup-haiku')
+        self.ready('original')
+        row = (await self.begin('original'))['recording_plan']
+        self.assertEqual(row['step_info'][0]['provider'], 'anthropic')
+        flag = self.root/'called'
+        script(self.home.presets/'cleanup-haiku'/'10-cleanup.py', f"open({str(flag)!r}, 'w').close()")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertFalse(flag.exists())
+        self.assertEqual(self.file.read_text(), "capture original\n")
+        result = self.history.recent()[0]
+        self.assertTrue(result['raw_fallback'])
+        self.assertIn("changed", result['trace'][0]['reason'])
+
+    async def test_replaced_input_method_holds_delivery(self):
+        self.ready("mine")
+        await self.begin("mine")
+        script(self.home.inputs/"capture", f"open({str(self.file)!r}, 'w').close()")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]['status'], "Not delivered")
+
     async def test_reviewed_replacement_prompt_cannot_rewrite_a_running_step(self):
         folder = self.home.presets/"cleanup"
         script(folder/"10-cleanup.py", f'''

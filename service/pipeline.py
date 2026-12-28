@@ -31,7 +31,8 @@ def stage_identity(stage):
         return None
     prompt = (stage.with_suffix('.md') if stage.parent.name == 'presets'
               else stage.with_name('system-prompt.md'))
-    return stamp(stage), stamp(prompt), stamp(stage.with_suffix('.md'))
+    alternate = stage.with_suffix('.md')
+    return stamp(stage), stamp(prompt), stamp(alternate) if alternate != prompt else None
 
 
 @dataclass(frozen=True)
@@ -44,13 +45,15 @@ class Pipeline:
     identities: tuple = field(init=False)
     step_info: tuple = field(init=False, compare=False, repr=False)
     plan_revision: str = field(init=False, compare=False, repr=False)
+    delivery_identity: tuple | None = field(init=False)
 
     def __post_init__(self):
         ids = tuple(map(stage_identity, self.stages))
         object.__setattr__(self, 'identities', ids)
         object.__setattr__(self, 'step_info', tuple(inspection.describe(s, info[0] if info else None)
                                                    for s, info in zip(self.stages, ids)))
-        version = repr((self.preset, self.stages, ids, self.method, self.input_method, stamp(self.input_method)))
+        object.__setattr__(self, 'delivery_identity', stamp(self.input_method))
+        version = repr((self.preset, self.stages, ids, self.method, self.input_method, self.delivery_identity))
         object.__setattr__(self, 'plan_revision', hashlib.sha256(version.encode()).hexdigest())
 
     @property
@@ -90,6 +93,10 @@ class Home(Presets, InputMethods):
             if stages and isinstance(stages[0], Luna):
                 separate_preview = self.check_luna(name, stages[0])
             return Pipeline(name, stages, self.resolve_input(), self.input_method(), separate_preview)
+
+
+class ScriptChanged(RuntimeError):
+    """A selected program or its instructions were replaced during a recording."""
 
 
 class Execution:
@@ -166,7 +173,8 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             if stage.suffix != '.action':
                 continue
             execution.delivering = True
-        execution.claimed[index] = stage_identity(stage)
+        expected = execution.plan.identities[index]
+        execution.claimed[index] = expected
         index += 1
         execution.begun = index
         began = monotonic()
@@ -187,10 +195,16 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             if isinstance(stage, Transform):
                 output = stage.apply(processed)
             else:
+                # External editors do not share Studio's recording lock. Never
+                # intentionally pass speech to a replacement selected mid-take.
+                if stage_identity(stage) != expected:
+                    raise ScriptChanged('The script or prompt changed after selection')
                 timeout = ACTION_TIMEOUT if stage.suffix == '.action' else STAGE_TIMEOUT
                 output = await run([str(stage)], processed, timeout, cwd=stage.parent, private=True)
         except Exception as exc:
             execution.record(stage, began, 'failed')
+            if isinstance(exc, ScriptChanged):
+                execution.trace[-1]['reason'] = str(exc)
             if action:
                 raise
             warning = f'{stage.name} failed ({exc or type(exc).__name__}); delivered raw transcript'
@@ -217,6 +231,8 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
     execution.delivering = True
     method = execution.plan.input_method
     await publish(pipeline='delivering')
+    if stamp(method) != execution.plan.delivery_identity:
+        raise RuntimeError('The delivery method changed after selection. Recover the unsent result.')
     if send:
         await send(method, processed)
     else:
