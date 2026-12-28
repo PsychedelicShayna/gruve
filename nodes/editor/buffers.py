@@ -4,6 +4,7 @@ Edits from the canvas go through the same editor as typing, so there is one hist
 changes on the disk, an editor without changes of its own takes the new text, and any other one asks.
 """
 from dataclasses import replace
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
@@ -243,21 +244,20 @@ class Buffers(QObject):
     # The disk -----------------------------------------------------------------------------
 
     def watch(self):
-        """Hear of changes to the folders and to what is open.
+        """Hear of changes to every folder and file, because a graph can use files that are not open here.
 
         Everything is watched anew. A file that was replaced lives on without its name while somebody has it
         open, as Pyright does, and then we would go on hearing of the old one only.
         """
-        base, is_shown = self.folder.home, self.folder.is_shown
-        wanted = [buffer.place for buffer in self.open_ones.values() if buffer.is_ours and buffer.place.exists()]
-        if base.is_dir():
-            wanted += [base, *(path for path in base.rglob("*")
-                               if path.is_dir() and all(map(is_shown, path.relative_to(base).parts)))]
+        wanted = {str(buffer.place) for buffer in self.open_ones.values() if buffer.is_ours and buffer.place.exists()}
+        for place, folders, files in os.walk(self.folder.home):
+            folders[:] = filter(self.folder.is_shown, folders)
+            wanted |= {place, *(os.path.join(place, one) for one in (*folders, *filter(self.folder.is_shown, files)))}
         known = [*self.watcher.files(), *self.watcher.directories()]
         if known:
             self.watcher.removePaths(known)
         if wanted:
-            self.watcher.addPaths([*map(str, wanted)])
+            self.watcher.addPaths([*wanted])
 
     def look(self):
         """Take over what others changed on the disk."""
