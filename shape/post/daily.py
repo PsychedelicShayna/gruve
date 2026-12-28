@@ -37,6 +37,7 @@ Runs the saved file below with the library of the editor. Both are read each tim
 saved in the editor is what the next dictation uses. Delete this file and {graph} to stop.
 """
 import importlib
+import os
 import sys
 import types
 
@@ -46,6 +47,8 @@ LIBRARY = {library!r}
 
 
 def process(value):
+    if not os.path.isfile(FILE):   # Renamed or deleted in the editor. "Use" there writes this file again.
+        raise FileNotFoundError(FILE)
     if "gruve_post_editor" not in sys.modules:
         package = types.ModuleType("gruve_post_editor")
         package.__path__ = [LIBRARY]
@@ -90,6 +93,17 @@ def deliver(file, home=None, text=''):
 def bridge_paths(file, folder):
     name = Path(file).stem
     return Path(folder) / f'{name}.post.py', Path(folder) / f'{name}.editor.py'
+
+
+def bridge_for(file, folder):
+    """The two files in `folder` that let dictation run `file`, if this editor wrote them; else None."""
+    graph, node = bridge_paths(file, folder)
+    try:
+        ours = (MARK in graph.read_text(encoding='utf-8', errors='replace')
+                and f'FILE = {str(Path(file).resolve())!r}' in node.read_text(encoding='utf-8', errors='replace'))
+    except OSError:
+        return None
+    return (graph, node) if ours else None
 
 
 def write_bridge(file, folder, home=None):

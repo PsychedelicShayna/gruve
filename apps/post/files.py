@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QAbstractItemView, QInputDialog, QMenu, QTreeWidge
 from ...shape.post import prelude
 from ...shape.post.folders import EXAMPLES, NEW_GRAPH, NEW_NODE
 from . import theme
+from .using import left_behind
 
 PATH = Qt.UserRole
 KINDS = {'folder': 'A folder.', 'graph': 'A post-processor.', 'python': 'Python that gives nodes to the post-processors '
@@ -228,6 +229,7 @@ class Files(QTreeWidget):
             return None
         self.home.forget()
         self.changed.emit(target)
+        self._tell_what_is_left(path)
         return target
 
     def delete(self, path):
@@ -237,6 +239,12 @@ class Files(QTreeWidget):
             self.refused.emit(str(error))
             return
         self.changed.emit(None)
+        self._tell_what_is_left(path)
+
+    def _tell_what_is_left(self, gone):
+        """A post-processor that dictation runs was renamed or deleted: say what dictation still has."""
+        if left := left_behind(self.home, gone):
+            self.refused.emit(left)
 
     def duplicate(self, path):
         try:

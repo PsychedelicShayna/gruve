@@ -811,6 +811,12 @@ class SavingAndUsingTests(WindowCase):
         self.assertEqual(window.using.folder.text(), str(there))
         window.using.close()
         self.assertNotIn('.gruve-folder', [item.text(0) for item in window.files._items()])
+        # Dictation runs the file by its path. Renaming it says what dictation is left with.
+        renamed = window.files.rename(self.mine, 'tidied')
+        self.assertEqual(renamed.name, 'tidied.py')
+        self.assertIn(f'GRUVE dictation still has cleanup.post.py in {there}, which ran cleanup.py', window.said[-1])
+        window.files.rename(renamed, 'again')                         # Nothing runs tidied.py: nothing to say.
+        self.assertNotIn('tidied', window.said[-1])
 
     def test_the_command_names_the_home_for_a_file_in_a_folder_below_it(self):
         inner = self.write('work/tickets.py', '(heard | paste,)\n')

@@ -11,7 +11,7 @@ from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QPushButton, QVBoxLayout)
 
-from ...shape.post.daily import Unusable, bridge_paths, write_bridge
+from ...shape.post.daily import Unusable, bridge_for, bridge_paths, write_bridge
 from . import theme
 
 LAUNCHER = Path(__file__).resolve().parent / 'gruve-post'
@@ -24,6 +24,24 @@ def command_for(home, path):
     if Path(path).parent.resolve() != home.root:
         words += ['--home', str(home.root)]
     return ' '.join(map(shlex.quote, words))
+
+
+def remembered(home):
+    """The folder of GRUVE that was written to last, or ''."""
+    try:
+        return (home.root / REMEMBERED).read_text(encoding='utf-8').strip()
+    except OSError:
+        return ''
+
+
+def left_behind(home, path):
+    """What to say once `path` was renamed or deleted, if dictation still has the files that ran it."""
+    folder = remembered(home)
+    found = bridge_for(path, folder) if folder else None
+    if not found:
+        return ''
+    return (f'GRUVE dictation still has {found[0].name} in {folder}, which ran {Path(path).name}. '
+            f'Delete it and {found[1].name} there. Use… writes new ones.')
 
 
 class Using(QDialog):
@@ -54,7 +72,7 @@ class Using(QDialog):
         self.copy = QPushButton('Copy')
         self.copy.setAutoDefault(False)
         self.copy.clicked.connect(self._copy)
-        self.folder = QLineEdit(self._remembered())
+        self.folder = QLineEdit(remembered(home))
         self.folder.setFont(theme.mono(12))
         self.folder.setPlaceholderText('The folder GRUVE keeps its post-processors in, usually ~/.config/gruve/presets')
         browse = QPushButton('Browse…')
@@ -105,12 +123,6 @@ class Using(QDialog):
         layout.addWidget(self.told)
         layout.addSpacing(6)
         layout.addLayout(last)
-
-    def _remembered(self):
-        try:
-            return (self.home.root / REMEMBERED).read_text(encoding='utf-8').strip()
-        except OSError:
-            return ''
 
     def _copy(self):
         QApplication.clipboard().setText(self.command.toPlainText())

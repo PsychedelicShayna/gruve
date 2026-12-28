@@ -249,6 +249,14 @@ class BridgeTest(Case):
         os.utime(path, ns=(1, 1))
         self.assertIsNone(names['process'](Value('quiet')))   # Read again each time, and no paste is no value.
 
+        # GRUVE shows only the kind of an error and its line. A file that is gone has a kind that says so.
+        self.assertEqual(daily.bridge_for(path, there), (graph, node))
+        moved = path.rename(path.with_name('loud.py'))
+        with self.assertRaises(FileNotFoundError):
+            names['process'](Value('quiet'))
+        self.assertEqual(daily.bridge_for(path, there), (graph, node))   # Still there, for the file that is gone.
+        self.assertIsNone(daily.bridge_for(moved, there))
+
     def test_a_file_of_someone_else_is_not_replaced(self):
         path = self.graph('(heard | paste,)', 'cleanup.py')
         there = self.root.parent / 'gruve-presets'
