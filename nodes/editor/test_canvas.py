@@ -224,6 +224,11 @@ class View(WindowCase):
         wait(lambda: self.window.trying.done, what="the run")
         self.settle()
         self.assertEqual(self.canvas.origin, origin)
+        self.canvas.select([])
+        self.window.buffers.edit("notes.py", lambda text: f"import words\n{text}")
+        self.settle()
+        self.find_widget("Problem")  # It takes some of the height.
+        self.assertEqual(self.canvas.origin.x(), origin.x())
         self.window.bench.node_chosen.emit("paste")
         self.assertTrue(self.canvas.shows("paste"))
         self.wiring.delete(["loud_7", "loud_8", "loud_9"])

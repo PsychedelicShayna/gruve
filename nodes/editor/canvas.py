@@ -63,7 +63,7 @@ class Canvas(QWidget):
         self.selection, self.chosen_line = [], None  # Ids in the order they were chosen, or one (id, port).
         self.scale, self.origin = 1.0, QPointF(EDGE, EDGE)
         self.smallest = READABLE   # What the scale may shrink to by itself. None if somebody chose the scale.
-        self.is_moved = False      # Somebody moved the view since the graph was opened.
+        self.is_moved = False      # The view went somewhere since the graph was opened, so it stays there.
         self.bars = [self._make_bar(0, Qt.Horizontal, "Scroll across"), self._make_bar(1, Qt.Vertical, "Scroll down")]
         self.is_old = False        # The source cannot be drawn right now, so this is from before.
         self.is_stale = False      # The results are from before the last change.
@@ -87,7 +87,7 @@ class Canvas(QWidget):
     def clear(self):
         """Show nothing. The next graph begins at its beginning."""
         self.graph, self.cards, self.places, self.lines, self.selection = None, {}, {}, [], []
-        self.results, self.chosen_line, self.pull = {}, None, None
+        self.results, self.chosen_line, self.pull, self.is_moved = {}, None, None, False
         self.update()
 
     def show_results(self, results, *, is_stale=False):
@@ -212,7 +212,7 @@ class Canvas(QWidget):
 
     def fit(self, smallest=READABLE):
         """Bring everything into view, or the beginning of a graph that would be drawn smaller than this then."""
-        self.smallest, self.is_moved = smallest, False
+        self.smallest = smallest
         if not self.cards or min(self.width(), self.height()) < 60:
             return
         across, down = self.find_room()
@@ -227,6 +227,7 @@ class Canvas(QWidget):
         self.look_from(self.find_settled(origin))
         if self.selection:
             self.reveal(self.selection[-1])
+        self.is_moved = False
 
     def settle(self):
         """After a change, move the view as little as needed to have everything in it, if that is possible."""
@@ -246,7 +247,9 @@ class Canvas(QWidget):
         width, height = card.width * self.scale, card.height * self.scale
         x = min(max(place.x(), 20), max(self.width() - width - 20, 20))
         y = min(max(place.y(), 20), max(self.height() - height - 20, 20))
-        self.look_from(self.origin + QPointF(x, y) - place)
+        if place != QPointF(x, y):
+            self.is_moved = True
+            self.look_from(self.origin + QPointF(x, y) - place)
 
     def to_view(self, point):
         return point * self.scale + self.origin
