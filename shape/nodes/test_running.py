@@ -1,6 +1,7 @@
 """What runs, what stops, and what never starts."""
 import functools
 import http.client
+import os
 import socket
 import tempfile
 import threading
@@ -10,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from . import Envelope, Out, around, ask, choose, compose, node, note, pause, paste, copy, append
-from . import each, every, first, prefer, queue, within, join, show, split, trim, swap, unstumble, Model
+from . import command, each, every, first, prefer, queue, within, join, show, split, trim, swap, unstumble, Model
 from .running import LetGo, run as run_node
 from .world import World
 
@@ -225,6 +226,17 @@ def noted_anyway(said):
     return (a := broken(said), append(prefer(a, said)))[-1]
 
 
+@node
+def later(said):
+    pause(.3)
+    return f'own {said}'
+
+
+@node
+def either(said, run='true'):
+    return (a := command(said, run=run), b := later(said), first(a, b))[-1]
+
+
 class Running(unittest.TestCase):
     def test_a_node_is_still_a_function(self):
         self.assertEqual(trim('  a  '), 'a')
@@ -322,6 +334,43 @@ class Losing(unittest.TestCase):
     def test_a_failure_that_was_dealt_with(self):
         self.assertEqual(run(safety, 'mine').problem, '')
         self.assertEqual(run(noted_anyway, 'mine').problem, '')
+
+
+class Programs(unittest.TestCase):
+    """The command node, on small programs that every computer has."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+
+    def run_line(self, line, said='b\na', function=command):
+        return run_node(function, said, world=World(self.home, does=False), run=line)
+
+    def test_it_passes_on_what_a_program_prints(self):
+        self.assertEqual(self.run_line('sort').value, 'a\nb')
+        self.assertEqual(self.run_line('pwd').value, str(self.home.resolve()))
+        self.assertEqual(self.run_line('cat > kept.txt').words, '')
+        self.assertEqual((self.home / 'kept.txt').read_text(), 'b\na')
+
+    def test_it_says_what_the_program_complained_about(self):
+        self.assertIn('no such luck', self.run_line('echo no such luck >&2; exit 3').problem)
+        self.assertIn('`exit 3` ended with 3', self.run_line('exit 3').problem)
+
+    def test_a_program_that_nobody_waits_for_is_ended(self):
+        began = time.monotonic()
+        outcome = self.run_line('echo $$ > number; sleep 30 & wait', 'x', either)
+        self.assertEqual(outcome.value, 'own x')
+        self.assertLess(time.monotonic() - began, 5)
+        number = int((self.home / 'number').read_text())
+        for _ in range(100):
+            try:
+                os.killpg(number, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(.02)
+        else:
+            self.fail('it is still running')
 
 
 class Leaving(unittest.TestCase):

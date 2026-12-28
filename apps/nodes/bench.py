@@ -153,7 +153,7 @@ class Bench(QWidget):
         if self.process:
             process, self.process = self.process, None
             process.blockSignals(True)
-            process.terminate()
+            process.terminate()  # It ends the programs that its nodes started, too.
             if not process.waitForFinished(1000):
                 process.kill()
                 process.waitForFinished(500)

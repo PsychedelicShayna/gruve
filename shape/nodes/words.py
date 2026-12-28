@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .running import node
+from .running import attempt, find_world, node, Ticket
 
 FILLERS = re.compile(r'\b(?:u+m+|u+h+|erm+|you know|I mean|basically|like,)\s*,?\s*', re.I)
 TWICE = re.compile(r"\b([\w']+)((?:[ ,]+\1\b)+)", re.I)
@@ -62,3 +62,14 @@ def split(said: str):
 def only_if(said: str, contains: str = ''):
     """Pass the words on only if this is in them. Otherwise nothing goes on."""
     return said if contains.lower() in said.lower() else None
+
+
+@node(makes='printed')
+def command(said: str, run: str = 'sort'):
+    """Give the words to a program, and pass on what it prints. Any line that works in a shell.
+
+    The words are its input, as in `echo "…" | sort`. It runs in your folder. If it prints nothing,
+    nothing goes on, and if it fails, this node fails with what it complained about.
+    """
+    ticket = attempt.get().ticket if attempt.get() else Ticket()
+    return find_world().command(run, str(said), ticket) or None

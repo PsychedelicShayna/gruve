@@ -1,8 +1,9 @@
-"""Where nodes reach outside: files, the clipboard, the loudspeakers, and models."""
+"""Where nodes reach outside: files, the clipboard, the loudspeakers, other programs, and models."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
+import signal
 import subprocess
 
 
@@ -15,6 +16,7 @@ class World:
 
     def __init__(self, home: Path | str = '.', *, does: bool = True, asks: bool = True):
         self.home, self.does, self.asks = Path(home), does, asks
+        self.programs = set()  # What is running now.
 
     # Acts ---------------------------------------------------------------------------------------
 
@@ -42,7 +44,31 @@ class World:
     def _speak(self, text, voice):
         self._run([os.environ.get('GRUVE_SPEAK', 'gruve-speak'), *(['--voice', voice] if voice else [])], text)
 
+    def stop(self):
+        for process in list(self.programs):
+            end(process)
+
     # Answers ------------------------------------------------------------------------------------
+
+    def command(self, line, text, ticket):
+        """Give text to a program and get what it prints. It ends when nobody wants the answer any more."""
+        process = subprocess.Popen(['/bin/sh', '-c', line], cwd=self.home, text=True, start_new_session=True,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        self.programs.add(process)
+        ticket.closers.append(lambda: end(process))
+        try:
+            ticket.check()
+            said, problem = process.communicate(text)
+            ticket.check()
+        finally:
+            end(process)
+            process.wait()
+            self.programs.discard(process)
+        if process.returncode:
+            reason = problem.strip().splitlines()
+            raise RuntimeError(reason[-1] if reason else f'`{line}` ended with {process.returncode}')
+        return said.removesuffix('\n')
 
     def ask(self, model, rules, text, ticket):
         """The same request that the cleanup presets make, with the keys that GRUVE keeps."""
@@ -63,6 +89,12 @@ class World:
         choice = decide('openrouter' if model.provider == 'openrouter' else 'openai', f'{question}\n{meaning}', text,
                         list(options))
         return {name: float(name == choice) for name in options}, {}
+
+
+def end(process):
+    """Stop a program, and whatever it started."""
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGKILL)
 
 
 def hang_up(connection):

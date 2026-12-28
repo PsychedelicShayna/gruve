@@ -9,8 +9,7 @@ from ..editor.drive import wait
 
 LOGGED = SOURCE.replace('paste(tidy)', "append(tidy, file='log.md'),\n        tidy")
 ASKING = SOURCE.replace('unstumble(said)', "ask(said, 'Be brief.')")
-SLOW = SOURCE.replace('unstumble(said)', "slow(said)").replace(
-    '@node', '@node\ndef slow(said):\n    pause(50)\n    return said\n\n\n@node', 1)
+SLOW = SOURCE.replace('unstumble(said)', "command(said, run='sleep 50; cat')")
 
 
 class BenchTests(WindowCase):

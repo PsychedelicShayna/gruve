@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 
 from . import loading, running
@@ -43,6 +44,11 @@ def explain(problem, path):
 
 
 def go(path, name, said, home, world, tell=None):
+    def stop(*_):
+        world.stop()
+        os._exit(143)
+
+    signal.signal(signal.SIGTERM, stop)
     return running.run(find_node(loading.load(path, home), name, path), said, world=world, tell=tell)
 
 

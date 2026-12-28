@@ -7,7 +7,7 @@ from .envelope import Envelope, Out
 from .models import Model, Text, ask, choose, matches, pick, weigh
 from .rules import each, every, first, prefer, queue, within
 from .running import act, node, note, pause, rule
-from .words import around, join, only_if, replace, split, swap, trim, unstumble
+from .words import around, command, join, only_if, replace, split, swap, trim, unstumble
 
 
 def compose(*functions):
@@ -19,7 +19,7 @@ __all__ = [
     'node', 'Envelope', 'Out', 'Model', 'Text',
     'ask', 'pick', 'choose', 'matches', 'weigh',
     'first', 'prefer', 'every', 'queue', 'each', 'within',
-    'trim', 'replace', 'swap', 'unstumble', 'around', 'join', 'split', 'only_if',
+    'trim', 'replace', 'swap', 'unstumble', 'around', 'join', 'split', 'only_if', 'command',
     'paste', 'copy', 'append', 'speak', 'show',
     'pause', 'note', 'act', 'rule',
     'compose', 'partial', 'reduce', 'accumulate', 'chain', 'islice', 'takewhile',

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from . import loading, running
@@ -162,6 +163,24 @@ class Running(InAFolder):
         self.assertEqual(events[-1], {'is': 'over', 'at': '', 'words': 'hello', 'problem': ''})
         self.assertIn('noise', result.stderr)
         self.assertEqual((self.home / 'main.py').read_text(), MAIN)
+
+    def test_ending_it_ends_the_programs_it_started(self):
+        (self.home / 'main.py').write_text(MAIN.replace(
+            'fix(said)', 'command(said, run="echo $$ > number; sleep 30 & wait")'))
+        process = subprocess.Popen(
+            [sys.executable, '-m', 'gruve.shape.nodes.run', 'main.py', '--home', self.home], stdin=subprocess.PIPE)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        process.stdin.close()
+        for _ in range(500):
+            if (number := self.home / 'number').is_file() and number.read_text():
+                break
+            time.sleep(.02)
+        process.terminate()
+        self.assertEqual(process.wait(5), 143)
+        time.sleep(.05)
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(int(number.read_text()), 0)
 
 
 if __name__ == '__main__':
