@@ -214,8 +214,7 @@ class Window(QWidget):
 
         # The middle: the graph, and trying it.
         self.problem = _Banner('problem', self._go_to_problem)
-        self.notice = _Banner('notice', lambda: None)
-        self.notice.setCursor(Qt.ArrowCursor)
+        self.notice = _Banner('notice', self._go_to_notice)
         middle = QWidget()
         column = QVBoxLayout(middle)
         column.setContentsMargins(0, 0, 0, 0)
@@ -628,8 +627,13 @@ class Window(QWidget):
             self.problem.setText(f'{problems[0]}{more}')
             self.problem.setToolTip('\n'.join(map(str, problems)) + '\n\nClick to go there.')
         why = document.loaded.cannot_rewrite if document is not None else ''
+        beside = document.loaded.beside if document is not None and not why else []
+        if beside:
+            why = f'{beside[0]}    {document.path.name} does not use that file, and runs without it.'
         self.notice.setVisible(bool(why) and not problems)
         self.notice.setText(why)
+        self.notice.setCursor(Qt.PointingHandCursor if beside else Qt.ArrowCursor)
+        self.notice.setToolTip('Click to go there.' if beside else '')
 
     def unsaved(self):
         """Every open file with changes that are not on disk."""
@@ -673,6 +677,11 @@ class Window(QWidget):
         self.toast.show()
         self.toast.raise_()
         self._toast_timer.start(5200)
+
+    def _go_to_notice(self):
+        loaded = self.document.loaded if self.document is not None else None
+        if loaded is not None and not loaded.cannot_rewrite and loaded.beside and Path(loaded.beside[0].path).is_file():
+            self.open_file(Path(loaded.beside[0].path), loaded.beside[0].line)
 
     def _go_to_problem(self):
         problems = self.document.problems if self.document is not None else []

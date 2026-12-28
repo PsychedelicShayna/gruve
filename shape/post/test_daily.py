@@ -182,6 +182,12 @@ class DeliverTest(Case):
         with self.assertRaisesRegex(daily.Unusable, 'gone.py'):
             daily.deliver(self.root / 'gone.py', text='x')
 
+    def test_an_unfinished_file_beside_it_does_not_stop_a_post_processor_that_does_not_use_it(self):
+        path = self.graph('(heard | upper | paste,)')
+        self.graph('(\n    pasted := heard | paste\n', 'started.py')       # Saved half-written.
+        self.assertEqual(daily.deliver(path, text='hello'), 'HELLO')
+        self.assertEqual(self.cli('run', path, said='hello')[:2], (0, 'HELLO'))
+
     def test_names_from_the_folders_above_need_the_home(self):
         write(self.root / 'shared.py', 'def loud(text):\n    return text.upper()')
         path = self.graph('(heard | loud | paste,)', 'work/tickets.py')

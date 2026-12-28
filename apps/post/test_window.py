@@ -420,6 +420,17 @@ class CodeInViewTests(WindowCase):
         window._canvas_menu(('node', 'cleaned'), QPoint(200, 200))
         self.assertIn('Change a copy of its code', entries(window.menu))
 
+    def test_a_mistake_in_a_file_beside_it_is_told_and_does_not_stop_the_graph(self):
+        window = self.window
+        broken = self.write('started.py', '(\n    pasted := heard | paste\n')
+        self.assertEqual((window.problem.isVisible(), window.notice.isVisible(), window.trying.go.isEnabled()),
+                         (False, True, True))
+        self.assertIn('started.py:1  SyntaxError', window.notice.text())
+        self.assertIn('cleanup.py does not use that file, and runs without it', window.notice.text())
+        self.assertEqual(self.run_it('  hello   there ').result.text, 'Hello there.')
+        QTest.mouseClick(window.notice, Qt.LeftButton)                 # A click goes to the mistake.
+        self.assertEqual((window.view, window.buffer.path), ('file', broken))
+
     def test_a_node_from_another_file_shows_its_code_and_opens_that_file(self):
         window = self.window
         shared = self.write('house.py', 'def shout(text):\n    """Loud."""\n    return text.upper()\n')

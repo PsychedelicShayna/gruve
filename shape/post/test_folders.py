@@ -74,7 +74,19 @@ class ScopeTest(HomeCase):
         write(self.root / 'works.py', '(heard | paste,)')
         loaded = self.home.load(self.root / 'works.py')
         self.assertIsNotNone(loaded.graph)
-        self.assertEqual(len(loaded.problems), 1)
+        # The file beside it is unfinished. This one uses nothing of it, so it is told and not held up.
+        self.assertEqual((loaded.problems, [(found.path, found.line) for found in loaded.beside]), ([], [(path, 2)]))
+        self.assertEqual(self.run_graph(self.root / 'works.py', 'a')[0].result.text, 'a')
+
+    def test_a_broken_file_holds_up_what_uses_its_names(self):
+        write(self.root / 'nodes.py', 'def tidy(text):\n    return text.title()\n\ndef shout(text):\n    return (\n')
+        missing = self.home.load(write(self.root / 'one.py', '(heard | shout | paste,)'))
+        self.assertEqual({found.path.name for found in missing.problems}, {'nodes.py', 'one.py'})
+        # `tidy` is also in the library. Running that one instead of the user's would be a silent change.
+        shadowed = self.home.load(write(self.root / 'two.py', '(heard | tidy | paste,)'))
+        self.assertEqual(([found.path.name for found in shadowed.problems], shadowed.beside), (['nodes.py'], []))
+        neither = self.home.load(write(self.root / 'three.py', '(heard | upper | paste,)'))
+        self.assertEqual((neither.problems, len(neither.beside)), ([], 1))
 
     def test_the_nearest_name_wins(self):
         write(self.root / 'voice.py', 'def voice(text):\n    return "shared"')

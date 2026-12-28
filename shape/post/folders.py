@@ -29,6 +29,7 @@ from .wiring import GATES, Board, Edge, Node, graph_from, unused_name
 EXAMPLES = Path(__file__).resolve().parent / 'examples'
 _LAYOUT = re.compile(r'^# layout:(.*)$', re.M)
 _PLACE = re.compile(r'(\w+)=(-?\d+),(-?\d+)')
+_DEFINED = re.compile(r'^(?:(?:async\s+)?def|class)\s+(\w+)|^(\w+)\s*=', re.M)   # Names a file gives, read without parsing it.
 NEW_GRAPH = '"""What this post-processor does with what you said."""\n\n(\n    pasted := heard | paste,\n)\n'
 NEW_NODE = 'def {name}(text):\n    """What this node does."""\n    return text\n'
 
@@ -38,6 +39,7 @@ class Problem:
     path: Path
     line: int | None
     message: str
+    gives: frozenset = frozenset()   # The names a file that could not be read would have given.
 
     def __str__(self):
         return f'{self.path.name}{f":{self.line}" if self.line else ""}  {self.message}'
@@ -59,6 +61,7 @@ class Loaded:
     text: str
     graph: object = None
     problems: list = field(default_factory=list)
+    beside: list = field(default_factory=list)  # Mistakes in files beside this one that it does not use. It runs.
     span: tuple | None = None   # First and last line of the tuple in the text.
     layout: dict = field(default_factory=dict)
     cannot_rewrite: str = ''    # Why the canvas may not change the edges, if it may not.
@@ -280,7 +283,8 @@ class Home:
                         name in public or getattr(prelude, name, None) is not value):
                     nodes[name] = value
         except Exception as error:
-            problems.append(Problem(path, _line_in(error, path), f'{type(error).__name__}: {error}'))
+            problems.append(Problem(path, _line_in(error, path), f'{type(error).__name__}: {error}',
+                                    frozenset(name for found in _DEFINED.findall(text) for name in found if name)))
         self._nodes[path] = (key, nodes, problems)
         return nodes, problems
 
@@ -376,7 +380,11 @@ class Home:
             return loaded
         board = Board()
         names, found = self.scope(path.parent, skip=path)
-        loaded.problems.extend(found)
+        # A file beside this one that cannot be read holds this one up only if a name it would have
+        # given is used here. Otherwise one unfinished file would stop every post-processor around it.
+        used = {part.id for part in ast.walk(tree) if isinstance(part, ast.Name)}
+        for problem in found:
+            (loaded.problems if problem.gives & used else loaded.beside).append(problem)
         names.update(self._prelude(path), heard=board.heard, unwired=board.unwired)
         in_scope = set(names)
         self._loading.append(path.resolve())
