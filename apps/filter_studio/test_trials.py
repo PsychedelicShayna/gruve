@@ -1,7 +1,7 @@
 """Offline runs only. No access to a real profile, provider or paste target."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Timer
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -17,6 +17,9 @@ class TrialsTest(TestCase):
         populate(self.home)
         self.root = self.home.presets
         self.folder = self.root/'empty'
+        # Exercise the actual adapter in process, with its connection replaced.
+        self.transmit = trials._transmit
+        self.enterContext(patch.object(trials, '_transmit', side_effect=lambda r, stop: trials._call(r)))
 
     def attempt(self, name='empty', *, sample='  blue 🎨  ', stages=None, changes=None, **kw):
         doc = gallery.document(self.home, name)
@@ -212,3 +215,28 @@ def transform(text):
             self.assertFalse(nodes.network_imports('# import socket\nimport urllib.parse'))
             self.assertTrue(nodes.network_imports('from urllib import request as url'))
             self.assertTrue(nodes.network_imports('from gruve.shape.filters import cleanup'))
+
+    def test_stopping_and_timing_out_an_online_test_interrupt_the_worker(self):
+        import sys
+        source = (self.root/'cleanup-luna'/'10-cleanup.py').read_text()
+        review = trials.review(source, 'instructions', 'content')
+        stop = Event()
+        with patch.object(trials, '_COMMAND', (sys.executable, '-c', 'import time; time.sleep(8)')):
+            tick = Timer(.2, stop.set)
+            tick.start()
+            self.addCleanup(tick.join)
+            with self.assertRaisesRegex(ValueError, 'stopped'):
+                self.transmit(review, stop)
+            with patch.object(trials.cleanup, 'TIMEOUT', .15), self.assertRaisesRegex(ValueError, 'timed out'):
+                self.transmit(review, None)
+            with self.assertRaisesRegex(ValueError, 'stopped'):
+                trials.send(review, approved=True, cancelled=stop)
+
+    def test_actual_transport_without_a_key_is_bounded_and_does_not_echo_the_sample(self):
+        source = (self.root/'cleanup-luna'/'10-cleanup.py').read_text()
+        review = trials.review(source, 'sensitive', 'private sample')
+        with patch.dict('os.environ', XDG_CONFIG_HOME=str(self.home.root/'empty-config')), \
+                self.assertRaisesRegex(ValueError, 'No usable openai API key') as error:
+            self.transmit(review, None)
+        self.assertNotIn('sensitive', str(error.exception))
+        self.assertNotIn('private sample', str(error.exception))

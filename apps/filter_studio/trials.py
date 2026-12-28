@@ -1,11 +1,18 @@
 """Try a Studio draft without saving it, calling its providers or delivering its result."""
-from dataclasses import dataclass, field
+from contextlib import suppress
+from dataclasses import asdict, dataclass, field
+import json
 import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 from time import monotonic
 
 from . import nodes
 from ...core.files import executable
+from ...core.paths import PACKAGE
+from ...core.process import remember
 from ...shape.filters import chain, cleanup, gallery, inspection, source_files
 from ...shape.filters.stages import Luna, Transform
 
@@ -187,10 +194,66 @@ def review(source, prompt, sample):
                   details.get('thinking'), prompt, sample)
 
 
-def send(request, *, approved=False):
-    """Called by native Studio only, after confirming this exact immutable Review."""
+def send(request, *, approved=False, cancelled=None):
+    """Run only the native caller's approved request. Stop cannot recall text already sent."""
     if type(request) is not Review or approved is not True:
         raise ValueError('Review and approve the sample and instructions before sending')
+    if cancelled is not None and cancelled.is_set():
+        raise ValueError('Sample stopped')
+    return _transmit(request, cancelled)
+
+
+_COMMAND = (sys.executable, '-BPS', '-m', 'gruve.apps.filter_studio.trials')
+
+
+def _transmit(request, cancelled):
+    # Limit the whole exchange, including DNS and stalled event streams.
+    # The native GUI worker cannot install the normal cleanup alarm. A private
+    # pipe also keeps the sample, instructions and credentials out of argv.
+    payload = json.dumps(asdict(request), ensure_ascii=False).encode()
+    deadline = monotonic() + cleanup.TIMEOUT
+    env = {key: os.environ[key] for key in ('HOME', 'XDG_CONFIG_HOME') if key in os.environ}
+    env.update(PYTHONPATH=PACKAGE, LC_ALL='C.UTF-8', PATH='/usr/bin')
+    with subprocess.Popen(_COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          env=env, start_new_session=True, cwd='/') as proc:
+        remember(proc)
+        try:
+            while True:
+                if cancelled is not None and cancelled.is_set():
+                    raise ValueError('Test stopped. Text already sent cannot be recalled.')
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise ValueError('Provider test timed out')
+                try:
+                    output, _ = proc.communicate(payload, timeout=min(.1, remaining))
+                except subprocess.TimeoutExpired:
+                    payload = None  # communicate resumes the in-flight write.
+                else:
+                    break
+        finally:
+            if proc.returncode is None:
+                with suppress(ProcessLookupError):
+                    proc.started.send(signal.SIGKILL)
+        if proc.returncode:
+            raise ValueError('Could not finish the provider test')
+    result = json.loads(output)
+    if 'error' in result:
+        raise ValueError(result['error'])
+    return _check_text(result['text'])
+
+
+def _call(request):
     options = dict(tier=request.tier) if request.provider == 'openai' else dict(thinking=request.thinking)
     return _check_text(cleanup.clean(request.sample, provider=request.provider, model=request.model,
                                      prompt=request.prompt, effort=request.effort, **options))
+
+
+if __name__ == '__main__':
+    try:
+        request = Review(**json.loads(sys.stdin.buffer.read(4 << 20)))
+        reply = {'text': _call(request)}
+    except cleanup.CleanupError as exc:
+        reply = {'error': str(exc)}
+    except (ValueError, OSError, TypeError):
+        reply = {'error': 'Invalid sample or provider result'}
+    sys.stdout.buffer.write(json.dumps(reply, ensure_ascii=False).encode())
