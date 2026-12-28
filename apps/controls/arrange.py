@@ -23,12 +23,15 @@ def title(stage):
     return stage["name"] if "name" in stage else TOOLS[stage["type"]][0]
 
 
-def detail(stage):
+def detail(stage, doc=None):
     kind = stage["type"]
     if kind == "luna":
         options = "Commands and spelling" if stage["repairs"] else "Commands"
         history = "Recent context · 60 s" if stage["context"] else "Current recording only"
         return f"OpenAI · {options} · {history}"
+    if doc is not None and kind in ("file", "preset"):
+        if any(row["name"] == stage["name"] and row.get("script") for row in doc[kind+"s"]):
+            return "Python script" if kind == "file" else "Shared Python script"
     if kind == "file":
         return "Executable"
     if kind == "preset":

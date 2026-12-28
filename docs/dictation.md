@@ -209,7 +209,7 @@ def transform(text: str) -> str:
     return text.strip()
 ```
 
-**Run sample** (Ctrl+Enter) runs the current draft on the input you type. The native sample needs bubblewrap. It sees system files, the script and the GRUVE filter prelude, with an empty temporary directory, a ten-second deadline and a 1 MiB output limit. Your credentials, companion files, home directory and network are unavailable to it. **Stop** cancels it. Changing the sample or script clears old results. A saved filter runs with your usual permissions during dictation. Review its code before activating it.
+**Run sample** (Ctrl+Enter) runs the current draft on the input you type. The native and web samples both need bubblewrap. Each runs in isolation. Each can see system files, the script and the GRUVE filter prelude, with an empty temporary directory, a ten-second deadline and a 1 MiB output limit. Your credentials, companion files, home directory and network are unavailable. A provider cleanup script cannot contact the model in this test. **Stop** cancels it. Changing the sample or script clears old results. A saved filter runs with your usual permissions during dictation. Review its code before activating it.
 
 **Save only** stores a new script in the library. **Save & add** (Ctrl+S for new filters) also adds a step to the current draft. Save the timeline separately to publish the order. **Update script** (Ctrl+S for an existing filter) asks for confirmation and changes that file for every pipeline immediately. Discarding a timeline cannot undo that change. **Save a copy…** keeps the original and copies only the script. When the library has changed elsewhere you can save a copy, then compare or reload before adding it.
 
