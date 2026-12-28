@@ -133,3 +133,69 @@ def transform(text):
                 return dict(output='finished', exit=0, stderr='')
         with patch.object(nodes, 'preview', side_effect=probe):
             self.assertEqual(self.attempt('standalone')['output'], 'finished')
+
+    def test_only_the_reviewed_request_can_be_sent_and_the_draft_never_runs(self):
+        source = (self.root/'cleanup-haiku'/'10-cleanup.py').read_text()
+        with patch.dict('os.environ', CLEANUP_EFFORT='medium', CLEANUP_THINKING='disabled'):
+            selected = trials.review(source, 'Reviewed prompt', '  sample words  ')
+        self.assertNotIn('sample words', repr(selected))
+        self.assertNotIn('Reviewed prompt', repr(selected))
+        with patch.object(trials.cleanup, 'clean', return_value='accepted') as clean, \
+                patch.object(nodes, 'preview', side_effect=AssertionError('No draft execution')), \
+                patch.dict('os.environ', CLEANUP_EFFORT='high'):
+            with self.assertRaises(ValueError):
+                trials.send(selected)
+            with self.assertRaises(ValueError):
+                trials.send(selected, approved=1)
+            with self.assertRaises(ValueError):
+                trials.send(dict(provider='anthropic'), approved=True)
+            clean.assert_not_called()
+            self.assertEqual(trials.send(selected, approved=True), 'accepted')
+            clean.assert_called_once_with('sample words', provider='anthropic', model='claude-haiku-5-5',
+                                          prompt='Reviewed prompt', effort='medium', thinking='disabled')
+
+    def test_openai_and_shared_templates_preserve_the_reviewed_service_and_prompt(self):
+        for path in (self.root/'cleanup-luna'/'10-cleanup.py', self.root/'shared.py'):
+            with patch.object(trials.cleanup, 'clean', return_value='fixed') as clean:
+                selected = trials.review(path.read_text(), 'instruction', 'sample')
+                self.assertEqual(selected.tier, 'priority')
+                self.assertIsNone(selected.thinking)
+                self.assertEqual(trials.send(selected, approved=True), 'fixed')
+                clean.assert_called_once_with('sample', provider='openai', model='gpt-6-luna',
+                                              prompt='instruction', effort='low', tier='priority')
+
+    def test_online_review_rejects_unknown_scripts_bad_overrides_and_blank_samples(self):
+        source = (self.root/'cleanup-haiku'/'10-cleanup.py').read_text()
+        with patch.object(trials.cleanup, 'clean') as clean:
+            for script, prompt, sample in ((source + 'print(1)', 'prompt', 'word'),
+                                           (source, ' ', 'word'), (source, 'prompt', ' '),
+                                           (nodes.STARTER, 'prompt', 'word')):
+                with self.assertRaises(ValueError):
+                    trials.review(script, prompt, sample)
+            with patch.dict('os.environ', CLEANUP_EFFORT='invalid'):
+                with self.assertRaises(ValueError):
+                    trials.review(source, 'prompt', 'words')
+            clean.assert_not_called()
+
+    def test_the_request_on_the_wire_contains_only_the_reviewed_content(self):
+        import io
+        import json
+        from ...shape.filters.test_cleanup import completed, delta, response
+        source = (self.root/'cleanup-luna'/'10-cleanup.py').read_text()
+        reviewed = trials.review(source, 'My new instructions\n', '  ok 🌐  ')
+        with patch.object(trials.cleanup, 'load_key', return_value='synthetic'), \
+                patch.object(trials.cleanup, '_connection') as connect:
+            stream = io.BytesIO(response(delta('OK'), completed('OK')))
+            stream.status = 200
+            connect.return_value.getresponse.return_value = stream
+            self.assertEqual(trials.send(reviewed, approved=True), 'OK')
+            connect.assert_called_once_with('api.openai.com')
+            method, path, data, _ = connect.return_value.request.call_args.args
+            self.assertEqual((method, path), ('POST', '/v1/responses'))
+            body = json.loads(data)
+            self.assertEqual(body['instructions'], reviewed.prompt)
+            self.assertEqual(body['input'], [{'role':'user', 'content':[
+                {'type':'input_text', 'text':'<transcript>\nok 🌐\n</transcript>'}]}])
+            self.assertEqual(body['model'], reviewed.model)
+            self.assertEqual(body['service_tier'], reviewed.tier)
+            self.assertNotIn('synthetic', str(body))

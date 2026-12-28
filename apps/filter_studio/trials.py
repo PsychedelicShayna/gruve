@@ -1,11 +1,12 @@
 """Try a Studio draft without saving it, calling its providers or delivering its result."""
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 from time import monotonic
 
 from . import nodes
 from ...core.files import executable
-from ...shape.filters import chain, gallery, inspection, source_files
+from ...shape.filters import chain, cleanup, gallery, inspection, source_files
 from ...shape.filters.stages import Luna, Transform
 
 _MAX_TEXT = 256 * 1024
@@ -154,3 +155,39 @@ def offline(home, name, stamp, stages, changes, sample, cancelled=None, *, refer
             row['ms'] = round(1000 * (monotonic() - start))
         rows.append(row)
     return dict(name=name, steps=rows, output=text if not stopped else '', substituted=substituted, ok=not stopped)
+
+@dataclass(frozen=True)
+class Review:
+    """The exact, inert data to display in the native confirmation."""
+    provider: str
+    model: str
+    effort: str
+    tier: str | None
+    thinking: str | None
+    prompt: str = field(repr=False)
+    sample: str = field(repr=False)
+
+
+def review(source, prompt, sample):
+    """Take the effective form values once. Never import or run a draft for a real test."""
+    details = source_files.model_info(source)
+    if not details:
+        raise ValueError('An online test requires a recognized cleanup script')
+    for setting, variable in details.get('overrides', {}).items():
+        details[setting] = os.getenv(variable, details[setting])
+    source_files.validate_settings(details)
+    prompt = _check_text(prompt)
+    sample = _check_text(sample).strip()
+    if not prompt.strip() or not sample:
+        raise ValueError('Add both a sample and the instructions to review')
+    return Review(details['provider'], details['model'], details['effort'], details.get('tier'),
+                  details.get('thinking'), prompt, sample)
+
+
+def send(request, *, approved=False):
+    """Called by native Studio only, after confirming this exact immutable Review."""
+    if type(request) is not Review or approved is not True:
+        raise ValueError('Review and approve the sample and instructions before sending')
+    options = dict(tier=request.tier) if request.provider == 'openai' else dict(thinking=request.thinking)
+    return _check_text(cleanup.clean(request.sample, provider=request.provider, model=request.model,
+                                     prompt=request.prompt, effort=request.effort, **options))
