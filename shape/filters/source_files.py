@@ -52,9 +52,19 @@ def python_script(path):
         return False
 
 
-def read(path):
+def identity(info):
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def read(path, *, expected=None):
+    def check(source):
+        if expected is not None and identity(os.fstat(source.fileno())) != expected:
+            raise ValueError('File changed during inspection')
+
     with _open(path) as source:
+        check(source)
         data = source.read(MAX_SOURCE + 1)
+        check(source)
     if len(data) > MAX_SOURCE:
         raise ValueError(f'{path.name} exceeds the 256 KiB Studio limit')
     if b'\0' in data:
@@ -134,7 +144,10 @@ _OPTIONS = {
 
 def _template(source):
     """Only describe the exact built-in adapter. Never infer a model from a folder name."""
-    if not isinstance(source, str) or len(source.encode('utf-8')) > MAX_SOURCE:
+    # Inspection can run on the recording start path. The bundled adapters
+    # are under 1 KiB. Keep larger programs editable as ordinary Python.
+    if (not isinstance(source, str) or len(source) > 16 * 1024
+            or 'gruve' not in source or 'cleanup' not in source):
         return None
     try:
         tree = ast.parse(source)

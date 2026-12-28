@@ -118,3 +118,29 @@ class InspectionTests(TestCase):
                         {'model':'claude-opus-5-6', 'thinking':'adaptive'}):
             edited = source_files.configure(source, changes)
             self.assertLessEqual(changes.items(), source_files.model_info(edited).items())
+
+    def test_catalog_shares_inspection_and_does_not_expose_cached_mutable_data(self):
+        inspection._adapter.cache_clear()
+        with patch.object(source_files, 'model_info', wraps=source_files.model_info) as parse:
+            row = gallery.document(self.home, 'cleanup-haiku')
+            before = parse.call_count
+            self.assertGreater(before, 0)
+            row['entries'][0]['model']['overrides'].clear()
+            current = gallery.document(self.home, 'cleanup-haiku')
+            self.assertTrue(current['entries'][0]['model']['overrides'])
+            self.assertEqual(parse.call_count, before)
+
+    def test_external_replacement_cannot_be_cached_under_the_old_identity(self):
+        from . import chain
+        old = chain._identity(self.script)
+        self.script.write_text(self.script.read_text().replace('claude-haiku-5-5', 'claude-opus-5-6'))
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            inspection.adapter(self.script, old)
+        current, prompt = inspection.adapter(self.script, chain._identity(self.script))
+        self.assertEqual(current['model'], 'claude-opus-5-6')
+        self.assertEqual(prompt, 'system-prompt.md')
+
+    def test_recording_never_parses_large_custom_programs(self):
+        self.script.write_text(self.script.read_text() + 'x=1\n' * 64000)
+        with patch.object(source_files.ast, 'parse', side_effect=AssertionError('avoid cold parsing')):
+            self.assertEqual(self.home.resolve().step_info[0]['kind'], 'custom')

@@ -51,11 +51,9 @@ def _entries(path):
         entry = source_files.entry(item, prompt=prompt)
         if entry['kind'] == 'python' and entry['editable']:
             try:
-                source = source_files.read(item)
-                entry['model'] = source_files.model_info(source)
+                entry['model'], prompt_name = inspection.adapter(item, chain._identity(item))
                 if entry['model']:
-                    expected = (item.with_suffix('.md') if source_files.paired_prompt(source)
-                                else item.with_name('system-prompt.md'))
+                    expected = item.with_name(prompt_name)
                     entry['prompt'] = expected.name
                     if expected.is_symlink() or not expected.is_file() or executable(expected):
                         entry['problem'] = f'Missing or invalid prompt · {expected.name}'
