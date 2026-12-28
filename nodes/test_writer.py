@@ -364,11 +364,17 @@ class Files(SketchCase):
         grown = writer.add_graph(both, "last")
         self.assertTrue(grown.endswith("# canvas other: text 0,0\n"))
 
-    def test_a_renamed_node_keeps_its_place(self):
-        sketch = self.sketch("a = tidy(heard)")
-        sketch.pin({"a": (5, 6)})
+    def test_a_node_keeps_its_place_under_another_name(self):
+        sketch = self.sketch("a = triage(heard)", "return paste(shout(a))")
+        sketch.pin({"a": (5, 6), "shout": (7, 8), "paste": (9, 9)})
         sketch.rename("a", None, "b")
-        self.assertEqual(writer.read_pins(sketch.text), {"process": {"b": (5, 6)}})
+        self.assertEqual(writer.read_pins(sketch.finish()),
+                         {"process": {"b": (5, 6), "shout": (7, 8), "paste": (9, 9)}})
+        sketch = Sketch(sketch.finish(), "process", find)
+        sketch.split("b", ("urgent", "rest"))
+        sketch.fall_back("shout", "heard", None)
+        sketch.delete("paste")
+        self.assertEqual(writer.read_pins(sketch.finish()), {"process": {"urgent": (5, 6), "shout": (7, 8)}})
 
 
 if __name__ == "__main__":

@@ -40,8 +40,10 @@ class Sketch:
     def __init__(self, text, name, find=find_in_file):
         self.name, self.find, self.selected = name, find, None
         self.held = {}  # Nodes that we work with, by their place. The place follows every change.
+        self.pinned = {}  # The held nodes that were put somewhere on the canvas by hand, and where.
         self.newline = "\r\n" if "\r\n" in text else "\n"
         self.load(text)
+        self.pin({id: place for id, place in read_pins(text).get(name, {}).items() if id in self.graph.nodes})
 
     # The text ----------------------------------------------------------------------------
 
@@ -525,13 +527,14 @@ class Sketch:
 
     def replace_node(self, node, argument):
         """Put one input in place of the node, wherever that is used."""
-        text = self.text[slice(*argument.spans[0])]
+        start, end = argument.spans[0]
         statement = self.graph.statements[node.statement]
         is_wire = argument.node is not None and bool(self.graph.find_wire(argument.node, argument.slot))
         if statement.node != node.id or not is_wire:
             users = self.graph.find_users(node.id) if statement.node != node.id else []
             is_inside = any(self.graph.nodes[user].kind in ("or", "expression") for user, _ in users)
-            self.apply((*node.span, self.keep_whole(argument) if is_inside else text))
+            is_loose = is_inside and self.keep_whole(argument) != self.text[start:end]
+            self.apply((node.span[0], start, "(" * is_loose), (end, node.span[1], ")" * is_loose))
             return
         self.hold("gone", node.id), self.hold("kept", argument.node)
         self.make_unique()
@@ -547,8 +550,9 @@ class Sketch:
         node = self.graph.nodes[id]
         if node.kind == "input":
             raise CannotEdit(f"`{node.title}` is an input of the graph. Change it in the `def` line.")
+        self.pinned = {key: place for key, place in self.pinned.items() if self.held[key] != node.span}
+        self.hold("deleted", id)
         self.give_lines()
-        self.hold("deleted", id) if self.graph.nodes.get(id) else None
         node = self.held_node("deleted")
         if node.kind == "return":
             self.delete_return(node)
@@ -600,7 +604,6 @@ class Sketch:
             raise CannotEdit(f"There already is a wire `{new}` here.")
         if new in self.module.functions or new in self.module.imports:
             raise CannotEdit(f"`{new}` is a function of this file.")
-        pins = read_pins(self.text).get(self.name, {})
         self.hold("renamed", id)
         if node.names:
             self.apply(*self.rename_edits(node, slot or 0, new))
@@ -608,9 +611,6 @@ class Sketch:
             self.give_lines()
             self.give_line("renamed", [new])
         self.selected = self.held_node("renamed").id
-        if id in pins:
-            pins[self.selected] = pins.pop(id)
-            self.pin(pins)
 
     def duplicate(self, id):
         """The same call once more, with a wire of its own."""
@@ -639,9 +639,11 @@ class Sketch:
         self.hold("source", source), self.hold("target", id)
         name = self.bring("source", slot, "target")
         node = self.held_node("target")
-        text = self.text[slice(*node.span)]
-        whole = node.kind in ("call", "or", "list") or isinstance(node.code, WHOLE)
-        self.apply((*node.span, f"{text if whole else f'({text})'} or {name}"))
+        start, end = node.span
+        if node.kind in ("call", "or", "list") or isinstance(node.code, WHOLE):
+            self.apply((end, end, f" or {name}"))
+        else:
+            self.apply((start, start, "("), (end, end, f") or {name}"))
         self.select_at(node)
 
     def limit(self, id, seconds=4):
@@ -689,7 +691,14 @@ class Sketch:
 
     def pin(self, places):
         """Remember where nodes were put by hand: {id: (x, y)}."""
-        self.load(write_pins(self.text, self.name, places))
+        for id, place in places.items():
+            self.pinned[self.hold(("pinned", len(self.pinned)), id)] = place
+
+    def finish(self):
+        """The text in the end. A node that was put somewhere stays there, also if it has another name now."""
+        ids = {node.span: node.id for node in self.graph.nodes.values()}
+        places = {ids[self.held[key]]: place for key, place in self.pinned.items() if self.held[key] in ids}
+        return write_pins(self.text, self.name, places)
 
     # Beside the graph ----------------------------------------------------------------------
 
