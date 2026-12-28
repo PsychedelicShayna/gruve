@@ -106,6 +106,21 @@ class _Banner(QLabel):
         self.clicked()
 
 
+class _Where(QLabel):
+    """A path in one line. If it does not fit, its beginning is left out, not its end."""
+
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+        self.setObjectName('muted')
+        self.setFont(theme.mono(11))
+        self.setMinimumWidth(40)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(self.path, Qt.ElideLeft, self.width()))
+
+
 class Window(QWidget):
     def __init__(self, home):
         super().__init__()
@@ -170,11 +185,8 @@ class Window(QWidget):
         new = QMenu(self.new_button)
         self.files.add_new(new)
         self.new_button.setMenu(new)
-        where = QLabel(str(self.home.root).replace(str(Path.home()), '~', 1))
-        where.setObjectName('muted')
-        where.setFont(theme.mono(11))
+        where = _Where(str(self.home.root).replace(str(Path.home()), '~', 1))
         where.setToolTip(f'{self.home.root}\nThe tree shows this folder and nothing else.')
-        where.setMinimumWidth(40)
         left = QWidget()
         left.setObjectName('side')
         side = QVBoxLayout(left)
@@ -261,7 +273,8 @@ class Window(QWidget):
         for part in (left, center, self.right):
             across.addWidget(part)
         across.setSizes([230, 830, 620])
-        across.setStretchFactor(1, 1)
+        across.setStretchFactor(1, 3)   # A smaller window takes from the graph and from the source, not from one.
+        across.setStretchFactor(2, 2)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -503,6 +516,7 @@ class Window(QWidget):
 
     def _show_peek(self, peeked):
         self.peek_panel.setVisible(peeked is not None)
+        was = self.peeked[:2] if self.peeked else None
         if peeked is None:
             self.peeked = None
             return
@@ -520,6 +534,11 @@ class Window(QWidget):
                                     else 'Go inside it' if inside else 'Show this file in the editor, to change it there.')
         self.peek.show_text(code, read_only=True)
         self.peek.verticalScrollBar().setValue(0)
+        if (name, path) != was:   # As tall as the code it shows, up to half of the column.
+            lines = code.count('\n') + 2
+            all_of_it = sum(self.right.sizes()) or self.right.height()
+            tall = min(lines * self.peek.fontMetrics().lineSpacing() + 62, all_of_it // 2)
+            self.right.setSizes([all_of_it - tall, tall])
 
     def _peek_acted(self):
         if self.peeked is None:
@@ -562,6 +581,7 @@ class Window(QWidget):
             key, text = ('graph', document.path), document.text
         else:
             key, text = None, ''
+        self.right.setVisible(key is not None)
         source.own_undo = key is None or key[0] != 'graph'
         if key != self._editor_key:
             source.mark_node([])
@@ -830,7 +850,7 @@ class Window(QWidget):
             self.canvas.select_node(new)
 
     def _ask_name(self, name):
-        new, ok = QInputDialog.getText(self, 'Rename', 'The name what this node gives is bound to:', text=name)
+        new, ok = QInputDialog.getText(self, 'Rename', 'A name for what this node gives:', text=name)
         if ok and new.strip():
             self._rename(name, new.strip())
 

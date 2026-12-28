@@ -96,6 +96,7 @@ class StartTests(WindowCase):
         self.assertFalse(window.start.isHidden())
         self.assertIn('No post-processor is open', window.canvas.hint)
         self.assertTrue(window.use_button.isHidden() and window.save_button.isHidden())
+        self.assertTrue(window.right.isHidden())   # No file, no editor to type into.
         with patch.object(QInputDialog, 'getText', return_value=('cleanup', True)):
             QTest.mouseClick(window.start, Qt.LeftButton)
         made = self.home.root / 'cleanup.py'
@@ -104,6 +105,7 @@ class StartTests(WindowCase):
         self.assertEqual((window.document.path, list(window.canvas.nodes)), (made, ['heard', 'pasted']))
         self.assertEqual(window.source.toPlainText(), made.read_text())
         self.assertTrue(window.start.isHidden())
+        self.assertFalse(window.right.isHidden())
         self.assertEqual([window.files.topLevelItem(0).text(0), window.files.current()], ['cleanup.py', made])
         self.assertEqual((window.state.text(), window.save_button.isEnabled(), window.use_button.isHidden()),
                          ('Saved', False, False))
