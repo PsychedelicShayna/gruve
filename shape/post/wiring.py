@@ -322,7 +322,7 @@ def unused_name(wanted, taken):
 
 
 def graph(fn):
-    """A function `heard -> tuple` as a graph. A compiled post-processor is written this way."""
+    """A function `heard -> tuple` as a graph, for code that builds one without a file."""
     board = Board()
     made = fn(board.heard)
     last = made[-1] if isinstance(made, (tuple, list)) and made else made

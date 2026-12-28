@@ -3,7 +3,7 @@ import time
 import unittest
 
 from .envelope import Just, Nothing
-from .prelude import best, judge, log, paste, speak, tidy, upper, when
+from .prelude import best, judge, log, notify, paste, tidy, upper, when
 from .running import cancelled, now, pause, run
 from .wiring import Board, each, first, gather, graph_from, outputs, prefer, queue, race
 from .world import Rehearsal
@@ -92,7 +92,7 @@ class GatesTest(unittest.TestCase):
 
         def build(heard, _):
             late = heard | waits_for(b, 'late')
-            late | speak
+            late | notify
             return first(heard | waits_for(a, 'early'), late) | paste
         graph = made(build)
         threading.Timer(0.03, a.set).start()
@@ -121,7 +121,7 @@ class GatesTest(unittest.TestCase):
 
         def build(heard, _):
             shared = heard | waits_for(b, 'shared')
-            shared | speak
+            shared | notify
             return race(heard | waits_for(a, 'fast'), shared) | paste
         graph = made(build)
         threading.Timer(0.02, a.set).start()
@@ -173,10 +173,10 @@ class GatesTest(unittest.TestCase):
     def test_judge_sends_the_envelope_out_of_one_output(self):
         def build(heard, _):
             kind = heard | judge('What is this?', ('prose', 'command'))
-            kind.command | speak
+            kind.command | notify
             return kind.prose | paste
         take = self.run_graph(made(build), 'open the editor')
-        self.assertEqual(self.states(take), {'judge': 'done', 'speak': 'done', 'paste': 'skipped'})
+        self.assertEqual(self.states(take), {'judge': 'done', 'notify': 'done', 'paste': 'skipped'})
         self.assertEqual(take['judge']['label'], 'command')
 
     def test_a_node_can_send_copies_out_of_several_outputs(self):
@@ -188,9 +188,9 @@ class GatesTest(unittest.TestCase):
             sent = heard | spread
             sent.page | paste
             sent.file | log('notes')
-            sent.voice | speak
+            sent.voice | notify
         take = self.run_graph(made(build))
-        self.assertEqual(self.states(take), {'spread': 'done', 'paste': 'done', 'log': 'done', 'speak': 'skipped'})
+        self.assertEqual(self.states(take), {'spread': 'done', 'paste': 'done', 'log': 'done', 'notify': 'skipped'})
 
     def test_an_output_that_does_not_exist_is_a_failure(self):
         @outputs('yes')
