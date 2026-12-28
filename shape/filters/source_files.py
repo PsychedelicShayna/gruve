@@ -117,8 +117,24 @@ def entry(path, *, prompt=False):
 
 
 def model_info(source):
+    """Recognize declarative cleanup calls. Everything else remains a custom script."""
+    try:
+        parsed = _template(source)
+    except (SyntaxError, TypeError, ValueError, RecursionError):
+        return None
+    return parsed[0] if parsed else None
+
+
+_OPTIONS = {
+    'effort': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
+    'thinking': ('disabled', 'adaptive'),
+    'tier': ('auto', 'default', 'flex', 'priority', 'scale'),
+}
+
+
+def _template(source):
     """Only describe the exact built-in adapter. Never infer a model from a folder name."""
-    if len(source.encode('utf-8')) > MAX_SOURCE:
+    if not isinstance(source, str) or len(source.encode('utf-8')) > MAX_SOURCE:
         return None
     try:
         tree = ast.parse(source)
@@ -136,7 +152,9 @@ def model_info(source):
     if len(body) != 2 or not isinstance(body[0], ast.FunctionDef) or body[0].name != 'transform':
         return None
     function, main = body
-    if (function.decorator_list or ast.unparse(function.args) != 'text: str'
+    if (function.decorator_list or getattr(function, 'type_params', None)
+            or function.returns is not None and ast.unparse(function.returns) != 'str'
+            or ast.unparse(function.args) != 'text: str'
             or len(function.body) != 1 or not isinstance(function.body[0], ast.Return)
             or ast.unparse(main) != "if __name__ == '__main__':\n    raise SystemExit(run(transform))"):
         return None
@@ -145,6 +163,8 @@ def model_info(source):
             or len(call.args) != 1 or ast.unparse(call.args[0]) != 'text'):
         return None
     args = {item.arg: item.value for item in call.keywords}
+    if len(args) != len(call.keywords):
+        return None
     prompt = args.pop('prompt', None)
     if prompt is None or ast.unparse(prompt) not in (
             'instructions(__file__)', "Path(__file__).with_suffix('.md').read_text(encoding='utf-8')"):
@@ -154,17 +174,78 @@ def model_info(source):
         return None
     if set(args) - {'provider', 'model', 'tier', 'effort', 'thinking'}:
         return None
-    details = {}
+    details, overrides = {}, {}
     for key, value in args.items():
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
             details[key] = value.value
-        elif key in ('effort', 'thinking') and ast.unparse(value) in (
-                "os.getenv('CLEANUP_EFFORT', 'low')", "os.getenv('CLEANUP_THINKING', 'disabled')"):
+        elif key in ('effort', 'thinking') and ast.unparse(value) == {
+                'effort': "os.getenv('CLEANUP_EFFORT', 'low')",
+                'thinking': "os.getenv('CLEANUP_THINKING', 'disabled')"}[key] and 'import os' in imports:
+            overrides[key] = value.args[0].value
             details[key] = value.args[1].value
         else:
             return None
     if details.get('provider') not in ('openai', 'anthropic'):
         return None
-    if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,96}', details.get('model', '')):
+    if not _model_id(details['provider'], details.get('model', '')):
         return None
-    return details
+    if any(k in details and details[k] not in values for k, values in _OPTIONS.items()):
+        return None
+    if details['provider'] == 'openai':
+        if 'thinking' in details:
+            return None
+        details.setdefault('tier', 'priority')
+    else:
+        if 'tier' in details:
+            return None
+        details.setdefault('thinking', 'disabled')
+    details.setdefault('effort', 'low')
+    if overrides:
+        details['overrides'] = overrides
+    return details, args, call
+
+
+def _model_id(provider, name):
+    # Unrecognized deployments can still be edited as source. Only public-style
+    # model identifiers belong in the service's status stream.
+    pattern = r'claude-[a-zA-Z0-9_.-]{1,88}' if provider == 'anthropic' else r'(?:gpt-|o[134])[a-zA-Z0-9_.-]{0,90}'
+    return isinstance(name, str) and re.fullmatch(pattern, name)
+
+
+def configure(source, changes):
+    """Edit only the selected literal arguments, preserving comments and line breaks."""
+    if not model_info(source):
+        raise ValueError('Open this custom script as Python to change its configuration')
+    details, args, call = _template(source)
+    if not isinstance(changes, dict) or set(changes) - (details.keys() - {'provider', 'overrides'}):
+        raise ValueError('Choose a setting supported by this cleanup script')
+    # AST columns are UTF-8 byte offsets, including when comments contain Unicode.
+    lines = source.encode('utf-8').splitlines(keepends=True)
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    edits = []
+    missing = []
+    for key, value in changes.items():
+        valid = (_model_id(details['provider'], value) if key == 'model'
+                 else isinstance(value, str) and value in _OPTIONS[key])
+        if not valid:
+            raise ValueError(f'Choose a valid {key} for this provider')
+        if key in args:
+            node = args[key]
+            edits.append((starts[node.lineno-1] + node.col_offset, starts[node.end_lineno-1] + node.end_col_offset,
+                          repr(value).encode()))
+        else:
+            missing.append(f'{key}={value!r}')
+    if missing:
+        last = call.keywords[-1].value
+        pos = starts[last.end_lineno-1] + last.end_col_offset
+        edits.append((pos, pos, (', ' + ', '.join(missing)).encode()))
+    data = b''.join(lines)
+    for begin, end, replacement in sorted(edits, reverse=True):
+        data = data[:begin] + replacement + data[end:]
+    result = data.decode('utf-8')
+    check_python('cleanup.py', result)
+    if not model_info(result):
+        raise ValueError('Could not update the cleanup settings')
+    return result
