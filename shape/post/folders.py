@@ -1,17 +1,17 @@
-"""Post-processors as they are on disk: folders, Python files and nothing hidden.
+"""Post-processors as they are on disk: Python files in a folder, and nothing hidden.
 
     post/                    the home
-    ├── system-prompt.md     a prompt every post-processor below may use
-    ├── house_style.py       nodes every post-processor below may use
-    ├── quick.py             a post-processor in one file
-    └── careful/             a post-processor with files of its own
-        ├── graph.py         its edges, one tuple
-        └── second_look.py   a node only this one sees
+    ├── system-prompt.md     a prompt every post-processor here and below may use
+    ├── house_style.py       nodes every post-processor here and below may use
+    ├── cleanup.py           a post-processor: its own functions, then the tuple of its nodes
+    └── work/
+        └── tickets.py       another one. It also sees house_style.py and the prompt above it
 
-A Python file is a graph if it ends with an expression, the tuple of its nodes. Every other Python
-file gives nodes: each of its top-level functions. A name is looked for in the file itself, then in
-its folder, then in each folder above up to the home, then in the prelude. So a file is shared by
-moving it up one folder, and nothing has to be imported.
+A Python file that ends with an expression, the tuple of its nodes, is a post-processor, and its
+name is the name of the file. Every other Python file gives nodes: each of its top-level functions.
+A folder is only a folder. A name is looked for in the file itself, then in the other files of its
+folder, then in each folder above up to the home, then in the prelude. So a function is shared by
+moving it into a file of its own, and nothing has to be imported.
 """
 import ast
 from dataclasses import dataclass, field
@@ -26,7 +26,6 @@ from .naming import name_from_source
 from .running import run_inside
 from .wiring import GATES, Board, Edge, Node, graph_from, unused_name
 
-GRAPH_FILE = 'graph.py'
 EXAMPLES = Path(__file__).resolve().parent / 'examples'
 _LAYOUT = re.compile(r'^# layout:(.*)$', re.M)
 _PLACE = re.compile(r'(\w+)=(-?\d+),(-?\d+)')
@@ -76,7 +75,7 @@ class Loaded:
 
 
 class Inside(Node):
-    """A graph in another file, placed as a node. It is read when it is first needed."""
+    """A post-processor in another file, placed as a node. It is read when it is first needed."""
 
     def __init__(self, home, path, name):
         super().__init__(self._run, name=name, kind='graph', origin=(path, 1))
@@ -109,6 +108,19 @@ def is_graph_text(text):
 def _is_docstring(statement):
     return (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
             and isinstance(statement.value.value, str))
+
+
+def function_lines(text, name):
+    """(first, last) line of the top-level function or class `name` in the text, decorators included."""
+    try:
+        body = ast.parse(text).body
+    except (SyntaxError, ValueError):
+        return None
+    for statement in body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and statement.name == name:
+            first = min([statement.lineno, *(mark.lineno for mark in statement.decorator_list)])
+            return first, statement.end_lineno
+    return None
 
 
 def read_layout(text):
@@ -167,85 +179,79 @@ def write_wiring(specs, result=None):
     return lines
 
 
-def rewrite(loaded, specs, result, layout):
-    """The text of a graph file with its tuple and its layout line replaced."""
+def rewrite(loaded, specs, result, layout, above=()):
+    """The text of a graph file with its tuple and its layout line replaced.
+
+    `above` is put in front of the tuple as it is: the lines of a function the file is to get.
+    """
     lines = loaded.text.split('\n')
     first, last = loaded.span
+    head = lines[:first - 1]
+    if above:
+        while head and not head[-1].strip():
+            head.pop()
+        head += ['', ''] * bool(head) + list(above) + ['', '']
     after = [line for line in lines[last:] if not line.startswith('# layout:')]
     while after and not after[-1].strip():
         after.pop()
     places = ' '.join(f'{name}={int(x)},{int(y)}' for name, (x, y) in layout.items()
                       if name == 'heard' or any(spec.name == name for spec in specs))
-    text = '\n'.join(lines[:first - 1] + write_wiring(specs, result) + after)
+    text = '\n'.join(head + write_wiring(specs, result) + after)
     return text.rstrip('\n') + (f'\n\n# layout: {places}\n' if places else '\n')
 
 
 class Home:
-    """The folder of the user's post-processors, and the folder of examples that cannot be changed."""
+    """The folder of the user's post-processors."""
 
-    def __init__(self, root, examples=EXAMPLES):
-        self.root, self.examples = Path(root).resolve(), Path(examples).resolve()  # One spelling for each file.
+    def __init__(self, root):
+        self.root = Path(root).resolve()  # One spelling for each file.
         self._nodes, self._graphs, self._loading = {}, {}, []
-        self.assets_used = {}  # Graph file -> {name: path} of the assets it read.
 
     def ensure(self):
-        """Make the home. A new one starts with a copy of the first example and a shared prompt."""
-        if self.root.exists():
-            return
-        self.root.mkdir(parents=True)
-        starter = self.examples / 'cleanup'
-        if starter.is_dir():
-            shutil.copytree(starter, self.root / 'cleanup')
-        prompt = self.examples / 'system-prompt.md'
-        if prompt.is_file():
-            shutil.copy(prompt, self.root / 'system-prompt.md')
-
-    def base(self, path):
-        """The home or the examples folder, whichever the path is in."""
-        path = Path(path).resolve()
-        for base in (self.root.resolve(), self.examples.resolve()):
-            if path == base or base in path.parents:
-                return base
-        raise ValueError(f'{path} is not in the post-processor folders')
-
-    def read_only(self, path):
-        return self.base(path) == self.examples.resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
 
     def shown(self, path):
-        """The path as the user knows it."""
+        """The path as the user knows it: from the home on."""
         path = Path(path).resolve()
-        base = self.base(path)
-        top = 'examples' if base == self.examples.resolve() else 'post'
-        return '/'.join([top, *path.relative_to(base).parts])
+        return path.relative_to(self.root).as_posix() if self.root in path.parents else str(path)
+
+    def folders_above(self, folder):
+        """The home, then each folder down to `folder`. Only `folder` if it is not in the home."""
+        folder = Path(folder).resolve()
+        if folder != self.root and self.root not in folder.parents:
+            return [folder]
+        parts = folder.relative_to(self.root).parts
+        return [self.root.joinpath(*parts[:count]) for count in range(len(parts) + 1)]
 
     # What a file is.
 
-    def graph_file(self, entry):
-        """The graph file of a folder or file that is a post-processor, else None."""
-        entry = Path(entry)
-        if entry.is_dir():
-            return entry / GRAPH_FILE if (entry / GRAPH_FILE).is_file() else None
-        if entry.suffix == '.py' and entry.is_file():
-            try:
-                return entry if entry.name == GRAPH_FILE or is_graph_text(entry.read_text('utf-8')) else None
-            except (OSError, ValueError):
-                return None
-        return None
+    def is_graph(self, path):
+        """Whether the file is a post-processor: Python that ends with the tuple of its nodes."""
+        path = Path(path)
+        try:
+            return path.suffix == '.py' and path.is_file() and is_graph_text(path.read_text('utf-8'))
+        except (OSError, ValueError):
+            return False
 
-    def name_of(self, graph_path):
-        entry = graph_path.parent if graph_path.name == GRAPH_FILE else graph_path
-        return unused_name(entry.stem, ())
+    def kind(self, path):
+        """folder, graph, python, text or other: what the row of a file is drawn as."""
+        path = Path(path)
+        if path.is_dir():
+            return 'folder'
+        if path.suffix == '.py':
+            return 'graph' if self.is_graph(path) else 'python'
+        return 'text' if path.suffix in ('.md', '.txt') else 'other'
 
-    def post_processors(self, base=None):
-        """Every graph file below the home, outermost first."""
-        base = base or self.root
-        found = []
-        for entry in sorted(base.rglob('*')) if base.is_dir() else ():
-            if '.trash' in entry.parts or entry.name.startswith('.'):
-                continue
-            if entry.is_file() and entry.suffix == '.py' and self.graph_file(entry):
-                found.append(entry)
-        return found
+    def name_of(self, path):
+        """The name a post-processor has in other graphs: the name of its file."""
+        return unused_name(Path(path).stem, ())
+
+    def post_processors(self):
+        """Every post-processor in the home, the one changed last first."""
+        found = [entry for entry in self.root.rglob('*.py') if self.root.is_dir()
+                 and not any(part.startswith('.') for part in entry.relative_to(self.root).parts)
+                 and self.is_graph(entry)]
+        return sorted(found, key=lambda entry: -entry.stat().st_mtime_ns)
 
     # Names.
 
@@ -284,35 +290,35 @@ class Home:
         return names
 
     def _asset_for(self, path):
-        folder, base = path.parent.resolve(), self.base(path)
+        places = self.folders_above(path.parent)[::-1]
 
         def asset(name):
-            for place in [folder, *folder.parents]:
+            for place in places:
                 if (place / name).is_file():
-                    self.assets_used.setdefault(path, {})[name] = place / name
                     return (place / name).read_text(encoding='utf-8')
-                if place == base:
-                    break
             raise FileNotFoundError(f'No file named {name} beside {path.name} or in a folder above it')
         asset.__doc__ = prelude.asset.__doc__
         return asset
 
+    def assets(self, folder):
+        """The names of the text files a file in `folder` can read with asset(), nearest first."""
+        found = []
+        for place in self.folders_above(folder)[::-1]:
+            found += sorted(entry.name for entry in place.iterdir()
+                            if entry.is_file() and entry.suffix in ('.md', '.txt'))
+        return list(dict.fromkeys(found))
+
     def scope(self, folder, skip=None):
         """Every name a file in `folder` starts with, and the problems found while reading them."""
-        folder = Path(folder).resolve()
-        base = self.base(folder)
-        chain = [base, *(base.joinpath(*folder.relative_to(base).parts[:i + 1])
-                         for i in range(len(folder.relative_to(base).parts)))]
         names, problems = {name: getattr(prelude, name) for name in prelude.__all__}, []
-        for place in chain:
-            for entry in sorted(place.iterdir()):
-                if entry.name.startswith('.') or entry.name == GRAPH_FILE:
+        for place in self.folders_above(folder):
+            for entry in sorted(place.glob('*.py')):
+                if entry.name.startswith('.') or not entry.is_file():
                     continue
-                graph_path = self.graph_file(entry)
-                if graph_path is not None:
-                    if skip is None or graph_path.resolve() != Path(skip).resolve():
-                        names[self.name_of(graph_path)] = Inside(self, graph_path, self.name_of(graph_path))
-                elif entry.suffix == '.py' and entry.is_file():
+                if self.is_graph(entry):
+                    if skip is None or entry.resolve() != Path(skip).resolve():
+                        names[self.name_of(entry)] = Inside(self, entry, self.name_of(entry))
+                else:
                     nodes, found = self.nodes_in(entry)
                     names.update(nodes)
                     problems.extend(found)
@@ -352,7 +358,7 @@ class Home:
             return loaded
         if not tree.body or not isinstance(tree.body[-1], ast.Expr) or (
                 len(tree.body) == 1 and _is_docstring(tree.body[0])):
-            loaded.problems.append(Problem(path, None, 'A graph ends with the tuple of its nodes: ( heard | paste, )'))
+            loaded.problems.append(Problem(path, None, 'A post-processor ends with the tuple of its nodes: ( heard | paste, )'))
             return loaded
         last = tree.body[-1]
         loaded.span = (last.lineno, last.end_lineno)
@@ -370,7 +376,6 @@ class Home:
         names.update(self._prelude(path), heard=board.heard, unwired=board.unwired)
         in_scope = set(names)
         self._loading.append(path.resolve())
-        self.assets_used.pop(path, None)
         try:
             exec(compile(tree, str(path), 'exec'), names)
         except Exception as error:
@@ -390,8 +395,6 @@ class Home:
         return loaded
 
     def _why_not_rewritable(self, loaded, board, is_tuple):
-        if self.read_only(loaded.path):
-            return 'An example cannot be changed. Duplicate it to make it yours.'
         if not is_tuple:
             return 'The file does not end with a tuple of nodes. Change its edges in the source.'
         first, last = loaded.span
@@ -404,29 +407,11 @@ class Home:
             seen.add(where)
         return ''
 
-    # Which one dictation uses.
-
-    @property
-    def in_use(self):
-        """The graph file dictation is set to use, or None."""
-        try:
-            chosen = (self.root / 'in-use').read_text(encoding='utf-8').strip()
-        except OSError:
-            return None
-        return self.graph_file(self.root / chosen) if chosen else None
-
-    def use(self, graph_path):
-        entry = graph_path.parent if graph_path and graph_path.name == GRAPH_FILE else graph_path
-        chosen = entry.resolve().relative_to(self.root.resolve()).as_posix() if entry else ''
-        (self.root / 'in-use').write_text(chosen + '\n', encoding='utf-8')
-
     # Changing files.
 
     def trash(self, path):
         """Move a file or folder out of the way, into .trash of the home."""
         path = Path(path)
-        if self.read_only(path):
-            raise PermissionError('An example cannot be deleted')
         bin_ = self.root / '.trash'
         bin_.mkdir(exist_ok=True)
         shutil.move(str(path), str(bin_ / f'{time.strftime("%Y%m%d-%H%M%S")}-{path.name}'))
@@ -434,8 +419,6 @@ class Home:
 
     def move(self, path, folder):
         path, folder = Path(path), Path(folder)
-        if self.read_only(path) or self.read_only(folder):
-            raise PermissionError('Examples cannot be changed')
         target = folder / path.name
         if target.exists():
             raise FileExistsError(f'{folder.name} already has {path.name}')
@@ -446,73 +429,14 @@ class Home:
         return target
 
     def duplicate(self, entry, folder=None):
-        """Copy a file or folder, by default from the examples into the home."""
-        entry, folder = Path(entry), Path(folder or self.root)
+        """Copy a file or folder under a name that is free, by default beside the original."""
+        entry = Path(entry)
+        folder = Path(folder or entry.parent)
         taken = {path.stem for path in folder.iterdir()}
         target = folder / (unused_name(entry.stem, taken) + entry.suffix)
         (shutil.copytree if entry.is_dir() else shutil.copy)(entry, target)
         self.forget()
         return target
-
-    # One file from many.
-
-    def compile(self, path):
-        """The post-processor as one Python file: the files of its nodes one after the other, every
-        graph as a function, and the assets it reads as text."""
-        loaded = self.load(Path(path))
-        if loaded.graph is None or loaded.problems:
-            raise ValueError(str(loaded.problems[0]) if loaded.problems else 'no graph')
-        parts, assets, done = [], {}, set()
-        self._compile_into(loaded, parts, assets, done)
-        out = ['#!/usr/bin/env python3',
-               f'"""{loaded.graph.name}, compiled by GRUVE from {self.shown(path)}.',
-               '',
-               'One file: every node it uses, and each graph as one tuple. Text comes in on standard input.',
-               '"""',
-               'from gruve.shape.post.prelude import *', '']
-        if assets:
-            out += ['ASSETS = {'] + [f'    {name!r}: {text!r},' for name, text in assets.items()] + ['}',
-                    'asset = ASSETS.__getitem__', '']
-        out += parts
-        out += ['', "if __name__ == '__main__':", f'    raise SystemExit(main({loaded.graph.name}))', '']
-        return '\n'.join(out)
-
-    def _compile_into(self, loaded, parts, assets, done):
-        if loaded.path.resolve() in done:
-            return
-        done.add(loaded.path.resolve())
-        for placed in loaded.graph.placed:
-            node, origin = placed.node, placed.node.origin
-            if isinstance(node, Inside):
-                inner = self.load(node.path)
-                if inner.graph is None or inner.problems:
-                    raise ValueError(str(inner.problems[0]) if inner.problems else f'{node.name}: no graph')
-                self._compile_into(inner, parts, assets, done)
-            elif origin and Path(origin[0]).resolve() not in done and Path(origin[0]) != loaded.path:
-                file = Path(origin[0]).resolve()
-                if file == Path(prelude.__file__).resolve():
-                    continue
-                done.add(file)
-                self.nodes_in(file)
-                parts += [f'# {self.shown(file)}', _with_node_marks(file.read_text(encoding='utf-8')).strip('\n'), '', '']
-                for name, where in self.assets_used.get(Path(origin[0]), {}).items():
-                    assets[name] = where.read_text(encoding='utf-8')
-        for name, where in self.assets_used.get(loaded.path, {}).items():
-            assets[name] = where.read_text(encoding='utf-8')
-        lines = loaded.text.split('\n')
-        first, last = loaded.span
-        tree = ast.parse(loaded.text)
-        head = lines[:first - 1]
-        doc = ast.get_docstring(tree)
-        if doc and _is_docstring(tree.body[0]):
-            head = head[tree.body[0].end_lineno:]
-        head_text = _with_node_marks('\n'.join(head)).strip('\n')
-        parts += [f'# {self.shown(loaded.path)}'] + ([head_text, '', ''] if head_text else [])
-        parts += ['@graph', f'def {loaded.graph.name}(heard):']
-        if doc:
-            parts.append('    """' + doc.replace('\n', '\n    ').replace('    \n', '\n') + '"""')
-        wiring = lines[first - 1:last]
-        parts += ['    return ' + wiring[0]] + ['    ' + line for line in wiring[1:]] + ['', '']
 
 
 def _make_functions_nodes(tree):
@@ -534,20 +458,6 @@ def _node_from(path):
     return make
 
 
-def _with_node_marks(text):
-    """The source with @node written above each public top-level function that has no decorator."""
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return text
-    lines = text.split('\n')
-    for statement in reversed(tree.body):
-        if (isinstance(statement, ast.FunctionDef) and not statement.name.startswith('_')
-                and not statement.decorator_list):
-            lines.insert(statement.lineno - 1, '@node')
-    return '\n'.join(lines)
-
-
 def _line_in(error, path):
     if isinstance(error, SyntaxError):
         return error.lineno
@@ -558,4 +468,5 @@ def _line_in(error, path):
     return line
 
 
-__all__ = ['GATES', 'Home', 'Loaded', 'Problem', 'Spec', 'in_order', 'rewrite', 'would_loop', 'write_wiring']
+__all__ = ['EXAMPLES', 'GATES', 'Home', 'Loaded', 'Problem', 'Spec', 'function_lines', 'in_order', 'rewrite',
+           'would_loop', 'write_wiring']
