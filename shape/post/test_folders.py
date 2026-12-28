@@ -176,6 +176,28 @@ class LoadTest(HomeCase):
         self.assertIn('cannot rewrite', loaded.cannot_rewrite)
         self.assertEqual(self.run_graph(path, 'a')[0].result.text, 'a!!!')
 
+    def test_wiring_that_python_decides_is_never_written_back_as_the_edges_that_were_seen(self):
+        for wiring, line in (('pasted := (heard if ALLOW else unwired) | paste,', 3),
+                             ('words := heard | tidy,\n    *([loud := words | upper] if ALLOW else []),', 4),
+                             ('pasted := source | paste,', 3),
+                             ('pasted := each(heard, pick()) | paste,', 3)):
+            with self.subTest(wiring):
+                path = write(self.root / 'g.py', f'ALLOW = True; source = heard; pick = lambda: heard\n(\n    {wiring}\n)\n')
+                loaded = self.home.load(path)
+                self.assertEqual(loaded.problems, [])
+                self.assertIn(f'Line {line} wires the graph with Python the canvas cannot write back', loaded.cannot_rewrite)
+        # Every shape the canvas writes itself, and a chain without names, can be written back.
+        path = write(self.root / 'g.py', '''
+            (
+                kind := heard | judge("Which?", ("a", "b")),
+                loud := kind.a | upper | suffix("!"),
+                done := prefer(loud, kind.b, heard) | paste,
+                lone := unwired | lower,
+                loud,
+            )
+        ''')
+        self.assertEqual((self.home.load(path).problems, self.home.load(path).cannot_rewrite), ([], ''))
+
     def test_a_change_on_disk_is_seen(self):
         path = write(self.root / 'g.py', '(heard | upper,)')
         self.assertEqual(self.run_graph(path, 'a')[0].result.text, 'A')

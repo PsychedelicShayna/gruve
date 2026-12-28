@@ -240,6 +240,14 @@ class DocumentTest(unittest.TestCase):
         self.assertEqual(self.doc.text, second)
         self.assertFalse(self.doc.redo())
 
+    def test_a_rename_does_not_take_away_a_condition_written_into_the_wiring(self):
+        text = 'ALLOW = True\n(\n    pasted := (heard if ALLOW else unwired) | paste,\n)\n'
+        self.path.write_text(text)
+        doc = Document(self.home, self.path)
+        with self.assertRaisesRegex(Refused, 'Line 3 wires the graph with Python the canvas cannot write back'):
+            doc.rename('pasted', 'sent')
+        self.assertEqual(doc.text, text)
+
     def test_a_graph_wired_by_other_code_keeps_its_source_when_nodes_move(self):
         self.path.write_text('last = heard | tidy\n(last | paste,)\n')
         doc = Document(self.home, self.path)

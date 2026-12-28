@@ -366,6 +366,7 @@ class Home:
         last = tree.body[-1]
         loaded.span = (last.lineno, last.end_lineno)
         is_tuple = isinstance(last.value, ast.Tuple)
+        odd_line = _line_the_canvas_cannot_write(last.value) if is_tuple else None
         tree.body[-1] = ast.copy_location(
             ast.Assign([ast.Name('__wiring__', ast.Store())], last.value), last)
         _make_functions_nodes(tree)
@@ -394,10 +395,10 @@ class Home:
         in_scope.update(name for name, value in names.items() if isinstance(value, Node))
         loaded.graph = graph_from(board, self.name_of(path), last_edge, ast.get_docstring(tree), (path, 1), in_scope)
         loaded.names = names
-        loaded.cannot_rewrite = self._why_not_rewritable(loaded, board, is_tuple)
+        loaded.cannot_rewrite = self._why_not_rewritable(loaded, board, is_tuple, odd_line)
         return loaded
 
-    def _why_not_rewritable(self, loaded, board, is_tuple):
+    def _why_not_rewritable(self, loaded, board, is_tuple, odd_line=None):
         if not is_tuple:
             return 'The file does not end with a tuple of nodes. Change its edges in the source.'
         first, last = loaded.span
@@ -408,6 +409,10 @@ class Home:
                     or not placed.text or where in seen):
                 return 'These edges are made by code the canvas cannot rewrite. Change them in the source.'
             seen.add(where)
+        if odd_line:
+            # The canvas writes the edges it saw when the file ran. Python that decides them would be lost.
+            return (f'Line {odd_line} wires the graph with Python the canvas cannot write back. '
+                    'Change the graph in the source.')
         return ''
 
     # Changing files.
@@ -440,6 +445,31 @@ class Home:
         (shutil.copytree if entry.is_dir() else shutil.copy)(entry, target)
         self.forget()
         return target
+
+
+def _line_the_canvas_cannot_write(wiring):
+    """The line of the first part of the tuple that is not in a shape the canvas writes, or None.
+
+    The canvas writes `name := edge | node`, where an edge is `heard`, `unwired`, a name bound in the
+    tuple, one of its outputs, or a gate of those. Anything else on the edge side is Python that
+    decides the wiring, and writing back the edges that were seen would silently drop it. The node
+    side is kept as it is written, whatever it is.
+    """
+    bound = {'heard', 'unwired'} | {part.target.id for part in ast.walk(wiring) if isinstance(part, ast.NamedExpr)}
+
+    def odd(edge):
+        if isinstance(edge, ast.NamedExpr):
+            return odd(edge.value)
+        if isinstance(edge, ast.BinOp) and isinstance(edge.op, ast.BitOr):
+            return odd(edge.left)
+        if isinstance(edge, ast.Attribute):
+            edge = edge.value
+        if isinstance(edge, ast.Name):
+            return None if edge.id in bound else edge.lineno
+        if isinstance(edge, ast.Call) and isinstance(edge.func, ast.Name) and edge.func.id in GATES and not edge.keywords:
+            return next(filter(None, map(odd, edge.args)), None)
+        return edge.lineno
+    return next(filter(None, map(odd, wiring.elts)), None)
 
 
 def _make_functions_nodes(tree):
