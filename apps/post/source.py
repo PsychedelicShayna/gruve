@@ -170,6 +170,8 @@ class _Colors(QSyntaxHighlighter):
         self.setCurrentBlockState(0)
         for found in self.tokens.finditer(line, start):
             kind, span = found.lastgroup, found.span()
+            if span[0] < start:   # Still inside a text in three quotes that ends on this line.
+                continue
             if kind == 'text' and found.group().lstrip('rbfRBF')[:3] in ('"""', "'''"):
                 mark = found.group().lstrip('rbfRBF')[:3]
                 close = line.find(mark, found.start() + len(found.group()))
@@ -177,6 +179,7 @@ class _Colors(QSyntaxHighlighter):
                 if close < 0:
                     self.setCurrentBlockState(1 if mark == '"""' else 2)
                     return
+                start = close + 3
                 continue
             if kind == 'name':
                 name = found.group()
