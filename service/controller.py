@@ -6,10 +6,11 @@ import json
 import os
 import signal
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from .engine_specs import engine_spec
-from .pipeline import Home, deliver
+from .pipeline import Execution, Home, deliver
 from ..core.control import peer
 from ..core.engines import engine_names
 from ..core.files import save
@@ -99,6 +100,9 @@ class Controller:
         self.delivery_error = None
         self.undelivered = []
         self.recording = 0
+        self.started = None
+        self.execution = None
+        self.selected_pipeline = None
         self.clean_stop = False
         self.abandoned = False
         self.delivery = None
@@ -589,7 +593,11 @@ class Controller:
             return
         if any(task is not None and not task.done() for task in (self.completion_task, self.stop_ack_task)):
             raise RuntimeError('capture is closed but transcription/delivery is still busy')
-        self.selected_pipeline = self.home.resolve()  # Validate before microphone activation.
+        # Take one coherent snapshot before activating the microphone. Subsequent
+        # pointer changes affect only future starts unless the service applies them.
+        self.selected_pipeline = await asyncio.to_thread(self.home.resolve)
+        self.execution = Execution(self.selected_pipeline)
+        self.started = time.time()
         self.recording += 1
         self.session = None
         self.delivery_error = None
@@ -877,8 +885,7 @@ class Controller:
             raise RuntimeError('shutdown ended the recording; the command was not run')
 
     async def _deliver(self, phrase):
-        # Resolved per delivery: repointing a symlink applies to the next dictation.
-        pipeline = self.home.resolve()
+        pipeline = self.selected_pipeline or self.home.resolve()
         if pipeline.action:
             await self._permit_action(phrase)
         return await deliver(pipeline, phrase.text, self.publish)

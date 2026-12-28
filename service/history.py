@@ -47,7 +47,7 @@ class History:
         self._change(lambda rows: [row, *rows])
         return ident
 
-    def update(self, ident, status, text=None):
+    def update(self, ident, status, text=None, result=None):
         found = False
 
         def edit(rows):
@@ -56,6 +56,8 @@ class History:
                 if row["id"] == ident:
                     found = True
                     row["status"] = status
+                    if result:
+                        row.update(result)
                     if text is not None:
                         row["text"] = text
                     rows.insert(0, rows.pop(index))

@@ -50,6 +50,10 @@ def main():
     method.add_argument('name', nargs='?')
     preset = sub.add_parser('preset', help='Show or select the active preset; "none" delivers the raw transcript')
     preset.add_argument('name', nargs='?')
+    preset.add_argument('--current', action='store_true',
+                        help='Also change the foreground recording if the affected steps have not begun')
+    preset.add_argument('--allow-action', action='store_true',
+                        help='Allow the selected final command when using --current')
     preset.add_argument('--allow-luna', action='store_true',
                         help='Allow the selected Luna pipeline to send transcript text to OpenAI')
     for name in ('retry-pause', 'retry-resume', 'retry-status'):
@@ -126,10 +130,21 @@ def main():
         elif args.command == 'input':
             home.ensure()
             if args.name:
-                home.select_input(args.name)
+                home.activate_input(args.name)
             print(home.input_method())
         elif args.command == 'preset':
             home.ensure()
+            if args.current:
+                if not args.name:
+                    raise ValueError('Choose a pipeline name or none for --current')
+                from . import choices
+                current = request(args.runtime, {'command': 'status'}, reply=5).get('recording_plan')
+                choice = choices.review(home, None if args.name == 'none' else args.name)
+                change = choices.command(home, choice, current=current,
+                                         allow_luna=args.allow_luna, allow_action=args.allow_action)
+                receipt = request(args.runtime, change, reply=12)
+                print(json.dumps(receipt, ensure_ascii=False, indent=2))
+                return 0
             if args.name:
                 def approved(stage):
                     if not args.allow_luna:

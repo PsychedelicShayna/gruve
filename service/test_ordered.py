@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from . import choices
 from .history import History
 from .ordered import OrderedController
 from .pipeline import Home
@@ -124,6 +125,108 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
     def ready(self, *words):
         for word in words:
             (self.root/word).touch()
+
+    async def change(self, name, take, **kw):
+        choice = choices.review(self.home, name, kw.pop('method', None))
+        return await self.call(**choices.command(self.home, choice, current=take, **kw))
+
+    async def test_apply_before_cleanup_and_during_recognition_changes_this_and_next(self):
+        for name in ('terra', 'haiku'):
+            script(self.home.presets/name/'10-cleanup.py', f"print('{name}', sys.stdin.read(), end='')")
+        self.home.select_preset('terra')
+        status = await self.begin("first")
+        take = status["recording_plan"]
+        self.assertEqual(take["preset"], "terra")
+        self.assertEqual(take["steps"], ["terra/10-cleanup.py"])
+        self.assertEqual((await self.change("haiku", take, preview=True))["applied"], "current")
+        self.assertEqual(self.home.preset(), "terra")
+        await self.call("toggle")
+        receipt = await self.change("haiku", take, method="changed")
+        self.assertEqual(receipt["applied"], "current")
+        self.assertEqual(receipt["recording_plan"]["preset"], "haiku")
+        self.ready("first", "second")
+        await self.record("second")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "changed haiku first\nchanged haiku second\n")
+        row = self.history.recent()[-1]
+        self.assertEqual((row["started_preset"], row["preset"]), ("terra", "haiku"))
+        self.assertEqual(row["trace"][0]["name"], "haiku/10-cleanup.py")
+        self.assertEqual(row["delivery"], "changed")
+        self.assertIsNone((await self.call("status"))["recording_plan"])
+
+    async def test_explicit_next_and_late_consent_cannot_retarget_new_take(self):
+        for name in ("A", "B"):
+            script(self.home.presets/name, f"print('{name}', sys.stdin.read(), end='')")
+        first = (await self.begin("first"))["recording_plan"]
+        self.assertEqual((await self.change("A", None))["applied"], "next")
+        await self.call("toggle")
+        await self.begin("second")
+        receipt = await self.change("B", first)
+        self.assertEqual(receipt["applied"], "next")
+        self.assertEqual(receipt["recording_plan"]["preset"], "A")
+        self.assertEqual(receipt["next_pipeline"]["preset"], "B")
+        await self.call("toggle")
+        self.ready("first", "second", "third")
+        await self.record("third")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture first\ncapture A second\ncapture B third\n")
+
+    async def test_first_request_running_stays_but_common_prefix_can_switch_remaining_steps(self):
+        gate = self.root/'release'
+        script(self.home.presets/'common', f'''import time, pathlib
+while not pathlib.Path({str(gate)!r}).exists():
+    time.sleep(.01)
+print("once", sys.stdin.read(), end="")''')
+        for name in ("old", "new"):
+            (self.home.presets/name).mkdir()
+            doc = chain.load(self.home, name)
+            chain.save(self.home, name, doc["revision"], [
+                dict(type="preset",name="common"), dict(type="suffix",text=name)])
+        script(self.home.presets/'unrelated', 'print("unrelated", end="")')
+        self.home.select_preset("old")
+        self.ready("words")
+        await self.record("words")
+        try:
+            await self.until(lambda: self.controller.state["pipeline"] == "processing common")
+            take = self.controller.state["recording_plan"]
+            self.assertEqual(take['begun'], 1)
+            receipt = await self.change("unrelated", take)
+            self.assertEqual(receipt["applied"], "next")
+            self.assertIn("Step 1", receipt["reason"])
+            self.assertEqual(receipt["recording_plan"]["preset"], "old")
+            self.assertEqual(self.home.preset(), "unrelated")
+            receipt = await self.change("new", take)
+            self.assertEqual(receipt["applied"], "current")
+        finally:
+            gate.touch()
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture once wordsnew\n")
+        self.assertEqual([item['name'] for item in self.history.recent()[0]['trace']], ['common', 'suffix'])
+
+    async def test_replacement_after_review_is_rejected_before_either_pointer_changes(self):
+        path = script(self.home.presets/'test.py', 'print("old")')
+        take = (await self.begin("words"))["recording_plan"]
+        saved = choices.review(self.home, 'test.py', 'changed')
+        script(path, 'print("edited")')
+        with self.assertRaisesRegex(RuntimeError, "Review it again"):
+            await self.call(**choices.command(self.home, saved, current=take))
+        self.assertEqual((self.home.preset(), self.home.input_method()), (None, "capture"))
+        self.ready("words")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture words\n")
+
+    async def test_failure_and_raw_delivery_have_distinct_outcomes(self):
+        script(self.home.presets/'cleanup'/'10-cleanup.py', 'sys.exit(2)')
+        self.home.select_preset('cleanup')
+        self.ready("mine")
+        await self.record("mine")
+        await self.delivered()
+        row = self.history.recent()[0]
+        self.assertEqual((row['status'], row['raw_fallback']), ('Delivered', True))
+        self.assertEqual(row['trace'][0]['outcome'], 'failed')
+        self.assertEqual(row['text'], 'mine')
+        self.assertNotIn('mine', json.dumps(row['trace']))
 
     async def test_executables_are_reserved_through_last_delivery_and_released_after_failure(self):
         with chain.scripts_in_use(self.home, replacing=True):

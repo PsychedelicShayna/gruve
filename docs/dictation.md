@@ -48,7 +48,8 @@ gruve configure          # open Provider → Mode → Model
 gruve filters            # select or edit a pipeline and its delivery method
 gruve studio NAME        # browser editor, add --python for the Python gallery
 gruve input [NAME]       # show or select the input method
-gruve preset [NAME|none] # show or select the preset
+gruve preset [NAME|none] # show or select the preset for future recordings
+gruve preset NAME --current  # also switch the current recording when possible
 gruve cancel             # listener engines only: end at once, deliver nothing
 gruve shutdown
 ```
@@ -71,7 +72,13 @@ Press the same toggle again as soon as capture stops. The microphone closes and 
 
 A mint ring in the i3 block means GRUVE is finishing earlier recordings and the microphone is available. Click to start the next take. This requires the updated block and service. The block only offers this during processing when the service explicitly sets `queue_start`.
 
-Each recording keeps the preset stages and input method selected at its start. You can change engines between recordings. Recognition and text filters run independently. Pasting, typing and terminal actions run in recording order. A failed job releases its place. If an earlier job is slow, get its queue number from `gruve status` and use `gruve hold NUMBER`. A held job can finish in history while later pastes proceed. Only stopped dictations marked `can_hold` qualify. Terminal actions and pastes already in progress cannot be held. Up to eight recordings can be outstanding, including held ones and at most two on-device recognizers. The separate Parakeet listener needs an empty queue and resolves its filters per delivery.
+Each recording starts with a snapshot of the selected pipeline and input method. Scrolling the bar or changing the links affects future recordings. To change this recording too, use `gruve preset NAME --current` (or `none` to turn processing off). The reply names this recording's pipeline and the next one. Review the cloud or command behavior before adding `--allow-luna` or `--allow-action`.
+
+While recognition runs, switching from one final cleanup to another changes this recording and the following ones. Once a step starts it cannot be replaced or run twice. A different pipeline can still take over the remaining steps if it starts with exactly the same steps. The live editing phase starts with a streaming or segmented recording. Delivery can change until the service commits to sending the text. Switching between an action and a paste, a late click for an earlier recording, or a change to a step that already started applies to the next recording only. The reply explains why.
+
+The queue identifies each pipeline and its progress without including the words. History records the starting and final choices, each step's elapsed milliseconds and outcome, and whether failed cleanup caused the original text to be used. “Delivered” describes the final send. A cleanup step can fail even if the send succeeds.
+
+You can change engines between recordings. Recognition and text filters run independently. Pasting, typing and terminal actions run in recording order. A failed job releases its place. If an earlier job is slow, get its queue number from `gruve status` and use `gruve hold NUMBER`. A held job can finish in history while later pastes proceed. Only stopped dictations marked `can_hold` qualify. Terminal actions and pastes already in progress cannot be held. Up to eight recordings can be outstanding, including held ones and at most two on-device recognizers. The separate Parakeet listener needs an empty queue and keeps the same pipeline after its first phrase begins.
 
 On X11 select the intended window before stopping. A natural end uses the window active at start. The continuous Parakeet listener follows the window active when each phrase arrives, before filters run. If a phrase arrives while the menu has focus, recover it from History. While the native menu has focus, GRUVE waits up to 20 seconds for you to return to the original window. Stopping within the menu keeps the window where that recording began. Starting and stopping entirely in the menu has no destination, so recover the text in History. A different or unavailable window at delivery withholds the result. Built-in typing addresses that window in short chunks. The two built-in clipboard methods wait up to four seconds for that application's process to request text. An unconfirmed paste holds subsequent built-in pastes to that window in the same queue for manual recovery. Check the destination before copying from history. A request cannot prove insertion or detect a different tab or field. Customized scripts own their handoff. Wayland uses the focused destination at delivery.
 
