@@ -2,6 +2,20 @@
 
 Times dictation from the key press that stops recording until the text is handed over, and says where the time went. Times speech from the key press to the first sound. The cloud providers are local stand-ins, so a run is repeatable, costs nothing and needs no keys.
 
+## Compare the direct cleanup filter
+
+The separate two-file C++23 example in `bench/cleanup` measures how much startup time remains once GRUVE reads a local key and calls Luna directly. It uses the system libcurl, OpenSSL and nlohmann/json headers. It has no installation step. Build it into a private directory alongside the same instructions as your Python test.
+
+```sh
+trial=$(mktemp -d)
+make -C bench/cleanup BIN="$trial/10-cleanup"
+cp shape/filters/examples/presets/cleanup-luna/system-prompt.md "$trial/"
+```
+
+For an **offline** test, replay an existing synthetic Responses event stream with `"$trial/10-cleanup" --replay events.sse < example.txt`. This reads neither a key nor the network. Plain invocation sends its input and prompt to OpenAI using the stored API key and priority billing. Set `CLEANUP_TIMINGS=1` for timing data on stderr. Elapsed milliseconds begin at entry to the program. For startup and exit overhead, time the whole process as well.
+
+In an actual pipeline, keep only one executable in a cleanup folder. Otherwise both filters may run and bill for the same transcript.
+
 ## Run it
 
 ```sh
