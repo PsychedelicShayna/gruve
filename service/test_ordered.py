@@ -228,6 +228,170 @@ print("once", sys.stdin.read(), end="")''')
         self.assertEqual(row['text'], 'mine')
         self.assertNotIn('mine', json.dumps(row['trace']))
 
+    async def test_file_luna_discards_inherited_context_on_an_otherwise_identical_switch(self):
+        from ..shape.luna.test_session import Model
+        self.enterContext(patch("gruve.shape.luna.session.OpenAI", return_value=Model()))
+        self.enterContext(patch("gruve.service.ordered.focus", return_value="43"))
+        self.luna()
+        self.ready("earlier", "later")
+        await self.record("earlier")
+        await self.delivered()
+        row = (await self.begin("later"))["recording_plan"]
+        take = self.controller.pending_takes[-1]
+        self.assertEqual(take.editor.session.context, "earlier")
+        reply = await self.change("editor", row, method="changed", allow_luna=True)
+        self.assertEqual(reply["applied"], "current")
+        self.assertFalse(take.editor.session.context)
+        self.assertEqual(take.editor.plan.input_method.name, "changed")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.controller.editors.previous.plan.input_method.name, "changed")
+
+    async def test_live_luna_cannot_take_old_context_into_a_new_delivery(self):
+        from ..shape.luna.test_session import Model
+        self.enterContext(patch("gruve.shape.luna.session.OpenAI", return_value=Model()))
+        self.enterContext(patch("gruve.service.ordered.focus", return_value="43"))
+        self.luna()
+        await self.call("engine", name="segments-soniox")
+        self.ready("earlier", "later")
+        await self.record("earlier")
+        await self.delivered()
+        row = (await self.begin("later"))["recording_plan"]
+        reply = await self.change("editor", row, method="changed", allow_luna=True)
+        self.assertEqual(reply["applied"], "next")
+        self.assertIn("context", reply["reason"])
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture earlier\ncapture later\n")
+        self.assertEqual(self.home.input_method(), "changed")
+
+    async def test_apply_can_land_during_a_slow_stop_and_leaves_the_pinned_input_alone(self):
+        script(self.home.presets/'upper', 'print(sys.stdin.read().upper(), end="")')
+        await self.record("during")
+        row = (await self.call("status"))["recording_plan"]
+        self.home.activate_input("changed")
+        self.assertEqual(row["delivery"], "capture")
+        async with self.controller.lock:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "gruve.service", "--config", str(self.home.root/"config.toml"),
+                "--runtime", str(self.run_dir), "preset", "upper", "--current",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await asyncio.wait_for(proc.communicate(), 3)
+            self.assertEqual(proc.returncode, 0, err)
+            receipt = json.loads(out)
+        self.assertEqual(receipt["applied"], "current")
+        self.assertEqual(receipt["next_pipeline"]["delivery"], "changed")
+        self.assertEqual(receipt["recording_plan"]["delivery"], "capture")
+        self.ready("during")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture DURING\n")
+
+    async def test_next_listener_phrase_can_switch_while_an_earlier_one_is_filtering(self):
+        from .test_controller import LISTENER_ENGINE
+        self.controller.config["engines"]["parakeet"] = dict(
+            protocol="process", connect_timeout=3,
+            argv=[sys.executable, "-c", LISTENER_ENGINE, "{socket}", str(self.root)])
+        await self.call("engine", name="parakeet-classic")
+        script(self.home.presets/"old", f'''
+import time, pathlib
+root = pathlib.Path({str(self.root)!r})
+(root/"processing").touch()
+while not (root/"release").exists(): time.sleep(.005)
+print("old", sys.stdin.read(), end="")''')
+        script(self.home.presets/"new", 'print("new", sys.stdin.read(), end="")')
+        self.home.select_preset("old")
+        await self.call("start")
+        try:
+            await self.until(lambda: (self.root/"processing").exists())
+            row = (await self.call("status"))["recording_plan"]
+            self.assertEqual(row["begun"], 1)
+            receipt = await self.change("new", row)
+            self.assertIn("next phrase", receipt["reason"])
+            self.assertEqual(receipt["recording_plan"]["preset"], "old")
+            self.assertEqual(receipt["recording_plan"]["next_phrase"]["preset"], "new")
+        finally:
+            self.ready("release")
+        await self.call("stop")
+        await asyncio.wait_for(self.controller.completion_task, 4)
+        self.assertEqual(self.file.read_text(), "capture old one\ncapture new two\n")
+
+    async def test_change_a_queued_command_only_before_its_turn(self):
+        for name in ["old", "new"]:
+            script(self.home.presets/(name+".action"),
+                   f'open({str(self.file)!r}, "a").write("{name} " + sys.stdin.read())')
+        await self.record("ordinary")
+        self.home.select_preset("old.action")
+        self.ready("command")
+        await self.record("command")
+        try:
+            await self.until(lambda: "waiting" in self.controller.state["pipeline"])
+            row = self.controller.state["recording_plan"]
+            self.assertEqual(row["begun"], 0)
+            receipt = await self.change("new.action", row, allow_action=True)
+            self.assertEqual(receipt["applied"], "current")
+        finally:
+            self.ready("ordinary")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture ordinary\nnew command")
+
+    async def test_editor_lock_does_not_hold_the_microphone_or_leave_a_late_change(self):
+        script(self.home.presets/"later", 'print("late")')
+        row = (await self.begin("lock"))["recording_plan"]
+        change = choices.command(self.home, choices.review(self.home, "later"), current=row)
+        with chain.lock(self.home):
+            pending = asyncio.create_task(self.call(**change))
+            await self.until(self.controller.choice_lock.locked)
+            await self.call("stop")
+            self.assertFalse(self.controller.capture_active)
+            with self.assertRaisesRegex(RuntimeError, 'being edited'):
+                await pending
+            self.ready("lock")
+            await self.delivered()
+            with self.assertRaisesRegex(RuntimeError, 'being edited'):
+                await self.call("start")
+        self.assertIsNone(self.home.preset())
+        self.assertEqual(self.file.read_text(), "capture lock\n")
+
+    async def test_reviewed_replacement_prompt_cannot_rewrite_a_running_step(self):
+        folder = self.home.presets/"cleanup"
+        script(folder/"10-cleanup.py", f'''
+import time, pathlib
+root = pathlib.Path({str(self.root)!r})
+prompt = pathlib.Path("system-prompt.md").read_text()
+(root/"running").touch()
+while not (root/"release").exists(): time.sleep(.005)
+print(prompt, sys.stdin.read(), end="")''')
+        prompt = folder/"system-prompt.md"
+        prompt.write_text("old")
+        self.home.select_preset("cleanup")
+        self.ready("text")
+        await self.record("text")
+        try:
+            await self.until(lambda: (self.root/"running").exists())
+            prompt.write_text("new")
+            row = (await self.call("status"))["recording_plan"]
+            receipt = await self.change("cleanup", row)
+            self.assertEqual(receipt["applied"], "next")
+            self.assertIn("different files", receipt["reason"])
+        finally:
+            self.ready("release")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture old text\n")
+
+    async def test_replacement_editor_failure_reports_only_the_saved_next_selection(self):
+        self.luna()
+        self.home.select_preset(None)
+        row = (await self.begin("words"))["recording_plan"]
+        with patch.object(self.controller.editors, "begin", side_effect=RuntimeError("unavailable")):
+            receipt = await self.change("editor", row, allow_luna=True)
+        self.assertEqual(receipt["applied"], "next")
+        self.assertIsNone(receipt["recording_plan"]["preset"])
+        self.assertEqual(self.home.preset(), "editor")
+        self.ready("words")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture words\n")
+
     async def test_executables_are_reserved_through_last_delivery_and_released_after_failure(self):
         with chain.scripts_in_use(self.home, replacing=True):
             pass

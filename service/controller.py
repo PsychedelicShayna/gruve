@@ -10,7 +10,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from .engine_specs import engine_spec
-from .pipeline import Execution, Home, deliver
+from .pipeline import Execution, Home, Pipeline, deliver
 from ..core.control import peer
 from ..core.engines import engine_names
 from ..core.files import save
@@ -62,6 +62,7 @@ class Phrase:
     stray: bool = False  # Belongs to no recording.
     target: str | None = None
     clip: dict | None = None
+    plan: Pipeline | None = None
 
 
 class Controller:
@@ -842,12 +843,12 @@ class Controller:
         # Last raw transcript survives any preset or input-method failure.
         save(self.state_path.with_name('last-transcript.txt'), text)
 
-    async def accept(self, text, session=None, *, target=None, clip=None):
+    async def accept(self, text, session=None, *, target=None, clip=None, plan=None):
         """Queue speech with the recording it belongs to, for _permit_action."""
         owed = self.completion_task is not None and not self.completion_task.done()
         stray = (self.spec()['protocol'] == 'jsonl'
                  and not (self.capture_active or self.start_outstanding or owed))
-        await self.queue.put(Phrase(text, self.recording, session, stray, target, clip))
+        await self.queue.put(Phrase(text, self.recording, session, stray, target, clip, plan))
 
     async def _permit_action(self, phrase):
         """Refuse a command unless its recording was ended by an accepted stop.
@@ -885,7 +886,7 @@ class Controller:
             raise RuntimeError('shutdown ended the recording; the command was not run')
 
     async def _deliver(self, phrase):
-        pipeline = self.selected_pipeline or self.home.resolve()
+        pipeline = phrase.plan or self.selected_pipeline or self.home.resolve()
         if pipeline.action:
             await self._permit_action(phrase)
         return await deliver(pipeline, phrase.text, self.publish)

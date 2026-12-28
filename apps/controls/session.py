@@ -94,7 +94,8 @@ class Session(QObject):
 
     def command(self, message, done=None, **kwargs):
         runtime = self.runtime
-        self.run(lambda: request(runtime, message, connect=1, reply=12), done, **kwargs)
+        timeout = None if message.get("command") == "apply-pipeline" else 12
+        self.run(lambda: request(runtime, message, connect=1, reply=timeout), done, **kwargs)
 
     def run(self, task, done=None, *, owner=None, button=None, finally_=None, failed=None, change=None):
         """Keep slow voice services and clipboard owners off the Qt event loop."""

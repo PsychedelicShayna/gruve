@@ -141,8 +141,9 @@ def main():
                 current = request(args.runtime, {'command': 'status'}, reply=5).get('recording_plan')
                 choice = choices.review(home, None if args.name == 'none' else args.name)
                 change = choices.command(home, choice, current=current,
-                                         allow_luna=args.allow_luna, allow_action=args.allow_action)
-                receipt = request(args.runtime, change, reply=12)
+                                         allow_luna=args.allow_luna, allow_action=args.allow_action,
+                                         keep_delivery=True)
+                receipt = request(args.runtime, change)
                 print(json.dumps(receipt, ensure_ascii=False, indent=2))
                 return 0
             if args.name:
