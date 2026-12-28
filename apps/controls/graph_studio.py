@@ -533,10 +533,14 @@ class Studio(Actions, Owner):
         if not d.graph:
             return
         d.positions = self.canvas.positions()
-        if d.readonly or d.pending:
+        self.store_layout(d)
+
+    def store_layout(self, doc):
+        if doc.readonly or doc.pending:
             return
-        path = self.layout_path(d)
-        self.safe(lambda: files.save(path, json.dumps(d.positions, allow_nan=False)))
+        path = self.layout_path(doc)
+        if doc.positions or path.exists():
+            self.safe(lambda: files.save(path, json.dumps(doc.positions, allow_nan=False)))
 
     def layout_path(self, doc):
         key = sha256(str(doc.path).encode()).hexdigest()[:32]
@@ -546,15 +550,19 @@ class Studio(Actions, Owner):
         try:
             raw = json.loads(self.layout_path(doc).read_text())
             if isinstance(raw, dict):
-                doc.positions = {key: pair for key, pair in raw.items()
+                doc.positions = {key: tuple(pair) for key, pair in raw.items()
                                  if isinstance(pair, list) and len(pair) == 2
                                  and all(type(p) in (int, float) and math.isfinite(p) and abs(p) < 1e6 for p in pair)}
+                # Earlier versions stored even the automatic positions on Save.
+                if doc.positions and doc.positions == self.canvas.layout_for(syntax.read(doc.source).diagram):
+                    doc.positions.clear()
         except (OSError, ValueError, OverflowError, RecursionError):
             pass
 
     def arrange_nodes(self):
         self.canvas.show_diagram(self.canvas.diagram, focus=self.doc.focus)
-        self.moved()
+        self.doc.positions = {}
+        self.store_layout(self.doc)
         if self.bench.reply:
             self.canvas.receipts_for(self.bench.reply["events"])
 

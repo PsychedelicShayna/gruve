@@ -379,7 +379,7 @@ class Actions:
                 doc.owner = studio.owner_of(root, doc.path)
                 self.visit(doc)
             if doc.graph:
-                self.moved()
+                self.store_layout(doc)
             self.source.files(self.source_paths, self.source.doc.path)
             self.session.saved.emit()
             self.shell.notify("Saved " + ", ".join(p.name for p in changes))

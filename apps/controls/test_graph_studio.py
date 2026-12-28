@@ -167,6 +167,35 @@ class Workspace(unittest.TestCase):
         p.diagram_action("connect", ("notes", "sort"))
         self.assertIn("back into itself", self.shell.footer.text())
 
+    def test_saving_preserves_automatic_flow_until_a_node_is_dragged(self):
+        p = self.page
+        p.visit(studio.make_processor(self.home, "Journal"))
+        count, summary = self.files / "count.py", self.files / "summary.py"
+        for path in (count, summary):
+            path.write_text(studio.STARTER)
+        p.attach(count, origin="said")
+        p.save()
+        self.settle()
+        p.doc.focus = "deliver"
+        p.attach(summary)
+        self.assertLess(p.canvas.blocks["summary"].x(), p.canvas.blocks["deliver"].x())
+        self.assertFalse(p.layout_path(p.doc).exists())
+        p.canvas.blocks["count"].moveBy(17, 35)
+        p.moved()
+        manual = p.canvas.positions()
+        p.save()
+        p.reload_unchanged()
+        self.assertEqual(p.canvas.positions(), manual)
+        p.arrange_nodes()
+        p.reload_unchanged()
+        self.assertFalse(p.doc.positions)
+        self.assertNotEqual(p.canvas.positions(), manual)
+        # Opening a default layout written by an older Studio also permits reflow.
+        p.moved()
+        self.assertTrue(p.doc.positions)
+        p.reload_unchanged()
+        self.assertFalse(p.doc.positions)
+
     def test_a_local_function_becomes_a_real_node_and_is_saved_independently(self):
         p = self.page
         function = self.files/"clean.py"
