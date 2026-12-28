@@ -95,6 +95,47 @@ class NodeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'interpreter'):
             self.save('impostor.py', '#!/bin/echo python\n')
 
+    def test_open_validates_just_the_requested_node_and_selected_pipeline(self):
+        self.save('plain.py')
+        self.save('linked.py')
+        sidecar = chain.manifest(self.home.presets / 'linked.py')
+        sidecar.write_text('{"version":1,"stages":[{"type":"file","name":"self"}]}')
+        local = self.home.presets / 'demo' / 'local'
+        local.write_text(nodes.STARTER)
+        local.chmod(0o700)
+        offered = nodes.request(self.home, 'demo', 'list', {})['nodes']
+
+        def open_node(kind, name, **extra):
+            stage = dict(type=kind, name=name, **extra)
+            return nodes.request(self.home, 'demo', 'open', dict(stage=stage))['source']
+
+        with patch.object(chain, '_available', side_effect=AssertionError('rebuilt the menu')):
+            for choice in offered:
+                self.assertEqual(open_node(choice['type'], choice['name']), nodes.STARTER)
+            for kind, name in [('file', 'plain.py'), ('preset', 'linked.py'), ('preset', 'demo'),
+                               ('preset', 'demo/local'), ('file', '../plain.py'), ('other', 'local')]:
+                with self.subTest(kind=kind, name=name), self.assertRaises(ValueError):
+                    open_node(kind, name)
+            with self.assertRaises(ValueError):
+                open_node('file', 'local', other=True)
+            chain.manifest(local.parent).write_text('{')
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                open_node('preset', 'plain.py')
+
+    def test_changed_interpreter_during_an_open_does_not_return_a_different_file(self):
+        self.save('old.py')
+        path = self.home.presets / 'old.py'
+        is_script = nodes.source_files.python_script
+
+        def replace(target):
+            result = is_script(target)
+            path.write_text('#!/bin/sh\nexit 1\n')
+            return result
+
+        with patch.object(nodes.source_files, 'python_script', side_effect=replace):
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                nodes.request(self.home, 'demo', 'open', dict(stage=dict(type='preset', name='old.py')))
+
     def test_web_sample_uses_the_same_isolation_as_the_desktop(self):
         with patch.object(nodes, 'preview', return_value={'output': 'ok'}) as preview:
             result = nodes.request(self.home, 'demo', 'try', dict(source=nodes.STARTER, sample='hi'))

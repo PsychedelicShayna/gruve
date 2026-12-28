@@ -75,9 +75,38 @@ def _read(path):
     return source_files.read(path)
 
 
+def _open_script(home, selected, stage):
+    """Check one choice from scripts() without rebuilding the choices for all pipelines."""
+    if not isinstance(stage, dict) or stage.keys() != {'type', 'name'} or not isinstance(stage['name'], str):
+        raise ValueError('Choose an existing Python node')
+    with chain.lock(home, shared=True):
+        owner = chain._target(home, selected)
+        resolver = chain._Resolver(home)
+        resolver.expand(owner)
+        if stage['type'] == 'file':
+            path = resolver.sources[owner][1].get(stage['name'])
+        elif stage['type'] == 'preset' and stage['name'] != selected:
+            path = chain._target(home, stage['name'])
+            # A script with its own order is a linked pipeline, just like in
+            # chain.load. Open its document to edit the script it owns.
+            if not path.is_file() or chain.has_manifest(path):
+                raise ValueError('Choose a shared Python script')
+            resolver.expand(path)
+        else:
+            path = None
+        if path is None:
+            raise ValueError('Choose an existing Python node')
+        identity = chain._identity(path)
+        if not source_files.python_script(path):
+            raise ValueError('Choose an existing Python node')
+        return source_files.read(path, expected=identity)
+
+
 def request(home, selected, action, body, *, invalidated=None, recover=False):
     if action == 'try':
         return preview(body['source'], body['sample'], None)
+    if action == 'open':
+        return {'source': _open_script(home, selected, body['stage'])}
     with chain.lock(home):
         try:
             doc = chain.load(home, selected)
@@ -88,8 +117,6 @@ def request(home, selected, action, body, *, invalidated=None, recover=False):
         if action == 'list':
             return {'nodes': list(scripts(doc)), 'source': STARTER}
         stage = body['stage']
-        if action == 'open':
-            return {'source': _read(_path(home, selected, doc, stage))}
         if action != 'save':
             raise ValueError('Unknown node operation')
         changed = doc is None or body['revision'] != doc['revision']
