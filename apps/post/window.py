@@ -1005,7 +1005,7 @@ class Window(QWidget):
                     action.setCheckable(True)
                     action.setChecked(self.trying.answers.get(key) == answer)
                     action.triggered.connect(lambda _=False, a=answer: self._answer(key, a))
-            give = menu.addAction('The graph gives this', lambda: self._do(lambda: document.set_result(key)))
+            give = menu.addAction('Used as a node, the graph gives this', lambda: self._do(lambda: document.set_result(key)))
             give.setCheckable(True)
             give.setChecked(document.result == key)
             elsewhere = self._code_elsewhere(node) if not document.lines_of(node.name) else None

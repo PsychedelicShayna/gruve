@@ -166,7 +166,7 @@ class CanvasAndSourceTests(WindowCase):
         self.assertEqual(window.source.toPlainText(), self.on_disk())
         self.assertIn('<b>cleanup.py</b>', window.crumb.text())
         self.assertEqual(window.canvas.nodes['ready'].gate, 'prefer')
-        self.assertTrue(window.canvas.nodes['pasted'].is_result)
+        self.assertFalse(window.canvas.nodes['pasted'].is_result)      # The last node is what a graph gives: no mark for that.
         self.assertTrue(window.peek_panel.isHidden())
 
     def test_a_change_on_the_canvas_is_written_into_the_source_and_waits_for_save(self):
@@ -528,15 +528,15 @@ class MenuTests(WindowCase):
 
         window.canvas.select_node('cleaned')
         window._canvas_menu(('node', 'cleaned'), QPoint(200, 200))
-        self.assertEqual(entries(window.menu), ['Add after it', 'Rename…', 'Choose the model…', 'The graph gives this',
+        self.assertEqual(entries(window.menu), ['Add after it', 'Rename…', 'Choose the model…', 'Used as a node, the graph gives this',
                                                 'Change a copy of its code', 'Delete'])
         choose(window.menu, 'Add after it', 'Doing something', 'log')
         self.assertIn('logged  := cleaned | log("~/dictation.log"),', self.text())
 
         window._canvas_menu(('node', 'ready'), QPoint(200, 200))
-        self.assertEqual(entries(window.menu), ['Add after it', 'Rename…', 'When envelopes arrive', 'The graph gives this', 'Delete'])
-        choose(window.menu, 'The graph gives this')
-        self.assertEqual(window.document.result, 'ready')
+        self.assertEqual(entries(window.menu), ['Add after it', 'Rename…', 'When envelopes arrive', 'Used as a node, the graph gives this', 'Delete'])
+        choose(window.menu, 'Used as a node, the graph gives this')
+        self.assertEqual((window.document.result, window.canvas.nodes['ready'].is_result), ('ready', True))
         self.assertEqual(self.text().split(')\n\n# layout')[0].split('\n')[-2:], ['    ready,', ''])
 
         window._canvas_menu(('edge', ('words', None, 'ready')), QPoint(200, 200))

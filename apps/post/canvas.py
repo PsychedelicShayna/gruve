@@ -180,7 +180,7 @@ class NodeItem(QGraphicsObject):
             painter.setPen(theme.color(theme.FAINT))
             painter.setFont(theme.font(11, 500))
             below = self.height + (STRIP + 2 if self.has_strip else 0)
-            painter.drawText(QRectF(0, below + 2, self.width, 16), Qt.AlignRight | Qt.AlignVCenter, 'what the graph gives  ↵')
+            painter.drawText(QRectF(0, below + 2, self.width, 16), Qt.AlignRight | Qt.AlignVCenter, 'the graph gives this  ↵')
         if self.has_strip:
             self._paint_strip(painter)
         painter.setOpacity(1.0)
@@ -427,9 +427,11 @@ class Canvas(QGraphicsView):
             for spec in specs:
                 placed = document.placed(spec.name)
                 node = placed.node if placed else None
+                # What a graph gives when it is a node in another is its last node, unless one is chosen.
+                # Only a chosen one is marked: under the last node the mark reads as "this is pasted".
                 item = NodeItem(self, spec.name, spec.text, node.kind if node else 'python',
                                 node.outputs if node else (), len(spec.inputs), spec.gate,
-                                spec.name == document.result, self._tip(node))
+                                spec.name == document.result and spec is not specs[-1], self._tip(node))
                 self._place(item, places[spec.name])
             for spec in specs:
                 for source, output in spec.inputs:
