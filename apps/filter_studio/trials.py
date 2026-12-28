@@ -38,30 +38,42 @@ def _snapshot(home, name, stamp, stages, changes, references):
         sequence, _ = chain._Resolver(home).expand(view.paths[name], plan.stages, files=plan.files)
         drafts = {path: text for path, text, _ in plan.edits.values()}
         scripts, folders = {}, {}
+        omitted = []
         budget = _MAX_FILES
 
-        def read(path):
+        def read(path, available=_MAX_FILES):
             nonlocal budget
             text = drafts[path] if path in drafts else source_files.read(path)
             if text is not None:
-                budget -= len(text.encode())
-                if budget < 0:
-                    raise ValueError('Try supports up to 4 MiB of scripts and text files')
+                size = len(text.encode())
+                if size > min(budget, available):
+                    raise ValueError('Too much text for a single trial')
+                budget -= size
             return text
 
         def companions(owner, paths):
             if owner not in folders:
                 content = {}
-                for path in paths:
+                remaining = 1024 * 1024
+                # The standard prompt gets first choice of the fixture space.
+                for path in sorted(paths, key=lambda p: (p.name != 'system-prompt.md', p.name)):
                     if path.name.startswith('.') or path.suffix not in ('.txt', '.md'):
                         continue
                     if path.is_symlink() or executable(path) or path in drafts and drafts[path] is None:
                         continue
                     if path not in drafts and not path.is_file():
                         continue
-                    if len(content) >= 32:
-                        raise ValueError('Try supports up to 32 text files per pipeline')
-                    content[path.name] = read(path)
+                    try:
+                        gallery._validate_filename(path.name, limit=255)
+                        if len(content) >= 32:
+                            raise ValueError('Extra fixture')
+                        text = read(path, remaining)
+                    except (OSError, ValueError):
+                        if len(omitted) < 32:
+                            omitted.append(f'{owner.name}/{path.name}')
+                        continue
+                    remaining -= len(text.encode())
+                    content[path.name] = text
                 folders[owner] = content
             return folders[owner]
 
@@ -85,7 +97,7 @@ def _snapshot(home, name, stamp, stages, changes, references):
             else:
                 text = companions(folder, set(folder.iterdir()) | {p for p in drafts if p.parent == folder})
             scripts[step] = Script(source, text)
-    return sequence, scripts
+    return sequence, scripts, omitted
 
 
 def _check_text(value):
@@ -127,7 +139,7 @@ def _run(step, scripts, text, cancelled, deadline):
 def offline(home, name, stamp, stages, changes, sample, cancelled=None, *, references=None):
     """Pass through the input of skipped steps and mark all dependent results."""
     text = _check_text(sample)
-    sequence, scripts = _snapshot(home, name, stamp, stages, changes, references)
+    sequence, scripts, omitted = _snapshot(home, name, stamp, stages, changes, references)
     rows, substituted, stopped = [], False, False
     remaining = _MAX_TRACE
     deadline = monotonic() + 20
@@ -164,7 +176,8 @@ def offline(home, name, stamp, stages, changes, sample, cancelled=None, *, refer
                            outcome='failed', reason=str(error))
             row['ms'] = round(1000 * (monotonic() - start))
         rows.append(row)
-    return dict(name=name, steps=rows, output=text if not stopped else '', substituted=substituted, ok=not stopped)
+    return dict(name=name, steps=rows, output=text if not stopped else '', substituted=substituted,
+                omitted=omitted, ok=not stopped)
 
 @dataclass(frozen=True)
 class Review:

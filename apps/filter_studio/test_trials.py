@@ -240,3 +240,15 @@ def transform(text):
             self.transmit(review, None)
         self.assertNotIn('sensitive', str(error.exception))
         self.assertNotIn('private sample', str(error.exception))
+
+    def test_unrelated_notes_are_omitted_with_a_warning_instead_of_aborting_the_trial(self):
+        (self.folder/'bad.txt').write_bytes(b'\xff')
+        (self.folder/'big.md').write_bytes(bytes(300000))
+        for i in range(5):
+            (self.folder/f'{i}.txt').write_bytes(b'A' * 256 * 1024)
+        (self.folder/'system-prompt.md').write_text('prompt')
+        self.add('script.py', nodes.executable("from pathlib import Path\n"
+            "def transform(text):\n    return Path('system-prompt.md').read_text() + text\n"))
+        result = self.attempt(sample='!', stages=[dict(type='file', name='script.py')])
+        self.assertEqual(result['output'], 'prompt!')
+        self.assertEqual(set(result['omitted']), {'empty/3.txt', 'empty/4.txt', 'empty/bad.txt', 'empty/big.md'})
