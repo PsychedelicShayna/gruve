@@ -643,6 +643,7 @@ class Canvas(QGraphicsView):
         if self.glide:
             self.glide.stop()
         self.glide = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=milliseconds)
+        self.glide.leads_on = bool(done)
         self.glide.setEasingCurve(QEasingCurve.InOutCubic)
         self.glide.valueChanged.connect(
             lambda part: self._look_at(start + (center - start) * part, before * (zoom / before) ** part))
@@ -765,6 +766,8 @@ class Canvas(QGraphicsView):
     def mousePressEvent(self, event):
         self.close_card()
         self.setFocus()
+        if self.glide and not self.glide.leads_on:
+            self.glide.stop()  # Nothing may move away from under the pointer now.
         point = self.mapToScene(event.position().toPoint())
         item, hit = self.find(point)
         self.press = {'at': event.position(), 'point': point, 'item': item, 'hit': hit, 'is_drag': False, 'kind': 'pan',

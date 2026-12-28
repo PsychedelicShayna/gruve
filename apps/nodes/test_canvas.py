@@ -26,6 +26,14 @@ class CanvasTests(WindowCase):
         self.assertIn('copy(tidy)', ' '.join(self.body))
         self.assertIn((End('tidy'), copy, 'said'), [wire.key for wire in self.canvas.wires])
 
+    def test_the_view_holds_still_for_the_mouse(self):
+        self.canvas.fit()
+        self.canvas._glide_to(QPointF(900, 900), .5)
+        self.click(self.at('tidy'))
+        before = self.canvas.mapToScene(QPoint(0, 0))
+        QTest.qWait(80)
+        self.assertEqual(self.canvas.mapToScene(QPoint(0, 0)), before)
+
     def test_a_wire_that_is_let_go_offers_nodes_and_goes_into_the_one_that_is_chosen(self):
         self.drag(self.at('tidy', 'out'), self.find_empty())
         card = self.canvas.card
