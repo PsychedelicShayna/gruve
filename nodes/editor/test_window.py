@@ -1,5 +1,6 @@
 """Files, runs, and leaving: what the window does around the graph."""
 import json
+from pathlib import Path
 import unittest
 
 from .testing import WindowCase  # This skips all tests where there is no Qt.
@@ -8,6 +9,7 @@ from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
 from gruve.apps.editor.drive import wait
+from gruve.core.process import birth
 from gruve.nodes.editor import menus
 from gruve.nodes.editor.tree import Row
 from gruve.nodes.editor.uimap import UiMap
@@ -220,6 +222,33 @@ class Runs(FilesCase):
         self.assertEqual(self.read_label("Result note"), "Stopped.")
         self.assertEqual(self.canvas.results["tidied"].state, "cancelled")
         self.assertEqual(self.find_widget("Run").text(), "Run")
+
+    def test_stopping_a_run_ends_what_its_nodes_started(self):
+        self.window.show_source("shared/text.py", 2)
+        self.settle()
+        self.type("cc__import__('subprocess').run(['sleep', '60'])<Esc>")
+        self.push("Run")
+        worker = self.window.trying.runner.worker
+
+        def find_programs():
+            return [int(number) for place in Path(f"/proc/{worker.pid}/task").glob("*/children")
+                    for number in place.read_text().split()]
+        wait(find_programs, what="the program")
+        program, = find_programs()
+        self.push("Run")
+        wait(lambda: birth(program) is None and not worker.alive(), what="the end of both")
+
+    def test_a_run_can_be_stopped_before_it_has_begun(self):
+        self.window.show_source("shared/text.py", 2)
+        self.settle()
+        self.type("cc__import__('time').sleep(60)<Esc>")
+        self.push("Run")
+        wait(lambda: self.window.trying.runner.is_running, what="the start")
+        worker = self.window.trying.runner.worker
+        self.assertTrue(worker.alive())
+        self.push("Run")
+        self.assertEqual(self.read_label("Result note"), "Stopped.")
+        wait(lambda: not worker.alive(), what="the end")
 
 
 class Leaving(FilesCase):

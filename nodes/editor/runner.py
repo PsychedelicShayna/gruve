@@ -1,12 +1,12 @@
 """Run words through a post-processor in a worker, and tell what comes back."""
 import json
-import os
 import signal
 import sys
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
 from gruve.core.paths import python_path
+from gruve.core.process import Started
 
 
 class Runner(QObject):
@@ -15,7 +15,7 @@ class Runner(QObject):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.process, self.rest, self.is_done = None, b"", True
+        self.process, self.worker, self.rest, self.is_done = None, None, b"", True
 
     @property
     def is_running(self):
@@ -34,6 +34,8 @@ class Runner(QObject):
         process.finished.connect(lambda *_: self._finish(process))
         process.errorOccurred.connect(lambda error: error == QProcess.FailedToStart and self._finish(process))
         process.start(sys.executable, ["-P", "-m", "gruve.nodes.worker"])
+        number = process.processId()
+        self.worker = Started(number) if number else None  # Without a number it did not start, and that was told.
         process.write(json.dumps({**request, "alone": True}).encode())
         process.closeWriteChannel()
 
@@ -65,12 +67,10 @@ class Runner(QObject):
         process, self.process = self.process, None
         if not process:
             return
-        number = process.processId()
-        if number:
-            try:
-                os.killpg(number, signal.SIGKILL)
-            except ProcessLookupError:  # It has no group of its own yet, or is gone.
-                process.kill()
+        try:
+            self.worker.send_group(signal.SIGKILL)
+        except ProcessLookupError:  # It has no group of its own yet, or is gone.
+            process.kill()
         process.waitForFinished(1000)
         process.deleteLater()
         self.ended.emit()
