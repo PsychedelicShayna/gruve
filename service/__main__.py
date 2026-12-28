@@ -42,6 +42,9 @@ def main():
         sub.add_parser('revert', help='Return to the previous desktop installation')
     history = sub.add_parser('history', help='List, copy or clear local dictation history')
     actions = history.add_subparsers(dest='operation')
+    actions.add_parser('on', help='Save new dictation results locally')
+    actions.add_parser('off', help='Stop saving new results, including last-transcript.txt')
+    actions.add_parser('status', help='Show whether new results are being saved')
     actions.add_parser('clear', help='Remove all saved history entries')
     copy = actions.add_parser('copy', help='Copy an entry to the clipboard by its id')
     copy.add_argument('id')
@@ -74,7 +77,8 @@ def main():
         # An ambiguous profile must never disable the stop key. Socket
         # commands, including shutdown, need no persistent folders.
         args.runtime = args.runtime or runtime_folder(DICTATION)
-        if args.command in ('daemon', 'menu', 'configure', 'filters', 'studio', 'input', 'preset'):
+        if (args.command in ('daemon', 'menu', 'configure', 'filters', 'studio', 'input', 'preset')
+                or args.command == 'history' and args.operation in ('on', 'off')):
             args.config = args.config or config_path()
             home = Home(args.config.parent)
         if args.command in ('daemon', 'menu', 'configure', 'filters', 'history'):
@@ -105,7 +109,11 @@ def main():
         if args.command == 'history':
             from .history import History
             history = History(args.state)
-            if args.operation == 'clear':
+            if args.operation in ('on', 'off', 'status'):
+                if args.operation != 'status':
+                    history.set_enabled(home, args.operation == 'on')
+                print('Saving new dictation history' if history.enabled() else 'History off for new dictations')
+            elif args.operation == 'clear':
                 history.clear()
             elif args.operation == 'copy':
                 history.copy(args.id, raw=args.raw)

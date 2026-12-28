@@ -838,6 +838,90 @@ sys.stdout.write(text.upper())''')
             self.assertEqual([r["text"] for r in self.history.recent()], ["z", "late"])
             self.assertEqual(self.history.recent()[-1]["status"], "Kept in history")
 
+    async def test_privacy_is_independent_of_old_results_and_audio(self):
+        self.ready("first", "private", "third")
+        await self.record("first")
+        await self.delivered()
+        files = [self.history.path, self.root/"last-transcript.txt"]
+        before = [p.read_bytes() for p in files]
+        self.history.set_enabled(self.home, False)
+        self.assertFalse((await self.call("status"))["history_enabled"])
+        self.assertFalse(History(self.state).enabled())
+        await self.begin("private")
+        with self.assertRaisesRegex(ValueError, "Finish pending"):
+            self.history.set_enabled(self.home, True)
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual([p.read_bytes() for p in files], before)
+        self.assertFalse((await self.call("status"))["unsent"])
+        self.history.set_enabled(self.home, True)
+        await self.record("third")
+        await self.delivered()
+        self.assertEqual([i["text"] for i in self.history.recent()], ["third", "first"])
+        self.assertEqual(self.file.read_text().splitlines(), ["capture first", "capture private", "capture third"])
+
+    async def test_unsent_in_memory_is_limited_explicit_and_never_in_status(self):
+        self.history.set_enabled(self.home, False)
+        script(self.home.presets/"process", "print('done', sys.stdin.read(), end='')")
+        self.home.select_preset("process")
+        for word in ("one-phrase", "two-phrase", "three-phrase", "four-phrase"):
+            with patch("gruve.service.ordered.focus", side_effect=["42", "42", "99"]):
+                await self.record(word)
+                row = self.controller.state["queue"][0]
+                self.assertFalse(row["can_hold"])
+                with self.assertRaisesRegex(RuntimeError, "Choose a stopped"):
+                    await self.call("hold", id=row["id"])
+                self.ready(word)
+                await self.delivered()
+            state = await self.call("status")
+            self.assertNotIn(word, str(state))
+            if word == "one-phrase":
+                expired = state["unsent"][0]["id"]
+        self.assertEqual(len(state["unsent"]), 3)
+        with self.assertRaisesRegex(RuntimeError, "no longer in memory"):
+            await self.call("unsent-text", id=expired)
+        ident = state["unsent"][0]["id"]
+        self.assertEqual((await self.call("unsent-text", id=ident))["text"], "done four-phrase")
+        self.assertEqual((await self.call("unsent-text", id=ident, raw=True))["text"], "four-phrase")
+        self.assertTrue((await self.call("discard-unsent", id=ident))["discarded"])
+        with self.assertRaisesRegex(RuntimeError, "no longer in memory"):
+            await self.call("unsent-text", id=ident)
+        self.assertFalse(self.file.exists() or self.history.path.exists() or (self.root/"last-transcript.txt").exists())
+
+    async def test_insert_requires_a_waiting_take_and_a_focused_menu_and_skips_paste(self):
+        with (register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="42") as active,
+              patch("gruve.service.ordered.run", return_value="0")):
+            self.ready("words")
+            take = (await self.begin("words"))["recording_plan"]
+            ident = dict(id=take["id"], started=take["started"])
+            with self.assertRaisesRegex(RuntimeError, "Focus Studio"):
+                await self.call("insert-here", **ident)
+            active.return_value = "88"
+            with self.assertRaisesRegex(RuntimeError, "no longer waiting"):
+                await self.call("insert-here", **ident)
+            await self.call("toggle")
+            await self.until(lambda: self.controller.state["queue"][0]["can_insert"])
+            with self.assertRaisesRegex(RuntimeError, "no longer waiting"):
+                await self.call("insert-here", id=take["id"], started=0)
+            self.assertEqual(await self.call("insert-here", **ident), {"text": "words"})
+            with self.assertRaisesRegex(RuntimeError, "no longer waiting"):
+                await self.call("insert-here", **ident)
+            active.return_value = "42"
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["status"], "Sent to Studio")
+
+    async def test_script_errors_cannot_echo_text_to_status(self):
+        script(self.home.presets/"fail", "sys.stderr.write(sys.stdin.read()); sys.exit(9)")
+        self.home.select_preset("fail")
+        self.ready("secret-phrase")
+        await self.record("secret-phrase")
+        await self.delivered()
+        status = await self.call("status")
+        self.assertNotIn("secret-phrase", str(status))
+        self.assertIn("exited 9", str(status))
+        self.assertEqual(self.file.read_text(), "capture secret-phrase\n")
+
     async def test_stop_in_controls_waits_for_original_target(self):
         with register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="42") as active, \
                 patch("gruve.service.ordered.run", return_value="0"):

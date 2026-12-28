@@ -13,7 +13,7 @@ from dataclasses import replace
 from . import choices
 from .controller import Controller
 from .editing import Editors
-from .history import History
+from .history import Recovery
 from .pipeline import Execution, deliver
 from ..core.control import peer
 from ..core.engines import RECOGNITION, SEGMENTED, STREAMING
@@ -52,26 +52,41 @@ async def capture_target(runtime, earlier=""):
     return earlier if controls else window
 
 
-async def ready_to_deliver(owner, target, turn):
+class SentToStudio(Exception):
+    """Studio explicitly claimed a stopped dictation. Skip all desktop input."""
+
+
+async def ready_to_deliver(owner, target, turn, text):
     if target is None or (turn and owner.history_only):
         return
     deadline = time.monotonic() + MENU_WAIT
     waiting = False
-    while target and not owner.abandoned:
-        if turn and owner.history_only:
-            return
-        active = await focus()
-        if active == target:
-            return
-        if (not waiting or active) and not await in_menu(owner.runtime, active):
-            break
-        if not waiting:
-            await owner.publish(pipeline="waiting for you to return to the original window")
-            waiting = True
-        if time.monotonic() >= deadline:
-            break
-        await asyncio.sleep(.12)
-    raise RuntimeError("Window changed or unavailable. Dictation held for manual recovery.")
+    can_claim = bool(turn and not owner.selected_pipeline.action)
+    try:
+        while target and not owner.abandoned:
+            if turn and owner.history_only:
+                return
+            active = await focus()
+            if active == target:
+                return
+            if (not waiting or active) and not await in_menu(owner.runtime, active):
+                break
+            if not waiting:
+                if can_claim:
+                    owner.waiting_text = text
+                await owner.publish(pipeline="waiting for you to return to the original window")
+                waiting = True
+            if time.monotonic() >= deadline or (can_claim and owner.claimed):
+                break
+            await asyncio.sleep(.12)
+        raise RuntimeError("Window changed or unavailable. Dictation held for manual recovery.")
+    finally:
+        # focus() and in_menu() can both yield. A claim that won while either
+        # was pending must defeat every exit path, including a matching target.
+        if can_claim:
+            owner.waiting_text = None
+            if owner.claimed:
+                raise SentToStudio()
 
 
 def local_model(name):
@@ -93,7 +108,9 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     editor = owner.editor if turn and plan.luna and owner.editor and not owner.editor.done else None
     if plan.action:
         await owner._permit_action(phrase)
-    history = History(owner.state_path)
+    history = owner.history
+    service = owner.parent if turn else owner
+    final_text = phrase.text
     ident = None
     history_problem = None
 
@@ -112,12 +129,14 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
         return await save(history.update, ident, status, text, execution.result())
 
     async def before(text):
+        nonlocal final_text
+        final_text = text
         if ident:
             await update("Waiting", text)
         if turn and not turn.is_set():
             await owner.publish(pipeline="waiting for earlier dictation")
             await turn.wait()
-        await ready_to_deliver(owner, target, turn)
+        await ready_to_deliver(owner, target, turn, text)
         if owner.abandoned:
             raise RuntimeError("Delivery cancelled at shutdown")
         if turn:
@@ -156,6 +175,10 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
             execution.record(plan.luna, began, 'failed' if edited.warning else 'ok')
         warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send,
                                 edited=edited, execution=execution)
+    except SentToStudio:
+        if ident:
+            await update("Sent to Studio", final_text)
+        return history_problem
     except HistoryOnly:
         if not await update("Kept in history"):
             raise RuntimeError(history_problem or "Held dictation cleared or expired before it finished")
@@ -163,6 +186,8 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     except BaseException:
         if ident:
             await update("Not delivered")
+        if not plan.action and not ident and not owner.abandoned:
+            service.recovery.add(started, owner.state["engine"], execution.plan.preset, phrase.text, final_text)
         raise
     if ident:
         await update("Delivered")
@@ -180,7 +205,8 @@ class Take(Controller):
         self.turn = asyncio.Event()
         self.settled = asyncio.Event()
         self.history_only = self.committed = False
-        self.editor = None
+        self.editor = self.waiting_text = None
+        self.claimed = False
 
     def start_options(self, ident):
         route = RECOGNITION.get(self.state["engine"])
@@ -207,7 +233,7 @@ class Take(Controller):
             self.editor = None
 
     def holdable(self):
-        return (not self.capture_active and not self.history_only and not self.committed
+        return (self.history.enabled() and not self.capture_active and not self.history_only and not self.committed
                 and self.state["state"] in ("transcribing", "delivering")
                 and not self.selected_pipeline.action)
 
@@ -266,6 +292,9 @@ class OrderedController(Controller):
         self.choice_lock = asyncio.Lock()
         self.problem = None
         self.failure = None
+        self.recovery = Recovery()
+        self.state["unsent"] = []
+        self.state["history_enabled"] = self.history.enabled()
         self.state["queue"] = []
         self.state["recording_plan"] = None
         self.destination = Destination()
@@ -282,6 +311,8 @@ class OrderedController(Controller):
             phase = changes.get("state", self.state["state"])
             changes["recording_plan"] = (self.row(self) if self.execution and phase not in ("idle", "error")
                                          else None)
+        changes["unsent"] = self.recovery.descriptions()
+        changes["history_enabled"] = self.history.enabled()
         await super().publish(**changes)
 
     @staticmethod
@@ -294,7 +325,7 @@ class OrderedController(Controller):
                     next_phrase=choices.describe(take.selected_pipeline) if progress and take.listener
                                 and take.listener.segments is None else None,
                     begun=progress.begun if progress else 0, delivering=bool(progress and progress.delivering),
-                    can_insert=getattr(take, 'waiting_text', None) is not None,
+                    can_insert=getattr(take, 'waiting_text', None) is not None and not take.history_only,
                     **(choices.describe(progress.plan) if progress else {}))
 
     def release_scripts(self):
@@ -475,8 +506,35 @@ class OrderedController(Controller):
             return dict(applied="current" if switched else "next", reason=reason,
                         recording_plan=self.state["recording_plan"], next_pipeline=choices.describe(saved))
 
+    async def insert_here(self, request):
+        if not await in_menu(self.runtime, await focus()):
+            raise ValueError("Focus Studio to insert a waiting result")
+        # Only the queue head which already reached its ordered turn is eligible.
+        # No await between checking that it is still waiting and claiming it.
+        for take in self.pending_takes:
+            if (type(request.get("id")) is int and take.recording == request["id"]
+                    and take.started == request.get("started")
+                    and take.waiting_text is not None and not take.claimed and not take.committed
+                    and not take.history_only and not take.abandoned):
+                take.claimed = take.committed = True
+                text, take.waiting_text = take.waiting_text, None
+                await self.refresh()
+                return dict(text=text)
+        raise ValueError("That recording is no longer waiting here")
+
     async def dispatch(self, request):
-        if request.get("command") == "apply-pipeline":
+        command = request.get("command")
+        if command == "status":
+            self.state["history_enabled"] = self.history.enabled()
+            self.state["unsent"] = self.recovery.descriptions()
+        if command in ("unsent-text", "discard-unsent"):
+            reply = self.recovery.request(request)
+            if command == "discard-unsent":
+                await self.publish()
+            return reply
+        if command == "insert-here":
+            return await self.insert_here(request)
+        if command == "apply-pipeline":
             return await self.apply_pipeline(request)
         if request.get("command") != "hold":
             return await super().dispatch(request)
@@ -577,7 +635,8 @@ class OrderedController(Controller):
         take.recording = self.recording - 1  # Controller.start increments it.
         take.execution = None
         take.started = time.time()
-        take.history_only = take.committed = False
+        take.history_only = take.committed = take.claimed = False
+        take.waiting_text = None
         take.turn.clear()
         take.settled.clear()
         self.pending_takes.append(take)
