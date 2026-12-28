@@ -245,6 +245,13 @@ class CanvasTests(WindowCase):
         wait(lambda: 'def shout_loud' in source.editor.text() and source.cursor[0] == self.text.split('\n').index(
             '    return said'), what='the cursor in its body')
 
+    def test_a_name_that_code_cannot_have_leaves_nothing_behind(self):
+        for name in 'class', 'trim', '2nd':
+            self.canvas.make_node(name, True, *self.canvas.find_spot())
+            self.assertEqual((self.text, self.window.shelf.drafts), (SOURCE, {}), name)
+        self.run_it('um hello')
+        self.assertEqual(self.bench.last['words'], 'Hello.')
+
     def test_places_are_kept_with_the_file(self):
         before = self.canvas.pieces['tidy'].pos()
         self.drag(self.at('tidy'), self.at('tidy') + QPoint(0, 90))

@@ -9,6 +9,7 @@ import ast
 from collections.abc import Iterator
 from dataclasses import dataclass
 import json
+import keyword
 import os
 from pathlib import Path
 import re
@@ -260,16 +261,15 @@ class Shelf:
         self.drafts.pop(path, None)
 
     def make(self, path: Path, doc='What this does with your words.', *, is_code=False) -> Path:
-        path = self.inside(path)
-        if path.exists():
+        path, text = self.inside(path), ''
+        if path.suffix == '.py':
+            name = re.sub(r'\W+', '_', path.stem).strip('_').lower() or 'mine'
+            if not name.isidentifier() or keyword.iskeyword(name):
+                raise CannotDo(f'`{name}` cannot be a name in Python')
+            path, text = path.with_name(f'{name}.py'), (BLANK_CODE if is_code else BLANK).format(name=name, doc=doc)
+        if path.exists():  # Only now is it known what it will be called.
             raise CannotDo(f'{path.name} is already there')
-        name = re.sub(r'\W+', '_', path.stem).strip('_').lower() or 'mine'
-        blank = (BLANK_CODE if is_code else BLANK) if path.suffix == '.py' else ''
-        if blank and not name.isidentifier():
-            raise CannotDo('Begin the name with a letter')
-        if blank:
-            path = path.with_name(f'{name}{path.suffix}')
-        self.write(path, blank.format(name=name, doc=doc) if blank else '')
+        self.write(path, text)
         return path
 
     def move(self, old: Path, new: Path) -> list[Path]:

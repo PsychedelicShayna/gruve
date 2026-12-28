@@ -6,6 +6,7 @@ draws what that text says.
 import ast
 from contextlib import contextmanager
 from dataclasses import replace
+import keyword
 from math import ceil
 import time
 
@@ -207,8 +208,9 @@ class Canvas(QGraphicsView):
         try:
             yield
         except (CannotDraw, CannotDo) as problem:
-            self.document.keep_draft()  # An import that was tried out does not count any more.
             self.said.emit(str(problem), True)
+        finally:
+            self.document.keep_draft()  # What was only tried out does not count any more.
 
     def apply(self, drawing, source=None, places=None):
         """Write a changed drawing. Returns new names by old ones."""
@@ -293,6 +295,10 @@ class Canvas(QGraphicsView):
         with self.changing():
             self.check()
             name = name.lower()
+            if not name.isidentifier() or keyword.iskeyword(name):
+                raise CannotDraw(f'`{name}` cannot be a name in Python')
+            if name in self.document.shelf.names(self.document.path):
+                raise CannotDraw(f'There is already a node called {name}')
             text = (BLANK_CODE if is_code else BLANK).format(name=name, doc='What this does with your words.')
             text = text.partition('\n\n\n')[2].rstrip('\n')
             function = tuples.find_functions(ast.parse(self.document.text))[self.name]

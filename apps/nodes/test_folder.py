@@ -77,6 +77,11 @@ class FolderTests(WindowCase):
         self.assertTrue(source.isAncestorOf(QApplication.focusWidget()))
         self.assertEqual(self.canvas.name, 'main')
 
+    def test_a_new_file_never_replaces_one_that_is_there(self):
+        for name in 'Main.py', 'main.py', 'MAIN .py':
+            self.window.make('graph', self.home / name)
+            self.assertEqual((self.home / 'main.py').read_text(), self.source, name)
+
     def test_the_source_lets_go_of_a_node_that_is_gone(self):
         self.canvas.setFocus()
         self.canvas.pick({'tidy'})
