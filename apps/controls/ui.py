@@ -2,7 +2,7 @@
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFrame, QScrollArea, QStackedWidget, QWidget, QMessageBox,
+    QApplication, QDialog, QFrame, QLabel, QScrollArea, QSizePolicy, QStackedWidget, QWidget, QMessageBox,
 )
 
 from .art import Orb
@@ -71,6 +71,32 @@ class Page(QScrollArea):
                  lambda _: self.shell.notify("Copied original words" if raw else "Copied result"))
 
 
+class Breadcrumb(QLabel):
+    """A linked pipeline path must leave room for status and the Back button."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFont(font(14))
+        self.setStyleSheet(f"background:transparent; color:{MUTED}")
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.set_path("Voice controls")
+
+    def set_path(self, path):
+        self.path = path
+        self.setAccessibleName(path)
+        self._fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        text = self.fontMetrics().elidedText(self.path, Qt.ElideMiddle, self.contentsRect().width())
+        self.setText(text)
+        self.setToolTip(self.path if text != self.path else "")
+
+
 class Shell(QDialog):
     def __init__(self, session, overrides=()):
         super().__init__()
@@ -86,13 +112,14 @@ class Shell(QDialog):
         self.screen_area = (QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()).availableGeometry()
         body = box(self, vertical=True, gap=13, margin=(23, 16, 16, 14))
         self.orb = Orb()
-        self.title = label("Voice controls", 14, MUTED)
+        self.title = Breadcrumb()
         heading = box(vertical=True, gap=2)
         heading.addWidget(label("GRUVE", 20, weight=600, spacing=2))
         heading.addWidget(self.title)
         self.status = label("Offline", 14, MUTED, 500)
         self.back_button = Button("Esc", self.back)
-        header = line(self.orb, heading, None, self.status, self.back_button, gap=13)
+        header = line(self.orb, heading, self.status, self.back_button, gap=13)
+        header.setStretch(1, 1)
         header.setContentsMargins(0, 0, 8, 0)
         body.addLayout(header)
         self.stack = QStackedWidget()
@@ -170,7 +197,7 @@ class Shell(QDialog):
 
     def _display(self):
         page = self.current
-        self.title.setText(page.title)
+        self.title.set_path(page.title)
         self.back_button.setText("‹  Back" if self.stack.count() > 1 else "Esc")
         self.back_button.setAccessibleName("Back" if self.stack.count() > 1 else "Close")
         self.fit(page)

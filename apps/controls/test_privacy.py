@@ -61,6 +61,25 @@ class SettingsTests(unittest.TestCase):
             if finally_:
                 finally_()
 
+    def test_long_pipeline_path_keeps_the_leaf_and_back_button_visible(self):
+        class Linked(Page):
+            title = "Filter Studio   /   " + "clean-up   /   " * 12 + "names.py"
+
+        self.shell.open(Linked)
+        self.session.changed.emit({"state": "idle", "queue_start": True})
+        self.app.processEvents()
+        title = self.shell.title
+        self.assertIn("…", title.text())
+        self.assertTrue(title.text().endswith("names.py"))
+        self.assertEqual(title.toolTip(), Linked.title)
+        self.assertEqual(title.accessibleName(), Linked.title)
+        self.assertLess(title.geometry().right(), self.shell.status.x())
+        self.assertLess(self.shell.back_button.geometry().right(), self.shell.width())
+        self.shell.back()
+        self.app.processEvents()
+        self.assertEqual(title.text(), Page.title)
+        self.assertEqual(title.toolTip(), "")
+
     def test_text_storage_preview_and_recognition_are_three_distinct_choices(self):
         history = self.session.history
         saved = history.start(1, "test", None, "before")
