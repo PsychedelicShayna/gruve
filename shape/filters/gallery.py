@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 from contextlib import contextmanager, ExitStack, nullcontext, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
@@ -426,23 +427,46 @@ def _check_prompts(doc, prepared):
             raise ValueError(f'{filename} needs {prompt.name}. Add its prompt before saving.')
 
 
+@dataclass(frozen=True)
+class Draft:
+    document: dict
+    stages: list
+    edits: dict
+    files: dict
+    introduced: set
+
+
+def draft(view, name, stamp, stages, changes, references):
+    """Resolve a proposed document under the caller's read lock, without publishing it."""
+    doc = view.document(name)
+    if doc['stamp'] != stamp:
+        raise Changed('The pipeline, a linked file or its use changed. Compare before saving.')
+    path = view.paths[name]
+    proposed = doc['stages'] if stages is None else stages
+    chain._validate(proposed)
+    introduced = {s['name'] for s in proposed if s['type'] == 'preset'} - set(view.graph[name])
+    for target in introduced:
+        if (not isinstance(references, dict) or target not in references or
+                references[target] != doc['references'].get(target)):
+            raise Changed(f'Review the saved version of {target} before linking it')
+    prepared = _prepare(path, doc, changes)
+    fileset = chain._files(path)
+    for filename, (target, source, mode) in prepared.items():
+        if source is None:
+            fileset.pop(filename, None)
+        elif mode == 0o700:
+            fileset[filename] = target
+    return Draft(doc, proposed, prepared, fileset, introduced)
+
+
 def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_action=False, references=None,
          separate_preview=False):
     """Commit one document. Capture legacy order before adding a file to a folder."""
     with chain.lock(home, shared=True):
         view = Library(home)
-        doc = view.document(name)
-        if doc['stamp'] != stamp:
-            raise Changed('The pipeline, a linked file or its use changed. Compare before saving.')
+        plan = draft(view, name, stamp, stages, changes, references)
+        doc, proposed, prepared = plan.document, plan.stages, plan.edits
         path = view.paths[name]
-        proposed = doc['stages'] if stages is None else stages
-        chain._validate(proposed)
-        introduced = {s['name'] for s in proposed if s['type'] == 'preset'} - set(view.graph[name])
-        for target in introduced:
-            if (not isinstance(references, dict) or target not in references or
-                    references[target] != doc['references'].get(target)):
-                raise Changed(f'Review the saved version of {target} before linking it')
-        prepared = _prepare(path, doc, changes)
         _check_prompts(doc, prepared)
         direct = library.active_path(home) if home.active_preset.is_symlink() else None
         if direct and any(source is None and target.resolve() == direct
@@ -451,13 +475,7 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
         write_order = proposed != doc['stages'] or bool(path.is_dir() and doc['legacy'] and prepared)
         if not prepared and not write_order:
             return doc
-        fileset = chain._files(path)
-        for filename, (target, source, mode) in prepared.items():
-            if source is None:
-                fileset.pop(filename, None)
-            elif mode == 0o700:
-                fileset[filename] = target
-        approval = _check_plan(view, doc, proposed, fileset, native=native, allow_luna=allow_luna,
+        approval = _check_plan(view, doc, proposed, plan.files, native=native, allow_luna=allow_luna,
                                allow_action=allow_action)
         if not native and doc['active'] and (prepared or proposed != doc['stages']):
             raise NativeOnly('Review changes to a pipeline in use in the native Studio.')
@@ -484,7 +502,7 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
         with chain.lock(home):
             final = Library(home)
             if (name not in final.paths or final.stamp(name) != stamp
-                    or any(t not in final.paths or final.stamp(t) != references[t] for t in introduced)
+                    or any(t not in final.paths or final.stamp(t) != references[t] for t in plan.introduced)
                     or snapshot is not None and _inventory(path) != snapshot):
                 raise Changed('The pipeline changed while preparing the save')
             with _publish(pairs, replacing=replacing, guard=home if prepared else None):

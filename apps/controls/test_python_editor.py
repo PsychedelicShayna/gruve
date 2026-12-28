@@ -276,6 +276,16 @@ class EditorTests(unittest.TestCase):
         self.assertFalse(self.timeline.draft.dirty)
         self.assertIn({"type": "preset", "name": "slow.py"}, list(nodes.scripts(self.timeline.draft.doc)))
 
+    def test_recognized_model_is_shown_as_skipped_instead_of_repeating_input(self):
+        self.timeline.new.click()
+        editor = self.editor()
+        with patch.object(nodes, "preview", return_value={"skipped": True, "exit": 0,
+                                                         "output": "echo", "stderr": "Requires OpenAI"}):
+            editor.sample.run()
+            self.wait(lambda: editor.sample.running is None)
+        self.assertEqual(editor.sample.status.text(), "Skipped offline")
+        self.assertEqual(editor.sample.output.toPlainText(), "Requires OpenAI")
+
     def test_invalid_or_empty_function_and_close_during_sample(self):
         self.timeline.new.click()
         editor = self.editor()
