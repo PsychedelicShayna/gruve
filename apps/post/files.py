@@ -64,9 +64,15 @@ def icon(kind):
     return QIcon(picture)
 
 
+def _files_at(path):
+    """The Python files that go where `path` goes: itself, or all that a folder holds."""
+    return sorted(path.rglob('*.py')) if path.is_dir() else [path]
+
+
 class Files(QTreeWidget):
     opened = Signal(object)     # A file that was chosen.
     changed = Signal(object)    # Files were made, moved or deleted. Carries a path to show, or None.
+    moved = Signal(object, object)   # A file or folder now has another path: (old, new). Sent before `changed`.
     refused = Signal(str)
     use_wanted = Signal(object)  # A post-processor to put to use.
 
@@ -162,12 +168,16 @@ class Files(QTreeWidget):
         self.move_into(moved.data(0, PATH), folder if folder.is_dir() else folder.parent)
 
     def move_into(self, path, folder):
+        if folder == path.parent:
+            return
+        was = _files_at(path)
         try:
-            if folder == path.parent:
-                return
-            self.changed.emit(self.home.move(path, folder))
+            target = self.home.move(path, folder)
         except (OSError, ValueError) as error:
-            self.refused.emit(str(error))
+            return self.refused.emit(str(error))
+        self.moved.emit(path, target)
+        self.changed.emit(target)
+        self._tell_what_is_left(was)
 
     def folder_for_new(self):
         """Where a new file goes: the chosen folder, or the folder of the chosen file."""
@@ -218,6 +228,7 @@ class Files(QTreeWidget):
         if path.is_file() and not Path(name).suffix:
             name += path.suffix
         target = path.with_name(name)
+        was = _files_at(path)
         try:
             if self.home.is_graph(path):
                 usable(target.stem, True)
@@ -228,22 +239,24 @@ class Files(QTreeWidget):
             self.refused.emit(str(error))
             return None
         self.home.forget()
+        self.moved.emit(path, target)
         self.changed.emit(target)
-        self._tell_what_is_left(path)
+        self._tell_what_is_left(was)
         return target
 
     def delete(self, path):
+        was = _files_at(path)
         try:
             self.home.trash(path)
         except OSError as error:
             self.refused.emit(str(error))
             return
         self.changed.emit(None)
-        self._tell_what_is_left(path)
+        self._tell_what_is_left(was)
 
     def _tell_what_is_left(self, gone):
-        """A post-processor that dictation runs was renamed or deleted: say what dictation still has."""
-        if left := left_behind(self.home, gone):
+        """Post-processors that dictation runs were renamed, moved or deleted: say what dictation still has."""
+        if left := next(filter(None, (left_behind(self.home, path) for path in gone)), ''):
             self.refused.emit(left)
 
     def duplicate(self, path):

@@ -737,6 +737,29 @@ class FilesTests(WindowCase):
         self.assertFalse(window.start.isHidden())
         self.assertEqual(len(list((self.home.root / '.trash').iterdir())), 2)   # Deleted is moved aside, not destroyed.
 
+    def test_what_is_not_saved_goes_with_a_file_that_is_renamed_or_moved(self):
+        window, files = self.window, self.window.files
+        window.add('upper', QPointF(0, 0), 'words')
+        prompt = files.new('text', 'prompt.md')
+        window.source.setPlainText('typed and not saved')
+        renamed = files.rename(self.mine, 'tidied')
+        self.assertEqual((window.document.path, window.document.unsaved), (renamed, True))
+        self.assertIn('loud', window.canvas.nodes)
+        self.assertNotIn('loud', renamed.read_text())                  # A rename is not a save.
+        window.undo()                                                  # And what was done before it can still be undone.
+        self.assertNotIn('loud', window.canvas.nodes)
+        window.redo()
+        files.new('folder', 'work', folder=self.home.root)
+        files.move_into(renamed, self.home.root / 'work')
+        files.move_into(prompt, self.home.root / 'work')
+        kept = files.rename(self.home.root / 'work', 'kept')           # A folder takes what is open from it along.
+        self.assertEqual(sorted(held.path.relative_to(kept).as_posix() for held in window.unsaved()),
+                         ['prompt.md', 'tidied.py'])
+        window.save()
+        self.assertIn('loud', (kept / 'tidied.py').read_text())
+        self.assertEqual((kept / 'prompt.md').read_text(), 'typed and not saved')
+        self.assertEqual(sorted(path.name for path in self.home.root.rglob('*') if path.is_file()), ['prompt.md', 'tidied.py'])
+
     def test_the_menu_of_a_row_and_of_the_folder(self):
         files = self.window.files
         nodes = self.write('house.py', 'def shout(text):\n    return text.upper()\n')
@@ -817,6 +840,13 @@ class SavingAndUsingTests(WindowCase):
         self.assertIn(f'GRUVE dictation still has cleanup.post.py in {there}, which ran cleanup.py', window.said[-1])
         window.files.rename(renamed, 'again')                         # Nothing runs tidied.py: nothing to say.
         self.assertNotIn('tidied', window.said[-1])
+        again = window.files.rename(self.home.root / 'again.py', 'cleanup')
+        QTest.mouseClick(window.use_button, Qt.LeftButton)            # In use once more, and then moved with its folder.
+        QTest.mouseClick(window.using.write, Qt.LeftButton)
+        window.using.close()
+        window.files.new('folder', 'work', folder=self.home.root)
+        window.files.move_into(again, self.home.root / 'work')
+        self.assertIn('which ran cleanup.py', window.said[-1])
 
     def test_the_command_names_the_home_for_a_file_in_a_folder_below_it(self):
         inner = self.write('work/tickets.py', '(heard | paste,)\n')

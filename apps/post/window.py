@@ -286,6 +286,7 @@ class Window(QWidget):
 
     def _wire(self):
         self.files.opened.connect(self.open)
+        self.files.moved.connect(self._files_moved)
         self.files.changed.connect(self._files_changed)
         self.files.refused.connect(self.say)
         self.files.use_wanted.connect(self.use)
@@ -998,6 +999,20 @@ class Window(QWidget):
         self._running = None
 
     # The folder.
+
+    def _files_moved(self, old, new):
+        """A file or folder has another path. What is open from it stays open, with what is not saved."""
+        def now(path):
+            return new / path.relative_to(old) if path == old or old in path.parents else path
+        for held in (self.documents, self.buffers):
+            for path in [path for path in held if now(path) != path]:
+                held[now(path)] = held.pop(path)
+                held[now(path)].path = now(path)
+        for kept in (self.takes, self.runs):
+            for path in [path for path in kept if now(path) != path]:
+                kept[now(path)] = kept.pop(path)
+        self.came_from = [now(path) for path in self.came_from]
+        self._drawn, self._running = (now(path) if path is not None else None for path in (self._drawn, self._running))
 
     def _files_changed(self, show):
         self.home.forget()
