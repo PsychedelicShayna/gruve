@@ -31,6 +31,14 @@ STARTER = '''from gruve.post import Value
 def process(value: Value) -> Value:
     return value.map(lambda text: " ".join(text.split()))
 '''
+NEW_SCORE = '''from gruve.post import Model, Value, score
+
+
+async def process(value: Value) -> Value:
+    model = Model("openai", "gpt-6-luna")
+    result = await score(model, value.text or "", question="Is the speaker asking a question?")
+    return value.with_data(question=result["question"])
+'''
 NEW_MODEL = '''from gruve.post import Model, Value, ask
 
 

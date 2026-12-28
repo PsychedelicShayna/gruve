@@ -117,6 +117,7 @@ class Call:
     options: dict
     legacy: bool
     name: str
+    operation: str
 
     def rewrite(self, text, options):
         changed = {k: v for k, v in options.items() if self.options.get(k) != v}
@@ -125,7 +126,7 @@ class Call:
         if self.legacy:
             return source_files.configure(text, changed)
         provider = options["provider"]
-        if provider in ("openai", "anthropic"):
+        if self.operation != "score" and provider in ("openai", "anthropic"):
             source_files.validate_settings(options)
         parts = [repr(provider), repr(options["model"])]
         parts.extend(f"{k}={v!r}" for k, v in options.items() if k in ("effort", "tier", "thinking"))
@@ -142,7 +143,12 @@ def calls(text):
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
         return ()
-    models = {key for key, value in bindings(tree).items() if value == "Model"}
+    names = bindings(tree)
+    models = {key for key, value in names.items() if value == "Model"}
+    # Only narrow the form when a single GRUVE operation can be identified.
+    operations = {names.get(expr.func.id) for expr in ast.walk(tree)
+                  if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)} & {"ask", "score"}
+    operation = operations.pop() if len(operations) == 1 else ""
     offsets = [0]
     for row in text.splitlines(keepends=True):
         offsets.append(offsets[-1] + len(row.encode()))
@@ -171,7 +177,8 @@ def calls(text):
         else:
             continue
         results.append(Call(offsets[call.lineno-1] + call.col_offset,
-                            offsets[call.end_lineno-1] + call.end_col_offset, call.lineno, options, legacy, name))
+                            offsets[call.end_lineno-1] + call.end_col_offset, call.lineno, options, legacy, name,
+                            "ask" if legacy else operation))
     return tuple(sorted(results, key=lambda x: x.start))
 
 
@@ -195,11 +202,16 @@ class ModelDialog(QDialog):
         self.setStyleSheet(STYLE)
         self.setMinimumWidth(430)
         body = box(self, vertical=True, gap=13, margin=20)
-        body.addLayout(line(label("Edit model", 19, weight=600), None, caption(f"Line {call.line}")))
+        title = {"ask": "Generate text", "score": "Score a decision"}.get(call.operation, "Edit model")
+        body.addLayout(line(label(title, 19, weight=600), None, caption(f"Line {call.line}")))
         form = QFormLayout()
         form.setSpacing(10)
         self.call = call
-        self.provider = combo(["openai", "anthropic", "openrouter"])
+        choices = {"ask": ["openai", "anthropic"], "score": ["openai", "openrouter"]}
+        providers = choices.get(call.operation, ["openai", "anthropic", "openrouter"])
+        if call.options["provider"] not in providers:
+            providers.append(call.options["provider"])
+        self.provider = combo(providers)
         self.provider.setCurrentText(call.options["provider"])
         self.provider.setEnabled(not call.legacy)
         self.model = combo([])
@@ -228,11 +240,13 @@ class ModelDialog(QDialog):
     def update_provider(self, *_):
         provider = self.provider.currentText()
         self.model.clear()
-        self.model.addItems({"openai": [post.LUNA.name, "gpt-6.1-terra", "gpt-6-luna-decisions"],
-                             "anthropic": [post.HAIKU.name], "openrouter": [post.JEV.name]}[provider])
-        self.form.setRowVisible(self.tier, provider == "openai")
-        self.form.setRowVisible(self.thinking, provider == "anthropic")
-        self.form.setRowVisible(self.effort, provider != "openrouter")
+        scoring = self.call.operation == "score"
+        openai = [post.LUNA.name] if scoring else [post.LUNA.name, "gpt-6.1-terra"]
+        self.model.addItems({"openai": openai, "anthropic": [post.HAIKU.name],
+                             "openrouter": [post.JEV.name]}[provider])
+        self.form.setRowVisible(self.tier, not scoring and provider == "openai")
+        self.form.setRowVisible(self.thinking, not scoring and provider == "anthropic")
+        self.form.setRowVisible(self.effort, not scoring and provider != "openrouter")
         self.tier.setCurrentText("priority" if provider == "openai" else "default")
         self.effort.setCurrentText("low")
 

@@ -95,6 +95,20 @@ class Models(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await score(JEV, "x", topic="question")
 
+    async def test_decision_starter_keeps_text_and_attaches_a_probability(self):
+        from . import studio, Value
+        from .runtime import Runtime
+        from ..service.pipeline import Home
+        home = Home(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        home.ensure()
+        entry = studio.make_processor(home, "Tag questions", source=studio.NEW_SCORE)
+        self.client.return_value = b'{"answers":[{"name":"question","type":"predicate","probability":0.37}]}'
+        result = await Runtime(home.presets).evaluate(entry.path, Value("Tomorrow morning"))
+        self.assertEqual(result.delivery, "Tomorrow morning")
+        self.assertEqual(result.values[0].data["question"], .37)
+        self.assertEqual(self.client.call_args.args[1], "/v1/decisions")
+        self.assertEqual(self.client.call_args.args[3]["model"], LUNA.name)
+
     async def test_instructions_are_arbitrary_and_haiku_is_called_directly(self):
         self.client.return_value = b'{"stop_reason":"end_turn","content":[{"type":"text","text":"new"}]}'
         self.assertEqual(await ask(HAIKU, "original", instructions="Make a title."), "new")

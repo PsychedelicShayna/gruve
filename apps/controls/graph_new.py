@@ -9,7 +9,10 @@ from .theme import Button, Choice, MUTED, RED, SKY, box, caption, label, line, n
 STARTS = {
     "tidy": ("Tidy spaces", studio.STARTER, "Collapse repeated spaces and line breaks into one space."),
     "blank": ("Blank Python function", "def process(value):\n    return value\n", "Pass text through unchanged until you edit the function."),
-    "model": ("Model call · OpenAI", studio.NEW_MODEL, "Running this function sends text to OpenAI. You can change the model in Source."),
+    "score": ("Decision score · OpenAI", studio.NEW_SCORE,
+              "Send text to OpenAI and keep the original words. Inspect the question probability with { }."),
+    "model": ("Rewrite text · OpenAI", studio.NEW_MODEL,
+              "Running this function sends text to OpenAI. You can change the model in Source."),
 }
 
 

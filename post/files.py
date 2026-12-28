@@ -29,9 +29,9 @@ def bindings(tree):
     happens to be called prompt, node, instructions or Model.
     """
     exports = {
-        "gruve.post": ("node", "prompt", "Model", "graph"),
+        "gruve.post": ("node", "prompt", "Model", "graph", "ask", "score"),
         "gruve.post.diagram": ("node", "graph"),
-        "gruve.post.models": ("prompt", "Model"),
+        "gruve.post.models": ("prompt", "Model", "ask", "score"),
         "gruve.shape.filters.cleanup": ("instructions",),
     }
     imports = {a for stmt in tree.body if isinstance(stmt, ast.ImportFrom) and not stmt.level

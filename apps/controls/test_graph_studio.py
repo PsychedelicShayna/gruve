@@ -248,6 +248,23 @@ class Workspace(unittest.TestCase):
         self.assertEqual(call.rewrite(adapter, ModelDialog(self.page, call).options()), adapter)
         self.assertEqual(definition("ask")[0].name, "models.py")
 
+    def test_model_form_offers_appropriate_providers_for_scores_and_text(self):
+        def providers(dialog):
+            return [dialog.provider.itemText(i) for i in range(dialog.provider.count())]
+        text = ModelDialog(self.page, calls(studio.NEW_MODEL)[0])
+        self.assertEqual(providers(text), ["openai", "anthropic"])
+        scoring, = calls(studio.NEW_SCORE)
+        dialog = ModelDialog(self.page, scoring)
+        self.assertEqual(providers(dialog), ["openai", "openrouter"])
+        self.assertEqual(dialog.options(), {"provider": "openai", "model": "gpt-6-luna"})
+        dialog.provider.setCurrentText("openrouter")
+        modified = scoring.rewrite(studio.NEW_SCORE, dialog.options())
+        self.assertIn("typesafe/jev-1.16", modified)
+        self.assertNotIn("effort=", modified)
+        dialog.provider.setCurrentText("openai")
+        self.assertEqual(dialog.model.count(), 1)
+        self.assertEqual(dialog.model.currentText(), "gpt-6-luna")
+
     def test_create_edit_test_and_save_linked_code_without_leaving_the_graph(self):
         p = self.page
         p.sidebar.create.click()
