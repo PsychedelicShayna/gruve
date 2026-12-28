@@ -27,9 +27,7 @@ def main(arguments=None):
     arguments = sys.argv[1:] if arguments is None else arguments
     if arguments[:1] == ['run']:
         from ...shape.nodes import run
-        home = find_home()
-        prepare(home)
-        return run.main(arguments[1:], home=home)
+        return run.main(arguments[1:], home=find_home(), prepare=prepare)
     parser = argparse.ArgumentParser(prog='gruve-post-processors', description=__doc__)
     parser.add_argument('file', nargs='?', type=Path, help='What to open: a file in your folder')
     parser.add_argument(

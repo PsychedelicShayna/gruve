@@ -47,7 +47,8 @@ def go(path, name, said, home, for_real, tell=None, pretend=None, haste=1.0):
     return running.run(node, said, world=where, tell=tell, pretend=pretend)
 
 
-def main(arguments=None, home=None):
+def main(arguments=None, home=None, prepare=None):
+    """`prepare` fills a folder that is not there yet."""
     parser = argparse.ArgumentParser(prog='gruve-post-processors run', description=__doc__.partition('\n')[0])
     parser.add_argument('file', nargs='?', help='A file in your folder, or file:node for one node in it. '
                         'Without it, the one that is marked “In use” in the window')
@@ -55,6 +56,8 @@ def main(arguments=None, home=None):
     parser.add_argument('--for-real', action='store_true', help='Paste, write and ask models')
     parser.add_argument('--events', action='store_true', help=argparse.SUPPRESS)
     options = parser.parse_args(arguments)
+    if prepare and options.home:
+        prepare(options.home)
     chosen = options.file or options.home and Shelf(options.home).recall('state').get('in_use')
     if not chosen:
         parser.error('say which file to run, or mark one as “In use” in the window')
