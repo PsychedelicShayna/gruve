@@ -82,7 +82,23 @@ class FolderTests(WindowCase):
             self.window.make('graph', self.home / name)
             self.assertEqual((self.home / 'main.py').read_text(), self.source, name)
 
+    def test_what_waits_for_a_click_does_not_outlive_a_move(self):
+        self.canvas.document.replace(self.source.replace('paste(tidy)', "append(tidy, file='log.md')"))
+        self.window.save_all()
+        (self.home / 'log.md').write_text('')
+        self.run_it('hello')
+        self.assertTrue(self.bench.acts)
+        self.window.move_file(self.home / 'log.md', self.home / 'kept.md')
+        self.assertEqual(self.bench.acts, [])
+        self.assertIn("file='kept.md'", self.text)
+
     def test_the_source_lets_go_of_a_node_that_is_gone(self):
+        self.canvas.setFocus()
+        self.canvas.document.replace(self.source.replace('paste(tidy)', 'cut := trim(tidy)'))
+        self.canvas.pick({'cut'})
+        self.assertEqual(self.window.source.title.text(), 'trim')
+        self.canvas.document.undo(-1)
+        self.assertEqual(self.window.source.path, self.home / 'main.py')
         self.canvas.setFocus()
         self.canvas.pick({'tidy'})
         self.canvas.group('both')

@@ -708,7 +708,7 @@ class Window(QWidget):
             levels.pop()
         self.levels = levels
         if levels:
-            self._show_level()
+            self._show_level(is_new=True)  # What waits for a click may be about a file that has moved.
         else:
             self.open_something()
 

@@ -136,8 +136,9 @@ class Canvas(QGraphicsView):
                 self.wires.append(wire)
                 self.scene().addItem(wire)
         self._route()
-        self.selection &= set(self.pieces)
         self._show_states()
+        if not self.selection <= set(self.pieces):
+            self.pick(self.selection)  # Whoever shows what is selected has to know that it is gone.
 
     def _route(self):
         """Wires go around the cards that are not theirs, above their names or below what came out of them."""
