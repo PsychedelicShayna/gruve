@@ -20,4 +20,4 @@ def without_first_word(text):
     told   := kept | notify("Noted"),
 )
 
-# layout: heard=40,190 kind=230,150 prose=570,50 pasted=860,50 order=570,180 note=570,320 kept=860,320 told=1090,320
+# layout: heard=40,150 kind=230,150 prose=570,50 pasted=860,50 order=570,180 note=570,320 kept=860,320 told=1090,320

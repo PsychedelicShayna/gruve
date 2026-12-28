@@ -52,7 +52,7 @@ class NodeItem(QGraphicsObject):
         wide = max(title + (58 if self.is_heard else 34), min(text, 206) + 34, 150) + (names + 14 if names else 0)
         self.width = math.ceil(min(wide, 330) / GRID) * GRID
         rows = len(self.outputs) if len(self.outputs) > 1 else 0
-        self.height = max(56, 24 + rows * OUTPUT_ROW + 8) if rows else (46 if self.is_heard else 56)
+        self.height = max(56, 24 + rows * OUTPUT_ROW + 8) if rows else 56
         badge = self.gate if self.shows_gate else ''
         self.badge = QFontMetricsF(theme.mono(10, 600)).horizontalAdvance(badge) + 14 if badge else 0
 
@@ -194,10 +194,10 @@ class NodeItem(QGraphicsObject):
             painter.drawRoundedRect(QRectF(16 + i * 5, body.center().y() - tall / 2, 3, tall), 1.5, 1.5)
         painter.setPen(theme.color(theme.INK))
         painter.setFont(theme.font(14, 600))
-        painter.drawText(QPointF(54, 20), 'heard')
+        painter.drawText(QPointF(54, 25), 'heard')
         painter.setPen(theme.color(theme.MUTED))
         painter.setFont(theme.font(11))
-        painter.drawText(QPointF(54, 35), 'what you said')
+        painter.drawText(QPointF(54, 40), 'what you said')
 
     def _paint_pins(self, painter, stripe):
         hot = self.canvas.hot_pin if self.canvas.hot_node is self else None
@@ -337,7 +337,7 @@ class EdgeItem(QGraphicsPathItem):
 
 def auto_layout(specs, layout):
     """A position for every node: the one it has, or a column by how far it is from `heard`."""
-    left, top = layout.get('heard', (40, 150))
+    left, top = layout.get('heard', (40, 140))
     places = {'heard': (left, top)}
     depth, columns = {'heard': 0}, {}
     for spec in specs:
@@ -346,7 +346,7 @@ def auto_layout(specs, layout):
     for spec in specs:   # A row of nodes lies on one line with `heard`, and a column is centred on it.
         column = columns[depth[spec.name]]
         row = column.index(spec.name) - (len(column) - 1) / 2
-        places[spec.name] = layout.get(spec.name, (left - 50 + depth[spec.name] * 240, round(top - 10 + row * 110)))
+        places[spec.name] = layout.get(spec.name, (left - 40 + depth[spec.name] * 240, round(top + row * 110)))
     return places
 
 
@@ -377,8 +377,7 @@ class Canvas(QGraphicsView):
         self.nodes, self.edges = {}, []
         self.phase, self.hint = 0.0, ''
         self.stale = False   # The source has a mistake: what is drawn is the last graph that could be read.
-        self.foot = ('Right-click for everything   ·   drag from a dot to wire   ·   A adds after a node or into an edge'
-                     '   ·   Delete removes   ·   F2 renames')
+        self.foot = 'Right-click adds and changes   ·   drag from a dot to wire   ·   Ctrl+0 shows all'
         self.hot_node = self.hot_pin = self.wiring = self.wiring_target = None
         self._drag_from = None
         self._pulse = QTimer(self)
@@ -391,7 +390,7 @@ class Canvas(QGraphicsView):
 
     def show_graph(self, document, keep_view=True):
         """Draw the graph of the document again, keeping what was selected."""
-        chosen = self.selection()
+        chosen, before = self.selection(), set(self.nodes)
         self.scene().blockSignals(True)
         self.scene().clear()
         self.nodes, self.edges = {}, []
@@ -417,6 +416,8 @@ class Canvas(QGraphicsView):
         self.select(chosen)
         if not keep_view:
             self.center_on_graph()
+        elif set(self.nodes) - before:
+            self.keep_in_view()
         self.viewport().update()
 
     def _tip(self, node):
@@ -435,15 +436,22 @@ class Canvas(QGraphicsView):
         self.scene().setSceneRect(bounds.adjusted(-600, -400, 600, 400) if not bounds.isNull()
                                   else QRectF(-600, -400, 1800, 1200))
 
-    def center_on_graph(self):
+    def center_on_graph(self, at_most=1.0):
+        """Show the whole graph, made smaller if it has to be, but never too small to read."""
         bounds = self.scene().itemsBoundingRect()
         if bounds.isNull():
             return
         self.resetTransform()
-        room = self.viewport().rect().adjusted(30, 30, -30, -30)
-        scale = min(1.0, room.width() / max(bounds.width(), 1), room.height() / max(bounds.height(), 1))
+        room = self.viewport().rect().adjusted(30, 30, -30, -50)
+        scale = min(at_most, room.width() / max(bounds.width(), 1), room.height() / max(bounds.height(), 1))
         self.scale(max(scale, 0.6), max(scale, 0.6))
         self.centerOn(bounds.center())
+
+    def keep_in_view(self):
+        """After a node was added: if part of the graph left the view, show all of it again."""
+        seen = self.mapToScene(self.viewport().rect()).boundingRect()
+        if not seen.contains(self.scene().itemsBoundingRect()):
+            self.center_on_graph(self.transform().m11())
 
     def drawBackground(self, painter, rect):
         painter.fillRect(rect, theme.color(theme.GROUND))

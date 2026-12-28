@@ -19,4 +19,4 @@ def fix_names(text):
     pasted  := wrapped | paste,
 )
 
-# layout: heard=40,150 plain=230,134 prose=430,134 named=630,134 wrapped=830,134 pasted=1080,134
+# layout: heard=40,134 plain=230,134 prose=430,134 named=630,134 wrapped=830,134 pasted=1080,134

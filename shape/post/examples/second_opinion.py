@@ -16,4 +16,4 @@ so `prefer` takes the words as they were heard instead.
     final  := prefer(good, words) | paste,
 )
 
-# layout: heard=40,190 words=230,174 haiku=420,70 luna=420,280 one=700,70 two=700,280 chosen=1000,174 good=1200,174 final=1480,174
+# layout: heard=40,174 words=230,174 haiku=420,70 luna=420,280 one=700,70 two=700,280 chosen=1000,174 good=1200,174 final=1480,174

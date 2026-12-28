@@ -189,6 +189,18 @@ class CanvasAndSourceTests(WindowCase):
         self.assertGreater(words.pos().x(), plain.pos().x() + plain.width + 30)
         self.assertEqual(canvas.selection(), (['plain'], []))
 
+    def test_a_graph_that_grows_stays_in_view(self):
+        window, canvas = self.window, self.window.canvas
+        window.resize(1900, 900)
+        QTest.qWait(20)
+        canvas.center_on_graph()
+        was = canvas.transform().m11()
+        window.insert('upper', ('ready', None, 'pasted'))
+        seen = canvas.mapToScene(canvas.viewport().rect()).boundingRect()
+        for name in ('heard', 'loud', 'pasted'):
+            self.assertTrue(seen.contains(canvas.nodes[name].sceneBoundingRect()), name)
+        self.assertTrue(0.6 <= canvas.transform().m11() < was)   # Smaller, but still to be read.
+
     def test_edges_are_drawn_by_the_document_only(self):
         """A second edge into a node, a gate for it, and an edge that would loop."""
         window = self.window

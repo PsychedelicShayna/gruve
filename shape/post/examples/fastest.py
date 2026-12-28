@@ -17,4 +17,4 @@ def name_the_winner(envelope):
     final := prefer(quick, words) | paste,
 )
 
-# layout: heard=40,190 words=230,174 haiku=420,80 luna=420,268 quick=730,174 final=960,174
+# layout: heard=40,174 words=230,174 haiku=420,80 luna=420,268 quick=730,174 final=960,174

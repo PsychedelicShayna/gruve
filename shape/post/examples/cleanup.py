@@ -16,4 +16,4 @@ def no_trailing_space(text):
     pasted  := ready | paste,
 )
 
-# layout: heard=40,150 words=230,134 cleaned=420,50 ready=740,134 pasted=970,134
+# layout: heard=40,134 words=230,134 cleaned=420,50 ready=740,134 pasted=970,134
