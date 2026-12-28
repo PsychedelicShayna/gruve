@@ -36,36 +36,55 @@ def running(pid):
 
 class OptionalTests(unittest.TestCase):
     """Use the same named-test launcher as a real job, with no dependency on a particular Qt install."""
-    def group(self, *names):
+    def group(self, name, *tests):
         from .python.run_tests import run_in
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
-            (base/'optional.py').write_text('import unittest\nraise unittest.SkipTest("Qt is optional")\n')
+            (base/'optional.py').write_text('import unittest\nprint("imported")\nraise unittest.SkipTest("Qt is optional")\n')
             (base/'broken.py').write_text('raise ImportError("invalid adapter import")\n')
+            (base/'constructor.py').write_text(
+                'import unittest\n'
+                'class Example(unittest.TestCase):\n'
+                '    def __init__(self, name): raise unittest.SkipTest("bad constructor")\n'
+                '    def test_one(self): pass\n')
             (base/'present.py').write_text(
                 'import unittest\n'
                 'class Example(unittest.TestCase):\n'
                 '    def test_present(self): print("ran the test")\n'
                 '    def test_failure(self): self.fail("deliberate failure")\n')
             with patch.dict(os.environ, PYTHONPATH=folder):
-                result, _ = run_in(folder, list(names))
+                result, _ = run_in(folder, name, list(tests) or [name])
         return result
 
-    def test_explicit_skip_at_import_does_not_hide_the_other_named_tests(self):
-        for optional in ('optional', 'optional.Example.test_missing'):
-            with self.subTest(name=optional):
-                result = self.group(optional, 'present.Example.test_present')
+    def test_import_skip_is_reported_once_for_the_whole_file_or_the_selected_methods(self):
+        for tests in ([], ['optional.Example.test_one', 'optional.Example.test_two']):
+            with self.subTest(tests=tests):
+                result = self.group('optional', *tests)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn('ran the test', result.stdout)
-                self.assertIn('Ran 2 tests', result.stderr)
+                self.assertEqual(result.stdout.count('imported'), 1)
+                self.assertIn('Qt is optional', result.stderr)
                 self.assertIn('skipped=1', result.stderr)
+        present = self.group('present', 'present.Example.test_present')
+        self.assertEqual(present.returncode, 0, present.stderr)
+        self.assertIn('ran the test', present.stdout)
 
-    def test_missing_imports_and_failures_still_fail_the_job(self):
-        for name, message in [('broken', 'invalid adapter import'), ('present.Example.test_failure', 'deliberate failure')]:
+    def test_failures_and_constructor_exceptions_still_fail_the_job(self):
+        for name, message in [('broken', 'invalid adapter import'), ('present', 'deliberate failure'),
+                              ('constructor', 'bad constructor')]:
             with self.subTest(name=name):
-                result = self.group('optional', name)
+                result = self.group(name)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+
+    def test_direct_invocation_refuses_to_import_tests_without_the_private_runner(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder)/'probe.py').write_text('raise AssertionError("imported the test")\n')
+            job = CONTAIN.with_name('run_group.py')
+            result = subprocess.run([sys.executable, '-P', job, 'probe', 'probe'], capture_output=True, text=True,
+                                    env={'PYTHONPATH': folder}, cwd=folder)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('core/python/run_tests.py', result.stderr)
+            self.assertNotIn('imported the test', result.stderr)
 
 
 class SafeguardTests(unittest.TestCase):

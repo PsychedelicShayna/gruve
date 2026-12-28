@@ -61,10 +61,10 @@ def split(name, path):
 def run(job):
     name, tests = job
     with tempfile.TemporaryDirectory(prefix='gruve-') as home:
-        return name, *run_in(home, tests)
+        return name, *run_in(home, name.split()[0], tests)
 
 
-def run_in(home, tests):
+def run_in(home, module, tests):
     private = 'XDG_', 'BNUUY_', 'GRUVE_', 'PULSE_', 'PIPEWIRE_'
     screen = 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'SWAYSOCK', 'I3SOCK', 'DBUS_SESSION_BUS_ADDRESS'
     env = {key: value for key, value in os.environ.items() if not key.startswith(private) and key not in screen}
@@ -73,7 +73,7 @@ def run_in(home, tests):
     env['PATH'] = path_in_test(env.get('PATH', os.defpath))
     env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(HERE), env.get('PYTHONPATH')]))
     began = time.monotonic()
-    result = subprocess.run([sys.executable, HERE / 'contain.py', sys.executable, '-P', HERE / 'run_group.py', *tests],
+    result = subprocess.run([sys.executable, HERE / 'contain.py', sys.executable, '-P', HERE / 'run_group.py', module, *tests],
                             cwd=ROOT, env=env, capture_output=True, text=True)
     return result, time.monotonic() - began
 
