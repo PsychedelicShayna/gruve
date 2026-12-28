@@ -49,9 +49,24 @@ class Command(FolderCase):
     def test_nothing_to_paste_is_no_failure(self):
         self.assertEqual(self.command("notes.py", "--function", "quiet"), (0, "", "thinking\nNothing to paste.\n"))
 
-    def test_a_trace_names_every_node(self):
-        trace = self.command("notes.py", "--trace")[2]
-        self.assertIn("ms  loud = 'HELLO'", trace)
+    def test_a_trace_says_what_became_of_every_wire(self):
+        self.write("ways.py", """\
+from gruve.nodes import *
+
+def sort(text): return text, None
+def fail(text): raise ValueError("no")
+
+@graph
+def process(heard):
+    a, b = sort(heard)
+    copy(fail(a))
+    return paste(b or a)
+""")
+        status, pasted, said = self.command("ways.py", "--trace")
+        self.assertEqual((status, pasted), (1, "hello\n"))
+        self.assertCountEqual([line.partition(" ms  ")[2] for line in said.splitlines() if " ms  " in line], [
+            "heard = 'hello'", "a = 'hello'", "b = nothing", "fail = failed: ValueError: no (ways.py:4)",
+            "copy = did not run: `fail` failed", "or = 'hello'", "paste = 'hello'", "return = 'hello'"])
 
     def test_a_file_can_be_named_from_its_folder(self):
         self.assertEqual(self.command("notes.py", "--home", self.home, cwd="/")[:2], (0, "HELLO\n"))

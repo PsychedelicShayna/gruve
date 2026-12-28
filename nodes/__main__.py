@@ -53,11 +53,24 @@ class Report:
             others = "".join(f", {other}" for other in event["others"])
             self.say(f"{'would ' if event['held'] else ''}{event['name']}: {event['value']}{others}")
         elif kind == "node" and self.is_tracing and event["state"] != "running":
-            place = f" ({event['file']}:{event['line']})" if event["state"] == "failed" else ""
-            what = repr(event["value"]) if "value" in event else f"{event['state']}: {event['why']}{place}"
-            self.say(f"{event['ms']:>6} ms  {event['node']} = {what}")
+            for name, what in self.describe(event):
+                self.say(f"{event['ms']:>6} ms  {name} = {what}")
         elif kind == "done":
             self.done = event
+
+    @staticmethod
+    def describe(event):
+        """What a node gave, for each of its wires."""
+        if event.get("parts"):
+            return [(name, "nothing" if value is None else repr(value)) for name, value in event["parts"].items()]
+        if "value" in event:
+            what = repr(event["value"])
+        elif event["why"].startswith("did not run"):  # The reason is in another line.
+            what = event["why"]
+        else:
+            place = f" ({event['file']}:{event['line']})" if event["state"] == "failed" else ""
+            what = f"{event['state']}: {event['why']}{place}"
+        return [(event["node"], what)]
 
     def finish(self):
         """Say how it ended, as text and as a status."""
