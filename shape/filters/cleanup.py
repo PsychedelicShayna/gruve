@@ -115,8 +115,11 @@ def _connection(host):
     return http.client.HTTPSConnection(host, context=context, timeout=10)
 
 
-def clean(text, *, provider, model, prompt, effort='low', thinking='disabled', tier='priority'):
-    """Transform one transcript. Provider credentials never enter a script or command line."""
+def clean(text, *, provider, model, prompt, effort='low', thinking='disabled', tier='priority', on_connect=None):
+    """Transform one transcript. Provider credentials never enter a script or command line.
+
+    `on_connect` gets the open connection, so that a caller who no longer needs the answer can end it.
+    """
     if not text.strip() or not prompt.strip() or len(text.encode()) > MAX_INPUT:
         raise CleanupError('Check the input and cleanup instructions')
     try:
@@ -127,6 +130,8 @@ def clean(text, *, provider, model, prompt, effort='low', thinking='disabled', t
         try:
             connection.connect()
             connection.sock.settimeout(TIMEOUT)
+            if on_connect:
+                on_connect(connection)
             connection.request('POST', path, json.dumps(body, ensure_ascii=False).encode(), headers)
             with connection.getresponse() as response:
                 if response.status != 200:
