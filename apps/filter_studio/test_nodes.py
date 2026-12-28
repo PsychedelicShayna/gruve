@@ -62,7 +62,7 @@ class NodeTest(unittest.TestCase):
         with patch.object(nodes, '_try') as run:
             nodes.preview(nodes.executable(body), '', threading.Event())
         self.assertTrue(run.call_args.args[0].startswith(body))
-        self.assertTrue(run.call_args.kwargs['isolated'])
+        self.assertEqual(run.call_args.kwargs['filename'], 'node.py')
 
     def test_node_cannot_escape_or_replace_an_existing_file(self):
         outside = self.home.root / 'outside.py'
@@ -133,6 +133,44 @@ class NodeTest(unittest.TestCase):
         self.addCleanup(timer.join)
         with self.assertRaisesRegex(ValueError, 'Sample stopped'):
             nodes._try("import os, time; os.close(1); os.close(2); time.sleep(5)", '', cancelled=stop)
+
+    def test_preview_preserves_the_filename_and_only_the_supplied_text_files(self):
+        script = """#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+from gruve.shape.filters.prelude import filter_text
+assert not Path('/home').exists()
+assert 'GRUVE_TEST_PRIVATE' not in os.environ
+assert Path(__file__).name == 'my draft.py'
+text = Path(__file__).with_suffix('.md').read_text()
+assert not os.access('my draft.md', os.W_OK)
+filter_text(lambda sample: sample + text + Path('notes.txt').read_text())
+"""
+        with patch.dict(os.environ, GRUVE_TEST_PRIVATE='private'):
+            result = nodes.preview(script, 'a', None, filename='my draft.py',
+                                   companions={'my draft.md':'–b', 'notes.txt':'–c'})
+        self.assertEqual(result, dict(output='a–b–c', stderr='', exit=0))
+
+    def test_preview_rejects_unsafe_names_and_oversized_fixtures_before_launch(self):
+        with patch.object(nodes.subprocess, 'Popen') as launch:
+            for filename in ('../file.py', 'gruve', '.file', '/tmp/sample.py', 'deliver.action'):
+                with self.assertRaises(ValueError):
+                    nodes.preview(nodes.STARTER, '', None, filename=filename)
+            for name in ('../notes.md', '.settings.md', '/notes.txt', 'test.py', 'node.py'):
+                with self.assertRaises(ValueError):
+                    nodes.preview(nodes.STARTER, '', None, companions={name:'draft'})
+            with self.assertRaises(ValueError):
+                nodes.preview(nodes.STARTER, '', None, companions={'file.txt':'x' * (1024*1024 + 1)})
+            launch.assert_not_called()
+
+    def test_preview_skips_known_network_adapters_even_in_standalone_mode(self):
+        source = (self.home.presets/'cleanup-haiku'/'10-cleanup.py').read_text()
+        with patch.object(nodes.subprocess, 'Popen') as launch:
+            result = nodes.preview(source, 'example', None)
+            self.assertTrue(result['skipped'])
+            self.assertIn('anthropic', result['stderr'])
+            self.assertEqual(result['output'], 'example')
+            launch.assert_not_called()
 
     def test_unsaved_sample_does_not_change_active_delivery(self):
         result = self.save('clean.py', nodes.STARTER.replace('return text', 'return text.upper()'))

@@ -4,15 +4,13 @@ import os
 import selectors
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
 
-from ...core.paths import python_path
 from ...core.process import remember
-from ...shape.filters import chain, library, source_files
+from ...shape.filters import chain, gallery, library, source_files
 
 FUNCTION = 'def transform(text: str) -> str:\n    return text\n'
 _HEAD = '#!/usr/bin/env python3\n# GRUVE text filter\n'
@@ -162,32 +160,60 @@ def _sample_io(child, sample, cancelled):
     return out, err
 
 
-def preview(source, sample, cancelled):
+def preview(source, sample, cancelled, *, filename='node.py', companions=None):
     """Native and web Studio use the same isolated sample runner."""
+    if info := source_files.model_info(source):
+        return dict(output=sample, stderr=f"Needs {info['provider']}, skipped offline", exit=0, skipped=True)
     # runpy needs no shebang. Omit only the generated comment lines so source
     # locations in the traceback match the function editor's line numbers.
     body = function_body(source)
     if body is not None:
         source = body + _TAIL
-    return _try(source, sample, isolated=True, cancelled=cancelled)
+    return _try(source, sample, filename=filename, companions=companions, cancelled=cancelled)
 
 
-def _try(source, sample, *, isolated=False, cancelled=None):
+def _try(source, sample, *, filename='node.py', companions=None, cancelled=None):
+    gallery._validate_filename(filename, limit=255)
+    if filename == 'gruve' or filename.endswith('.action'):
+        raise ValueError('Choose a text step to try')
+    if not isinstance(source, str) or len(source.encode()) > source_files.MAX_SOURCE:
+        raise ValueError('Scripts must fit in 256 KiB')
+    if not isinstance(sample, str) or len(sample.encode()) > 1024 * 1024:
+        raise ValueError('Samples must fit in 1 MiB')
+    if companions is None:
+        companions = {}
+    if not isinstance(companions, dict) or len(companions) > 32:
+        raise ValueError('Try supports up to 32 companion files')
+    total = 0
+    for name, content in companions.items():
+        gallery._validate_filename(name, limit=255)
+        if (name == filename or not name.endswith(('.md', '.txt'))
+                or not isinstance(content, str) or '\0' in content):
+            raise ValueError('Use only plain text companion files')
+        total += len(content.encode())
+        if total > 1024 * 1024:
+            raise ValueError('Companion files must fit in 1 MiB together')
+
     with tempfile.TemporaryDirectory(prefix='gruve-sample-') as folder:
-        path = Path(folder) / 'node.py'
-        path.write_text(source, encoding='utf-8')
-        command = [sys.executable, path]
-        env = {**os.environ, 'PYTHONPATH': python_path()}
-        if isolated:
-            prelude = Path(__file__).resolve().parents[2] / 'shape/filters/prelude.py'
-            env = {'PATH': '/usr/bin', 'LC_ALL': 'C.UTF-8'}
-            command = ['bwrap', '--unshare-all', '--die-with-parent', '--ro-bind', '/usr', '/usr',
-                       '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib', '/lib64',
-                       '--dev', '/dev', '--tmpfs', '/tmp', '--ro-bind', path, '/draft/node.py',
-                       '--ro-bind', prelude, '/draft/gruve/shape/filters/prelude.py',
-                       '--chdir', '/draft', '/usr/bin/python3', '-B', '-c',
-                       'import resource, runpy; resource.setrlimit(resource.RLIMIT_AS, (512 << 20,) * 2); '
-                       'runpy.run_path("node.py", run_name="__main__")']
+        # Only this step, its text fixtures and the shared helper are visible.
+        # No fallback to running the script in the desktop session.
+        prelude = Path(__file__).resolve().parents[2] / 'shape/filters/prelude.py'
+        env = {'PATH': '/usr/bin', 'LC_ALL': 'C.UTF-8'}
+        command = ['bwrap', '--unshare-all', '--die-with-parent', '--ro-bind', '/usr', '/usr',
+                   '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib', '/lib64',
+                   '--dev', '/dev', '--tmpfs', '/tmp',
+                   '--ro-bind', prelude, '/draft/gruve/shape/filters/prelude.py']
+        for name, content in {filename: source, **companions}.items():
+            path = Path(folder) / name
+            path.write_text(content, encoding='utf-8')
+            command.extend(['--ro-bind', path, '/draft/' + name])
+        command.extend(['--chdir', '/draft', '/usr/bin/python3', '-B', '-c',
+                        'import resource, runpy, sys; '
+                        'resource.setrlimit(resource.RLIMIT_AS, (512 << 20,) * 2); '
+                        'resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 20,) * 2); '
+                        'resource.setrlimit(resource.RLIMIT_NPROC, (16,) * 2); '
+                        'sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")',
+                        '/draft/' + filename])
         with subprocess.Popen(command, env=env, cwd=folder, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             remember(child)
