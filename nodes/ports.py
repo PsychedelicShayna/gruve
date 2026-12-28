@@ -52,5 +52,5 @@ def choose_port(ports):
     def is_for_words(port):
         one = port.parameter
         return not one or one.name != "function" and "Callable" not in one.annotation
-    ready = [port for port in ports if port.argument is None and is_for_words(port)]
+    ready = [port for port in ports if (port.argument is None or port.is_needed) and is_for_words(port)]
     return next((port for port in ready if port.is_needed), ready[0] if ready else None)

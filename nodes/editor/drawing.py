@@ -81,12 +81,12 @@ class Drawing(QWidget):
         self.status.setToolTip(text)
         self.status.setStyleSheet(f"background:transparent; color:{GOLD if is_bad else MUTED}")
 
-    def show_problem(self, problem, has_graph):
-        """Why the text cannot be drawn. The canvas may still have the graph from before."""
+    def show_problem(self, problem, is_old):
+        """What is in the way. If the text cannot be drawn, the canvas may still have the graph from before."""
         self.problem.setVisible(bool(problem))
         if problem:
             where = f"Line {problem.line}: " if problem.line else ""
-            self.problem.setText(f"{where}{problem.why}" + (" This is the graph from before." if has_graph else ""))
+            self.problem.setText(f"{where}{problem.why}" + (" This is the graph from before." if is_old else ""))
 
     def show_trail(self, trail):
         """The file, and the graphs that were entered one after another."""

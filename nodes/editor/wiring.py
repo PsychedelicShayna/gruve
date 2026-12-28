@@ -39,6 +39,11 @@ def draw_plain(function):
     return reader.read(f"@graph\ndef {function.name}({given}):\n    return {function.name}({given})\n")
 
 
+def find_setting_names(argument):
+    """The names that an input mentions, if no wire ends there."""
+    return () if argument.node is not None or argument.code is None else reader.find_free_names(argument.code)
+
+
 class Wiring(QObject):
     shown = Signal()          # Another graph or another version of it is on the canvas.
     edited = Signal()         # Something was changed on the canvas.
@@ -51,7 +56,7 @@ class Wiring(QObject):
         self.trail = []      # The Stops from the graph that runs to the one on the canvas.
         self.module = None   # The file as it was when it could last be drawn.
         self.graph = None
-        self.problem = None  # Why the text cannot be drawn right now.
+        self.problem = None  # What is in the way: of drawing this text at all, or else of running it.
         self.is_plain = False  # It is a function without wires that we could change.
 
     @property
@@ -123,6 +128,9 @@ class Wiring(QObject):
         self.canvas.is_old = bool(self.problem)
         if not self.graph:
             self.canvas.clear()
+        elif not self.problem and self.graph.missing:
+            name, line = self.graph.missing[0]
+            self.problem = reader.Refused(line, f"nothing here is called `{name}`.")
         self.canvas.update()
         self._check_trail()
         self.shown.emit()
@@ -196,7 +204,11 @@ class Wiring(QObject):
             tip = node.title
         elif node.kind == "or":
             tip = "The first one that brings something. The next one only starts if it is needed."
-        return Look(kind, node.title, find_ports(node, found and found.function), tip)
+        missing = {one.name for one in self.graph.missing}
+        ports = [port._replace(is_needed=port.is_needed or port.argument is not None and any(
+                     name.id in missing for name in find_setting_names(node.arguments[port.argument])))
+                 for port in find_ports(node, found and found.function)]
+        return Look(kind, node.title, ports, tip)
 
     def find_users_of(self, path, name):
         """The nodes on the canvas that call this function."""

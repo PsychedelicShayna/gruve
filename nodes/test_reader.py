@@ -80,6 +80,23 @@ class Graphs(unittest.TestCase):
         self.assertEqual(list(read_body('"""Words."""', "pass").nodes), ["heard"])
 
 
+class Names(unittest.TestCase):
+    LINES = "a = tidy(lost, LIMIT, limit=os.sep)", "b = [one for one in a if one in SMALL]", "return paste(b or gone)"
+    TOP = "import os\nLIMIT: int = 3\nfor SMALL in (1, 2): pass\ndef tidy(*words, limit): pass\n"
+
+    def read(self, before):
+        body = "".join(f"    {line}\n" for line in self.LINES)
+        return reader.read(f"{before}{HEAD}{body}").graphs["process"]
+
+    def test_names_without_any_meaning_are_found_and_the_rest_is_drawn(self):
+        graph = self.read(self.TOP)
+        self.assertEqual(graph.missing, (("lost", 8), ("gone", 10)))
+        self.assertEqual(describe(graph, "or")[2], [(0, "b"), (1, "=gone")])
+
+    def test_nobody_can_tell_what_comes_with_a_star(self):
+        self.assertEqual(self.read("from words import *\n").missing, ())
+
+
 class Refusals(unittest.TestCase):
     def check(self, line, why, *lines):
         problem = read_body(*lines)

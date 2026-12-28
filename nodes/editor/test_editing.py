@@ -1,7 +1,7 @@
 """The source and the canvas show the same text, and follow each other."""
 import unittest
 
-from .testing import WindowCase, press  # This skips all tests where there is no Qt.
+from .testing import WindowCase, drag, press  # This skips all tests where there is no Qt.
 
 from PySide6.QtWidgets import QLineEdit
 
@@ -92,6 +92,16 @@ class Both(WindowCase):
         self.type("u")
         self.assertIsNone(self.wiring.problem)
         self.assertFalse(self.canvas.is_old)
+
+    def test_a_wire_that_is_gone_is_missed_where_it_is_used(self):
+        self.type("gg/made = <CR>dd")
+        problem = self.wiring.problem
+        self.assertEqual((problem.line, problem.why), (17, "nothing here is called `made`."))
+        self.assertFalse(self.canvas.is_old)  # Everything else can be drawn, and mended here.
+        self.assertTrue(self.canvas.looks["paste"].ports[0].is_needed)
+        drag(self.canvas, self.find_out("heard"), self.find_middle("paste"))
+        self.settle()
+        self.assertEqual((self.read_body(), self.wiring.problem), (["return paste(heard)"], None))
 
     def test_the_line_above_the_source_rewrites_the_node(self):
         self.canvas.choose(["made"])

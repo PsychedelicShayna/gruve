@@ -227,7 +227,7 @@ class Window(QMainWindow):
         wiring, drawing, trying = self.wiring, self.drawing, self.trying
         has_graph = bool(wiring.graph)
         drawing.show_trail(wiring.trail)
-        drawing.show_problem(wiring.problem, has_graph)
+        drawing.show_problem(wiring.problem, self.canvas.is_old and has_graph)
         drawing.stack.setCurrentWidget(self.canvas if has_graph else drawing.welcome)
         drawing.add_button.setVisible(has_graph and not wiring.is_plain)
         if not has_graph:

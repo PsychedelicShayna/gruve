@@ -5,8 +5,11 @@ under `@graph` whose body only wires: every line binds a name, calls something o
 expression that mentions a wire is a node. What cannot be drawn is refused, with its line and why.
 """
 import ast
+import builtins
 from collections import namedtuple
 import re
+import symtable
+import sys
 
 # One parameter. `kind` is 'plain', 'positional', 'rest' for *these, 'named', or 'others' for **these.
 Parameter = namedtuple("Parameter", "name kind default annotation")
@@ -22,6 +25,8 @@ Import = namedtuple("Import", "module name line start end")
 Argument = namedtuple("Argument", "kind key node slot text spans outer code")
 # One line of a graph. `kind` is 'bind', 'bare' or 'return', and `targets` are the places of its names.
 Statement = namedtuple("Statement", "kind names node start end line end_line targets")
+# A name that a graph uses, although nothing in its file gives it a meaning. Whatever needs it is going to fail.
+Missing = namedtuple("Missing", "name line")
 
 REST = {"rest", "others"}
 
@@ -82,9 +87,10 @@ class Node:
 class Graph:
     """The body of one graph: its nodes in the order in which Python would reach them."""
 
-    def __init__(self, function, nodes, statements, parts):
+    def __init__(self, function, nodes, statements, parts, missing=()):
         self.function, self.nodes, self.statements = function, nodes, statements
         self.parts = parts  # The places of everything in the body, also of a docstring and `pass`.
+        self.missing = tuple(missing)
         self.users = {}  # (node, slot) to every (node, index of its argument) that takes from there.
         for node in nodes.values():
             for index, argument in enumerate(node.arguments):
@@ -234,8 +240,10 @@ NOT_WIRING = {
 class _Body:
     """Reads the lines of one graph from the top, and knows what each name stands for by then."""
 
-    def __init__(self, lines, function, node, joints):
-        self.lines, self.function, self.joints = lines, function, joints
+    def __init__(self, lines, function, node, joints, known):
+        """`known` are the names that mean something outside of the graph, or None if we cannot tell."""
+        self.lines, self.function, self.joints, self.known = lines, function, joints, known
+        self.missing = []
         self.nodes, self.statements = {}, []
         self.scope = {}  # Each wire to the node that makes it, and which part of what that gives.
         self.statement = None
@@ -270,10 +278,14 @@ class _Body:
                 word = "await" if isinstance(part, ast.Await) else "yield"
                 self.refuse(part, f"write this without `{word}`. The graph does the waiting.")
         for name in find_free_names(expression):
-            if name.id in self.later and name.id not in self.scope:
+            if name.id in self.scope:
+                continue
+            if name.id in self.later:
                 makes = any(isinstance(part, ast.Call) and part.func is name for part in ast.walk(expression))
                 self.refuse(name, f"`{name.id}` is a function and a wire here. Give the wire another name."
                             if makes else f"`{name.id}` is used before it is made.")
+            if self.known is not None and name.id not in self.known:
+                self.missing.append(Missing(name.id, name.lineno))
 
     def take(self, expression, kind, key, outer=None, *, is_node=False):
         """One input: a wire, a node of its own, or a setting that mentions no wire."""
@@ -448,7 +460,8 @@ class _Body:
                 self.refuse(part, "nothing after the return would run.")
             if not isinstance(part, ast.Pass):
                 self.read_statement(part)
-        return Graph(self.function, self.nodes, self.statements, [self.lines.span(part) for part in self.node.body])
+        return Graph(self.function, self.nodes, self.statements, [self.lines.span(part) for part in self.node.body],
+                     self.missing)
 
 
 # Files -------------------------------------------------------------------------------------
@@ -470,6 +483,19 @@ def _read_import(module, part, lines):
         else:
             source = "." * part.level + (part.module or "")
             module.imports[alias.asname or alias.name] = Import(source, alias.name, part.lineno, *span)
+
+
+def _find_known(module):
+    """Every name that means something at the top level of a file. None if it takes in names that we do not see."""
+    if any(isinstance(part, ast.ImportFrom) and part.names[0].name == "*" and part.module != LIBRARY
+           for part in ast.walk(module.tree)):
+        return None
+    try:
+        symbols = symtable.symtable(module.text, "", "exec").get_symbols()
+    except SyntaxError:  # Such as an `await` in the wrong place, which has a better explanation further down.
+        return None
+    known = {one.get_name() for one in symbols if one.is_assigned() or one.is_imported() or one.is_namespace()}
+    return known | {*dir(builtins), "__file__"} | {*(sys.modules[LIBRARY].__all__ if module.has_library else ())}
 
 
 def read(text):
@@ -495,10 +521,11 @@ def read(text):
     joints = {name for name in JOINTS if module.has_library and name not in module.functions
               and name not in module.imports}
     joints |= {name for name, source in module.imports.items() if source.module == LIBRARY and source.name in JOINTS}
-    for name, function in module.functions.items():
-        if function.kind == "graph":
-            try:
-                module.graphs[name] = _Body(lines, function, definitions[name], joints).build()
-            except Refused as problem:
-                module.graphs[name] = problem
+    graphs = [name for name, function in module.functions.items() if function.kind == "graph"]
+    known = _find_known(module) if graphs else None
+    for name in graphs:
+        try:
+            module.graphs[name] = _Body(lines, module.functions[name], definitions[name], joints, known).build()
+        except Refused as problem:
+            module.graphs[name] = problem
     return module
