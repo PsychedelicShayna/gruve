@@ -7,7 +7,7 @@ from pathlib import Path
 import unittest
 
 from . import Envelope, Out, ask, compose, node, note, pause, paste, copy, append
-from . import each, every, first, prefer, queue, within, join, split, trim, swap, unstumble, pick, Model
+from . import each, every, first, prefer, queue, within, join, split, trim, swap, unstumble, Model
 from .running import LetGo, run as run_node
 from .world import ForReal, Rehearsal
 
@@ -20,7 +20,9 @@ def run(function, *args, **options):
         record.clear()
     events = []
     outcome = run_node(function, *args, world=Rehearsal(haste=0), tell=events.append, **options)
-    outcome.states = {event['at']: event['is'] for event in events if event['is'] not in ('act', 'took', 'gave', 'made', 'running')}
+    outcome.states = {
+        event['at']: event['is'] for event in events if event['is'] not in ('act', 'took', 'gave', 'made', 'running')
+    }
     outcome.events = events
     return outcome
 

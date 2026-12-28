@@ -70,7 +70,9 @@ class ForReal:
         from ...deliver.input_methods import BUILTIN_INPUTS
         script = BUILTIN_INPUTS.get(keys.replace('+', '-'))
         if not script:
-            raise ValueError(f'GRUVE pastes with {", ".join(name.replace("-", "+") for name in BUILTIN_INPUTS if "-" in name)}')
+            raise ValueError(
+                f'GRUVE pastes with {", ".join(name.replace("-", "+") for name in BUILTIN_INPUTS if "-" in name)}'
+            )
         self._run(['/bin/sh', '-c', script], text)
 
     def _type(self, text):

@@ -12,7 +12,14 @@ from . import loading, running
 from .shelf import LIBRARY, CannotDo, Shelf
 from .world import Rehearsal
 
-NAMES = 'from gruve import *\n\n\n@node\ndef fix(said, rules=Text("prompts/fix.md")):\n    """Corrects names."""\n    return said\n'
+NAMES = '''from gruve import *
+
+
+@node
+def fix(said, rules=Text("prompts/fix.md")):
+    """Corrects names."""
+    return said
+'''
 MAIN = ('"""Mine."""\nfrom gruve import *\nfrom mine.words.names import fix\n\n\n@node\ndef main(said):\n'
         '    return (fixed := fix(said), paste(fixed))[-1]\n')
 
@@ -34,7 +41,9 @@ class Shelves(InAFolder):
         self.assertEqual((names['fix'].path, names['fix'].module), (self.home / 'words/names.py', 'mine.words.names'))
         self.assertTrue(names['paste'].is_library)
         drawing = self.shelf.draw(self.home / 'main.py', 'main')
-        self.assertEqual(([part.id for part in drawing.parts], drawing.problems, drawing.results), (['fixed', 'paste'], (), ()))
+        self.assertEqual(
+            ([part.id for part in drawing.parts], drawing.problems, drawing.results), (['fixed', 'paste'], (), ())
+        )
 
     def test_every_name_the_library_offers_exists_and_is_documented(self):
         import gruve.shape.nodes as nodes
@@ -68,7 +77,11 @@ class Shelves(InAFolder):
         self.assertEqual(self.shelf.draw(self.home / 'main.py', 'main').problems, ())
 
     def test_what_a_move_refuses(self):
-        for target, reason in (('main.py', 'already'), ('../out.py', 'outside'), ('two words.py', 'cannot be imported')):
+        for target, reason in (
+            ('main.py', 'already'),
+            ('../out.py', 'outside'),
+            ('two words.py', 'cannot be imported'),
+        ):
             with self.assertRaisesRegex(CannotDo, reason):
                 self.shelf.move(self.home / 'words/names.py', self.home / target)
         self.assertTrue((self.home / 'words/names.py').exists())
@@ -100,8 +113,11 @@ class Shelves(InAFolder):
                     drawn += 1
                     self.assertEqual(self.shelf.draw(path, name).problems, (), f'{path.name} {name}')
             module = loading.load(path, self.home)
-            outcome = running.run(getattr(module, list(faces)[-1]), 'One thing. And another, which is longer than that.',
-                                  world=Rehearsal(haste=0))
+            outcome = running.run(
+                getattr(module, list(faces)[-1]),
+                'One thing. And another, which is longer than that.',
+                world=Rehearsal(haste=0),
+            )
             self.assertEqual((outcome.failures, outcome.is_lost), ([], False), path.name)
         self.assertGreaterEqual(drawn, 6)
 

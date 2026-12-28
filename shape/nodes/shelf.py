@@ -76,8 +76,11 @@ class Known:
 
 def read_class(item: ast.ClassDef) -> Face:
     from .tuples import Setting
-    fields = tuple(Setting(field.target.id, ast.unparse(field.value), ast.unparse(field.annotation))
-                   for field in item.body if isinstance(field, ast.AnnAssign) and field.value and isinstance(field.target, ast.Name))
+    fields = tuple(
+        Setting(field.target.id, ast.unparse(field.value), ast.unparse(field.annotation))
+        for field in item.body
+        if isinstance(field, ast.AnnAssign) and field.value and isinstance(field.target, ast.Name)
+    )
     return Face(item.name, settings=fields, doc=ast.get_docstring(item) or '', row=item.lineno, end_row=item.end_lineno)
 
 
@@ -195,7 +198,9 @@ class Shelf:
         if not face.is_drawn or face.outputs != ('',) or depth > 12:
             return face
         inner = self.names(known.path)
-        drawing = read_drawing(self.python(known.path), face.name, lambda wanted: self.true_face(inner.get(wanted), depth + 1))
+        drawing = read_drawing(
+            self.python(known.path), face.name, lambda wanted: self.true_face(inner.get(wanted), depth + 1)
+        )
         if drawing and not drawing.results:
             from dataclasses import replace
             return replace(face, outputs=())
@@ -248,7 +253,12 @@ class Shelf:
         rows = source.split('\n')
         tree = ast.parse(source)
         last = max((item.end_lineno for item in tree.body if isinstance(item, (ast.Import, ast.ImportFrom))), default=0)
-        if not last and tree.body and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Constant):
+        if (
+            not last
+            and tree.body
+            and isinstance(tree.body[0], ast.Expr)
+            and isinstance(tree.body[0].value, ast.Constant)
+        ):
             last = tree.body[0].end_lineno
         return '\n'.join([*rows[:last], line, *rows[last:]]), alias
 
@@ -290,7 +300,13 @@ class Shelf:
             raise CannotDo(f'{new.name} is already there')
         if new.is_relative_to(old):
             raise CannotDo('A folder cannot go into itself')
-        if new.suffix in ENDINGS and not new.stem.isidentifier() or new.suffix not in ENDINGS and old.is_dir() and not new.name.isidentifier():
+        if (
+            new.suffix in ENDINGS
+            and not new.stem.isidentifier()
+            or new.suffix not in ENDINGS
+            and old.is_dir()
+            and not new.name.isidentifier()
+        ):
             raise CannotDo(f'`{new.stem}` cannot be imported. Use letters, digits and _')
         before, after = old.relative_to(self.home), new.relative_to(self.home)
         changes = [(re.compile(rf"""(['"]){re.escape(str(before))}(?=['"/])"""), rf'\g<1>{after}')]
@@ -349,7 +365,13 @@ class Shelf:
     def _move_positions(self, before: str, after: str):
         for name in 'positions', 'pretend':
             known = self.recall(name)
-            moved = {after + key.removeprefix(before) if key == before or key.startswith((f'{before}:', f'{before}/')) else key: value
-                     for key, value in known.items()}
+            moved = {
+                (
+                    after + key.removeprefix(before)
+                    if key == before or key.startswith((f'{before}:', f'{before}/'))
+                    else key
+                ): value
+                for key, value in known.items()
+            }
             if moved != known:
                 self.remember(name, moved)

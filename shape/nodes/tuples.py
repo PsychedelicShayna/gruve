@@ -146,7 +146,9 @@ def find_tuple(function) -> ast.Tuple | None:
     if len(body) != 1 or not isinstance(body[0], ast.Return) or not isinstance(body[0].value, ast.Subscript):
         return None
     index = body[0].value.slice
-    is_last = isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub) and getattr(index.operand, 'value', 0) == 1
+    is_last = (
+        isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub) and getattr(index.operand, 'value', 0) == 1
+    )
     return body[0].value.value if is_last and isinstance(body[0].value.value, ast.Tuple) else None
 
 
@@ -265,7 +267,9 @@ class Reader:
             if face and len(given) > len(words):
                 raise CannotDraw(f'`{calls}` takes {len(words)} inputs, not {len(given)}')
             for index, item in enumerate(given):
-                sockets.append(self._read_socket(words[index] if index < len(words) else f'input {index + 1}', item, id))
+                sockets.append(
+                    self._read_socket(words[index] if index < len(words) else f'input {index + 1}', item, id)
+                )
         for item in call.keywords:
             sockets.append(self._read_socket(item.arg, item.value, id))
         if name:
@@ -316,7 +320,9 @@ class Reader:
             for end in (end for socket in part.sockets for end in socket.ends):
                 if end.pin not in outputs.get(end.part, (end.pin,)):
                     has = ', '.join(name for name in outputs[end.part] if name)
-                    said = f'has no output `{end.pin}`' if end.pin else f'has {has}: pick one' if has else 'gives nothing'
+                    said = (
+                        f'has no output `{end.pin}`' if end.pin else f'has {has}: pick one' if has else 'gives nothing'
+                    )
                     self.problems.append((part.row, f'`{end.part}` {said}'))
 
 
@@ -395,7 +401,9 @@ def find_taken(drawing: Drawing) -> set[str]:
 def name_wire(drawing: Drawing, calls: str, face: Face | None) -> str:
     """A name for what a part gives. It may never be the name of a node, or Python could no longer find that node."""
     plain = calls.rpartition('.')[2]
-    return find_free_name(face.makes if face and face.makes else f'{plain}_1', find_taken(drawing) | {calls, plain, *RULES})
+    return find_free_name(
+        face.makes if face and face.makes else f'{plain}_1', find_taken(drawing) | {calls, plain, *RULES}
+    )
 
 
 def follow_name(sockets, id: str, name: str):
@@ -615,7 +623,10 @@ def group_parts(source: str, drawing: Drawing, ids: Iterable[str], name: str, fi
     settings = tuple(item for item in drawing.settings if item.name in used)
     several = len(going) > 1
     results = tuple(Socket(find_free_name(end.pin or end.part, ()) if several else '', (end,)) for end in going)
-    words = [*names.values(), *(f'{item.name}{f": {item.kind}" if item.kind else ""}={item.value}' for item in settings)]
+    words = [
+        *names.values(),
+        *(f'{item.name}{f": {item.kind}" if item.kind else ""}={item.value}' for item in settings),
+    ]
     head = f'@node\ndef {name}({", ".join(words)}){"" if going else " -> None"}:\n'
     text = f'{head}{STEP}"""{doc or "What these nodes do together."}"""\n{STEP}return (None,)[-1]\n'
     made = Drawing(name, tuple(names.values()), settings, inner, results)

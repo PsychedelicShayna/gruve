@@ -92,7 +92,10 @@ class Reading(unittest.TestCase):
         self.assertEqual(shape("said | ask(rules='x') | trim | paste"), nested)
 
     def test_what_is_more_than_a_wire_is_named_and_the_rest_still_shows(self):
-        drawing = read('@node\ndef tidy(said):\n    return (\n        a := trim(said + "!"),\n        paste(said),\n        nobody(said),\n    )[-1]\n')
+        drawing = read(
+            '@node\ndef tidy(said):\n    return (\n        a := trim(said + "!"),\n'
+            '        paste(said),\n        nobody(said),\n    )[-1]\n'
+        )
         self.assertEqual([part.id for part in drawing.parts], ['paste', 'nobody'])
         self.assertEqual([row for row, _ in drawing.problems], [4, 6])
         self.assertIn('said + "!"', drawing.problems[0][1])
@@ -187,7 +190,9 @@ class Grouping(unittest.TestCase):
 
     def test_with_one_way_out_the_wire_keeps_its_name(self):
         made = group_parts(SOURCE, read(), ['kind', 'quick'], 'edit', lambda name: find_face(name))
-        self.assertIn('quick', [part.id for part in read(made).parts] + [socket.name for socket in read(made, 'edit').results])
+        self.assertIn(
+            'quick', [part.id for part in read(made).parts] + [socket.name for socket in read(made, 'edit').results]
+        )
         self.assertEqual(read(made).problems, ())
 
     def test_nothing_comes_out_of_acts(self):

@@ -26,7 +26,7 @@ import time
 from types import GeneratorType
 from typing import Any
 
-from .envelope import Envelope, Out, unwrap, wrap
+from .envelope import Out, unwrap, wrap
 from .tuples import CannotDraw, find_functions, read_drawing, read_face
 
 building: ContextVar[Any] = ContextVar('building', default=None)  # The sheet whose tuple is being read.
@@ -246,7 +246,8 @@ class Task:
                 return
         for tap in list(self.relays):
             tap.let_go()
-        if not self.node.face.is_drawn:  # What is drawn ends by itself, part by part, so that its own acts still happen.
+        # What is drawn ends by itself, part by part, so that its own acts still happen.
+        if not self.node.face.is_drawn:
             self.ticket.cancel()
             with self.run.changed:
                 self.run.changed.notify_all()
@@ -299,7 +300,9 @@ class Task:
             else:
                 for given in self.rounds():
                     if self.at_once:
-                        thread = threading.Thread(target=copy_context().run, args=(Attempt(self).go, given), daemon=True)
+                        thread = threading.Thread(
+                            target=copy_context().run, args=(Attempt(self).go, given), daemon=True
+                        )
                         thread.start()
                         threads.append(thread)
                     else:
@@ -561,11 +564,16 @@ class Node:
         from .tuples import Face, Setting
         self.source = ''
         words = inspect.signature(self.function).parameters.values()
-        return Face(self.function.__name__, tuple(word.name for word in words if word.default is word.empty and word.kind in (0, 1)),
-                    next((word.name for word in words if word.kind == word.VAR_POSITIONAL), ''),
-                    tuple(Setting(word.name, repr(word.default)) for word in words if word.default is not word.empty),
-                    tuple(out) or (() if self.function.__annotations__.get('return', 1) in (None, 'None') else ('',)),
-                    inspect.getdoc(self.function) or '', False, is_rule)
+        return Face(
+            self.function.__name__,
+            tuple(word.name for word in words if word.default is word.empty and word.kind in (0, 1)),
+            next((word.name for word in words if word.kind == word.VAR_POSITIONAL), ''),
+            tuple(Setting(word.name, repr(word.default)) for word in words if word.default is not word.empty),
+            tuple(out) or (() if self.function.__annotations__.get('return', 1) in (None, 'None') else ('',)),
+            inspect.getdoc(self.function) or '',
+            False,
+            is_rule,
+        )
 
     @functools.cached_property
     def drawing(self):

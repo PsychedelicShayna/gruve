@@ -67,12 +67,23 @@ def main(arguments=None, home=None):
         asked = json.loads(sys.stdin.readline())
         running.texts.update(asked.get('drafts') or {})
         try:
-            outcome = go(path, name, asked['said'], home, options.for_real, tell, asked.get('pretend'), asked.get('haste', 1))
+            outcome = go(
+                path, name, asked['said'], home, options.for_real, tell, asked.get('pretend'), asked.get('haste', 1)
+            )
         except Exception as problem:
             tell({'is': 'broken', 'at': '', 'text': explain(problem, path)})
         else:
-            tell({'is': 'over', 'at': '', 'lost': outcome.is_lost, 'failures': outcome.failures,
-                  'values': {pin: [running.preview(item.value) for item in items] for pin, items in outcome.values.items()}})
+            tell(
+                {
+                    'is': 'over',
+                    'at': '',
+                    'lost': outcome.is_lost,
+                    'failures': outcome.failures,
+                    'values': {
+                        pin: [running.preview(item.value) for item in items] for pin, items in outcome.values.items()
+                    },
+                }
+            )
         out.flush()
         os._exit(0)  # Do not wait for what nobody wants any more, such as a request that hangs.
 
