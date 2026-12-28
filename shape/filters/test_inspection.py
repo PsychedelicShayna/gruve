@@ -88,3 +88,22 @@ class InspectionTests(TestCase):
         for engine in ('assemblyai','streaming/openai/whisper-1','local/nemotron-streaming-en-0.6b'):
             self.assertEqual(choices.timing(engine), 'After stop')
         self.assertEqual(choices.timing('parakeet-classic'), 'Unavailable')
+
+    def test_provider_switch_keeps_the_destination_and_prompt_when_an_option_is_ignored(self):
+        for folder, old, new, old_id, new_id, unused in (
+            ('cleanup-haiku', 'anthropic', 'openai', 'claude-haiku-5-5', 'gpt-6-luna', 'thinking'),
+            ('cleanup-luna', 'openai', 'anthropic', 'gpt-6-luna', 'claude-haiku-5-5', 'tier')):
+            path = self.home.presets/folder/'10-cleanup.py'
+            source = path.read_text().replace(f"provider='{old}'", f"provider='{new}'").replace(old_id, new_id)
+            path.write_text(source)
+            doc = gallery.document(self.home, folder)
+            info = doc['entries'][0]['model']
+            self.assertEqual(info["provider"], new)
+            self.assertEqual(info["ignored"], [unused])
+            self.assertNotIn(unused, info)
+            self.assertNotIn(unused, info.get("overrides", {}))
+            self.assertEqual(choices.review(self.home, folder)['step_info'][0]['model'], new_id)
+            prompt = path.with_name("system-prompt.md")
+            with self.assertRaisesRegex(ValueError, "still needs"):
+                gallery.save(self.home, folder, doc['stamp'], None,
+                             [dict(name=prompt.name, original=prompt.read_text(), source=None)], native=True)

@@ -189,15 +189,18 @@ def _template(source):
         return None
     if not _model_id(details['provider'], details.get('model', '')):
         return None
+    # Both provider functions accept the same call signature. A hand-edited
+    # provider change can leave a harmless option from the previous service.
+    unused = 'thinking' if details['provider'] == 'openai' else 'tier'
+    if unused in details:
+        details['ignored'] = [unused]
+        details.pop(unused)
+        overrides.pop(unused, None)
     if any(k in details and details[k] not in values for k, values in _OPTIONS.items()):
         return None
     if details['provider'] == 'openai':
-        if 'thinking' in details:
-            return None
         details.setdefault('tier', 'priority')
     else:
-        if 'tier' in details:
-            return None
         details.setdefault('thinking', 'disabled')
     details.setdefault('effort', 'low')
     if overrides:
@@ -208,7 +211,7 @@ def _template(source):
 def _model_id(provider, name):
     # Unrecognized deployments can still be edited as source. Only public-style
     # model identifiers belong in the service's status stream.
-    pattern = r'claude-[a-zA-Z0-9_.-]{1,88}' if provider == 'anthropic' else r'(?:gpt-|o[134])[a-zA-Z0-9_.-]{0,90}'
+    pattern = r'claude-[a-zA-Z0-9_.-]{1,88}' if provider == 'anthropic' else r'(?:gpt-[a-zA-Z0-9]|o[134])[a-zA-Z0-9_.-]{0,90}'
     return isinstance(name, str) and re.fullmatch(pattern, name)
 
 
@@ -217,7 +220,7 @@ def configure(source, changes):
     if not model_info(source):
         raise ValueError('Open this custom script as Python to change its configuration')
     details, args, call = _template(source)
-    if not isinstance(changes, dict) or set(changes) - (details.keys() - {'provider', 'overrides'}):
+    if not isinstance(changes, dict) or set(changes) - (details.keys() - {'provider', 'overrides', 'ignored'}):
         raise ValueError('Choose a setting supported by this cleanup script')
     # AST columns are UTF-8 byte offsets, including when comments contain Unicode.
     lines = source.encode('utf-8').splitlines(keepends=True)
