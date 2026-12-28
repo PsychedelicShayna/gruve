@@ -81,7 +81,7 @@ class Buffers(QObject):
         if not buffer:
             is_ours = isinstance(path, str)
             place = self.folder.place(path) if is_ours else path
-            if is_ours:  # Before it is read, so that no change is missed in between.
+            if is_ours:  # Before it is read, so that no change in between is missed.
                 self.watcher.addPath(str(place))
             text = read_text(place)
             editor = name(CodeEditor(self.services, parent=self.host), "Source")
@@ -237,28 +237,31 @@ class Buffers(QObject):
             buffer.disk, buffer.is_gone = text, False
             buffer.editor.mark_saved(text)
             self.folder.drafts.pop(buffer.path, None)
-            self.watch()
             finish(buffer.path, True)
         buffer.editor.read(write)
 
     # The disk -----------------------------------------------------------------------------
 
     def watch(self):
-        """Hear of changes to the folders and to what is open. A file that was replaced has to be watched anew."""
-        wanted = {str(buffer.place) for buffer in self.open_ones.values() if buffer.is_ours and buffer.place.exists()}
-        base = self.folder.home
+        """Hear of changes to the folders and to what is open.
+
+        Everything is watched anew. A file that was replaced lives on without its name while somebody has it
+        open, as Pyright does, and then we would go on hearing of the old one only.
+        """
+        base, is_shown = self.folder.home, self.folder.is_shown
+        wanted = [buffer.place for buffer in self.open_ones.values() if buffer.is_ours and buffer.place.exists()]
         if base.is_dir():
-            wanted |= {str(base), *(str(path) for path in base.rglob("*") if path.is_dir() and not any(
-                part.startswith((".", "__")) for part in path.relative_to(base).parts))}
-        known = {*self.watcher.files(), *self.watcher.directories()}
-        if known - wanted:
-            self.watcher.removePaths([*known - wanted])
-        if wanted - known:
-            self.watcher.addPaths([*wanted - known])
+            wanted += [base, *(path for path in base.rglob("*")
+                               if path.is_dir() and all(map(is_shown, path.relative_to(base).parts)))]
+        known = [*self.watcher.files(), *self.watcher.directories()]
+        if known:
+            self.watcher.removePaths(known)
+        if wanted:
+            self.watcher.addPaths([*map(str, wanted)])
 
     def look(self):
         """Take over what others changed on the disk."""
-        self.watch()  # Before anything is read, so that no change is missed in between.
+        self.watch()  # Before anything is read, so that no change in between is missed.
         for buffer in [*self.open_ones.values()]:
             if not buffer.is_ours:
                 continue
@@ -334,7 +337,6 @@ class Buffers(QObject):
             if text != buffer.text:
                 buffer.move(lambda editor=buffer.editor, text=text: editor.replace_all(text))
             buffer.editor.mark_saved(buffer.disk)
-        self.watch()
         return unread
 
     def dispose(self):

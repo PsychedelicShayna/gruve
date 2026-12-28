@@ -136,6 +136,14 @@ class Files(FilesCase):
         self.add_outside("notes.py", "# three")
         self.assertEqual(self.window.buffers.find_changed(), [])
 
+    def test_a_change_from_outside_is_seen_after_a_save(self):
+        with open(self.home / "notes.py"):  # Pyright keeps the files that it began with, too.
+            self.type("Go# mine<Esc>")
+            self.window.save()
+            self.settle()
+            self.add_outside("notes.py", "# theirs")
+        self.assertEqual(self.window.conflicts, {})
+
     def test_a_change_from_outside_is_seen_after_files_moved_and_came_back(self):
         self.write("more.py", "def more(text):\n    return text\n")
         self.window.open_file("shared/text.py")
