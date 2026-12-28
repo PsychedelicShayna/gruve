@@ -252,13 +252,9 @@ Add a local executable, another preset, or a built-in text operation. For exampl
 
 Saving writes `presets/<name>/.chain.json` (or `presets/.<name>.chain.json` for a standalone executable). This explicit order replaces filename ordering. Only listed stages run; an empty chain passes text through. To resume filename ordering, remove the manifest after checking which executables that will enable. Prompt edits can still modify existing scripts; use the studio to add or reorder stages. Restart an older daemon while idle before using visual chains, since it won't recognize the manifest.
 
-### Voice commands in Neovim
+### Vim editing
 
-These optional final actions live under `shape/vim/examples`. Fresh installations keep them out of the pipeline list. To use one, copy its folder into `~/.config/gruve/presets/` and select it after reviewing the executable. Choose `vim-jev` (OpenRouter `typesafe/jev-1.16`) or `vim-luna` (OpenAI `gpt-6-luna` on Decisions). Both send each utterance and operation descriptions to the selected provider. For phrase-by-phrase commands, pair with **Parakeet phrases**; **Parakeet** waits for stop. Each segment stands alone: “never mind” can cancel the current instruction, not an edit already committed. “Go back” requests undo and “retry” requests redo. Test on a scratch buffer first: classifiers can misinterpret speech.
-
-The model chooses one label, not key sequences. Try “delete three words”, “go to line 512”, “delete to the top”, or “ROT thirteen three lines above”. Explicit requests to generate code route the spoken request to GPT-6.1 Terra via NeoProxy, then insert the response as text, not editor commands. No editor contents are sent. The final action has a 210-second budget. It requires Python `msgpack`, X11 `xdotool`, and a focused normal-mode Neovim TUI (tested in Alacritty directly and in tmux). A focus, buffer, cursor or content change during inference cancels the edit.
-
-Optional `mappings.json` beside `90-vim.action` maps spoken descriptions to built-in operations or explicitly trusted normal-mode mappings. For example: `{"remove through start":"delete_to_top","format this buffer":{"keys":"<leader>cf"}}`. Configure only mappings you trust to run. Neither the complete Neovim config nor arbitrary model-generated keys are used.
+Studio’s Vim keys edit the open file. They work without a provider, a voice command or a post-processor. Old command launchers targeting a separate Neovim window are no longer shipped. If you installed a custom terminal action, it still runs only when selected.
 
 ## Delivery: the filesystem is the configuration
 
