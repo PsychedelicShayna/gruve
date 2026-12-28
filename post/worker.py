@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import traceback
 
+from ..core.files import prompt_drafts
 from ..core.process import run
 from .files import checked, program
 from .runtime import Runtime
@@ -18,9 +19,12 @@ async def execute(plan, text, *, trace=False):
     return await launch(plan.root, plan.file, text, revision=plan.revision, trace=trace)
 
 
-async def launch(root, file, text, *, revision="", draft=None, trace=True):
+async def launch(root, file, text, *, revision="", draft=None, linked=None, trace=True):
     """Use stdin for source and speech. Kill the whole worker group on timeout or cancellation."""
-    payload = dict(text=text, revision=revision, trace=trace, draft=draft)
+    if revision and (draft is not None or linked):
+        raise ValueError("A recording must run its saved version.")
+    payload = dict(text=text, revision=revision, trace=trace, draft=draft,
+                   linked={str(path): source for path, source in (linked or {}).items()})
     raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
                     json.dumps(payload, ensure_ascii=False), 90, cwd=root, private=True)
     reply = json.loads(raw)
@@ -36,7 +40,18 @@ async def evaluate(root, entry, data):
     engine = Runtime(root, trace=data["trace"])
     if data["draft"] is not None:
         engine.drafts[entry] = data["draft"]
-    outcome = await engine.evaluate(entry, Value(data["text"]))
+    prompts = {}
+    for name, source in data.get("linked", {}).items():
+        path = checked(root, Path(name))
+        if path == entry or data["revision"] or path.suffix not in (".py", ".md", ".txt"):
+            raise ValueError("Invalid linked draft.")
+        drafts = engine.drafts if path.suffix == ".py" else prompts
+        drafts[path] = source
+    token = prompt_drafts.set(prompts)
+    try:
+        outcome = await engine.evaluate(entry, Value(data["text"]))
+    finally:
+        prompt_drafts.reset(token)
     items = [dict(text=v.text, data=plain(v.data), ports=v.ports, origin=v.origin) for v in outcome.values]
     return dict(values=items, delivery=outcome.delivery, events=outcome.events)
 

@@ -16,8 +16,8 @@ from .theme import Button, Choice, GOLD, MINT, MUTED, RED, SKY, box, caption, fo
 SAMPLE = DEMOS["reading-card"][1]
 
 
-async def evaluate(root, path, text, draft):
-    return await worker.launch(root, path, text, draft=draft, trace=True)
+async def evaluate(root, path, text, draft, linked):
+    return await worker.launch(root, path, text, draft=draft, linked=linked, trace=True)
 
 
 class Bench(QFrame):
@@ -129,7 +129,7 @@ class Bench(QFrame):
     def elapsed(self):
         self.say(f"Running {self.name}  ·  {monotonic()-self.began:.1f} s", SKY)
 
-    def run(self, root, path, draft):
+    def run(self, root, path, draft, linked=None):
         if self.task:
             return
         self.reset()
@@ -172,7 +172,7 @@ class Bench(QFrame):
             self.history.setEnabled(True)
             self.input.setReadOnly(False)
 
-        self.page.run(lambda: task.run(evaluate, root, path, text, draft), done,
+        self.page.run(lambda: task.run(evaluate, root, path, text, draft, linked), done,
                       failed=lambda error: self.say(error, RED), finally_=finish, finish_on_close=True)
 
     def stop(self):

@@ -38,6 +38,19 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.child.read_text(), initial)
         self.assertTrue(reply["events"])
 
+    async def test_trial_sees_the_edited_function_and_prompt_without_publishing_either(self):
+        saved = program(self.root, self.entry)
+        for code in (self.child.read_text(), "from gruve.shape.filters.cleanup import instructions\n"
+                     "def process(v): return v.with_text(instructions(__file__, 'format.md') + v.text)"):
+            linked = {self.child: code.replace("+ v.text", "+ v.text.upper()"), self.prompt: "draft · "}
+            reply = await launch(self.root, self.entry, "two", draft=self.entry.read_text(), linked=linked)
+            self.assertEqual(output(reply), "draft · TWO")
+            self.assertEqual(output(await execute(saved, "two")), "notes · two")
+            with self.assertRaises(ValueError):
+                await launch(self.root, self.entry, "two", revision=saved.revision, linked=linked)
+        with self.assertRaises(ValueError):
+            await launch(self.root, self.entry, "two", linked={self.root.parent/"outside.py": ""})
+
     async def test_worker_error_reports_location_without_secrets_or_transcript(self):
         self.child.write_text("def process(v): raise RuntimeError('secret' + v.text)")
         with self.assertRaises(ValueError) as exc:

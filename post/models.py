@@ -28,7 +28,8 @@ JEV = Model("openrouter", "typesafe/jev-1.16")
 
 def prompt(path: str) -> str:
     """Read a UTF-8 prompt relative to the Python file that uses it."""
-    return (Path(sys._getframe(1).f_globals["__file__"]).parent / path).read_text(encoding="utf-8")
+    from ..core.files import read_prompt
+    return read_prompt(Path(sys._getframe(1).f_globals["__file__"]).parent / path)
 
 
 async def _request(host, path, headers, body):

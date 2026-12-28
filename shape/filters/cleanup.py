@@ -152,7 +152,8 @@ def clean(text, *, provider, model, prompt, effort='low', thinking='disabled', t
 
 def instructions(script, relative='system-prompt.md'):
     """Read a prompt relative to the script, including a shared parent folder."""
-    return (Path(script).resolve().parent / relative).read_text(encoding='utf-8')
+    from ...core.files import read_prompt
+    return read_prompt(Path(script).resolve().parent / relative)
 
 
 def _expired(*_):
