@@ -158,9 +158,11 @@ def process(heard): return paste(heard)
         module = reader.read("def a(x):\n    if x:\n        return urgent, None\n    return urgent, rest\n"
                              "def b(x):\n    if x: return None\n    return x, None\n"
                              "def c(x):\n    if x: return x\n    return x, x\n"
-                             "def d(x):\n    def inner(): return 1\n    return x, x\n")
+                             "def d(x):\n    def inner(): return 1\n    return x, x\n"
+                             "def e(x):\n    return (x, None) if y else (None, x)\n")
         self.assertEqual({name: one.outputs for name, one in module.functions.items()},
-                         {"a": ("urgent", "rest"), "b": ("x", "b_2"), "c": (), "d": ("x", "d_2")})
+                         {"a": ("urgent", "rest"), "b": ("x", "b_2"), "c": (), "d": ("d_1", "d_2"),
+                          "e": ("e_1", "e_2")})
 
     def test_imports_say_where_a_name_comes_from(self):
         module = reader.read(self.TEXT)

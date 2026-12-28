@@ -194,14 +194,17 @@ def _read_outputs(node, lines):
             returned.append(part.value)
         elif not isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             waiting.extend(ast.iter_child_nodes(part))
+    for one in returned:  # `return (text, None) if is_urgent else (None, text)`
+        if isinstance(one, ast.IfExp):
+            returned += [one.body, one.orelse]
+    returned = [one for one in returned if not isinstance(one, ast.IfExp)]
     if not returned or not all(isinstance(one, ast.Tuple) and len(one.elts) == len(returned[0].elts) > 1
                                for one in returned):
         return ()
-    names = []
-    for number, pieces in enumerate(zip(*(one.elts for one in returned)), 1):
-        said = [piece.id for piece in pieces if isinstance(piece, ast.Name) and piece.id not in names]
-        names.append(said[0] if said and len(set(said)) == 1 else f"{node.name}_{number}")
-    return tuple(names)
+    said = [{piece.id for piece in pieces if isinstance(piece, ast.Name)}
+            for pieces in zip(*(one.elts for one in returned))]
+    return tuple(next(iter(names)) if len(names) == 1 and said.count(names) == 1 else f"{node.name}_{number}"
+                 for number, names in enumerate(said, 1))
 
 
 def _describe(node, lines):
