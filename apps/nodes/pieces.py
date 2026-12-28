@@ -266,7 +266,9 @@ class Card(Piece):
         values = max((look.width_of(show_value(row.text), look.mono(12)) + look.width_of(row.name, look.sans(12)) + 44
                       for row in rows if row.kind == 'value'), default=0)
         given = max((look.width_of(row.text, look.mono(12)) + 30 for row in outs), default=0)
-        self.width = round(min(WIDE, max(NARROW, title, inputs + given + 34, values)) / 8) * 8
+        self.width = (
+            round(min(WIDE + (52 if self.brackets else 0), max(NARROW, title, inputs + given + 34, values)) / 8) * 8
+        )
         self.height = y + 8 if rows or outs else HEAD + 6
 
     # Where things are -------------------------------------------------------------------------
@@ -372,12 +374,16 @@ class Card(Piece):
         if self.rows or self.outs:
             painter.setPen(look.pen(look.LINE, 1, .6))
             painter.drawLine(QPointF(10, HEAD), QPointF(self.width - 10, HEAD))
+        met = {socket.name for *_, socket in self.brackets}
         for row in self.rows:
             if row.kind == 'input':
                 painter.setFont(look.mono(12))
                 is_loose = row.end is None and not (self.part.socket(row.name) and self.part.socket(row.name).value)
                 painter.setPen(look.color(look.GOLD if is_loose else look.MUTED))
-                painter.drawText(QPointF(16, row.y + 16), look.shorten(row.text, look.mono(12), self.width - 30))
+                painter.drawText(
+                    QPointF(16, row.y + 16),
+                    look.shorten(row.text, look.mono(12), self.width - (112 if row.name in met else 30)),
+                )
             elif row.kind == 'more':
                 painter.setFont(look.sans(12))
                 painter.setPen(look.color(look.FAINT))
@@ -594,8 +600,9 @@ class WirePiece(QGraphicsItem):
     def paint(self, painter, option, widget=None):
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setBrush(Qt.NoBrush)
+        # A dark edge, so that wires can be told apart where they cross. Not at the ends, where they share a ring.
         painter.setPen(look.pen(look.BACK, 7))
-        painter.drawPath(self.path)
+        painter.drawPath(self.path.trimmed(0.2, 0.8))
         name, width, alpha, style = look.WIRE, 2, .9, Qt.SolidLine
         if self.phase == 'carried':
             name, width = look.MINT, 2.4

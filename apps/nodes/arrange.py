@@ -82,7 +82,6 @@ def find_lane(points, others):
     blocking = [box for box in ahead if any(box[0] < x < box[2] and box[1] < y < box[3] for x, y in points)]
     if not blocking:
         return None
-    middle = (start[1] + end[1]) / 2
     best = None
     for is_above in True, False:
         near = list(blocking)
@@ -93,11 +92,13 @@ def find_lane(points, others):
                 box for box in ahead if box not in near and box[0] < right and left < box[2] and box[1] < y < box[3]
             ]
             if not more:
-                if best is None or abs(y - middle) < abs(best[2] - middle):
-                    best = left, right, y
+                # The flatter way: how steep it goes to the lane, and from there to the end.
+                cost = abs(y - start[1]) / max(8, left - start[0]) + abs(y - end[1]) / max(8, end[0] - right)
+                if best is None or cost < best[0]:
+                    best = cost, (left, right, y)
                 break
             near += more
-    return best
+    return best and best[1]
 
 
 def find_gap(place, size, others):

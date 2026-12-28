@@ -84,12 +84,16 @@ class Document(QObject):
         self.now = len(self.versions) - 1
         self._tell(is_typed)
 
-    def _tell(self, is_typed=False):
+    def keep_draft(self):
+        """Let what is open count as what the file says, for the nodes that others see and for a run."""
         # Coconut and Hy are turned into Python first, which takes too long for every key. They count once saved.
         if self.is_changed and self.path.suffix not in ('.coco', '.hy'):
             self.shelf.drafts[self.path] = self.text
         else:
             self.shelf.drafts.pop(self.path, None)
+
+    def _tell(self, is_typed=False):
+        self.keep_draft()
         if not is_typed:
             self.reshaped.emit()
         self.changed.emit()

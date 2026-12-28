@@ -27,6 +27,7 @@ QTreeWidget, QTextBrowser, QPlainTextEdit, QScrollArea, QListWidget {{ backgroun
 QTreeWidget::item {{ padding: 3px 0; border-radius: 5px; }}
 QTreeWidget::item:hover, QListWidget::item:hover {{ background: #1f2a38; }}
 QTreeWidget::item:selected, QListWidget::item:selected {{ background: #29394e; color: #ffffff; }}
+QTreeWidget {{ selection-background-color: transparent; }}
 QTreeWidget::branch {{ background: transparent; }}
 QPlainTextEdit#say, QPlainTextEdit#code, QLineEdit {{ background: {INSET}; border: 1px solid #33425a;
     border-radius: 8px; padding: 6px 9px; }}
@@ -50,6 +51,7 @@ QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid #55678a; bo
     background: {INSET}; }}
 QCheckBox::indicator:checked {{ background: {MINT}; border-color: {MINT}; }}
 QCheckBox:focus {{ color: #ffffff; }} QCheckBox::indicator:focus {{ border-color: {SKY}; }}
+QPushButton#quiet:disabled, QToolButton#quiet:disabled {{ color: #56657b; }}
 QToolButton::menu-indicator {{ image: none; width: 0; }}
 QPushButton:checked {{ background: #1e3b3b; border-color: #4b9682; color: #aef5dc; }}
 QFrame#card {{ background: #1b2432; border: 1px solid #44566f; border-radius: 12px; }}

@@ -17,9 +17,9 @@ from ...shape.nodes.loading import CannotLoad
 from ...shape.nodes.shelf import BLANK, BLANK_CODE, CannotDo
 from ...shape.nodes.tuples import CannotDraw, Drawing, End as Start, Part, Socket
 from . import look
-from .arrange import arrange, find_gap
+from .arrange import STEP_X, arrange, find_gap
 from .cards import AddCard, ModelCard, NameCard, RuleCard, ValueCard
-from .pieces import FLAG, NAME, Card, End, Hit, State, WirePiece
+from .pieces import ENDED, FLAG, NAME, Card, End, Hit, State, WirePiece
 
 GRID = 8
 FRAME = 16  # Milliseconds between two pictures while something moves.
@@ -53,13 +53,14 @@ class Canvas(QGraphicsView):
         self.document, self.name, self.drawing = None, '', None
         self.pieces, self.wires = {}, []
         self.selection, self.picked_wire = set(), None
-        self.states, self.carried, self.said_text = {}, set(), ''
+        self.states, self.carried, self.said_text, self.is_over = {}, set(), '', False
         self.level = ()    # The parts that were entered to get here.
         self.is_outside = False  # Whether this shows a node that is code, and not what is in one.
         self.card = self.press = self.pulling = self.area = None
         self.moving = QTimer(self, interval=FRAME)
         self.moving.timeout.connect(self._move_on)
         self.glide = None
+        self.is_whole = True  # Everything is in view, and stays so until someone looks closer.
         self.banner = QLabel(self, wordWrap=False)
         self.banner.setStyleSheet(f'background: #3a2a2f; color: {look.RED}; border: 1px solid #7a4a4d;'
                                   'border-radius: 8px; padding: 7px 12px')
@@ -219,6 +220,7 @@ class Canvas(QGraphicsView):
         try:
             yield
         except (CannotDraw, CannotDo) as problem:
+            self.document.keep_draft()  # An import that was tried out does not count any more.
             self.said.emit(str(problem), True)
 
     def apply(self, drawing, source=None, places=None):
@@ -258,6 +260,20 @@ class Canvas(QGraphicsView):
             self.check()
             self.apply(tuples.disconnect(self.drawing, wire.end, wire.to.id, wire.socket))
 
+    def _lead_on(self, drawing, id, pin, after, before):
+        """Wire a new part to what comes after it. With both ends given, it goes into the wire between them."""
+        to, socket = before
+        if after:
+            return tuples.swap_end(drawing, after, Start(id, pin), to, socket)
+        return tuples.connect(drawing, Start(id, pin), to, socket, self.pieces[to].face if to else None)
+
+    def _finish_adding(self, id):
+        self.pick({id})
+        if self.is_whole:
+            self.fit()
+        else:
+            self.show_piece(self.pieces[id])
+
     def add(self, known, place, after=None, before=None):
         """Put a node on the canvas. `after` is a wire's start, `before` an input as (part, socket)."""
         with self.changing():
@@ -269,15 +285,12 @@ class Canvas(QGraphicsView):
             true = self.document.shelf.true_face(known)
             drawing, id = tuples.add_part(self.drawing, replace(face, outputs=true.outputs), after)
             if before and true.outputs:
-                to, socket = before
-                other = self.pieces[to].face if to else None
-                drawing = tuples.connect(drawing, Start(id, true.outputs[0]), to, socket, other)
+                drawing = self._lead_on(drawing, id, true.outputs[0], after, before)
             shelf = self.document.shelf
             # The new import has to count while the text is written.
             shelf.drafts[self.document.path] = source
             names = self.apply(drawing, source, {id: place})
-            self.pick({names.get(id, id)})
-            return names.get(id, id)
+            self._finish_adding(names.get(id, id))
 
     def make_node(self, name, is_code, place, after=None, before=None):
         """A new function above this one, and a call of it on the canvas."""
@@ -293,11 +306,9 @@ class Canvas(QGraphicsView):
             known = self.document.shelf.names(self.document.path)[name]
             drawing, id = tuples.add_part(self.drawing, known.face, after)
             if before:
-                drawing = tuples.connect(
-                    drawing, Start(id), *before, self.pieces[before[0]].face if before[0] else None
-                )
+                drawing = self._lead_on(drawing, id, '', after, before)
             names = self.apply(drawing, source, {id: place})
-            self.pick({names.get(id, id)})
+            self._finish_adding(names.get(id, id))
 
     def remove(self):
         with self.changing():
@@ -393,7 +404,11 @@ class Canvas(QGraphicsView):
         if self.document.is_library:
             return self.said.emit(NOT_YOURS, True)
         ids = [id for id in self.selection if id in self.pieces]
-        if place is None and len(ids) == 1:
+        if place is None and self.picked_wire:
+            wire = self.picked_wire
+            after, before = wire.end, (wire.to.id, wire.socket)
+            place = self._make_room(wire)
+        elif place is None and len(ids) == 1:
             piece = self.pieces[ids[0]]
             outputs = getattr(piece, 'outputs', ('',)) if piece.id else ()
             if outputs and not after:
@@ -414,6 +429,19 @@ class Canvas(QGraphicsView):
         self._show_card(
             card, self.mapFromScene(QPointF(*place)), after.part if after else before[0] if before else None
         )
+
+    def _make_room(self, wire):
+        """Where a node fits into a wire. What stands after it moves on if there is too little room."""
+        start, to = wire.start, wire.to
+        left = start.x() + start.width + STEP_X
+        missing = left + 200 + STEP_X - to.x()
+        if missing > 0:
+            edge = to.x()
+            for piece in self.pieces.values():
+                if piece.x() >= edge:
+                    piece.moveBy(round(missing / GRID) * GRID, 0)
+            self._route()
+        return QPointF(left, (start.y() + to.y()) / 2)
 
     def open_rule(self, id, name):
         piece = self.pieces.get(id)
@@ -492,7 +520,7 @@ class Canvas(QGraphicsView):
         self.picked.emit(self.selection)
 
     def step(self, dx, dy):
-        """Go to the nearest piece in a direction."""
+        """Go to the nearest piece in a direction. To the sides, along a wire if there is one."""
         here = next((self.pieces[id] for id in self.selection if id in self.pieces), None)
         if not here:
             return self.pick({next(iter(self.pieces), '')})
@@ -503,11 +531,13 @@ class Canvas(QGraphicsView):
             ahead, aside = (away.x() * dx, abs(away.y())) if dx else (away.y() * dy, abs(away.x()))
             return ahead + 2.2 * aside if ahead > 8 else None
 
-        near = [(distance, piece.id) for piece in self.pieces.values()
+        wired = {wire.to.id if dx > 0 else wire.start.id for wire in self.wires
+                 if dx and (wire.start if dx > 0 else wire.to) is here}
+        near = [(piece.id not in wired, distance, piece.id) for piece in self.pieces.values()
                 if piece is not here and (distance := far(piece)) is not None]
         if near:
-            self.pick({min(near)[1]})
-            self.show_piece(self.pieces[min(near)[1]])
+            self.pick({min(near)[2]})
+            self.show_piece(self.pieces[min(near)[2]])
 
     # The view -----------------------------------------------------------------------------------
 
@@ -542,6 +572,7 @@ class Canvas(QGraphicsView):
         room = self.viewport().rect()
         zoom = min(1.15, (room.width() - 50) / rect.width(), (room.height() - 50) / rect.height())
         zoom = max(.25, zoom)
+        self.is_whole = True
         self._look_at(rect.center(), zoom) if at_once else self._glide_to(rect.center(), zoom)
 
     def show_piece(self, piece):
@@ -557,6 +588,7 @@ class Canvas(QGraphicsView):
         self._glide_to(rect.center(), min(room.width() / rect.width(), room.height() / rect.height()) * .9, 200, done)
 
     def zoom_by(self, factor, at=None):
+        self.is_whole = False
         at = at or self.viewport().rect().center()
         before = self.mapToScene(at)
         zoom = min(2.5, max(.2, self.zoom * factor))
@@ -573,6 +605,8 @@ class Canvas(QGraphicsView):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._place_banner()
+        if self.is_whole:
+            self.fit(at_once=True)
 
     def drawBackground(self, painter, rect):
         painter.fillRect(rect, look.color(look.BACK))
@@ -680,6 +714,7 @@ class Canvas(QGraphicsView):
         press['is_drag'] = True
         if press['kind'] in ('pan', 'wire'):
             self.viewport().setCursor(Qt.ClosedHandCursor)
+            self.is_whole = False
             self.horizontalScrollBar().setValue(round(self.horizontalScrollBar().value() - away.x()))
             self.verticalScrollBar().setValue(round(self.verticalScrollBar().value() - away.y()))
             press['at'] = event.position()
@@ -923,7 +958,7 @@ class Canvas(QGraphicsView):
     # Running ------------------------------------------------------------------------------------
 
     def forget_run(self, said=''):
-        self.states, self.carried, self.said_text = {}, set(), said
+        self.states, self.carried, self.said_text, self.is_over = {}, set(), said, False
         self._show_states()
 
     def follow(self, event):
@@ -976,9 +1011,6 @@ class Canvas(QGraphicsView):
         for state in self.states.values():
             if state.phase == 'running':
                 state.phase = 'let go'
-        for wire in self.wires:
-            if wire.phase != 'carried':
-                wire.phase = 'dropped'
         self.is_over = True
         self._show_states()
 
@@ -1007,10 +1039,9 @@ class Canvas(QGraphicsView):
             if self.is_outside and has_run:  # From outside there is only what went in, and what came out.
                 source = self.states.get(here, State())
                 is_carried = isinstance(wire.start, End) or wire.end.pin in source.outs
-            has_ended = source and source.phase in ('let go', 'not needed', 'not reached', 'nothing', 'failed')
-            wire.phase = (
-                'carried' if is_carried else 'dropped' if has_ended or has_run and wire.phase == 'dropped' else ''
-            )
+            # Nothing came along here if what it comes from has ended, or if everything has.
+            has_ended = source and (self.is_over or source.phase in (*ENDED, 'failed'))
+            wire.phase = 'carried' if is_carried else 'dropped' if has_ended else ''
             if is_carried:
                 outs.setdefault(wire.to.id, set()).add(str(wire.end))
                 if isinstance(wire.start, End):

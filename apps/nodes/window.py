@@ -27,7 +27,7 @@ KEYS = (
     (
         'Add',
         (
-            ('A  or  Tab', 'Add a node, after the selected one'),
+            ('A  or  Tab', 'Add a node after the selected one, or into the selected wire'),
             ('Drag from a ring', 'Draw a wire. Let go anywhere to add a node there'),
             ('Double-click', 'Add a node here, or open the one under it'),
             ('Ctrl+G', 'Make one node of the selected ones'),

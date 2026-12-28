@@ -3,6 +3,7 @@
 Each opens on the thing that it changes and closes again. None of them is part of the window.
 """
 import ast
+import re
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPainter
@@ -70,8 +71,7 @@ class Card(QFrame):
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
             self.close_card()
-        else:
-            super().keyPressEvent(event)
+        event.accept()  # A key that a card has no use for is not one for the canvas below it.
 
 
 class Lines(QStyledItemDelegate):
@@ -210,7 +210,7 @@ class AddCard(Card):
             aside = '' if known.module == 'gruve' else known.module.partition('.')[2].replace('.', '/')
             add_line(self.rows, known.face.name, find_kind(known), known.face.headline, known, aside=aside)
         if typed:
-            name = '_'.join(typed.split())
+            name = to_name(typed).replace('.', '_').replace('/', '_')
             if name.isidentifier() and not any(known.face.name == name for known in self.nodes):
                 add_line(self.rows, f'New node “{name}”', 'function', 'Write what it does in Python', (name, True))
                 add_line(
@@ -452,6 +452,11 @@ class ValueCard(Card):
         return False
 
 
+def to_name(text):
+    """A name as it may have been dictated, as one that code can use: “Quick race.” is Quick_race."""
+    return re.sub(r'[^\w./]+', '_', text.strip(' .,!?\n')).strip('_')
+
+
 class NameCard(Card):
     """Asks for one name."""
 
@@ -473,6 +478,6 @@ class NameCard(Card):
         self.setFocusProxy(self.field)
 
     def _keep(self):
-        if text := self.field.text().strip():
+        if text := to_name(self.field.text()):
             self.close_card()
             self.chosen.emit(text)

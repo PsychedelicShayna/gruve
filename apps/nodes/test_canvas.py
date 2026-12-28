@@ -1,6 +1,7 @@
 """Building a graph with the mouse and with keys, and what that writes into the file."""
 import ast
 import unittest
+from unittest.mock import patch
 
 from .testing import SOURCE, WindowCase  # First, because it skips these tests where there is no Qt.
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
@@ -9,7 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from ...shape.nodes.shelf import LIBRARY
-from ...shape.nodes.tuples import End
+from ...shape.nodes.tuples import CannotDraw, End
 from ..editor.drive import wait
 from .cards import AddCard, NameCard, RuleCard, ValueCard
 
@@ -39,6 +40,23 @@ class CanvasTests(WindowCase):
         QTest.keyClicks(card.rows, '3')
         QApplication.processEvents()
         self.assertIn('paste(every(tidy, said)),', self.body)
+
+    def test_a_node_goes_into_a_wire(self):
+        self.canvas.document.replace(self.text.replace('paste(tidy)', 'paste(prefer(tidy, said))'))
+        wire = next(wire for wire in self.canvas.wires if wire.end == End('tidy'))
+        self.click(self.canvas.mapFromScene(wire.path.pointAtPercent(0.5)))
+        self.canvas.close_card()
+        self.assertIs(self.canvas.picked_wire, wire)
+        self.press(Qt.Key_A)
+        QTest.keyClicks(self.canvas.card.search, 'trim')
+        self.press(Qt.Key_Return, on=self.canvas.card.search)
+        self.assertEqual(self.body[-2:], ['trimmed := trim(tidy),', 'paste(prefer(trimmed, said)),'])
+
+    def test_an_import_that_did_not_work_out_leaves_nothing_behind(self):
+        names = self.window.shelf._known(self.home / 'words/names.py')
+        with patch.object(self.canvas, 'apply', side_effect=CannotDraw('No')):
+            self.canvas.add(names['fix'], (0, 0))
+        self.assertEqual(self.window.shelf.text(self.home / 'main.py'), SOURCE)
 
     def test_a_wire_is_pulled_off_and_put_elsewhere(self):
         paste = next(part.id for part in self.canvas.drawing.parts if part.calls == 'paste')
@@ -109,13 +127,15 @@ class CanvasTests(WindowCase):
         self.canvas.set_rule('tidy', 'said', 'prefer')
         self.canvas.pick({'swapped', 'tidy'})
         self.press(Qt.Key_G, Qt.ControlModifier)
-        self.canvas.card.field.setText('polish')
+        self.canvas.card.field.setText('last polish.')  # As it comes from dictation.
         self.press(Qt.Key_Return, on=self.canvas.card.field)
-        self.assertIn('def polish(said):', self.text)
-        made = next(part for part in self.canvas.drawing.parts if part.calls == 'polish')
+        QTest.qWait(300)
+        self.assertEqual(self.canvas.name, 'main')  # That Enter was for the card, and not for the canvas.
+        self.assertIn('def last_polish(said):', self.text)
+        made = next(part for part in self.canvas.drawing.parts if part.calls == 'last_polish')
         self.click(self.at(made.id), twice=True)
-        wait(lambda: self.canvas.name == 'polish', what='diving in')
-        self.assertEqual([level.name for level in self.window.levels], ['main', 'polish'])
+        wait(lambda: self.canvas.name == 'last_polish', what='diving in')
+        self.assertEqual([level.name for level in self.window.levels], ['main', 'last_polish'])
         self.canvas.pick(set())
         self.press(Qt.Key_Escape)
         self.assertEqual(self.canvas.name, 'main')
