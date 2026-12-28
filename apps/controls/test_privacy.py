@@ -10,6 +10,7 @@ if not find_spec("PySide6"):
     raise unittest.SkipTest("PySide6 is optional")
 
 from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
 
 from .extras import Keys, More, Overlay, Privacy
@@ -202,6 +203,70 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(page.list.count(), 1)
         page.search.setText("unrelated")
         self.assertEqual(page.list.count(), 0)
+
+    def test_history_run_copies_only_the_new_output_even_when_comparing_changes(self):
+        from ...service.test_pipeline import script
+        script(self.home.presets / "accent.py", "sys.stdout.write(sys.stdin.read().upper())")
+        self.home.select_preset("cleanup-haiku")
+        saved = self.session.history.start(1, "test", "notes", "first\nline")
+        self.session.history.update(saved, "Not delivered", "saved result",
+                                    dict(delivery_issue="focus", trace=[dict(name="notes", outcome="ok")]))
+        rows = self.session.history.recent()
+        self.shell.open(HistoryPage)
+        page = self.shell.current
+        self.assertIn("lost focus", page.trace.text())
+        page.show_text("Original")
+        cursor = page.text.textCursor()
+        cursor.setPosition(2)
+        cursor.setPosition(8, QTextCursor.KeepAnchor)
+        page.text.setTextCursor(cursor)
+        page.replay.click()
+        trial = self.shell.current
+        self.assertEqual(trial.input.toPlainText(), "rst\nli")
+        self.assertIn("Anthropic", trial.description.text())
+        self.assertTrue(trial.result.document().isEmpty())
+        trial.processors.setCurrentIndex(trial.processors.findData("accent.py"))
+        self.assertIn("your permissions", trial.warning.text())
+        with patch("gruve.deliver.desktop.copy_clipboard") as copy:
+            trial.start.click()
+            copy.assert_not_called()
+            self.assertEqual(trial.output, "RST\nLI")
+            trial.diff.click()
+            trial.copy_output.click()
+            copy.assert_called_once_with("RST\nLI")
+        trial.sources_ui["Saved result"].click()
+        self.assertEqual(trial.input.toPlainText(), "saved result")
+        self.assertFalse(trial.copy_output.isEnabled())
+        trial.sources_ui["Original"].click()
+        trial.input.setPlainText("scratch")
+        trial.start.click()
+        self.assertEqual(trial.output, "SCRATCH")
+        self.shell.back()
+        self.assertIs(self.shell.current, page)
+        self.assertEqual(self.session.history.recent(), rows)
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+
+    def test_replay_never_uses_decorated_changes_or_replaced_script(self):
+        from ...service.test_pipeline import script
+        path = script(self.home.presets / "local", "print('first')")
+        self.home.select_preset("local")
+        saved = self.session.history.start(1, "test", "notes", "<original>")
+        self.session.history.update(saved, "Not delivered", "<final>")
+        self.shell.open(HistoryPage)
+        page = self.shell.current
+        page.show_text("Changes")
+        page.text.selectAll()
+        page.replay.click()
+        trial = self.shell.current
+        self.assertEqual(trial.input.toPlainText(), "<original>")
+        self.assertNotIn("Selection", trial.sources)
+        script(path, "print('second')")
+        trial.start.click()
+        self.assertIn("changed", trial.status.text())
+        self.assertFalse(trial.copy_output.isEnabled())
+        trial.reload.click()
+        trial.start.click()
+        self.assertEqual(trial.output, "second\n")
 
     def bind(self):
         page = self.shell.current

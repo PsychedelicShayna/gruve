@@ -1,4 +1,6 @@
 """A subscriber for as long as the dialog is open. No polling for microphone state."""
+import asyncio
+from contextlib import suppress
 import json
 import threading
 
@@ -8,6 +10,34 @@ from shiboken6 import isValid
 
 from ...core.control import request
 from ...service.history import History
+
+
+class Trial:
+    """Cancel an async operation even when the user leaves mid-test."""
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self.worker = None
+
+    def cancel(self):
+        if self.cancelled.is_set():
+            return
+        self.cancelled.set()
+        if worker := self.worker:
+            with suppress(RuntimeError):  # The event loop may already be closed.
+                worker.get_loop().call_soon_threadsafe(worker.cancel)
+
+    def run(self, operation, *args):
+        async def work():
+            self.worker = asyncio.current_task()
+            try:
+                if not self.cancelled.is_set():
+                    return await operation(*args)
+            finally:
+                self.worker = None
+        try:
+            return asyncio.run(work())
+        except asyncio.CancelledError:
+            return None
 
 
 class Session(QObject):
@@ -97,7 +127,8 @@ class Session(QObject):
         timeout = None if message.get("command") == "apply-pipeline" else 12
         self.run(lambda: request(runtime, message, connect=1, reply=timeout), done, **kwargs)
 
-    def run(self, task, done=None, *, owner=None, button=None, finally_=None, failed=None, change=None):
+    def run(self, task, done=None, *, owner=None, button=None, finally_=None, failed=None, change=None,
+            finish_on_close=False):
         """Keep slow voice services and clipboard owners off the Qt event loop."""
         if self._closed:
             return
@@ -122,7 +153,7 @@ class Session(QObject):
             if not self._closed and isValid(self):
                 self._result.emit(key, value, error)
 
-        threading.Thread(target=execute, daemon=True, name="GRUVE menu").start()
+        threading.Thread(target=execute, daemon=not finish_on_close, name="GRUVE menu").start()
 
     @Slot(int, object, str)
     def _finished(self, key, value, error):
