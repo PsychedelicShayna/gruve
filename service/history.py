@@ -121,9 +121,11 @@ class Recovery:
     def __init__(self):
         self._entries = {}
 
-    def add(self, started, engine, preset, raw, text):
+    def add(self, started, engine, preset, raw, text, *, incomplete=False, claimed=False):
         ident = uuid.uuid4().hex
-        self._entries[ident] = (dict(id=ident, started=started, engine=engine, preset=preset), raw, text)
+        record = dict(id=ident, started=started, engine=engine, preset=preset,
+                      incomplete=incomplete, awaiting_insert=claimed)
+        self._entries[ident] = (record, raw, text)
         if len(self._entries) > 3:
             del self._entries[next(iter(self._entries))]
         return ident

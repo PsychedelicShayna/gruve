@@ -60,6 +60,9 @@ for line in sys.stdin:
         clip = dict(ms=100, peaks=[3, 5], path="discard")
         speech.sendall((json.dumps(dict(label="speech", text=word, start_ms=0, end_ms=1, clip=clip))+"\n").encode())
         sent += 1
+        if word == "partial-result":
+            send(type="completion", state="error", error="lost the tail", emitted_segments=sent)
+            continue
         send(type="completion", state="idle", emitted_segments=sent)
         while (root/("cleanup-"+word)).exists():
             time.sleep(.005)
@@ -860,6 +863,20 @@ sys.stdout.write(text.upper())''')
         self.assertEqual([i["text"] for i in self.history.recent()], ["third", "first"])
         self.assertEqual(self.file.read_text().splitlines(), ["capture first", "capture private", "capture third"])
 
+    async def test_incomplete_speech_with_saving_off_is_recoverable_but_never_pasted(self):
+        self.history.set_enabled(self.home, False)
+        self.ready("partial-result", "later")
+        await self.record("partial-result")
+        await self.record("later")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture later\n")
+        state = await self.call("status")
+        self.assertNotIn("partial-result", str(state))
+        item, = state["unsent"]
+        self.assertTrue(item["incomplete"])
+        self.assertEqual((await self.call("unsent-text", id=item["id"]))["text"], "partial-result")
+        self.assertFalse(self.history.path.exists() or (self.root/"last-transcript.txt").exists())
+
     async def test_unsent_in_memory_is_limited_explicit_and_never_in_status(self):
         self.history.set_enabled(self.home, False)
         script(self.home.presets/"process", "print('done', sys.stdin.read(), end='')")
@@ -996,6 +1013,27 @@ sys.stdout.write(text.upper())''')
             await self.record("mine")
             await self.delivered()
         self.assertEqual(self.file.read_text(), "capture mine\n")
+
+    async def test_cancelled_listener_does_not_keep_words_in_memory(self):
+        from .test_controller import LISTENER_ENGINE
+        self.controller.config["engines"]["parakeet"] = dict(
+            protocol="process", connect_timeout=3,
+            argv=[sys.executable, "-c", LISTENER_ENGINE, "{socket}", str(self.root)])
+        await self.call("engine", name="parakeet-classic")
+        self.history.set_enabled(self.home, False)
+        script(self.home.presets/"pause", f"""
+import pathlib, time
+pathlib.Path({str(self.root/'filtering')!r}).touch()
+time.sleep(15)
+""")
+        self.home.select_preset("pause")
+        with patch("gruve.service.ordered.focus", return_value="42"):
+            await self.call("start")
+            await self.until(lambda: (self.root/"filtering").exists())
+            await self.call("cancel")
+            await self.until(lambda: not self.controller.delivering)
+        self.assertFalse((await self.call("status"))["unsent"])
+        self.assertFalse(self.file.exists() or self.history.path.exists() or (self.root/"last-transcript.txt").exists())
 
     async def test_rejected_listener_start_cannot_retarget_the_last_phrase(self):
         from .test_controller import LISTENER_ENGINE

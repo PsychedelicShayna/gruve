@@ -186,7 +186,7 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     except BaseException:
         if ident:
             await update("Not delivered")
-        if not plan.action and not ident and not owner.abandoned:
+        if not plan.action and not ident and not owner._withheld(phrase):
             service.recovery.add(started, owner.state["engine"], execution.plan.preset, phrase.text, final_text)
         raise
     if ident:
@@ -251,7 +251,15 @@ class Take(Controller):
             raise RuntimeError("Speech outside a recording was withheld")
         if self.engine_completion is None:
             self.engine_completion = asyncio.get_running_loop().create_future()
-        await self._validate_completion(self.engine_completion)
+        try:
+            await self._validate_completion(self.engine_completion)
+        except Exception:
+            # A valid speech record may be followed by a failing completion.
+            # It has not yet reached the normal delivery or history path.
+            if not self.history.enabled() and not self._withheld(phrase) and not self.selected_pipeline.action:
+                self.parent.recovery.add(self.started, self.state["engine"], self.selected_pipeline.preset,
+                                         phrase.text, phrase.text, incomplete=True)
+            raise
         return await deliver_recording(self, phrase, started=self.started, turn=self.turn, target=self.target)
 
     async def close(self, *, graceful=False):

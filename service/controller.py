@@ -443,7 +443,8 @@ class Controller:
             if (session.segments and not self.history.enabled() and hasattr(self, "recovery")
                     and self.selected_pipeline and not self.selected_pipeline.action):
                 text = ' '.join(session.segments)
-                self.recovery.add(self.started, self.state["engine"], self.selected_pipeline.preset, text, text)
+                self.recovery.add(self.started, self.state["engine"], self.selected_pipeline.preset, text, text,
+                                  incomplete=True)
             if session.segments is None:
                 # Drain already queued Live phrases without blocking shutdown's deadline.
                 self.recover_error = session.error
