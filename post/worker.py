@@ -66,7 +66,7 @@ async def evaluate(root, entry, data, stream=None):
         engine.drafts[entry] = data["draft"]
     prompts = {}
     for name, source in data.get("linked", {}).items():
-        path = checked(root, Path(name))
+        path = checked(root, Path(name), exists=data["draft"] is None)
         if path == entry or data["revision"] or path.suffix not in (".py", ".md", ".txt"):
             raise ValueError("Invalid linked draft.")
         drafts = engine.drafts if path.suffix == ".py" else prompts

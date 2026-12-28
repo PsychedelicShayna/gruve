@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, replace
 import inspect
+import os
 from pathlib import Path
 from time import monotonic
 
@@ -69,6 +70,7 @@ class Runtime:
     def address(self, path):
         # A new graph can be tested at its eventual path without publishing a
         # temporary executable or changing what the recorder can select.
+        path = Path(os.path.abspath(path))
         if path in self.drafts:
             from .files import checked
             if path.suffix != ".py":
