@@ -4,6 +4,7 @@ import unittest
 from .testing import SOURCE, WindowCase  # First, because it skips these tests where there is no Qt.
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from ..editor.drive import find_keys, wait
 from .cards import ModelCard, read_model, write_model
@@ -75,6 +76,31 @@ class CodeTests(WindowCase):
         card._choose(next(card.rows.item(row) for row in range(card.rows.count())
                           if card.rows.item(row).text() == 'claude-sonnet-5-6'))
         self.assertIn("model=Model('claude-sonnet-5-6', effort='high')", self.text)
+        wait(lambda: 'claude-sonnet-5-6' in source.chip.text(), what='naming the new model below the code')
+
+    def test_a_card_closes_when_someone_goes_on_elsewhere_but_nothing_typed_is_lost(self):
+        self.canvas.document.replace(SOURCE.replace('unstumble(said)', "ask(said, model=Model('gpt-6-luna'))"))
+        editor = self.window.source.editor
+        self.canvas.setFocus()
+        self.canvas.open_value('tidy', 'model')
+        editor.setFocus()
+        self.assertIsNone(self.canvas.card)
+        self.assertTrue(editor.hasFocus() or editor.isAncestorOf(QApplication.focusWidget()))
+        self.canvas.open_value('tidy', 'rules')
+        QTest.keyClicks(self.canvas.card.field, 'Be brief')
+        editor.setFocus()
+        self.assertIn('Be brief', self.canvas.card.field.toPlainText())
+        self.press(Qt.Key_Return, on=self.canvas.card.field)
+        self.assertIn("rules='Be brief'", self.text)
+
+    def test_enter_takes_a_model_and_is_done(self):
+        self.canvas.document.replace(SOURCE.replace('unstumble(said)', "ask(said, model=Model('gpt-6-luna'))"))
+        self.canvas.open_value('tidy', 'model')
+        rows = self.canvas.card.rows
+        self.press(Qt.Key_Down, on=rows)
+        self.press(Qt.Key_Return, on=rows)
+        self.assertIsNone(self.canvas.card)
+        self.assertIn("model=Model('gpt-6.1-terra')", self.text)
 
     def test_a_constructor_is_read_and_written_the_same(self):
         for text in "Model('claude-haiku-5-5')", "Model('gpt-6.3-astra', effort='max', tier='standard')", (

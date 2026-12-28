@@ -85,6 +85,7 @@ class Source(QWidget):
         self.strip.setFixedHeight(38)
         box.addWidget(self.strip)
         self.catching_up = 0  # Versions that the editor was given and may not show yet.
+        self.cursor = 0, 0
         self.at = None  # What is at the cursor: ('Model', …), ('Text', …) or ('name', Known).
         self.typing = QTimer(self, singleShot=True, interval=120)
         self.typing.timeout.connect(self.take)
@@ -102,7 +103,7 @@ class Source(QWidget):
             if self.document:
                 self.document.reshaped.disconnect(self._reshape)
                 self.document.saved.disconnect(self._note_saved)
-            self.document, self.catching_up = document, 0
+            self.document, self.catching_up, self.cursor = document, 0, (0, 0)
             document.reshaped.connect(self._reshape)
             document.saved.connect(self._note_saved)
             self.is_setting = True
@@ -153,6 +154,7 @@ class Source(QWidget):
                 self.catching_up -= 1
                 if text is not None:
                     self.take(text)  # Someone may have typed in the meantime.
+                    self._find_at_cursor()
 
         self.editor.replace_all(document.text)
         self.editor.read(follow)
@@ -170,8 +172,16 @@ class Source(QWidget):
     def _follow(self, row, column):
         if self.is_setting or not self.document:
             return
-        text = self.editor.text()
-        found = None
+        self.cursor = row, column
+        found = self._find_at_cursor()
+        if self.editor.surface.hasFocus() or self.editor.hasFocus():
+            self.row_changed.emit(row + 1)
+            if found and found[0] == 'name':
+                self.looked_at.emit(found[1])
+
+    def _find_at_cursor(self):
+        """Offer what can be done with what is at the cursor."""
+        text, (row, column), found = self.editor.text(), self.cursor, None
         if self.document.path.suffix == '.py':
             for name, start, end, call in find_calls(text):
                 if start <= (row, column) <= end:
@@ -180,10 +190,7 @@ class Source(QWidget):
             known = self.document.shelf.names(self.document.path).get(find_word(text, row, column))
             found = known and ('name', known)
         self._set_chip(found)
-        if self.editor.surface.hasFocus() or self.editor.hasFocus():
-            self.row_changed.emit(row + 1)
-            if found and found[0] == 'name':
-                self.looked_at.emit(found[1])
+        return found
 
     def _set_chip(self, found):
         self.at = found

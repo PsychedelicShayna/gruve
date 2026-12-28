@@ -7,8 +7,8 @@ import re
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPlainTextEdit, QPushButton, QStyledItemDelegate, QStyle, QVBoxLayout)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QPlainTextEdit, QPushButton, QStyledItemDelegate, QStyle, QVBoxLayout)
 
 from ...shape.nodes.models import CATALOG, EFFORTS, TIERS
 from ...shape.nodes.tuples import RULES
@@ -19,6 +19,7 @@ GAP = 8
 
 class Card(QFrame):
     closed = Signal()
+    is_left = False  # Whether it closed because someone went on elsewhere, who should then stay there.
 
     def __init__(self, parent, width=320):
         super().__init__(parent, objectName='card')
@@ -61,6 +62,17 @@ class Card(QFrame):
         self.show()
         self.raise_()
         self.setFocus()
+        QApplication.instance().focusChanged.connect(self._see_focus)
+
+    def _see_focus(self, _, now):
+        if now and now.window() is self.window() and now is not self and not self.isAncestorOf(now):
+            if not self.isHidden() and not self.would_lose():
+                self.is_left = True
+                self.close_card()
+
+    def would_lose(self):
+        """Whether something was typed that is not kept yet."""
+        return False
 
     def close_card(self):
         if not self.isHidden():
@@ -348,7 +360,7 @@ class ModelCard(Card):
                     self.rows.setCurrentItem(item)
         self.rows.fit()
         self.rows.itemClicked.connect(self._choose)
-        self.rows.itemActivated.connect(self._choose)
+        self.rows.installEventFilter(self)
         self.box.addWidget(self.rows)
         self._add_choice('Effort', 'effort', EFFORTS)
         self._add_choice('Tier', 'tier', TIERS)
@@ -388,6 +400,16 @@ class ModelCard(Card):
                 other.setData(Qt.UserRole + 1, 'chosen' if other is item else '')
             self._set('name', name)
 
+    def eventFilter(self, watched, event):
+        """A click leaves it open for the effort and the tier. Enter is the end of it."""
+        if event.type() == event.Type.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            item = self.rows.currentItem()
+            if item and item.data(Qt.UserRole) != (self.now['provider'], self.now['name']):
+                self._choose(item)
+            self.close_card()
+            return True
+        return False
+
 
 class ValueCard(Card):
     """Writes one value. Text is written as text, and anything else as Python."""
@@ -398,10 +420,15 @@ class ValueCard(Card):
         super().__init__(parent, 380)
         self.default = default
         value = self._find_text(text)
+        # Words may go here, but what stands here is the name of some that are written elsewhere.
+        self.is_unset = value is None and 'str' in kind and text == default != ''
+        if self.is_unset:
+            value = ''
         self.is_text = value is not None or 'str' in kind and not text or not text and not default
         self.add_title(name, headline)
         self.field = QPlainTextEdit(objectName='say' if self.is_text else 'code')
         self.field.setPlainText(value if value is not None else text)
+        self.field.setPlaceholderText(default if self.is_unset else '')
         self.field.setAccessibleName(name)
         self.field.setFixedHeight(70 if self.is_text else 38)
         self.field.installEventFilter(self)
@@ -420,15 +447,10 @@ class ValueCard(Card):
             self.add_title('Or take it from a file')
             self.rows = Rows(28, 150)
             for file in files:
-        # Words may go here, but what stands here is the name of some that are written elsewhere.
-        self.is_unset = value is None and 'str' in kind and text == default != ''
-        if self.is_unset:
-            value = ''
                 add_line(self.rows, file, 'text', '', file)
             self.rows.fit()
             self.rows.itemClicked.connect(lambda item: self._keep(f'Text({item.data(Qt.UserRole)!r})'))
             self.rows.itemActivated.connect(lambda item: self._keep(f'Text({item.data(Qt.UserRole)!r})'))
-        self.field.setPlaceholderText(default if self.is_unset else '')
             self.box.addWidget(self.rows)
         self.setFocusProxy(self.field)
         self.field.selectAll()
@@ -440,6 +462,9 @@ class ValueCard(Card):
         except (ValueError, SyntaxError):
             return None
         return value if isinstance(value, str) else None
+
+    def would_lose(self):
+        return self.field.document().isModified()
 
     def _keep(self, text):
         self.close_card()
@@ -528,6 +553,9 @@ class NameCard(Card):
         line.addWidget(go)
         self.box.addLayout(line)
         self.setFocusProxy(self.field)
+
+    def would_lose(self):
+        return self.field.isModified()
 
     def _keep(self):
         if text := to_name(self.field.text()):

@@ -9,7 +9,8 @@ from typing import NamedTuple
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMenu, QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QPushButton, QSplitter, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from ...shape.nodes.loading import ENDINGS, CannotLoad
 from ...shape.nodes.shelf import LIBRARY, CannotDo
@@ -294,11 +295,13 @@ class Window(QWidget):
         """Over the whole window. `place` is on the screen."""
         if self.card:
             self.card.close_card()
-        self.card = card
+        self.card, before = card, QApplication.focusWidget()
 
         def forget():
             if self.card is card:
                 self.card = None
+                if before and not card.is_left:
+                    before.setFocus()
 
         card.closed.connect(forget)
         card.open_at(self.mapFromGlobal(place))

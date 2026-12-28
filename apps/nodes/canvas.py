@@ -392,7 +392,8 @@ class Canvas(QGraphicsView):
         def forget():
             if self.card is card:
                 self.card = None
-                self.setFocus()
+                if not card.is_left:
+                    self.setFocus()
 
         card.closed.connect(forget)
         piece = self.pieces.get(id)
