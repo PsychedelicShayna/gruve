@@ -236,10 +236,13 @@ def validate_settings(details):
             raise ValueError(f'Choose a valid {name} for this provider')
     if provider == 'anthropic':
         effort = details['effort']
+        if model.startswith('claude-haiku-4-5'):
+            raise ValueError('The Anthropic adapter sends an effort setting unsupported by Haiku 4.5')
         if effort in ('none', 'minimal'):
             raise ValueError('Choose low, medium, high, xhigh or max for Anthropic')
         if details['thinking'] == 'disabled' and (
-                model.startswith(('claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5', 'claude-opus-5-5'))
+                model.startswith(('claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6',
+                                  'claude-sonnet-5-5', 'claude-fable-5', 'claude-mythos-5-2'))
                 or model.startswith(('claude-haiku-5-5', 'claude-opus-5')) and effort in ('max', 'xhigh')):
             raise ValueError(f'Choose adaptive thinking for {model} at {effort} effort')
 

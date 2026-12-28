@@ -111,7 +111,8 @@ class InspectionTests(TestCase):
     def test_model_form_checks_the_combined_options_before_saving(self):
         source = self.script.read_text()
         for changes in ({'model':'claude-opus-5-6'}, {'effort':'none'}, {'effort':'minimal'},
-                        {'model':'claude-sonnet-5-6'}, {'effort':'max'}, {'effort':'xhigh'}):
+                        {'model':'claude-sonnet-5-6'}, {'model':'claude-sonnet-5-5'},
+                        {'model':'claude-mythos-5-2'}, {'model':'claude-haiku-4-5'}, {'effort':'max'}, {'effort':'xhigh'}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 source_files.configure(source, changes)
         for changes in ({'effort':'high'}, {'effort':'max', 'thinking':'adaptive'},
