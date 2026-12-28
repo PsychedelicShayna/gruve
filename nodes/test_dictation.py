@@ -1,9 +1,6 @@
 """A post-processor in GRUVE's hands: put there, dictated through, renamed, and taken out again."""
-import asyncio
 import json
 import os
-from pathlib import Path
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -11,12 +8,11 @@ from unittest.mock import patch
 from gruve.nodes import take
 from gruve.nodes.dictation import Dictation, find_models
 from gruve.nodes.folder import Folder
-from gruve.nodes.testing import FolderCase
+from gruve.nodes.testing import DictationCase
 from gruve.nodes.writer import CannotEdit
 from gruve.service.history import History
-from gruve.service.pipeline import Home, deliver
+from gruve.service.pipeline import Home
 
-GRUVE = Path(__file__).resolve().parents[1] / "service/bin"
 NOTES = """
 from gruve.nodes import *
 from shared.text import tidy
@@ -35,49 +31,17 @@ def tidy(text):
 """
 
 
-class DictationCase(FolderCase):
+class NotesCase(DictationCase):
     def setUp(self):
         super().setUp()
-        private = tempfile.TemporaryDirectory(prefix="gruve-nodes-")
-        self.addCleanup(private.cleanup)
-        self.private = Path(private.name).resolve()
-        self.presets = self.private / "gruve/presets"
-        self.presets.mkdir(parents=True)
-        (self.private / "run").mkdir(mode=0o700)
-        (self.private / "bin").mkdir()
-        self.said = self.private / "said.txt"
-        notify = self.private / "bin/notify-send"  # Nothing of a test appears on a real desktop.
-        notify.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{self.said}.new'\n"
-                          f"mv '{self.said}.new' '{self.said}'\n")
-        notify.chmod(0o755)
-        change = patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.private / "run"), HOME=str(self.private),
-                            XDG_STATE_HOME=str(self.private / "state"), DBUS_SESSION_BUS_ADDRESS="disabled:",
-                            PATH=f"{self.private / 'bin'}:{GRUVE}:{os.environ['PATH']}")
-        change.start()
-        self.addCleanup(change.stop)
         self.write("notes.py", NOTES)
         self.write("shared/text.py", TEXT)
         self.write("mark.txt", "!")
         self.folder = Folder(self.home)
         self.dictation = Dictation(self.folder, self.presets)
 
-    def list_presets(self):
-        return {path.relative_to(self.presets).as_posix(): path.read_bytes()
-                for path in self.presets.rglob("*") if path.is_file()}
 
-
-class Dictating(DictationCase):
-    def dictate(self, words):
-        """What GRUVE pastes, and what it says when something is wrong."""
-        pasted = []
-
-        async def send(method, text):
-            pasted.append(text)
-
-        async def publish(**status):
-            pass
-        return pasted, asyncio.run(deliver(Home(self.presets.parent).resolve(), words, publish, send=send))
-
+class Dictating(NotesCase):
     def test_the_words_go_through_the_real_file_as_it_is_saved(self):
         link = self.dictation.use("notes.py")
         self.assertEqual(self.dictation.select(link), "")
@@ -121,7 +85,7 @@ class Dictating(DictationCase):
             f"notes.py, line {self.line_of('tidied.stripe()')}. Choose Last dictation in gruve-nodes to see why."])
 
 
-class Files(DictationCase):
+class Files(NotesCase):
     def test_stopping_takes_back_exactly_what_was_written(self):
         (self.presets / "grammar").mkdir()
         (self.presets / "grammar/10-fix.py").write_text("pass\n")

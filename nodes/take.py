@@ -20,10 +20,16 @@ from .worker import perform, take_output
 LONGEST = 80  # Seconds. GRUVE gives up after 90, and then nobody would know which node it was.
 
 
-def find_last(name):
-    """The file with the last dictation through a post-processor, by its name in GRUVE. None without a private place."""
+def find_folder():
+    """Where the last dictations are kept. None if there is no place that is only for this user."""
     private = os.environ.get("XDG_RUNTIME_DIR")
-    return Path(private) / "gruve-nodes" / f"{name}.json" if private else None
+    return Path(private) / "gruve-nodes" if private else None
+
+
+def find_last(name):
+    """The file with the last dictation through a post-processor, by its name in GRUVE, or None."""
+    folder = find_folder()
+    return folder and folder / f"{name}.json"
 
 
 def is_history_on():

@@ -197,8 +197,12 @@ class Filing:
             path for path in self.folder.find_files() if path.startswith(row.path + "/")]
         uses = [use for path in inside for use in self.folder.find_uses(path) if use[0] not in inside]
         unsaved = [path for path in inside if path in self.folder.drafts]
+        dictating = self.window.dictating
+        listed = [path for path in inside if path in dictating.links]
 
         def work():
+            if not all([dictating.stop(path) for path in listed]):
+                return
             for path in inside:
                 self.buffers.close(path)
             self.window.forget(inside)
@@ -206,8 +210,10 @@ class Filing:
             self.window.reread()
             if deleted:
                 self.window.say(f"Deleted {row.path}. Right-click the files and choose Restore deleted to get it back.")
-        if uses or unsaved:
+        if uses or unsaved or listed:
             text = "\n\n".join(filter(None, [
+                f"GRUVE dictates through {dictating.used}, and that ends too." if dictating.used in listed else
+                f"GRUVE has {', '.join(listed)} in its list, and that ends too." if listed else "",
                 f"It is still used here:\n{say_where(uses)}" if uses else "",
                 f"It has changes that are not saved: {', '.join(unsaved)}." if unsaved else ""]))
             self.ask(f"Delete {row.path}?", text, buttons=[("Delete", work, ""), ("Cancel", None, "")])

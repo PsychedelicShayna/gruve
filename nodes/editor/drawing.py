@@ -56,6 +56,8 @@ class Drawing(QWidget):
         self.head.addStretch()
         self.add_button = make_button("Add node", add, tip="Add a node behind the selected one (A)")
         self.head.addWidget(self.add_button)
+        self.dictate_button = make_button("Use for dictation", lambda: None)
+        self.head.addWidget(self.dictate_button)
         self.problem = name(QPushButton(), "Problem")
         self.problem.setProperty("look", "flat")
         self.problem.setFont(font(13))

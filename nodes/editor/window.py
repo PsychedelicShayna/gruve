@@ -21,6 +21,7 @@ from .bench import Bench
 from .buffers import Buffers
 from .canvas import Spot
 from .choices import Choice, find_library, list_choices, make_choice
+from .dictating import Dictating
 from .drawing import Drawing
 from .filing import Filing
 from .look import MUTED, STYLE, box, font, make_button, make_label
@@ -63,6 +64,7 @@ class Window(QMainWindow):
         for title, splitter in self.splitters.items():
             splitter.setSizes(self.memory.get(title) or splitter.start)
         QTimer.singleShot(0, self.services.prepare)
+        self.dictating.refresh()
         self.reread()
         self.open_first(options.file)
 
@@ -161,6 +163,9 @@ class Window(QMainWindow):
         self.drawing.file_wanted.connect(lambda: self.show_source(wiring.file, 1))
         self.drawing.problem_chosen.connect(self.go_to_problem)
 
+        self.dictating = Dictating(self)
+        buffers.saved.connect(lambda _: self.dictating.refresh())
+
     def make_shortcuts(self):
         def bind(keys, work, widget=None):
             shortcut = QShortcut(QKeySequence(keys), widget or self)
@@ -209,8 +214,11 @@ class Window(QMainWindow):
         self.drawing.say(text, is_bad=is_bad)
 
     def mark_files(self):
-        """What stands next to the files: which have changes, and which are in use."""
-        return {path: "●" for path in self.buffers.find_changed()}
+        """What stands next to the files: which have changes, and which GRUVE knows."""
+        marks = self.dictating.make_marks()
+        for path in self.buffers.find_changed():
+            marks[path] = " ".join(filter(None, [marks.get(path), "●"]))
+        return marks
 
     def show_graph(self):
         """Another graph, or another version of it, is on the canvas."""
@@ -222,6 +230,7 @@ class Window(QMainWindow):
         drawing.add_button.setVisible(has_graph and not wiring.is_plain)
         if not has_graph:
             self.show_welcome()
+        self.dictating.show()
         trying.take_words()
         trying.check()
         trying.show()
@@ -576,9 +585,6 @@ class Window(QMainWindow):
             return
         make(self, what, at).popup(at)
 
-    def add_dictation_rows(self, menu, entry):
-        """Rows for using a file from GRUVE."""
-
     # Texts that change ------------------------------------------------------------------------------
 
     def note_change(self, path):
@@ -587,6 +593,7 @@ class Window(QMainWindow):
     def reread(self):
         """Draw everything again from the texts as they are now."""
         self.soon.stop()
+        self.dictating.look()
         self.tree.fill(self.folder.scan(), self.mark_files())
         self.renew_libraries()
         if self.wiring.trail:
@@ -625,8 +632,8 @@ class Window(QMainWindow):
         self.buffers.keep(path)
         self.show_warning()
 
-    def save(self):
-        """Write every file that has changes."""
+    def save(self, then=None):
+        """Write every file that has changes. `then(ok)` comes after the last one."""
         changed = self.buffers.find_changed()
 
         def finish(is_good):
@@ -635,14 +642,27 @@ class Window(QMainWindow):
             self.show_warning()
             self.reread()
             if is_good:
-                self.say(f"Saved {', '.join(changed)}." if changed else "There is nothing to save.")
+                self.say_saved(changed)
+            if then:
+                then(is_good)
         self.buffers.save(done=finish)
+
+    def say_saved(self, paths):
+        """Say what was saved, and which of it cannot run like that."""
+        for path in paths:
+            problem = path.endswith(".py") and self.folder.describe(path).problem
+            if problem:
+                self.say(f"Saved {', '.join(paths)}. Line {problem.line} of {path} keeps it from running: "
+                         f"{problem.why}", is_bad=True)
+                return
+        self.say(f"Saved {', '.join(paths)}." if paths else "There is nothing to save.")
 
     def follow_moves(self, move):
         """Files have other paths now. `move` gives the new one, or None."""
         self.wiring.follow_moves(move)
         self.trying.follow_moves(move)
         self.memory.follow_moves(move)
+        self.filing.try_to(self.dictating.dictation.follow_moves, move)
         buffer = self.source.buffer
         if buffer:
             self.source.title.setText(buffer.path if buffer.is_ours else self.source.title.text())

@@ -1,4 +1,6 @@
 """Try words on the graph: run them, and show what became of them on the canvas and on the bench."""
+import time
+
 from PySide6.QtCore import QObject, QTimer
 
 from gruve.nodes.writer import find_pins_start
@@ -14,12 +16,19 @@ def find_code(text):
     return text[:find_pins_start(text)].rstrip()
 
 
+def say_when(moment):
+    then = time.localtime(moment)
+    is_today = then[:3] == time.localtime()[:3]
+    return time.strftime("%H:%M" if is_today else "%d %b, %H:%M", then)
+
+
 class Trying(QObject):
     def __init__(self, folder, buffers, wiring, bench, memory, say):
         super().__init__(bench)
         self.folder, self.buffers, self.wiring, self.bench, self.memory = folder, buffers, wiring, bench, memory
         self.say = say
-        self.file = None  # Whose words are on the bench.
+        self.file = None    # Whose words are on the bench.
+        self.dictated = ""  # Words from a dictation. They are kept only where GRUVE keeps them.
         self.runner = Runner(self)
         self.runner.heard.connect(self.hear)
         self.runner.ended.connect(lambda: bench.show_running(False))
@@ -49,8 +58,9 @@ class Trying(QObject):
             self.clear()
 
     def keep_words(self):
-        if self.file:
-            self.memory.words[self.file] = self.bench.words.toPlainText()
+        words = self.bench.words.toPlainText()
+        if self.file and words != self.dictated:
+            self.memory.words[self.file] = words
 
     def follow_moves(self, move):
         self.file = self.file and (move(self.file) or self.file)
@@ -99,11 +109,32 @@ class Trying(QObject):
 
     # Showing ------------------------------------------------------------------------------
 
+    def show_last(self, last):
+        """Show what a dictation did, from take.keep. Its words can be tried again right away."""
+        self.keep_words()
+        self.clear()
+        self.dictated = last["words"]
+        self.bench.words.setPlainText(last["words"])
+        self.texts = {path: find_code(text) for path, text in last["texts"].items()}
+        for event in last["events"]:
+            self.hear(event)
+        self.note = f"Your last dictation, {say_when(last['when'])}. " + (
+            f"It failed after {self.done['ms']} ms." if self.done["state"] == "failed" else
+            f"It took {self.done['ms']} ms.")
+        self.check()
+        self.show()
+
     def check(self):
         """Find out whether the results still belong to the texts as they are now."""
         if self.events or self.done:
-            self.is_stale = any(find_code(buffer.text) != self.texts.get(path, find_code(buffer.disk))
-                                for path, buffer in self.buffers.open_ones.items() if buffer.is_ours)
+            before = {path: find_code(buffer.disk) for path, buffer in self.buffers.open_ones.items() if buffer.is_ours}
+            self.is_stale = any(self.read_code(path) != code for path, code in {**before, **self.texts}.items())
+
+    def read_code(self, path):
+        try:
+            return find_code(self.folder.read(path))
+        except (OSError, UnicodeDecodeError):
+            return None  # It is gone.
 
     def show(self):
         wiring = self.wiring

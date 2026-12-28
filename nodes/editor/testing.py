@@ -54,7 +54,8 @@ class WindowCase(FolderCase, QtCase):
 
     def start(self, file=None):
         from .window import Window
-        options = Namespace(home=self.home, gruve_presets=self.private / "presets", file=file and Path(file))
+        presets = getattr(self, "presets", self.private / "presets")  # A DictationCase has some.
+        options = Namespace(home=self.home, gruve_presets=presets, file=file and Path(file))
         self.window = window = Window(options)
         self.addCleanup(self.leave, window)
         for timer in (window.buffers.soon, window.soon, window.counting):

@@ -86,7 +86,7 @@ def make_tree_menu(window, row):
             menu.add("New function…", lambda: filing.create_function(row.path))
             menu.add("New graph…", lambda: filing.create_graph(row.path))
             menu.addSeparator()
-        window.add_dictation_rows(menu, entry)
+        window.dictating.add_rows(menu, row.path, entry.kind == "post-processor")
     if row.kind != "folder":
         menu.add_list("Show uses", make_uses_rows(window, window.folder.find_uses(row.path, row.function or None)))
         menu.addSeparator()
