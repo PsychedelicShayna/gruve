@@ -303,6 +303,7 @@ class Window(QWidget):
         canvas.gate_wanted.connect(self._gate_menu)
         canvas.menu_wanted.connect(self._canvas_menu)
         self.trying.picked.connect(self.canvas.select_node)
+        self.trying.asked.connect(self._flush_typing)
         self.trying.started.connect(self._run_started)
         self.trying.event.connect(self._run_event)
         self.trying.done.connect(self._run_done)
@@ -408,6 +409,7 @@ class Window(QWidget):
 
     def use(self, path=None):
         """Show how the post-processor is run outside the editor."""
+        self._flush_typing()
         path = Path(path) if path else self.document.path if self.document is not None else None
         if path is None:
             return
@@ -1002,6 +1004,7 @@ class Window(QWidget):
 
     def _files_moved(self, old, new):
         """A file or folder has another path. What is open from it stays open, with what is not saved."""
+        self._flush_typing()
         def now(path):
             return new / path.relative_to(old) if path == old or old in path.parents else path
         for held in (self.documents, self.buffers):
@@ -1015,6 +1018,7 @@ class Window(QWidget):
         self._drawn, self._running = (now(path) if path is not None else None for path in (self._drawn, self._running))
 
     def _files_changed(self, show):
+        self._flush_typing()
         self.home.forget()
         for held in (self.documents, self.buffers):
             for path in [path for path in held if not path.is_file()]:
@@ -1033,6 +1037,7 @@ class Window(QWidget):
             self.open(show)
 
     def closeEvent(self, event):
+        self._flush_typing()
         waiting = self.unsaved()
         if waiting:
             names = ', '.join(held.path.name for held in waiting)
@@ -1042,5 +1047,7 @@ class Window(QWidget):
                 return event.ignore()
             if answer == QMessageBox.Save:
                 self.save()
+                if self.unsaved():   # It could not be written. The window is the only place the changes are.
+                    return event.ignore()
         self.trying.runner.stop()
         super().closeEvent(event)

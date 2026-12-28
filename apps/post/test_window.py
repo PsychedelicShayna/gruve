@@ -312,6 +312,22 @@ class CanvasAndSourceTests(WindowCase):
         self.assertEqual(self.on_disk(), typed)
         self.assertEqual(window.state.text(), 'Saved')
 
+    def test_a_run_or_a_close_right_after_typing_is_of_what_was_typed(self):
+        window = self.window
+        log = self.home.root.parent / 'said.log'
+        window.add(f'log({str(log)!r})', QPointF(0, 0), 'ready')
+        logging = next(line for line in self.text().splitlines() if 'log(' in line)
+        window.source.setPlainText(self.text().replace(logging + '\n', ''))   # The node is taken out, and at once:
+        self.assertTrue(window._typing.isActive())
+        self.run_it('hello there', real=True)
+        self.assertFalse(log.exists())                                 # What is no longer in the source did not run.
+        window.save()
+        window.source.setPlainText(self.text() + '\n# a last thought\n')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Cancel) as asked:
+            self.assertFalse(window.close())
+        asked.assert_called_once()
+        self.assertIn('a last thought', self.text())
+
     def test_a_mistake_in_the_source_is_shown_and_can_be_put_right(self):
         window = self.window
         good = self.text()
@@ -794,6 +810,11 @@ class SavingAndUsingTests(WindowCase):
             self.assertFalse(window.close())
         self.assertIn('cleanup.py', asked.call_args.args[2])
         self.assertEqual((window.isVisible(), self.on_disk()), (True, before))
+        with (patch.object(QMessageBox, 'question', return_value=QMessageBox.Save),
+              patch.object(Path, 'write_text', side_effect=OSError('No space left on device'))):
+            self.assertFalse(window.close())                           # It could not be saved: the window stays.
+        self.assertEqual((window.isVisible(), bool(window.unsaved()), window.said[-1]),
+                         (True, True, 'No space left on device'))
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.Save):
             self.assertTrue(window.close())
         self.assertEqual(self.on_disk(), self.text())

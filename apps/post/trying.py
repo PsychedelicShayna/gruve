@@ -59,6 +59,7 @@ class Trying(QWidget):
     started = Signal()
     event = Signal(object)
     done = Signal(object)
+    asked = Signal()            # A run is wanted, and has not started.
 
     def __init__(self):
         super().__init__()
@@ -148,6 +149,7 @@ class Trying(QWidget):
             self.start()
 
     def start(self):
+        self.asked.emit()   # The window takes what was just typed, so that the run is of the source as it shows.
         if self.runner.running or self.graph is None:
             return
         self.values, self.effects, self.heard = {}, [], None
