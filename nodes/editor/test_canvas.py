@@ -106,7 +106,8 @@ class Canvas(WindowCase):
 
     def test_two_wires_at_one_input_are_joined_as_somebody_chooses(self):
         for title, code in {"Replace loud": "return paste(heard)",
-                            "Use heard if loud brings nothing": "return paste(loud or heard)",
+                            "Use heard, or loud if that brings nothing": "return paste(heard or loud)",
+                            "Use loud, or heard if that brings nothing": "return paste(loud or heard)",
                             "Take whichever comes first": "return paste(first(loud, heard))"}.items():
             with self.subTest(title):
                 drag(self.canvas, self.find_out("heard"), self.find_in("paste", "text"))

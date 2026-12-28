@@ -321,7 +321,7 @@ class Wiring(QObject):
             self.join(drop, "replace")
 
     def join(self, drop, how):
-        """Let a wire end at an input: 'replace' what is there, or let both share it by 'or' or 'first'."""
+        """Let a wire end at an input. `how` says what becomes of a wire that is there already, as in Sketch.connect."""
         def change(sketch):
             if not drop.old:
                 sketch.connect(drop.source, drop.slot, drop.target, drop.port, how)

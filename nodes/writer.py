@@ -299,7 +299,7 @@ class Sketch:
     def connect(self, source, slot, target, port, join="replace"):
         """Let a wire end at an input, by the name of its port.
 
-        If something else ends there, it is replaced, or both are joined by `or` or by `first`.
+        `join` is for what ends there already: 'replace' it, or keep both as 'new or old', 'old or new' or 'first'.
         """
         self.hold("source", source), self.hold("target", target)
         index = self.find_input("target", port)
@@ -310,7 +310,8 @@ class Sketch:
 
         now = get_now()
         if now and now.kind == "mention" and join != "replace":
-            raise CannotEdit(f"`{now.text}` is part of a longer expression. Write the `{join}` in its line.")
+            word = "first" if join == "first" else "or"
+            raise CannotEdit(f"`{now.text}` is part of a longer expression. Write the `{word}` in its line.")
         if now and now.node is not None and join == "replace" and not self.graph.find_wire(now.node, now.slot):
             self.give_line(self.hold("old", now.node))  # What was here keeps its node.
             name = self.held_node("source").names[slot or 0]
@@ -318,7 +319,9 @@ class Sketch:
         if not now:
             self.add_input("target", port, name)
         else:
-            if join == "or":
+            if join == "new or old":
+                name = f"{name} or {self.keep_whole(now)}"
+            elif join == "old or new":
                 name = f"{self.keep_whole(now)} or {name}"
             elif join == "first":
                 old = self.text[slice(*now.spans[0])]

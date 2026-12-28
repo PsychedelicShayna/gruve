@@ -212,7 +212,8 @@ def make_join_menu(window, drop):
                     for port in window.canvas.looks[drop.target].ports if port.name == drop.port)
     old = argument.text if len(argument.text) < 30 else "what is there"
     new = graph.find_wire(drop.source, drop.slot) or graph.nodes[drop.source].title
-    menu.add(f"Replace {old}", lambda: window.wiring.join(drop, "replace"))
-    menu.add(f"Use {new} if {old} brings nothing", lambda: window.wiring.join(drop, "or"))
-    menu.add("Take whichever comes first", lambda: window.wiring.join(drop, "first"))
+    for title, how in ((f"Replace {old}", "replace"), (f"Use {new}, or {old} if that brings nothing", "new or old"),
+                       (f"Use {old}, or {new} if that brings nothing", "old or new"),
+                       ("Take whichever comes first", "first")):
+        menu.add(title, lambda how=how: window.wiring.join(drop, how))
     return menu

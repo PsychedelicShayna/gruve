@@ -84,13 +84,16 @@ class Connect(SketchCase):
 
     def test_a_second_wire_can_be_a_fallback_or_a_race(self):
         sketch = self.sketch("a = tidy(heard)", "b = shout(heard)", "paste(a)", "copy(tidy(a) if a else a)",
-                             "notify(a)")
-        sketch.connect("b", None, "paste", "text", join="or")
+                             "notify(a)", "log(a)", "keep('x' if limit else 'y')")
+        sketch.connect("b", None, "paste", "text", join="old or new")
         sketch.connect("b", None, "notify", "text", join="first")
-        self.refuse("circle", sketch.connect, "paste", None, "a", "text", join="or")
+        sketch.connect("b", None, "log", "1", join="new or old")
+        sketch.connect("b", None, "keep", "1", join="new or old")
+        self.refuse("circle", sketch.connect, "paste", None, "a", "text", join="new or old")
         self.check(sketch, "a = tidy(heard)", "b = shout(heard)", "paste(a or b)", "copy(tidy(a) if a else a)",
-                   "notify(first(a, b))")
-        self.refuse("part of a longer expression", sketch.connect, "b", None, "tidy(a) if a else a", "a", join="or")
+                   "notify(first(a, b))", "log(b or a)", "keep(b or ('x' if limit else 'y'))")
+        self.refuse("Write the `or` in its line", sketch.connect, "b", None, "tidy(a) if a else a", "a",
+                    join="new or old")
         sketch.connect("b", None, "tidy(a) if a else a", "a")
         self.assertIn("copy(tidy(b) if b else b)", sketch.text)
 

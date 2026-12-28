@@ -59,7 +59,7 @@ Nodes find their places by themselves. If you drag one, its place is noted in a 
 | | |
 | --- | --- |
 | Click a node | Its code is on the right, whichever file it is in. The line above the code is the one that uses it, and you can change it there. |
-| Pull a wire to an input | Connect them. If the input is taken, you can replace the old wire, fall back on the new one, or take whichever comes first. |
+| Pull a wire to an input | Connect them. If the input is taken, you can replace the old wire, use one of the two if the other brings nothing, or take whichever comes first. |
 | Pull a wire to a free place | Add a node behind it: a function of any file, an expression, or a new function. |
 | Double-click a free place, or press A | Add a node there, or behind the one that is selected. |
 | Double-click a wire, or drop a function on it | Put a node in between. |
