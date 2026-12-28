@@ -51,7 +51,11 @@ def settle(wishes, heights):
 
 
 def arrange(items, wires):
-    """Where each box goes, {id: (x, y)}, and through which places each wire passes, by its index."""
+    """Where each box goes, {id: (x, y)}, and through which places each wire passes, by its index.
+
+    A box with a pin takes no room in its column, so nobody moves because of it. Whoever takes from it stands
+    to the right of it.
+    """
     if not items:
         return {}, {}
     boxes = {item.id: item for item in items}
@@ -72,33 +76,37 @@ def arrange(items, wires):
         paths[number] = path
 
     count = max(columns.values()) + 1
-    order = [[id for id in boxes if columns[id] == column] for column in range(count)]
+    order = [[id for id in boxes if columns[id] == column and not boxes[id].pin] for column in range(count)]
+    pinned = [[item.id for item in items if columns[item.id] == column and item.pin] for column in range(count)]
     into, out_of = {}, {}
     for source, out, target, place in links:
         into.setdefault(target, []).append((source, boxes[source].outputs[out], boxes[target].inputs[place]))
         out_of.setdefault(source, []).append((target, boxes[target].inputs[place], boxes[source].outputs[out]))
 
-    tops = {}
+    tops = dict.fromkeys(boxes, 0)
     for column in order:
         tops |= zip(column, settle([0] * len(column), [boxes[id].height for id in column]))
     for step in range(6):
         is_forward = step % 2 == 0
         neighbours = into if is_forward else out_of
-        for column in order if is_forward else reversed(order):
-            wishes = {}
-            for id in column:
+        for number in range(count) if is_forward else reversed(range(count)):
+            column, wishes = order[number], {}
+            for id in (*column, *pinned[number]):
                 near = neighbours.get(id)
                 wishes[id] = sum(tops[other] + theirs - own for other, theirs, own in near) / len(near) if near \
                     else tops[id]
+            tops |= wishes
             if step < 4:
                 column.sort(key=lambda id: wishes[id] + boxes[id].height / 2)
             tops |= zip(column, settle([wishes[id] for id in column], [boxes[id].height for id in column]))
 
-    places, left = {}, 0
-    for column in order:
+    places, left = {id: (0, tops[id]) for id in boxes}, 0
+    for column in filter(None, order):
+        left = max([left, *(boxes[source].pin[0] + boxes[source].width + ACROSS for id in column
+                            for source, _, _ in into.get(id, ()) if boxes[source].pin)])
         for id in column:
             places[id] = left, tops[id]
-        left += max((boxes[id].width for id in column), default=0) + ACROSS
+        left += max(boxes[id].width for id in column) + ACROSS
     start_x, start_y = places[items[0].id]
     places = {id: (round(x - start_x), round(y - start_y)) for id, (x, y) in places.items()}
     routes = {number: [(places[lane][0], places[lane][1] + LANE / 2) for lane in path]

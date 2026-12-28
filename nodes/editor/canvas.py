@@ -89,7 +89,7 @@ class Canvas(QWidget):
             self.rebuild()
 
     def rebuild(self):
-        nodes = self.graph.nodes
+        nodes, saw_all = self.graph.nodes, self.shows_all()
         self.cards = {}
         for id, node in nodes.items():
             sources = [one.node and (self.graph.find_wire(one.node, one.slot) or nodes[one.node].title)
@@ -113,6 +113,8 @@ class Canvas(QWidget):
         self.draw_lines()
         if self.follows:
             self.fit(SMALLEST if self.is_whole else READABLE)
+        elif saw_all and not self.shows_all():  # Something moved out of view that nobody pushed there.
+            self.bring_back()
         self.setAccessibleDescription(", ".join(f"{id}: {node.title}" for id, node in nodes.items()))
         self.update()
 
@@ -148,9 +150,23 @@ class Canvas(QWidget):
             rect = rect.united(QRectF(self.places[id].x(), self.places[id].y(), card.width, card.height))
         return rect
 
+    def shows_all(self):
+        rect = self.find_bounds()
+        return QRectF(self.rect()).contains(QRectF(self.to_view(rect.topLeft()), rect.size() * self.scale))
+
+    def bring_back(self):
+        """Move the view as little as needed to show everything again, or fit it if that is not enough."""
+        rect = self.find_bounds()
+        start, size = self.to_view(rect.topLeft()), rect.size() * self.scale
+        room = self.width() - 2 * EDGE - size.width(), self.height() - 2 * EDGE - size.height()
+        if min(room) < 0:
+            self.fit(READABLE)
+        else:
+            place = QPointF(min(max(start.x(), EDGE), EDGE + room[0]), min(max(start.y(), EDGE), EDGE + room[1]))
+            self.origin += place - start
+
     def fit(self, smallest=SMALLEST):
         """Bring everything into view, or as much as fits when it is drawn no smaller than this."""
-        self.follows = True
         rect = self.find_bounds()
         if rect.isEmpty() or self.width() < 60 or self.height() < 60:
             return
@@ -166,7 +182,7 @@ class Canvas(QWidget):
 
     def show_all(self):
         """Bring everything into view, however small that makes it."""
-        self.is_whole = True
+        self.follows = self.is_whole = True
         self.fit()
 
     def reveal(self, id):

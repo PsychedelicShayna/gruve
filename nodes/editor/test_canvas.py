@@ -100,6 +100,19 @@ class Canvas(WindowCase):
         self.assertEqual(self.canvas.places["louder"], place)
         self.assertEqual(self.read_body(), ["louder = shout(heard)", "return paste(louder)"])
 
+    def test_whoever_sees_the_whole_graph_sees_it_after_a_change_too(self):
+        self.window.resize(1500, 900)
+        self.settle()
+        place = self.canvas.to_view(self.canvas.places["return"])
+        self.window.add_function("notes.py", "polish", Spot((300, 150)))
+        self.settle()
+        self.assertEqual(self.canvas.to_view(self.canvas.places["return"]), place)  # There is room for both.
+        for name in ("shout", "polish"):  # Each of them pushes the return further away.
+            self.window.add_function("notes.py", name, Spot(None, ("loud", None), ("paste", "text")))
+            self.settle()
+        self.assertEqual(len(self.canvas.graph.nodes), 7)
+        self.assertTrue(self.canvas.shows_all())
+
     def test_the_menu_of_a_node_changes_its_line(self):
         id = "loud"
         for title, line in ((("If it brings nothing, use", "heard"), "loud = shout(heard) or heard"),

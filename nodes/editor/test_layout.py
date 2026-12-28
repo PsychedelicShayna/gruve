@@ -47,6 +47,17 @@ class Layout(unittest.TestCase):
         self.assertEqual(places[3], (200, 5))
         self.check_apart(items, places)
 
+    def test_a_node_that_is_put_somewhere_moves_nobody_else(self):
+        wires = [(0, 1), (0, 2), (1, 3), (2, 3)]
+        before, _ = arrange(*make(4, wires))
+        after, _ = arrange(*make(5, wires, {4: (300, 400)}))
+        self.assertEqual({id: after[id] for id in before}, before)
+
+    def test_whoever_takes_from_a_pinned_node_stands_to_the_right_of_it(self):
+        places, _ = arrange(*make(4, [(0, 1), (1, 2), (2, 3)], {1: (400, 90)}))
+        self.assertEqual([places[id] for id in (1, 2, 3)],
+                         [(400, 90), (520 + ACROSS, 0), (640 + 2 * ACROSS, 0)])
+
     def test_nothing_ever_overlaps(self):
         chance = random.Random(4)
         for _ in range(200):
