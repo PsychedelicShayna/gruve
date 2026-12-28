@@ -95,6 +95,8 @@ class Window(QWidget):
         self.view = 'graph'       # What the editor shows: graph, file or compiled.
         self.came_from = []       # The graphs that were entered to get here.
         self.takes = {}           # Graph file -> its last run.
+        self.runs = {}            # Graph file -> what the Try list showed for that run.
+        self._drawn = None        # The graph file the canvas shows.
         self.said = []            # Everything the window told the user, newest last.
         self._editor_key = None
         self._running = None
@@ -327,8 +329,9 @@ class Window(QWidget):
         self._refresh(keep_view=False)
         if self.home.graph_file(self.files.current() or self.home.root) != path:
             self.files.select(path)
-        if path in self.takes:
+        if path in self.takes and not self.document.problems:
             self.canvas.show_take(self.takes[path])
+        self.trying.show_kept(self.runs.get(path))
 
     def open_file(self, path, line=None):
         self._flush_typing()
@@ -356,10 +359,11 @@ class Window(QWidget):
             outer = self.document.path
             take = self.takes.get(outer)
             step = take.steps.get(name) if take is not None else None
+            self._forget_run(node.path)
             if step is not None and step.inside:
                 self.takes[node.path] = step.inside[-1]
-            else:
-                self.takes.pop(node.path, None)
+                self.runs[node.path] = self.trying.kept_from(
+                    step.inside[-1], f'What {node.name} did inside the last run of {self.home.name_of(outer)}')
             self.came_from.append(outer)
             self.open_graph(node.path, entered=True)
             return
@@ -593,7 +597,7 @@ class Window(QWidget):
         text = self.source.toPlainText()
         if text != document.text:
             document.set_text(text)
-            self.takes.pop(document.path, None)
+            self._forget_run(document.path)
             self._refresh()
 
     def _flush_typing(self):
@@ -609,7 +613,7 @@ class Window(QWidget):
                 self.home.forget()
                 if self.document is not None:   # What was saved may be a node or a prompt the graph uses.
                     self.document.refresh()
-                    self.takes.pop(self.document.path, None)
+                    self._forget_run(self.document.path)
             elif self.document is not None:
                 self.document.save()
             else:
@@ -628,7 +632,7 @@ class Window(QWidget):
     def _step(self, step):
         self._flush_typing()
         if self.document is not None and not self.document.read_only and step(self.document):
-            self.takes.pop(self.document.path, None)
+            self._forget_run(self.document.path)
             if self.view != 'graph':
                 self._to_graph()
             self._refresh()
@@ -645,7 +649,7 @@ class Window(QWidget):
         except Refused as error:
             self.say(str(error))
             return False
-        self.takes.pop(self.document.path, None)
+        self._forget_run(self.document.path)
         if self.view == 'compiled':
             self.view = 'graph'
         self._refresh()
@@ -774,6 +778,12 @@ class Window(QWidget):
 
     # Trying it.
 
+    def _forget_run(self, path):
+        """The graph has changed: what its last run gave is no longer what it would give."""
+        self.takes.pop(path, None)
+        if self.runs.pop(path, None) is not None and self.document is not None and self.document.path == path:
+            self.trying.show_kept(None)
+
     def _answer(self, name, value):
         if value is None:
             self.trying.answers.pop(name, None)
@@ -783,6 +793,7 @@ class Window(QWidget):
     def _run_started(self):
         self._running = self.document.path if self.document is not None else None
         self.takes.pop(self._running, None)
+        self.runs.pop(self._running, None)
         self.canvas.clear_run()
 
     def _run_event(self, event):
@@ -792,6 +803,7 @@ class Window(QWidget):
     def _run_done(self, take):
         if self._running is not None:
             self.takes[self._running] = take
+            self.runs[self._running] = self.trying.kept()
         if self.document is not None and self.document.path == self._running:
             self._show_selection()
         self._running = None

@@ -22,6 +22,7 @@ SAMPLES = (
     'is this a question',
 )
 PACES = (('As slow as the real models', 1.0), ('Five times faster', 0.2), ('At once', 0.0))
+IDLE = 'Nothing leaves this window: models are stand-ins, and a paste is only written down.'
 
 
 class Runner(QObject):
@@ -82,11 +83,12 @@ class Trying(QWidget):
         self.pace.setCurrentIndex(1)
         self.pace.setFixedWidth(210)
         self.pace.setToolTip('How long the stand-in models take. The order they answer in stays the same.')
-        self.status = QLabel('Nothing leaves this window: models are stand-ins, and a paste is only written down.')
+        self.status = QLabel(IDLE)
         self.status.setObjectName('muted')
         self.status.setFont(theme.font(12))
         self.trace = QTextBrowser()
         self.trace.setOpenLinks(False)
+        self.trace.setLineWrapMode(QTextBrowser.NoWrap)   # One name on one line, like the source.
         self.trace.setFont(theme.mono(12))
         self.trace.anchorClicked.connect(lambda url: self.picked.emit(url.path()))
         self.trace.setPlaceholderText('Run it, and every name of the graph is listed here with the envelope its node gave.')
@@ -117,6 +119,25 @@ class Trying(QWidget):
     def set_graph(self, graph, order):
         self.graph, self.order = graph, order
         self.go.setEnabled(graph is not None)
+
+    def kept(self):
+        """What the list shows now, to show again when its graph is opened again."""
+        return self.heard, dict(self.values), list(self.effects), self.status.text()
+
+    def kept_from(self, take, status):
+        """The same for a run that was not made here, such as the run of a graph inside another."""
+        values = {name: (step.state, next((o for o in step.outputs if o.is_just), step.outputs[-1] if step.outputs else None))
+                  for name, step in take.steps.items()}
+        return take.heard, values, [], status
+
+    def show_kept(self, kept=None):
+        """Show a run again, or nothing if the graph on the canvas has not run as it is."""
+        if self.runner.running:
+            return
+        self.heard, values, effects, status = kept or (None, {}, [], IDLE)
+        self.values, self.effects = dict(values), list(effects)
+        self.status.setText(status)
+        self._render()
 
     def toggle(self):
         if self.runner.running:
@@ -162,6 +183,8 @@ class Trying(QWidget):
         self.done.emit(take)
 
     def _render(self):
+        if self.heard is None and not self.values:
+            return self.trace.clear()
         width = max(map(len, ['heard', *self.order]), default=5)
         ink, muted, faint = theme.INK, theme.MUTED, theme.FAINT
 
@@ -191,7 +214,7 @@ class Trying(QWidget):
             lines.append(f'<span style="color:{theme.GOLD}">would {effect.kind}</span> '
                          f'<span style="color:{ink}">{html.escape(repr(effect.text))}</span>'
                          f'<span style="color:{faint}">{html.escape(detail)}  # {html.escape(where)}</span>')
-        self.trace.setHtml('<div style="white-space:pre-wrap">' + '<br>'.join(lines) + '</div>')
+        self.trace.setHtml('<div style="white-space:pre">' + '<br>'.join(lines) + '</div>')
 
     def text(self):
         """What the list shows, as plain text."""

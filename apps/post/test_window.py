@@ -223,10 +223,15 @@ class TryingTests(WindowCase):
         self.assertFalse(window.back.isHidden())
         self.assertEqual(window.canvas.nodes['final'].state, 'done')   # What it did inside the outer run.
         self.assertEqual(window.canvas.nodes['words'].value.text, 'the weather is fine today')
+        self.assertIn('final := Just(', window.trying.text())          # The list shows the inner run too,
+        self.assertNotIn('kind', window.trying.text())                 # and nothing of the outer one.
         window.go_back()
         self.assertEqual(window.document.path, EXAMPLES / 'sort_it_out' / 'graph.py')
         self.assertTrue(window.back.isHidden())
         self.assertEqual(window.canvas.nodes['prose'].state, 'done')
+        self.assertIn('kind   := Just(', window.trying.text())
+        window.open(self.mine)
+        self.assertEqual(window.trying.text(), '')                     # This graph has not run.
 
 
 class FilesTests(WindowCase):
