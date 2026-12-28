@@ -58,13 +58,15 @@ Only start/toggle activate recording. `engine parakeet` (Parakeet) buffers phras
 
 ### Voice controls
 
-The native menu uses PySide6. Type a name or setting to search, use the arrow keys and Enter to choose, and Escape to go back. Ctrl+K returns to search. Use `--classic` after `menu`, `configure` or `filters` for the rofi picker. The classic pickers also work without Qt.
+Open **Voice controls** with `gruve menu`. Type to search, use the arrow keys and Enter to choose, and press Alt+Left to go back. Ctrl+K focuses search in the current Studio view or returns to the launcher search. In a Vim editor, Escape returns to normal mode. The native menu uses PySide6. Use `--classic` after `menu`, `configure` or `filters` to open the older rofi interface directly, including on systems without Qt.
 
 Provider, mode and exact model are separate choices. After stop processes a recording, Segmented is GRUVE's pause-based method, and Streaming sends continuous audio to a recognizer with its own boundaries. Unsupported modes are dimmed. The separate phrase listeners and custom engines can have their own controls. A custom launcher can ignore built-in settings.
 
 Set capture limits, speech detection and sound gates where available. In Segmented mode you can also tune the cuts. Switching between providers keeps drafts while this page is open. Reset defaults loads the built-in values for the visible provider and mode. **Use for dictation** saves just that selection and its displayed settings. If another editor changed the settings, reopen the page to load them. Changes apply to future recordings.
 
-**Pipeline** chooses the text processing steps. Delivery is shared across ordinary pipelines. A terminal action replaces pasting and requires confirmation when selected. The preset and input method are separate links, so check both after a storage error. **Overlay** controls word preview and lets you hide the latest result on the home page. **History** still stores both versions for review and copying. The menu can also control read-aloud voices, phone input, sounds and installed Number One assistants. Opening it never turns on an assistant.
+**Pipeline** switches the processing used for dictation. **Edit** beside it opens the current timeline. **Studio** opens the full library, including shared scripts and pipelines that are not selected. **Words on screen** controls the display during recognition. Use **Privacy** to hide the last dictation on the home page or stop saving future dictations. **History** lets you copy a result or its original words even after using the clipboard for something else.
+
+**API keys** reports which providers have a key and lets you add or replace one without displaying the stored value. The menu also controls read-aloud voices, phone input, sounds and installed Number One assistants. Opening it never turns on an assistant.
 
 **Number One** uses the `[converse]` settings table. Regular reads `config.toml` in the GRUVE settings folder. The Codex trial always reads `gruve/converse/codex.toml` under your configuration directory, even if Regular still uses the old folder. You can [check either profile](../service/converse/README.md#which-settings-does-number-one-use) without starting the assistant. Changing a dictation pipeline leaves both profiles alone.
 
@@ -88,7 +90,7 @@ Use `gruve history off` between recordings to stop saving new transcripts to bot
 
 Use `gruve history unsent` to list these results without their text, then `gruve history copy-unsent ID` to copy one, with `--raw` for its original words. `gruve history discard-unsent ID` forgets that result. Copying never removes it automatically.
 
-When the native menu is focused, Studio can explicitly claim a waiting result for insertion from a queued dictation. The continuous Parakeet listener has no queued recording to claim. Only the recording at the front of the queue can be claimed. It will no longer paste into the previous window.
+In a Studio script or prompt, use **Insert dictation** or Ctrl+Shift+I to take a waiting result into the editor. Only the recording at the front of the queue can be claimed. It will no longer paste into the previous window. The continuous Parakeet listener has no queued recording to claim. With no waiting result, the editor can insert the latest saved result if history is enabled.
 
 The 100 most recently saved results, displayed by recording start time, are stored as plain text in `dictations.json` with owner-only permissions alongside `selection.json`. Each includes the raw and filtered text, even if delivery failed. Terminal commands are excluded. `gruve history clear` clears this list. Existing WAV archives and the independent `last-transcript.txt` recovery file have their own lifetimes. In-flight recognition can create a new entry after clearing. Queue progress is in memory and a restart never replays pending actions.
 
@@ -174,25 +176,40 @@ argv = ["python3", "-P", "-m", "gruve.transcribe.cloud.openai", "--model", "gpt-
 
 ## Managing filters
 
-`gruve filters` opens the Pipeline page. Choose a preset and **Use pipeline** to activate it, or **Raw words** to turn filtering off. The menu waits until a phrase listener has finished delivering before allowing a switch. **Manage…** or `gruve filters --classic` opens the rofi manager for prompt edits, web editing, Neovim, NeoPi, rename or deletion with confirmation. The status bar and both pickers share the same presets.
+Open **Pipeline** or run `gruve filters`. Search and select an entry to see what it will do. The selection stays pending until **Apply**. To deliver the recognized words without processing, turn **Process my words** off and apply the change. You can choose the delivery method here when processing is off. Otherwise open **Deliver** at the end of the timeline. This method is shared by ordinary text pipelines. A final command takes the place of pasting and requires approval.
 
-Manual creation opens an executable Python stage in Neovim. The editor and NeoPi actions launch `alacritty` with `nvim` or `npi-nightly`. For prompt-based authoring, import a dedicated NeoProxy inference key from a terminal with `PYTHONPATH=core/python python3 -m gruve.core.signin.keys neoproxy` (hidden input, or pipe one token line). Never put a key in a prompt, script, or command argument. The client verifies `https://127.0.0.1:8800/v1/responses` with `$XDG_CONFIG_HOME/neoproxy/tls/root-ca.crt` (default `~/.config`). It requests GPT-6.3 Astra at medium reasoning and priority service. Prompt edits send selected filter source to the model; review the diff and treat generated executables as code running under your account.
+During a recording, check **This recording** and **Next recording**. **Apply now** changes the remaining steps while they can still be replaced. **Next recording only** leaves this take alone. If the recorder has already started the affected step when the request arrives, it keeps that step and tells you why the change applies to the next recording. The recorder decides at the instant it receives the request. See [Queue and history](#queue-and-history).
+
+Use `gruve filters --classic` to open the rofi manager for Neovim, NeoPi and the older management commands. Both interfaces and the status bar use the same files.
+
+In the classic manager, manual creation opens an executable Python stage in Neovim. The editor and NeoPi actions launch `alacritty` with `nvim` or `npi-nightly`. For prompt-based authoring, import a dedicated NeoProxy inference key from a terminal with `PYTHONPATH=core/python python3 -m gruve.core.signin.keys neoproxy` (hidden input, or pipe one token line). Never put a key in a prompt, script, or command argument. The client verifies `https://127.0.0.1:8800/v1/responses` with `$XDG_CONFIG_HOME/neoproxy/tls/root-ca.crt` (default `~/.config`). It requests GPT-6.3 Astra at medium reasoning and priority service. Prompt edits send selected filter source to the model; review the diff and treat generated executables as code running under your account.
 
 ### Filter Studio
 
-Choose **Pipeline → Edit timeline** in the native menu. For a new pipeline, use **+ New pipeline** and give it a name. The timeline shows the last saved audio levels when available. Its blocks illustrate how the current settings process speech. Their widths and example pieces do not measure latency or reconstruct actual pause boundaries. Capture, recognition, preview and delivery open their shared settings.
+For the selected pipeline, choose **Edit** beside **Pipeline** on the home page. For another pipeline, choose **Studio** and open a name with Enter. Ctrl+N creates a new pipeline. The **More** menu in Studio can duplicate, rename, move to Trash or restore an entry. A referenced file or pipeline may need to be removed from its users first.
 
-**+ Filter gallery** searches installed scripts, linked pipelines and text tools. Enter inspects a step. Alt+Up and Alt+Down move a processing step. Ctrl+Z undoes a change and Ctrl+Shift+Z redoes it. Removing a step leaves its file on disk. A final action always goes last and replaces the delivery row. Use Ctrl+S to save the draft, then **Use pipeline** in the picker to activate a new one. Changes to a shared pipeline apply to every reference. If a file changes while the timeline is open, save refuses to overwrite it. Choose **Compare** to see both orders and text settings. **Keep my steps** keeps your draft and uses the latest script files. Review them before saving again. **Use disk version** or **Reload** discards the draft after confirmation.
+The upper rows are settings. **Speech to text** selects capture, speech detection and recognition. **Words on screen** controls the shared display. **Luna** belongs to this pipeline. The numbered rows below run in order. **Deliver** shows what happens to the result. Where available the waveform uses the last saved levels. The blocks illustrate the current mode, without measuring latency or reconstructing exact pauses.
 
-The timeline can preview a built-in transform on editable sample text. Simply opening, rearranging or saving a chain never runs its scripts. **Python gallery** opens the Python editor. **Web editor** keeps the browser version available.
+The Gallery sits beside the timeline on a wide screen. On a narrow screen, press Ctrl+K or click **Gallery**. Search for a file, a pipeline or a built-in text tool. **Open** shows its contents. **Add** puts it in the draft. You can also select a step and press A to add after it.
+
+| What you see | What you edit |
+| --- | --- |
+| File in this pipeline | A file under `presets/<pipeline>/`. Two folders can each have a different `10-cleanup.py`. |
+| Shared script | One executable in `presets/`. Saving it affects every pipeline that refers to that file. |
+| Linked pipeline | Another pipeline's complete sequence. Press Enter to open its own timeline. Back returns to the parent draft. |
+| Built-in text tool | A step stored in the order itself. Edit its fields and try an example locally. |
+
+Select a step to see the exact file, its owner and any recognized provider, model or prompt. Alt+Up and Alt+Down move a step. Delete removes the step and leaves its file on disk. Ctrl+Z undoes and Ctrl+Shift+Z redoes a change. A final command always goes last. Ctrl+S saves the order. Saving a pipeline already in use affects future recordings. **Apply** selects a different saved pipeline.
+
+If a file changed elsewhere, **Compare** shows the differences. **Keep my steps** keeps your draft with the newer files. Check them before trying to save again. **Use disk version** or **Reload** discards the draft after confirmation. Browsing and rearranging steps do not execute them. **Web editor** opens the browser version.
 
 #### Luna edits during dictation
 
 The status bar wheel skips Luna pipelines. It can still scroll away from one. Select a Luna pipeline explicitly from the menu instead. If an older bar, a rename or a manually changed selection leaves one active without approval, GRUVE asks you to select it again before recording. The private `.luna-choice` file records the selected link, pipeline name and Luna settings. It contains no transcript or API key.
 
-Open **Pipeline → + New pipeline**, name it and choose **+ Luna**. You can also open **Edit timeline** on an existing pipeline. Choose **Try with text** to change the starting phrase and the spoken instruction. Only **Test with OpenAI** sends the example. It runs a separate session without a microphone, earlier context, History or paste.
+Open the pipeline's timeline and select **Luna**, just above the numbered steps. **Try with text** lets you change both the starting phrase and the spoken instruction. Only **Test with OpenAI** sends this example. It runs separately without a microphone, earlier context, History or paste.
 
-Start with **Preview only** to see edits while keeping the original for delivery, or choose **Apply edits** to pass the result to the next step. Spelling checks and 60-second context both start off. Choose **Add to timeline → Save pipeline** and then **Use pipeline** in the picker. Saving an already active pipeline changes future recordings immediately. Select **Luna settings** to change it, or select the Luna row and **Remove → Save pipeline** to turn it off.
+Choose **Preview** to see proposed edits while the original words go to the next step, or **Use edits** to pass on the edited text. The example shows what the first step will receive. Spelling checks and 60-second context both start off. Choose **Save** and review any request to send words to OpenAI. Use **Apply** if the pipeline is not selected. To disable editing, select **Off** in the Luna row and save again.
 
 Luna is optional. It needs the OpenAI API key configured for GRUVE and Python's `httpx`. It sends transcript text directly to OpenAI, even with an on-device recognizer. Decisions scores the speech and GPT-6 Luna proposes an edit. The provider that transcribes audio is a separate choice. Ordinary cleanup scripts can run after Luna. A familiar folder name is only a name. Studio reads supported OpenAI and Anthropic cleanup calls without executing the script and shows the provider and model with the owning file. Treat a custom program’s destination as unknown until you inspect it. The OpenAI API may bill both judging and editing requests. The native and classic pickers ask before enabling a Luna pipeline. For scripts, `gruve preset NAME --allow-luna` makes that choice explicit. Ordinary pipelines need no flag.
 
@@ -210,18 +227,20 @@ Preview lets the original words continue immediately and finishes rendering sepa
 
 #### Python filters in the native menu
 
-Open **Python gallery** from the Pipeline page or select a Python step and press Enter. **+ Python** starts a new library filter. New filters use the function below. You can add imports and helper functions. The saved file includes a small adapter that reads standard input and writes the result. Older scripts open as complete executables, including the first line and their own input and output handling.
+Select the step and choose **Edit script**, or **Edit prompt** beside the prompt name. Ctrl+K finds a file. To create a script, choose **Python script** in the Gallery. Choose whether to keep the script in this pipeline's folder or share it with all pipelines. New filters use the function below. The saved file includes an adapter for standard input and output. Older executables open with their own input and output handling intact.
 
 ```python
 def transform(text: str) -> str:
     return text.strip()
 ```
 
-**Run sample** (Ctrl+Enter) runs the current draft on the input you type. The native and web samples both need bubblewrap. Each runs in isolation. Each can see system files, the script and the GRUVE filter prelude, with an 8 MiB temporary directory, a ten-second deadline and a 1 MiB output limit. Standalone samples have no access to your credentials, companion files, home directory or network. Recognized cleanup scripts and scripts importing common networking libraries show **Skipped offline**. This includes scripts that import a networking library for local work. The isolation applies to all scripts regardless of their imports. **Stop** cancels it. Changing the sample or script clears old results. A saved filter runs with your usual permissions during dictation. Review its code before activating it.
+**Try offline** (F5 or Ctrl+Enter) runs the draft on the typed sample under bubblewrap with no network, home folder or credentials. A provider step can be skipped offline. For a recognized OpenAI or Anthropic script, **Test with** shows the destination, model, sample and prompt before sending. The review is for one paid request. **Not now** returns to the editor without sending. A saved script runs with your ordinary permissions during dictation. Read its code before applying it.
 
-**Save only** stores a new script in the library. **Save & add** (Ctrl+S for new filters) also adds a step to the current draft. Save the timeline separately to publish the order. **Update script** (Ctrl+S for an existing filter) asks for confirmation and changes that file for every pipeline immediately. Discarding a timeline cannot undo that change. **Save a copy…** keeps the original and copies only the script. When the library has changed elsewhere you can save a copy, then compare or reload before adding it.
+**Save** (Ctrl+S or `:w`) writes the edited files for their owner. If a recording still uses them, the page shows that it is waiting and offers **Stop waiting**. **Save only** creates a script without adding it. **Save and add** also puts the script in the timeline draft. Save the timeline separately to publish the order. **Save a copy** lets you keep the original. Undoing an order change cannot undo a saved file edit.
 
-The editor uses Neovim with the Python Tree-sitter parser when available and otherwise colors Python tokens. Pyright and bubblewrap enable local diagnostics and Ctrl+Space completion in an isolated workspace with no project files. F8 jumps to the next issue. Project imports can appear unresolved there. Both features pause above 131,072 characters. **Vim keys** turns on a small normal mode. Esc returns to normal, `i a A I o O` insert, `h j k l w b e 0 $ gg G` move, `x dd` delete, `yy p P` copy or paste lines within this editor, and `u` and Ctrl+R undo and redo. Use the Back button or Alt+Left to leave.
+**Vim keys** uses a real Neovim in an isolated process when available. Try `cw`, `3cw`, `f` followed by a character, `/pattern`, `n`, Ctrl+D, Ctrl+U, Ctrl+E and Ctrl+Y. As in Vim, `D` deletes to the end of the line and `dd` deletes the whole line. With Vim keys off, Ctrl+F searches. Python coloring uses Tree-sitter where available. Pyright offers completion with Ctrl+Space and diagnostics with F8 and Shift+F8. The isolated workspace can report project imports as missing. See the [editor requirements and limits](../apps/editor/README.md).
+
+#### Browser editor
 
 Run `gruve studio NAME`, or in the classic manager choose a filter → **Open in web UI** or **Create new filter → Build a chain in web UI**. The editor opens in your default browser using `xdg-open`. Its loopback server is scoped to that filter, uses a private session URL and expires after an hour without contact. Don't share the URL. Opening the editor doesn't activate the filter or run its scripts.
 
