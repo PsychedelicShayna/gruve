@@ -23,7 +23,7 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
             handle.write("# personal\n")
         with patch.object(guarded, "run") as run:
             await self.destination.send(self.method, "one\n", "123")
-        run.assert_awaited_once_with([str(self.method)], "one\n", guarded.INPUT_TIMEOUT, cwd=self.method.parent)
+        run.assert_awaited_once_with([str(self.method)], "one\n", guarded.INPUT_TIMEOUT, cwd=self.method.parent, private=True)
 
     async def test_type_never_follows_a_focus_change(self):
         method = self.method.with_name("type")

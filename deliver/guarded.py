@@ -45,10 +45,10 @@ class Destination:
 
     async def send(self, method, text, target):
         if target is None or not builtin(method):
-            await run([str(method)], text, INPUT_TIMEOUT, cwd=method.parent)
+            await run([str(method)], text, INPUT_TIMEOUT, cwd=method.parent, private=True)
             return
         if not target or target in self.unconfirmed:
-            raise RuntimeError("An earlier paste is unconfirmed. Recover the text from history.")
+            raise RuntimeError("An earlier paste is unconfirmed. Check the destination before recovering this result.")
         payload = text.rstrip("\n") + " "
         if method.name == "type":
             async with asyncio.timeout(INPUT_TIMEOUT):
@@ -58,13 +58,13 @@ class Destination:
                     if await focus() != target:
                         raise RuntimeError("Typing stopped when the active window changed")
                     await run(["xdotool", "type", "--window", target, "--clearmodifiers", "--file", "-"],
-                              payload[offset:offset+24], timeout=5)
+                              payload[offset:offset+24], timeout=5, private=True)
             return
         path = Path(__file__).resolve().parent / "desk/target/release/gruve-paste"
         if not path.is_file():
             path = installed("gruve-paste", "gruve-paste")
         if not path.is_file():
-            raise RuntimeError("Build gruve-paste in deliver/desk for X11. The text is in history.")
+            raise RuntimeError("Build gruve-paste in deliver/desk for X11. Recover the text from Voice Controls.")
         refuse_in_test(str(path))
         proc = remember(await asyncio.create_subprocess_exec(
             str(path), target, method.name, stdin=asyncio.subprocess.PIPE,
@@ -82,7 +82,7 @@ class Destination:
             await end(proc)
             if isinstance(exc, asyncio.CancelledError):
                 raise
-            raise RuntimeError("Paste unconfirmed. Check the destination and recover from history.") from None
+            raise RuntimeError("Paste unconfirmed. Check the destination and recover from Voice Controls.") from None
         # The old owner exits on SelectionClear. The new one continues
         # serving the clipboard until someone else replaces it.
         self.owner = proc
