@@ -1,6 +1,8 @@
 """`gruve-nodes run`, as somebody at a terminal uses it."""
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 from gruve.nodes.testing import FolderCase
@@ -72,6 +74,23 @@ def process(heard):
         self.assertEqual(self.command("notes.py", "--home", self.home, cwd="/")[:2], (0, "HELLO\n"))
         status, _, said = self.command("other.py", "--home", self.home)
         self.assertEqual((status, said), (1, f"There is no other.py here or in {self.home}.\n"))
+
+
+class Launcher(unittest.TestCase):
+    def test_a_shell_can_start_it_too(self):
+        # A shell that reads Python takes `import` for a program, and that holds the mouse until somebody clicks.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "import").write_text(f"#!/bin/sh\necho started >> '{folder}/marker'\n")
+        (folder / "import").chmod(0o755)
+        shown = dict(env={**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "DISPLAY": ""}, text=True,
+                     capture_output=True, timeout=30)
+        subprocess.run(["sh", "-c", "import sys"], **shown)
+        (folder / "marker").unlink()  # So we would notice.
+        for shell in [], ["sh"], ["bash"]:
+            with self.subTest(shell):
+                done = subprocess.run([*shell, COMMAND, "--help"], **shown)
+                self.assertFalse((folder / "marker").exists())
+                self.assertEqual((done.returncode, done.stdout[:18]), (0, "usage: gruve-nodes"), done.stderr)
 
 
 if __name__ == "__main__":
