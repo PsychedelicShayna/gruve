@@ -55,7 +55,7 @@ class Pipelines(Owner):
         space = self.raw.sizePolicy()
         space.setRetainSizeWhenHidden(True)  # The list keeps its size when the switch moves.
         self.raw.setSizePolicy(space)
-        self.create = Button("+  New graph", self.new, name="New post-processor")
+        self.create = Button("+  New post-processor", self.new, name="New post-processor")
         self.body.addLayout(line((self.raw, 1), self.create, gap=10))
         self.fill_methods()
         for key, callback in (("Ctrl+O", self.editor), ("Ctrl+N", self.new)):
@@ -197,7 +197,7 @@ class Pipelines(Owner):
         self.edit.setEnabled(bool(name) and name != self.unavailable)
         if name is None and not self.picker.off:
             self.decision.choose(None)
-            self.decision.problem = "No pipeline matches. Clear the search or create one."
+            self.decision.problem = "No post-processor matches. Clear the search or create one."
             self.decision.refresh()
             return
         self.decision.choose(name, self.picked_method)
@@ -206,7 +206,7 @@ class Pipelines(Owner):
         """Name the broken step when the library knows it."""
         row = self.rows.get(self.picker.currentData())
         problem = next(filter(None, row["problems"]), "") if row else ""
-        return f"{problem}. Edit the timeline to repair it." if problem else message
+        return f"{problem}. Choose Edit to repair it." if problem else message
 
     def status(self, data):
         self.mark()

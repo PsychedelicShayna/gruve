@@ -250,8 +250,11 @@ class Workspace(unittest.TestCase):
 
     def test_create_edit_test_and_save_linked_code_without_leaving_the_graph(self):
         p = self.page
-        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("My notes", True)):
-            p.sidebar.create.click()
+        p.sidebar.create.click()
+        p.creator.name.setText("My notes")
+        self.assertEqual(p.creator.entry.text(), "My notes.post.py")
+        self.assertEqual(p.creator.function.text(), "My notes.py")
+        p.creator.create.click()
         self.settle()
         graph, code = self.files/"My notes.post.py", self.files/"My notes.py"
         self.assertEqual(p.doc.path, graph)
@@ -279,6 +282,32 @@ class Workspace(unittest.TestCase):
         self.assertTrue(p.apply_button.isEnabled())
         p.apply_button.click()
         self.assertEqual(self.home.preset(), graph.name)
+
+    def test_creator_names_files_without_leaving_fragments_or_resetting_the_previous_file(self):
+        p = self.page
+        before = p.doc
+        previous = set(self.files.iterdir())
+        p.sidebar.create.click()
+        self.assertTrue(p.creating())
+        p.creator.name.setText("../outside")
+        self.assertFalse(p.creator.create.isEnabled())
+        p.creator.name.setText("file.post")
+        self.assertFalse(p.creator.create.isEnabled())
+        p.creator.name.setText("Notes")
+        self.assertTrue(p.creator.create.isEnabled())
+        p.creator.cancel.click()
+        self.assertFalse(p.creating())
+        self.assertIs(p.doc, before)
+        self.assertEqual(set(self.files.iterdir()), previous)
+        p.make.click()
+        self.assertEqual(p.creator.function.text(), "cleanup-haiku/10-cleanup.py")
+        self.assertTrue(p.creator.start.isHidden())
+        p.creator.name.setText("Copy")
+        p.creator.create.click()
+        self.assertEqual(p.doc.path, self.files/"Copy.post.py")
+        self.assertIs(p.source.doc, before)
+        self.assertFalse((self.files/"Copy.py").exists())
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
 
     def test_no_clipping_at_the_reported_window_size(self):
         p = self.copy("reading-card")

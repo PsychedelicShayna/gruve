@@ -55,6 +55,9 @@ class Actions:
         elif action == "new-here":
             self.create_processor(folder=data)
         elif action == "attach":
+            if not self.doc:
+                self.create_processor(use=data)
+                return
             if not self.doc.graph:
                 if not self.last_graph or self.last_graph.readonly:
                     self.create_processor(use=data)
@@ -90,6 +93,8 @@ class Actions:
     def reload_unchanged(self):
         doc = self.doc
         self.docs = {path: item for path, item in self.docs.items() if item.dirty or item.pending}
+        if doc is None:
+            return
         if doc.path in self.docs:
             self.render()
         elif doc.path.exists():
@@ -146,7 +151,9 @@ class Actions:
             self.trail.clear()
             self.doc = self.last_graph = None
             self.refresh()
-            if doc.path.is_relative_to(previous):
+            if doc is None:
+                self.create_processor()
+            elif doc.path.is_relative_to(previous):
                 self.open_path(target / doc.path.relative_to(previous))
             elif doc.path.is_relative_to(self.root) and doc.path.is_file():
                 self.open_path(doc.path)
@@ -162,29 +169,19 @@ class Actions:
     def create_processor(self, *, use=None, folder=None):
         if use and (item := self.docs.get(use)) and item.dirty:
             raise ValueError(f"Save {use.name} before making a post-processor from it.")
-        folder = folder or self.root
-        if use:
-            text = f"Name for the .post.py graph that calls {use.relative_to(self.root)}"
-            proposed = studio.unique(self.root, use.stem, ".post.py").name.removesuffix(".post.py")
+        self.book.setCurrentWidget(self.creator)
+        self.sidebar.create.hide()
+        self.creator.begin(folder or self.root, use)
+        self.initial = self.creator.name
+
+    def cancel_create(self):
+        if self.doc:
+            self.book.setCurrentWidget(self.desk)
+            self.sidebar.create.show()
+            self.layout_mode(self.mode)
+            self.initial.setFocus()
         else:
-            location = "" if folder == self.root else f" in {folder.relative_to(self.root)}"
-            text = ("Name your post-processor\n\nCreates a .post.py graph and a Python function" + location +
-                    ".\nThe function starts by tidying spaces. Edit it and run a test.")
-            proposed = "Tidy words"
-            index = 1
-            while (self.root / (proposed + ".post.py")).exists() or (folder / (proposed + ".py")).exists():
-                index += 1
-                proposed = f"Tidy words {index}"
-        name, ok = QInputDialog.getText(self, "New post-processor", text, text=proposed)
-        if not ok:
-            return
-        doc = studio.make_processor(self.home, name.strip(), use=use, folder=folder)
-        doc.owner = doc.path.name
-        self.sidebar.search.clear()
-        self.refresh()
-        self.visit(doc)
-        self.session.saved.emit()
-        self.shell.notify(f"Created {doc.path.name}", delay=1500)
+            self.shell.back()
 
     def new_document(self, kind, *, add_to=None, origin=None, point=None):
         if kind == "graph":
@@ -225,6 +222,9 @@ class Actions:
         self.shell.notify("Created " + name)
 
     def save(self):
+        if self.creating():
+            self.creator.submit()
+            return
         def write():
             doc = self.doc
             if doc.path.is_relative_to(studio.EXAMPLES):
@@ -238,7 +238,8 @@ class Actions:
         self.flush(write)
 
     def save_as(self):
-        self.flush(lambda: self.write_copy(self.doc))
+        if not self.creating():
+            self.flush(lambda: self.write_copy(self.doc))
 
     def copy_example(self):
         root = self.root
@@ -376,6 +377,8 @@ class Actions:
             self.file_action(operation, data)
 
     def definition(self):
+        if self.creating():
+            return
         if self.doc.graph and self.canvas.hasFocus():
             self.diagram_action("open", self.canvas.selected_key())
         else:

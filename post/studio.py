@@ -206,17 +206,17 @@ def related(root, doc, opened):
     return result
 
 
-def make_processor(home, name, *, use=None, folder=None):
+def make_processor(home, name, *, use=None, folder=None, source=STARTER):
     """Create the entry last. The recorder can never observe it without its function."""
     root = home.presets
     stem = name.removesuffix(".post.py").removesuffix(".py")
-    if not stem:
-        raise ValueError("Give the post-processor a name.")
+    if not stem or stem.endswith(".post"):
+        raise ValueError("Choose a name without the .post ending.")
     entry = library.destination(root, root, stem + ".post.py")
     changes = {}
     if use is None:
         function = library.destination(root, folder or root, stem + ".py")
-        changes[function] = (STARTER, None)
+        changes[function] = (source, None)
     else:
         function = checked(root, use)
         if function.suffix != ".py" or not callable_source(source_files.read(function)):
@@ -227,6 +227,7 @@ def make_processor(home, name, *, use=None, folder=None):
     library.save_many(home, changes, check=lambda: program(root, entry))
     doc = open_file(root, entry)
     doc.focus = key
+    doc.owner = entry.name
     return doc
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QMenu, QSizePolicy, QSplitter, QWidget
+from PySide6.QtWidgets import QMenu, QSizePolicy, QSplitter, QStackedWidget, QWidget
 
 from ...core import files
 from ...post import library, studio, syntax
@@ -18,6 +18,7 @@ from .graph_canvas import Canvas
 from .graph_code import Source
 from .graph_files import Sidebar
 from .graph_inputs import Inputs
+from .graph_new import Create
 from .graph_reference import Reference
 from .graph_run import Bench
 from .launcher_apply import Owner
@@ -43,6 +44,7 @@ class Studio(Actions, Owner):
         self.drawing_error = ""
         self.body.setAlignment(Qt.AlignmentFlag(0))
         self.setStyleSheet("""
+            QDialog, QInputDialog, QMessageBox {background:#171e29; color:#edeff6;}
             QSplitter::handle {background:transparent;}
             QSplitter::handle:hover {background:#38465b; border-radius:3px;}
             QWidget#desk QPushButton {padding:5px 8px;}
@@ -54,9 +56,13 @@ class Studio(Actions, Owner):
         self.reference = Reference()
         self.sidebar = Sidebar(self.root, self.reference)
         self.side.addWidget(self.sidebar)
-        desk = QWidget()
+        self.book = QStackedWidget()
+        self.side.addWidget(self.book)
+        self.desk = desk = QWidget()
         desk.setObjectName("desk")
-        self.side.addWidget(desk)
+        self.book.addWidget(desk)
+        self.creator = Create(self)
+        self.book.addWidget(self.creator)
         self.side.setSizes([239, 1170])
         self.side.setStretchFactor(0, 0)
         self.side.setStretchFactor(1, 1)
@@ -149,9 +155,13 @@ class Studio(Actions, Owner):
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(callback)
         self.refresh()
-        self.open_processor(name or self.active)
-        if new:
-            QTimer.singleShot(0, self, lambda: self.file_action("new", "graph"))
+        if new or not (name or self.active):
+            self.create_processor()
+        else:
+            self.open_processor(name or self.active)
+
+    def creating(self):
+        return self.book.currentWidget() is self.creator
 
     def refresh(self):
         self.items = library.entries(self.root)
@@ -188,6 +198,8 @@ class Studio(Actions, Owner):
             self.trail = [*self.trail[-60:], self.doc.path]
         if doc.path not in self.docs and doc.graph:
             self.read_positions(doc)
+        self.book.setCurrentWidget(self.desk)
+        self.sidebar.create.show()
         self.docs[doc.path] = doc
         self.doc = doc
         self.mode = "split"
@@ -518,7 +530,7 @@ class Studio(Actions, Owner):
         QTimer.singleShot(0, self.canvas, self.canvas.fit)
 
     def test_file(self):
-        if self.test.isHidden():
+        if self.creating() or self.test.isHidden():
             return
         self.test.setChecked(True)
         self.toggle()
@@ -532,6 +544,9 @@ class Studio(Actions, Owner):
         self.bench.run(root, doc.path, doc.source, linked)
 
     def can_leave(self):
+        if self.creating() and self.doc:
+            self.cancel_create()
+            return False
         if self.busy:
             self.shell.warn("Finishing a file operation.")
             return False
