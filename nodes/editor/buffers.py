@@ -71,6 +71,7 @@ class Buffers(QObject):
         self.soon.timeout.connect(self.look)
         self.watcher.directoryChanged.connect(lambda _: self.soon.start())
         self.watcher.fileChanged.connect(lambda _: self.soon.start())
+        self.watch()
 
     # Opening ------------------------------------------------------------------------------
 
@@ -78,12 +79,14 @@ class Buffers(QObject):
         """The buffer of a file, which is read now if it is not open yet. Raises OSError or ValueError."""
         buffer = self.open_ones.pop(path, None)
         if not buffer:
-            place = self.folder.place(path) if isinstance(path, str) else path
+            is_ours = isinstance(path, str)
+            place = self.folder.place(path) if is_ours else path
+            if is_ours:  # Before it is read, so that no change is missed in between.
+                self.watcher.addPath(str(place))
             text = read_text(place)
             editor = name(CodeEditor(self.services, parent=self.host), "Source")
             editor.hide()
             language = LANGUAGES[ENDINGS.get(Path(place).suffix.lower(), "text")]
-            is_ours = isinstance(path, str)
             try:
                 editor.open(text, language if is_ours else replace(language, checked=False), str(path),
                             read_only=not is_ours)
@@ -99,7 +102,6 @@ class Buffers(QObject):
             editor.modified_changed.connect(lambda _: self._note(buffer))
             editor.save_requested.connect(lambda: self.save_wanted.emit(buffer.path))
             editor.close_requested.connect(lambda is_forced: self._leave(buffer, is_forced))
-            self.watch()
         self.open_ones[path] = buffer
         return buffer
 
@@ -256,6 +258,7 @@ class Buffers(QObject):
 
     def look(self):
         """Take over what others changed on the disk."""
+        self.watch()  # Before anything is read, so that no change is missed in between.
         for buffer in [*self.open_ones.values()]:
             if not buffer.is_ours:
                 continue
@@ -279,7 +282,6 @@ class Buffers(QObject):
                 self.load(buffer.path, text)
             else:
                 self.disk_changed.emit(buffer.path)
-        self.watch()
         self.folder_changed.emit()
 
     def load(self, path, text=None):

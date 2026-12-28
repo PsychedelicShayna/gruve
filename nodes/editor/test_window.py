@@ -122,14 +122,39 @@ class Files(FilesCase):
         self.assertIn("# done", self.read_saved("shared/text.py"))
         self.assertEqual(self.window.buffers.find_changed(), ["notes.py"])
 
-    def test_a_change_from_outside_is_taken_over_unless_there_are_changes_here(self):
-        self.write("notes.py", NOTES.replace("log.md", "other.md"))
-        self.window.buffers.look()
+    def add_outside(self, path, line):
+        """Another program adds a line to an open file. Wait until the window shows that."""
+        with open(self.home / path, "a", encoding="utf-8") as file:
+            file.write(f"{line}\n")
+        wait(lambda: line in self.window.buffers.open_ones[path].text, what=f"{line} in {path}")
         self.settle()
-        self.assertIn("other.md", self.window.source.editor.text())
-        self.type("gg/log\\|other<CR>ciwmine<Esc>")
+
+    def test_a_change_from_outside_is_seen_in_a_file_that_was_only_opened(self):
+        self.add_outside("notes.py", "# one")
+        self.window.open_file("shared/text.py")
+        self.add_outside("shared/text.py", "# two")
+        self.add_outside("notes.py", "# three")
+        self.assertEqual(self.window.buffers.find_changed(), [])
+
+    def test_a_change_from_outside_is_seen_after_files_moved_and_came_back(self):
+        self.write("more.py", "def more(text):\n    return text\n")
+        self.window.open_file("shared/text.py")
+        self.filing.rename(Row("file", "shared/text.py"))
+        self.answer("words")
+        self.filing.move_into("words.py", "shared")
+        self.settle()
+        self.filing.delete(Row("file", "more.py"))
+        self.filing.restore(self.window.folder.find_deleted()[0])
+        self.settle()
+        for path in ("notes.py", "shared/words.py", "more.py"):
+            for line in ("# one", "# two"):
+                with self.subTest(path=path, line=line):
+                    self.add_outside(path, line)
+
+    def test_a_change_from_outside_waits_if_there_are_changes_here(self):
+        self.type("gg/log<CR>ciwmine<Esc>")
         self.write("notes.py", NOTES.replace("log.md", "theirs.md"))
-        self.window.buffers.look()
+        wait(lambda: self.window.conflicts, what="the other text")
         self.settle()
         self.assertIn("mine.md", self.read())
         self.assertIn("changed outside", self.read_label("File warning"))
