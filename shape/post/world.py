@@ -218,6 +218,28 @@ def _gruve_models():
                        'through GRUVE itself: "Use" says how.') from None
 
 
+def _answer_of(request):
+    """Wait for a request to GRUVE's model client, and give it up once its answer is not wanted any more.
+
+    The loser of a race is cancelled while its model still writes. Without this the run, and with it
+    the paste in dictation, would wait for that answer all the same.
+    """
+    import asyncio
+    from .running import Cancelled, now
+    current = now()
+
+    async def watched():
+        asked = asyncio.ensure_future(request)
+        while not asked.done():
+            if current.cancelled:
+                asked.cancel()
+                await asyncio.wait({asked})   # The request closes what it had open.
+                raise Cancelled
+            await asyncio.wait({asked}, timeout=0.02)
+        return asked.result()
+    return asyncio.run(watched())
+
+
 class Live(World):
     """For real. What the graph pastes is written to `out`, for whoever started the run to deliver:
     a shell, or GRUVE dictation, which pastes it in the order of the recordings. Lines are logged,
@@ -241,9 +263,8 @@ class Live(World):
                                     thinking='adaptive' if model.thinking else 'disabled')
 
     def complete(self, model, prompt, text):
-        import asyncio
         models, chosen = self._daily(model)
-        return asyncio.run(models.ask(chosen, text, instructions=prompt))
+        return _answer_of(models.ask(chosen, text, instructions=prompt))
 
     def decide(self, model, question, text, options):
         from importlib import import_module
@@ -254,9 +275,8 @@ class Live(World):
         return decide(model.provider, question, text, list(options))
 
     def score(self, model, question, text):
-        import asyncio
         models, chosen = self._daily(model)
-        return asyncio.run(models.score(chosen, text, answer=question))['answer']
+        return _answer_of(models.score(chosen, text, answer=question))['answer']
 
     def act(self, kind, text, **detail):
         from .running import now

@@ -142,6 +142,31 @@ class LiveTest(Case):
         self.assertIn((('openai', 'gpt-6-luna', dict(effort='low', tier='priority', thinking='disabled')), 'HI',
                        {'answer': 'Is it loud?'}), asked)
 
+    def test_the_model_that_loses_a_race_is_not_waited_for(self):
+        import asyncio
+        given_up = []
+
+        async def ask(model, text, *, instructions):
+            try:
+                await asyncio.sleep(0.02 if model.name == 'quick' else 5)
+            except asyncio.CancelledError:
+                given_up.append(model.name)
+                raise
+            return f'{model.name}: {text}'
+
+        models = types.SimpleNamespace(Model=lambda provider, name, **said: types.SimpleNamespace(name=name), ask=ask)
+        path = self.graph('''
+            (
+                slow   := heard | rewrite(Model("openai/slow")),
+                quick  := heard | rewrite(Model("openai/quick")),
+                pasted := race(slow, quick) | paste,
+            )
+        ''')
+        with patch.dict(sys.modules, {'gruve.post.models': models}):
+            took, world = daily.take(path, text='hi')
+        self.assertEqual((world.pasted, took.steps['slow'].state, given_up), ('quick: hi', 'cancelled', ['slow']))
+        self.assertLess(took.seconds, 2)
+
     def test_where_gruve_has_no_model_client_the_node_fails_and_a_fallback_still_pastes(self):
         path = self.graph('''
             (
