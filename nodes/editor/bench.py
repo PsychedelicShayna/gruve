@@ -148,13 +148,17 @@ def make_rows(graph, prefix, events, effects, printed, done):
 
 
 def _describe_node(node, event):
-    state, took = event["state"], event.get("took")
+    state, took, why = event["state"], event.get("took"), event.get("why") or ""
     if state == "value" and event.get("parts"):
         return [(wire, "nothing went this way" if value is None else value, "nothing" if value is None else "value",
                  took if not number else None, node.id) for number, (wire, value) in enumerate(event["parts"].items())]
-    why = event.get("why") if state != "idle" else ""
-    said = event["value"] if state == "value" else ": ".join(filter(None, [SAID[state], why]))
-    return [(", ".join(node.names) or node.title, said.rstrip("\n"), state, took, node.id)]
+    if state == "value":
+        said = event["value"].rstrip("\n")
+    elif why.startswith("did not run"):  # That is only a consequence. The row of the reason says what happened.
+        said, state = why, "nothing"
+    else:
+        said = f"{SAID[state]}: {why}" if why and state != "idle" else SAID[state]
+    return [(", ".join(node.names) or node.title, said, state, took, node.id)]
 
 
 def _describe_end(prefix, effects, done):
