@@ -565,10 +565,12 @@ class OrderedController(Controller):
 
     async def dispatch(self, request):
         command = request.get("command")
-        if command == "set-history":
+        if command in ("set-history", "get-history"):
             if (request.get("root") != str(self.home.root.resolve()) or
                     request.get("state") != str(self.history.path.parent.resolve())):
                 raise ValueError("The service and this menu use different history or settings folders")
+            if command == "get-history":
+                return dict(history_enabled=self.history.enabled())
             await asyncio.to_thread(self.history.set_enabled, self.home, request.get("enabled"))
             await self.publish()
             return dict(history_enabled=self.state["history_enabled"])

@@ -863,6 +863,9 @@ sys.stdout.write(text.upper())''')
         different = History(self.root/"other"/"state.json")
         with self.assertRaisesRegex(RuntimeError, "different history"):
             await asyncio.to_thread(different.configure, self.home, self.run_dir, True)
+        with self.assertRaisesRegex(RuntimeError, "different history"):
+            await asyncio.to_thread(different.configure, self.home, self.run_dir)
+        self.assertFalse(await asyncio.to_thread(self.history.configure, self.home, self.run_dir))
         self.assertFalse(self.history.enabled())
         self.history.set_enabled(self.home, True)  # Outside change before a new subscription.
         self.assertTrue(await initial(await subscribe()))
@@ -879,6 +882,7 @@ sys.stdout.write(text.upper())''')
             self.assertEqual(process.returncode, 0, err)
             return out.decode()
         self.assertIn("History off", await command("off"))
+        self.assertIn("History off", await command("status"))
         self.assertFalse((await self.call("status"))["history_enabled"])
         ident = self.controller.recovery.add(1, "xai", None, "redacted words", "polished words")
         listing = await command("unsent")

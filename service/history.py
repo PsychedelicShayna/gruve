@@ -24,17 +24,19 @@ class History:
             return False
         return False
 
-    def configure(self, home, runtime, enabled):
+    def configure(self, home, runtime, enabled=None):
         """Tell the running controller, or change this profile directly when offline."""
         from ..core.control import request
         try:
             status = request(runtime, dict(command='status'), connect=1, reply=5)
         except (FileNotFoundError, ConnectionRefusedError):
-            self.set_enabled(home, enabled)
+            if enabled is not None:
+                self.set_enabled(home, enabled)
             return self.enabled()
         if 'history_enabled' not in status:
             raise ValueError('Restart the older GRUVE service before changing history storage')
-        reply = request(runtime, dict(command='set-history', enabled=enabled, root=str(home.root.resolve()),
+        operation = 'get-history' if enabled is None else 'set-history'
+        reply = request(runtime, dict(command=operation, enabled=enabled, root=str(home.root.resolve()),
                                       state=str(self.path.parent.resolve())), connect=1, reply=5)
         return reply['history_enabled']
 
@@ -131,7 +133,7 @@ class History:
 
 
 class Recovery:
-    """Three failed text deliveries in service memory. Never serialize words to status."""
+    """Bound failures and pending insertions separately. Status contains metadata only."""
     def __init__(self):
         self._entries = {}
 
@@ -140,8 +142,9 @@ class Recovery:
         record = dict(id=ident, started=started, engine=engine, preset=preset,
                       incomplete=incomplete, awaiting_insert=claimed)
         self._entries[ident] = (record, raw, text)
-        if len(self._entries) > 3:
-            del self._entries[next(iter(self._entries))]
+        same_kind = [key for key, (meta, _, _) in self._entries.items() if meta['awaiting_insert'] == claimed]
+        if len(same_kind) > 3:
+            del self._entries[same_kind[0]]
         return ident
 
     def descriptions(self):

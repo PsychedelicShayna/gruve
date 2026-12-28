@@ -84,7 +84,7 @@ def main():
         # commands, including shutdown, need no persistent folders.
         args.runtime = args.runtime or runtime_folder(DICTATION)
         if (args.command in ('daemon', 'menu', 'configure', 'filters', 'studio', 'input', 'preset')
-                or args.command == 'history' and args.operation in ('on', 'off')):
+                or args.command == 'history' and args.operation in ('on', 'off', 'status')):
             args.config = args.config or config_path()
             home = Home(args.config.parent)
         if args.command in ('daemon', 'menu', 'configure', 'filters', 'history'):
@@ -116,9 +116,8 @@ def main():
             from .history import History
             history = History(args.state)
             if args.operation in ('on', 'off', 'status'):
-                if args.operation != 'status':
-                    history.configure(home, args.runtime, args.operation == 'on')
-                print('Saving new dictation history' if history.enabled() else 'History off for new dictations')
+                enabled = history.configure(home, args.runtime, {'on': True, 'off': False}.get(args.operation))
+                print('Saving new dictation history' if enabled else 'History off for new dictations')
             elif args.operation == 'unsent':
                 result = request(args.runtime, {'command': 'status'}, reply=5)
                 if 'unsent' not in result:
