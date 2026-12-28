@@ -486,15 +486,20 @@ class OrderedController(Controller):
             # cursor before the first await, including delivery and live edits.
             owner = self.foreground()
             expected = request.get("current")
-            if owner and request.get("keep_delivery"):
-                plan = replace(plan, input_method=owner.selected_pipeline.input_method,
-                               method=owner.selected_pipeline.method)
+            changed = False
+            if owner and expected and request.get("keep_delivery"):
+                original = owner.selected_pipeline
+                plan = replace(plan, input_method=original.input_method, method=original.method)
+                changed = (plan.delivery_identity != original.delivery_identity
+                           or plan.identities != saved.identities)
             by_phrase = (owner is self and self.listener is not None and self.listener.segments is None
                          and not self.listener.stopping and self.capture_active)
             if not expected:
                 reason = "For the next recording."
             elif not owner or expected != dict(id=owner.recording, started=owner.started):
                 reason = "That recording is no longer in front."
+            elif changed:
+                reason = "A delivery program or pipeline file changed after selection."
             elif owner is self and owner.selected_pipeline.luna != plan.luna:
                 reason = "This listener cannot change Luna while recording."
             elif by_phrase and owner.selected_pipeline.action == plan.action:

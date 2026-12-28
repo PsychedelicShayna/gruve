@@ -454,6 +454,25 @@ print("old", sys.stdin.read(), end="")''')
         self.assertTrue(result['raw_fallback'])
         self.assertIn("changed", result['trace'][0]['reason'])
 
+    async def test_preserving_this_takes_delivery_cannot_adopt_a_replacement(self):
+        self.ready("mine")
+        row = (await self.begin("mine"))["recording_plan"]
+        self.home.activate_input("changed")
+        script(self.home.inputs/"capture", f"open({str(self.file)!r}, 'w').close()")
+        script(self.home.presets/"later", 'sys.stdout.write("later")')
+        result = await self.change("later", row, keep_delivery=True)
+        self.assertEqual(result["applied"], "next")
+        self.assertIn("changed", result["reason"])
+        self.assertEqual(result["next_pipeline"]["delivery"], "changed")
+        self.assertIsNone(result["recording_plan"]["preset"])
+        await self.call("toggle")
+        await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]['status'], "Not delivered")
+        await self.record("mine")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "changed later\n")
+
     async def test_replaced_input_method_holds_delivery(self):
         self.ready("mine")
         await self.begin("mine")
