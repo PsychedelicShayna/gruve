@@ -1,15 +1,17 @@
 # Post-processors
 
 A post-processor is what happens to your words after you have said them. This is an editor for
-them, and the small library they are written in.
+them, the small library they are written in, and the two ways to use one: as a command, and in
+GRUVE dictation.
 
-    PYTHONPATH=core/python python3 -m gruve.apps.post
+    apps/post/gruve-post
 
-It opens with a folder of its own, `gruve-post-prototype/post` in your data folder, and never
-reads or writes the folders of the GRUVE you dictate with. `--home FOLDER` keeps the files
-somewhere else, `--open examples/fastest` opens one, and `--try "some text"` runs it once.
+It keeps your post-processors in a folder of its own, `gruve-post` in your data folder
+(`~/.local/share/gruve-post`), and opens the one you changed last. `--home FOLDER` keeps them
+somewhere else. It never reads or writes the folders of the GRUVE you dictate with, unless you
+name one in "Use".
 
-![A race of three models, after a run](shots/03-race-done.png)
+![A post-processor after a run, with one node selected](shots/02-a-run.png)
 
 ## The idea
 
@@ -28,63 +30,125 @@ the simplest kind there is: a list of names, each bound once.
 - An **edge** is one use of a name. `words` is used twice, so two edges leave it.
 - A row of steps is the special case where every name is used once.
 
-So the earlier design that dropped the wires did not simplify the graph. It dropped the names, and
-with them everything a graph can say that a list cannot: one result going to two places, two
-results meeting, and what should happen when they meet.
-
-The file above is the whole post-processor, and it is plain Python: a tuple of walrus bindings.
-`heard` is the edge your words arrive on. `edge | node` does not call the node. It notes that the
-node is fed by that edge and gives back the edge that leaves it, so running the tuple once draws
-the graph. The canvas and the source are two views of this one file. A change on the canvas is
-written into the tuple, and what you type in the tuple is drawn.
-
-When it runs, each name holds an envelope, and the result reads as the same tuple with its values:
-
-    (
-        words := Just('so I think we should ship it today'),
-        haiku := cancelled,
-        luna  := Just('So I think we should ship it today.', model='openai/gpt-6-luna'),
-        quick := Just('So I think we should ship it today.', model='openai/gpt-6-luna', winner='luna'),
-        final := Just('So I think we should ship it today.', model='openai/gpt-6-luna', winner='luna'),
-    )
-    would paste 'So I think we should ship it today.'
-
-## The words
-
-Seven words are enough. Each old word is one of them.
-
-| Before | Now |
-| --- | --- |
-| pipeline, filter, preset, timeline | **post-processor**: a folder with a `graph.py`, or one file |
-| step, stage, script | **node**: a function that takes an envelope |
-| text tools, the built-in filters | functions of the **prelude**, such as `tidy` and `replace` |
-| a linked or nested pipeline | a **graph** used as a node, by its name |
-| action, endpoint | a node that gives nothing back |
-| Deliver, input method | the nodes `paste`, `type_out`, `copy`, `speak` |
-| Raw words, Off | the post-processor `plain`: `heard | paste` |
-| the system prompt of a pipeline | a file. `asset("system-prompt.md")` finds the nearest one upward |
-| the model panel | `Model(...)`, a class of the library. Double-click it for its form |
-| the `active-preset` link | one line in the file `in-use` |
-| Gallery, Home | the folders, and the list of names in reach |
-| what a node does when two things arrive | a **gate**, written around the edges that meet |
+This is plain Python: a tuple of walrus bindings. `heard` is the edge your words arrive on.
+`edge | node` does not call the node. It notes that the node is fed by that edge and gives back the
+edge that leaves it, so running the tuple once draws the graph. The canvas and the source are two
+views of the one file. A change on the canvas is written into the tuple, and what you type in the
+tuple is drawn.
 
 An **envelope** is what travels along an edge: `Just(text, …)` with whatever the nodes before
 added, or `Nothing("why")`. After a Nothing, nothing runs. A node whose first parameter is called
 `text` gets the text and gives text back. Any other node gets the envelope.
 
-## Reading the canvas
+## One rule for files
 
-![A decision with three ways out](shots/05-decision-routes.png)
+**A post-processor is one Python file.** Its own functions are written above its tuple, and its
+name is the name of the file. A folder is only a folder.
 
-- `heard` is the one way in. There is no fixed way out: `paste` is a node like any other, and a
-  graph may end without one.
-- A card shows the name its output is bound to, and under it the node as it is written.
-- The stripe says what kind of thing it does: blue changes the text, violet asks a model, gold
-  chooses the way, mint does something in the world, aqua is a graph inside, white is your Python.
-- A gold badge where edges meet is the gate. Click it to choose another.
-- A node with several outputs has one dot for each, with its name.
-- After a run each node keeps what it gave under its card. A dashed gold border means cancelled.
-  A faded node was not reached. A mint edge carried an envelope, a dashed one did not.
+    ~/.local/share/gruve-post/
+    ├── notes.py             a post-processor
+    ├── cleanup.py           another one. `cleanup` is a node in every graph beside or below it
+    ├── house_style.py       no tuple: its functions are nodes for the graphs beside or below it
+    ├── prompt.md            text. A graph beside or below reads it with asset("prompt.md")
+    └── work/
+        └── tickets.py       sees everything above it
+
+The tree on the left shows this folder and nothing else. A name is looked for in the file, then
+in its folder, then in each folder above, then in the library. Nothing is imported, and there is
+no file that says which post-processor is "in use": a post-processor is used by naming its file.
+
+## The window
+
+    files │ graph           │ source
+          │                 │
+          │ try             │ the code of the selected node, if it is written elsewhere
+
+- Select a node, and the line that places it and the function it runs are marked in the source.
+  Put the cursor on a line of the source, and its node is selected.
+- If the code of the node is not in this file, it shows under the source without being asked for.
+  For a node of the library, "Change a copy" writes that code into your file, where it is yours.
+  For a node of another file, "Open" goes there.
+- Right-click does the work. On the canvas it adds a node. On an edge it puts a node into the
+  edge, and what is behind makes room. On a node it adds after it, renames, chooses the model,
+  sets what a decision answers in a test, marks what the graph gives, or deletes.
+- "New Python node" writes a function above the tuple and puts the cursor in it.
+
+![The menu of an edge](shots/03-menu.png)
+
+Nothing is written to disk until you save. Ctrl+S saves every changed file, and closing asks about
+what is not saved. The saved file is what the command and dictation run.
+
+## From nothing to a post-processor in use
+
+1. Start `apps/post/gruve-post`. An empty folder shows one button.
+
+   ![An empty folder](shots/01-empty.png)
+
+2. "New post-processor", and a name. You get `pasted := heard | paste`: what you say is pasted.
+3. Right-click the edge, "Put a node here", and choose one, or "New Python node" and write it.
+4. Type something into SAID and press F5. Each node shows what it gave.
+5. Ctrl+S.
+6. "Use…" shows the command that runs the file and writes the files for dictation.
+
+## Trying it: a test, or for real
+
+A run is a **test** unless "For real" is ticked. In a test, models are stand-ins that tidy the
+text with a few rules, and `paste`, `log`, `notify` and `command` are only written down as "would
+paste". A `judge` or `score` node can be told what to answer, so every way through a graph can be
+tried on purpose. Your own Python and `through(...)` run in a test too.
+
+**For real**, programs run, lines are logged, and models are asked if this GRUVE can ask them.
+What is pasted is shown in the box and goes nowhere else: putting text into another program is
+what dictation does.
+
+If the source has a mistake, the canvas keeps the last graph that could be read, behind a veil,
+and waits. The file on disk is still the last text you saved.
+
+## Using it
+
+**As a command.** Text goes in on standard input, and what the post-processor pastes comes out.
+
+    printf '%s' 'um so the groove build is ready' | apps/post/gruve-post run ~/.local/share/gruve-post/notes.py
+
+| | |
+| --- | --- |
+| `--text "…"` | the text, instead of standard input |
+| `--test` | a test: prints what every node gave and what it would paste |
+| `--trace` | what every node gave, on standard error |
+| `--home FOLDER` | for a file in a folder below your home that uses names from above |
+
+It ends with 0 if something was pasted or nothing failed, with 1 if a node failed and nothing was
+pasted, and with 2 if the file cannot be run.
+
+**In GRUVE dictation.** "Use…" asks for the folder GRUVE keeps its post-processors in and writes
+two small files there, `NAME.post.py` and `NAME.editor.py`. GRUVE then offers `NAME` like any
+other post-processor. Each dictation runs your file as it is saved, GRUVE pastes what it pastes,
+and a model is asked by GRUVE itself, with its keys. Nothing of the installed GRUVE is changed, and
+deleting the two files undoes it. `gruve-post use FILE FOLDER` does the same without the window.
+
+The two files name your file by its path. If you rename or delete it, the editor says which files
+dictation still has. Write them again with "Use…".
+
+## The nodes that come with it
+
+| | |
+| --- | --- |
+| Text | `tidy` `strip_fillers` `sentences` `replace` `prefix` `suffix` `lower` `upper`, and `through("fmt", "-w", "72")`, which sends the text through a program |
+| Models | `rewrite(Model(…))` `ask("…")` |
+| Decisions | `judge("…", ("yes", "no"))` has one output for each answer. `score` `when` `branch` `best` |
+| Doing something | `paste` `log` `notify` `command` |
+| For writing nodes | `node` `outputs` `compose` `same` `tap` `asset` `now` |
+
+`Model(…)` is a class of the library. "Choose the model…" on a node, or a double-click on
+`Model(` in the source, opens its form.
+
+![The form of a Model](shots/04-model.png)
+
+A post-processor is a node too. `tickets` may use `cleanup` by its name, as one card. "Go inside"
+shows what it did in the last run, and Back returns.
+
+Where edges meet, a **gate** says what the node does. It is written around the edges, and shown as
+a gold badge. Click the badge to choose another.
 
 | Gate | What the node does as envelopes arrive |
 | --- | --- |
@@ -95,66 +159,30 @@ added, or `Nothing("why")`. After a Nothing, nothing runs. A node whose first pa
 | `prefer` | runs for the first edge in the list that brings something: a fallback |
 | `gather` | waits for every edge, then runs once with all of them as `parts` |
 
-Select an edge and the gate of the node it leads into is offered there too.
+## Reading the canvas
 
-![An edge selected, a graph entered from the graph that uses it](shots/06-graph-inside.png)
+- `heard` is the one way in. There is no fixed way out: `paste` is a node like any other.
+- A card shows the name its output is bound to, and under it the node as it is written.
+- The stripe says what kind of thing it does: blue changes the text, violet asks a model, gold
+  chooses the way, mint does something in the world, aqua is a post-processor inside, white is
+  your Python.
+- After a run each node keeps what it gave under its card. Red failed. A dashed gold border means
+  cancelled. A faded node was not reached. A mint edge carried an envelope, a dashed one did not.
 
-A graph is a node. `sort_it_out` uses `fastest` by its name, as one card. Double-click it to go
-inside and see what it did in the last run. Back returns.
-
-## Folders
-
-    post/
-    ├── system-prompt.md     a prompt every post-processor below may use
-    ├── house_style.py       nodes every post-processor below may use
-    ├── quick.py             a post-processor in one file
-    ├── in-use               one line: the post-processor dictation uses
-    └── careful/
-        ├── graph.py         its edges, one tuple
-        └── second_look.py   a node only this one sees
-
-The tree on the left is this folder and nothing else. A Python file that ends with a tuple is a
-graph. Every other Python file gives nodes: its top-level functions. A name is looked for in the
-file, then its folder, then each folder above, then the prelude. So a node or a prompt is shared by
-moving its file one folder up, and nothing is imported. The examples come with GRUVE and cannot be
-changed. "Duplicate to edit" copies one into your folder.
-
-## Doing things
+## Keys
 
 | | |
 | --- | --- |
-| Add a node | drag from a dot and let go, double-click the canvas, or press A. Type a name, or any Python that is a node |
-| Wire | drag from a dot onto a node |
-| Remove | select a node or an edge, press Delete |
-| Go to a definition | double-click a node, or press Enter |
-| Choose a model | double-click `Model(...)` in the source, or "Model…" on the node |
-| Run | F5. Stop is the same key |
-| Save typed source | Ctrl+S. Changes made on the canvas are saved at once |
-| Undo, redo | Ctrl+Z, Ctrl+Shift+Z, for the canvas and the source together |
-| Move the view | middle mouse button. Ctrl+wheel zooms, Ctrl+0 shows everything |
-
-![Adding a node by typing](shots/08-add-a-node.png)
-![The form of a Model](shots/09-model-form.png)
-
-A run in the editor is a rehearsal. Models are stand-ins that wait about as long as the real ones
-and tidy the text with a few rules. A paste, a spoken word or a logged line is only written down
-as "would paste". A `judge` or `score` node can be told what to answer, so every way through a
-graph can be tried on purpose.
-
-If the source has a mistake, the canvas keeps the last graph that could be read and waits. Nothing
-on it can be changed until the source is right again, and the file on disk is still the last text
-you saved.
-
-![A mistake in the source](shots/10-a-mistake.png)
-
-## Without the window
-
-    PYTHONPATH=core/python python3 -m gruve.shape.post run shape/post/examples/fastest --text "um so I think we should ship it"
-    PYTHONPATH=core/python python3 -m gruve.shape.post compile shape/post/examples/sort_it_out
-
-`compile` writes the whole post-processor as one Python file: the files of its nodes one after the
-other, each graph as a function that returns its tuple, and the prompts it reads as text. "As one
-file" in the editor shows the same.
+| F5, Ctrl+Enter | run, and stop |
+| Ctrl+S | save every changed file |
+| Ctrl+Z, Ctrl+Shift+Z | undo and redo, for the canvas and the source together |
+| Ctrl+N | new post-processor |
+| A or Tab | add a node after the selected one, or into the selected edge |
+| F2 | rename what the selected node gives |
+| Enter, or a double-click on a node | go to its code |
+| Delete | remove the selected node or edge. A node in a row leaves no gap |
+| Ctrl+wheel, Ctrl+0 | zoom, and show the whole graph. The middle mouse button moves the view |
+| Alt+Left | back out of a post-processor that was entered |
 
 ## The parts
 
@@ -163,14 +191,17 @@ file" in the editor shows the same.
 | `shape/post/envelope.py` | `Just`, `Nothing` |
 | `shape/post/wiring.py` | nodes, edges, gates: running a tuple draws the graph |
 | `shape/post/running.py` | runs a graph on one envelope, with cancelling |
-| `shape/post/world.py` | `Model`, and the rehearsal that stands in for the world |
+| `shape/post/world.py` | `Model`, the test world and the real one |
 | `shape/post/prelude.py` | every name a post-processor has without importing |
-| `shape/post/folders.py` | reads the folders, writes a changed tuple back, compiles |
-| `apps/post/document.py` | one open graph file and every change a canvas can make to it |
-| `apps/post/canvas.py`, `inspector.py`, `palette.py` | the canvas and what is selected on it |
+| `shape/post/folders.py` | reads the folder, writes a changed tuple back |
+| `shape/post/daily.py`, `__main__.py` | the command, and the two files for dictation |
+| `shape/post/examples/` | five post-processors that "New from an example" copies in |
+| `apps/post/document.py` | one open post-processor and every change a canvas can make to it |
+| `apps/post/canvas.py`, `palette.py` | the canvas, and the list for finding a node |
 | `apps/post/source.py` | the source editor and the form for `Model(...)` |
-| `apps/post/files.py`, `library.py` | the folders and the names in reach |
+| `apps/post/files.py` | the folder |
 | `apps/post/trying.py` | Try |
+| `apps/post/using.py` | Use |
 | `apps/post/window.py` | the window |
 
 Tests:
@@ -179,16 +210,19 @@ Tests:
 
 ## What it does not do
 
-- It is not connected to dictation. "Use for dictation" writes the file `in-use` of its own folder
-  and nothing reads that yet. Outside a rehearsal a graph can paste once to standard output and
-  cannot ask a model.
-- No real model is ever asked. The waiting times of the stand-ins are guesses.
+- On its own, this branch cannot ask a model: its GRUVE has no client for text models. "For real"
+  in the editor and the command then fail at the model node, and a `prefer` fallback still pastes.
+  Under GRUVE dictation the model is asked through `gruve.post.models`.
+- The two files for dictation name this checkout as the place of the library. Move the checkout
+  and they have to be written again.
+- GRUVE's own list of the providers a post-processor sends to stays empty for one that runs
+  through these two files. It does not see which models your graph asks.
+- A value is named after its node. If that name is taken, as it is for a function of the same
+  file, it gets a number: `fix_names_1`. F2 renames it.
 - The source editor is a plain one. It is not the Neovim editor of the Studio.
-- Coconut is not read. `edge |> node` in Coconut means `node(edge)`, which already wires, but no
-  `.coco` file was tried.
 - A comment written inside the tuple is lost when the canvas rewrites the tuple. Everything outside
   the tuple is kept.
 - Edges made by a loop or a helper function are drawn and run, but the canvas will not change them
   and says so. They are changed in the source.
-- A file of nodes can use the prelude, but not the nodes of other files. A graph can use both.
-- A change made to the folders by another program is noticed only after the next change made here.
+- A file of nodes can use the library, but not the nodes of other files. A graph can use both.
+- A change made to the folder by another program is noticed only after the next change made here.
