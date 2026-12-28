@@ -53,9 +53,24 @@ def status_line(payload):
 
     small = dict(state, recording_plan=summary(state['recording_plan']),
                  queue=[summary(row) for row in state.get('queue', ())])
-    if state is not payload:
-        small = dict(payload, result=small)
-    return (json.dumps(small) + '\n').encode()
+
+    def encode(value):
+        response = value if state is payload else dict(payload, result=value)
+        return (json.dumps(response) + '\n').encode()
+
+    line = encode(small)
+    if len(line) < 64 * 1024:
+        return line
+    # An engine's usage report can itself exceed the reader's buffer.
+    small.pop('usage', None)
+    line = encode(small)
+    if len(line) < 64 * 1024:
+        return line
+    essentials = {key: value[:384] if isinstance(value, str) else value
+                  for key, value in state.items() if key in ('state', 'engine', 'pipeline', 'error',
+                                                            'connected', 'queue_start', 'queue_select')
+                  and (isinstance(value, (str, bool)) or value is None)}
+    return encode(dict(essentials, details_omitted=True))
 
 
 class SpeechMissing(RuntimeError):

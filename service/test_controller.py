@@ -1471,6 +1471,10 @@ class StatusSizeTests(unittest.TestCase):
             self.assertEqual(short['queue'][0]['preset'], 'cleanup')
             self.assertTrue(short['queue'][0]['details_omitted'])
             self.assertEqual(len(row['step_info']), 128)
+        for extra in (dict(usage={'detail': 'u' * 65536}), dict(error='x' * 65536)):
+            line = controller_module.status_line(dict(state, **extra))
+            self.assertLess(len(line), 65536)
+            self.assertEqual(json.loads(line)['state'], 'recording')
         ordinary = dict(state='idle', queue=[], recording_plan=None)
         self.assertEqual(json.loads(controller_module.status_line(ordinary)), ordinary)
 
