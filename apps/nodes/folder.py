@@ -53,7 +53,7 @@ class Folder(QTreeWidget):
         self.setExpandsOnDoubleClick(False)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_menu)
-        self.itemClicked.connect(self._activate)
+        self.itemClicked.connect(self._click)
         self.itemActivated.connect(self._activate)
         self.watcher = QFileSystemWatcher(self)
         self.soon = QTimer(self, singleShot=True, interval=150)
@@ -140,6 +140,11 @@ class Folder(QTreeWidget):
     def _activate(self, item):
         path = self.find_path(item)
         item.setExpanded(not item.isExpanded()) if path.is_dir() else self.opened.emit(path)
+
+    def _click(self, item):
+        """Look at it, and keep the keyboard here for F2 and Del. Enter and a double click go there."""
+        self._activate(item)
+        self.setFocus()
 
     def drawBranches(self, painter, rect, index):
         """A small arrow for what can be opened. The style sheet hides that of the system."""

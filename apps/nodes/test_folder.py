@@ -2,9 +2,12 @@
 import unittest
 
 from .testing import NAMES, SOURCE, WindowCase  # First, because it skips these tests where there is no Qt.
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from ...shape.nodes.shelf import LIBRARY
+from .cards import NameCard
 
 
 class FolderTests(WindowCase):
@@ -16,6 +19,17 @@ class FolderTests(WindowCase):
         self.assertIn('from mine.corrections import fix', self.text)
         self.run_it('jason works')
         self.assertEqual(self.bench.last['words'], 'JSON works')
+
+    def test_a_click_on_a_file_leaves_the_keyboard_there(self):
+        tree = self.window.folder
+        row = next(item for item in tree._walk() if tree.find_path(item) == self.home / 'main.py')
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, Qt.NoModifier, tree.visualItemRect(row).center())
+        self.assertTrue(tree.hasFocus())
+        self.press(Qt.Key_F2, on=tree)
+        self.assertIsInstance(self.window.card, NameCard)
+        self.window.card.close_card()
+        self.press(Qt.Key_Return, on=tree)
+        self.assertTrue(self.canvas.hasFocus())
 
     def test_nothing_moves_under_unsaved_changes(self):
         self.canvas.document.replace(self.source + '\n# more\n')

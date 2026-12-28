@@ -241,7 +241,7 @@ class Bench(QWidget):
             ask = QPushButton('Ask them')
             ask.setToolTip(self.asks.toolTip())
             ask.clicked.connect(lambda: (self.asks.setChecked(True), self.start()))
-            box.addWidget(Entry('No model or program was asked, so the words passed by', '', look.GOLD, [ask]))
+            box.addWidget(Entry('No model or program was asked. The words passed by unchanged', '', look.GOLD, [ask]))
         if not box.count():
             box.addWidget(Entry(
                 '' if self.is_running else 'Nothing came of these words' if self.last else 'Ctrl+Enter runs it. What '
