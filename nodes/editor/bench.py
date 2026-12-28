@@ -129,11 +129,12 @@ def make_rows(graph, prefix, events, effects, printed, done):
     """The rows of a run: every wire of the graph in the order of its lines, then what goes out, then how it ended.
 
     `prefix` is what the names of these nodes begin with in the run, if the graph is a node of another one.
+    What worked and has no name is left out if a row at the end says the same: effects, and the return of it all.
     """
-    rows = []
+    rows, said = [], {effect["node"] for effect in effects} | {"return"}
     for node in graph.nodes.values():
         event = events.get(prefix + node.id)
-        if event:
+        if event and (node.names or event["state"] != "value" or prefix + node.id not in said):
             rows += _describe_node(node, event)
     rows += [("prints", event["text"], "print", None, event["node"].removeprefix(prefix).partition("/")[0])
              for event in printed]
@@ -142,7 +143,7 @@ def make_rows(graph, prefix, events, effects, printed, done):
             title = f"would {effect['name']}" if effect["held"] else effect["name"]
             said = " → ".join([effect["value"], *effect["others"]])
             rows.append((title, said, "effect", None, effect["node"].removeprefix(prefix).partition("/")[0]))
-    return rows + _describe_end(effects, done) if done else rows
+    return rows + _describe_end(prefix, effects, done) if done else rows
 
 
 def _describe_node(node, event):
@@ -154,10 +155,12 @@ def _describe_node(node, event):
     return [(", ".join(node.names) or node.title, said, state, took, node.id)]
 
 
-def _describe_end(effects, done):
+def _describe_end(prefix, effects, done):
     rows, is_held = [], all(effect["held"] for effect in effects)
     if done["paste"]:
-        rows.append(("would paste" if is_held else "pasted", done["paste"], "paste", None, None))
+        node = next(effect["node"] for effect in effects if effect["name"] == "paste")
+        target = node.removeprefix(prefix).partition("/")[0] if node.startswith(prefix) else None
+        rows.append(("would paste" if is_held else "pasted", done["paste"], "paste", None, target))
     if done["state"] == "failed":
         where = f"{done['file']}, line {done['line']}: " if done["file"] else ""
         rows.append(("failed", where + done["why"], "failed", None, (done["file"], done["line"])))
