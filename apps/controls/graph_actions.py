@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QFile, Qt
 from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox
 
 from ...post import library, studio, syntax
@@ -13,6 +13,12 @@ from ...post.files import checked
 from ...shape.filters import source_files
 from . import graph_reference
 from .theme import GOLD
+
+
+def desktop_trash(path):
+    file = QFile(str(path))
+    if not file.moveToTrash():
+        raise ValueError(f"Cannot move {path.name} to Trash. {file.errorString()}")
 
 
 class Actions:
@@ -70,6 +76,8 @@ class Actions:
             self.show_uses(data)
         elif action == "copy":
             self.write_copy(self.docs.get(data) or studio.open_file(self.root, data))
+        elif action == "trash":
+            self.trash(data)
         elif action in ("move", "rename", "choose-folder"):
             self.move_entry(action, data)
 
@@ -137,6 +145,36 @@ class Actions:
         dialog.setInformativeText(body + "\n\nDynamic paths and automatic folder steps are not counted.")
         dialog.exec()
 
+    def trash(self, entry):
+        if any(doc.dirty for doc in self.docs.values()):
+            raise ValueError("Save open drafts before moving anything to Trash.")
+        path = entry.path
+        details = ("Only presets/" + str(path.relative_to(self.root)) + " will move. "
+                   "Restore it from your file manager’s Trash. Check any custom Python paths first.")
+        if not self.confirm(f"Move {path.name} to Trash?", details):
+            return
+        home = self.home
+        self.busy = True
+        self.source.code.setEnabled(False)
+        self.page.setEnabled(False)
+
+        def done(_):
+            self.docs.pop(path, None)
+            if self.last_graph and self.last_graph.path == path:
+                self.last_graph = None
+            self.trail = [p for p in self.trail if p != path]
+            if self.doc and self.doc.path == path:
+                self.doc = None
+                if home.preset():
+                    self.open_processor(home.preset())
+                else:
+                    self.create_processor()
+            self.session.saved.emit()
+            self.shell.notify(f"Moved {path.name} to Trash")
+
+        self.run(lambda: library.trash(home, entry, desktop_trash), done, finally_=self.finished,
+                 change="Move file to Trash", finish_on_close=True)
+
     def move_entry(self, action, data):
         if any(doc.dirty for doc in self.docs.values()):
             raise ValueError("Save the open drafts before moving files and updating their links.")
@@ -167,6 +205,8 @@ class Actions:
             return
         home = self.home
         self.busy = True
+        self.source.code.setEnabled(False)
+        self.page.setEnabled(False)
 
         def done(count):
             self.active = home.preset()

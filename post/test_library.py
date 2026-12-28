@@ -9,7 +9,7 @@ from ..service.pipeline import Home, stage_identity
 from ..shape.filters import chain, library
 from . import syntax, worker
 from .files import identity, program
-from .library import entries, mkdir, move, save, uses
+from .library import entries, mkdir, move, save, trash, uses
 
 
 class Files(unittest.IsolatedAsyncioTestCase):
@@ -33,6 +33,26 @@ class Files(unittest.IsolatedAsyncioTestCase):
     def change(self, old, new):
         stamp = next(entry.stamp for entry in entries(self.root) if entry.path == old)
         return move(self.home, old, new, stamp)
+
+    async def test_trash_leaves_active_referenced_changed_and_nonempty_entries_alone(self):
+        def entry(path):
+            return next(e for e in entries(self.root) if e.path == path)
+        moved = []
+        with self.assertRaisesRegex(ValueError, "empty folders"):
+            trash(self.home, entry(self.folder), moved.append)
+        with self.assertRaisesRegex(ValueError, "uses this file"):
+            trash(self.home, entry(self.prompt), moved.append)
+        self.home.select_preset("Notes")
+        with self.assertRaisesRegex(ValueError, "different post-processor"):
+            trash(self.home, entry(self.script), moved.append)
+        self.home.select_preset(None)
+        old = entry(self.script)
+        self.script.write_text(self.local + "# updated\n")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            trash(self.home, old, moved.append)
+        self.assertEqual(moved, [])
+        trash(self.home, entry(self.script), moved.append)
+        self.assertEqual(moved, [self.script])
 
     async def test_new_draft_has_no_effect_on_disk(self):
         before = entries(self.root)

@@ -145,6 +145,32 @@ def uses(root, path):
     return tuple(entry.path for entry, _, _, target in _links(root) if target == path)
 
 
+def trash(home, entry, move_to_trash):
+    """Hand one unreferenced file or empty folder to the desktop. Never unlink on failure."""
+    root = home.presets
+    with chain.lock(home, timeout=.5), chain.scripts_in_use(home, replacing=True):
+        path = checked(root, entry.path)
+        if source_files.identity(path.lstat()) != entry.stamp:
+            raise ValueError("This file changed. Refresh Files and try again.")
+        if entry.folder:
+            if any(path.iterdir()):
+                raise ValueError("Only empty folders can go to Trash. Move their contents first.")
+        else:
+            identity(path)
+        active = library.active_path(home)
+        if active is not None and (active.is_relative_to(path) or path.is_relative_to(active)):
+            raise ValueError("Select a different post-processor before removing this file.")
+        if path.parent == root:
+            chain.check_unreferenced(home, path.name)
+        if chain.has_manifest(path) or (path.parent != root and chain.has_manifest(path.parent)):
+            raise ValueError("This item is part of a step list. Remove it from the list first.")
+        if links := uses(root, path):
+            raise ValueError(f"{links[0].relative_to(root)} uses this file. Remove that link first.")
+        if source_files.identity(path.lstat()) != entry.stamp:
+            raise ValueError("This file changed. Refresh Files and try again.")
+        move_to_trash(path)
+
+
 def _updates(root, old, new):
     """Apply replacements at AST spans only, leaving comments and unrelated strings alone."""
     changes, sources = {}, {}

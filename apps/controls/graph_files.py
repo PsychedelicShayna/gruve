@@ -251,6 +251,7 @@ class Sidebar(QFrame):
         if entry and entry.kind not in ("Protected", "Link"):
             menu.addAction("Rename…").triggered.connect(lambda: self.action.emit("rename", entry.path))
             menu.addAction("Move to…").triggered.connect(lambda: self.action.emit("choose-folder", entry.path))
+            menu.addAction("Move to Trash…").triggered.connect(lambda: self.action.emit("trash", entry))
         if menu.isEmpty():
             menu.deleteLater()
             return
