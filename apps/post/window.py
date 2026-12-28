@@ -1052,6 +1052,12 @@ class Window(QWidget):
         self.takes.pop(self._running, None)
         self.runs.pop(self._running, None)
         self.canvas.clear_run()
+        # The graph runs as its source shows it. Every other file it uses is read from disk.
+        above = self.home.folders_above(self.document.path.parent) if self.document is not None else []
+        others = [held.path.name for held in self.unsaved() if held is not self.document and held.path.parent in above]
+        if others:
+            self.say(f'{", ".join(others)} not saved: this run uses {"it" if len(others) == 1 else "them"} as last saved. '
+                     'Ctrl+S saves everything.')
 
     def _run_event(self, event):
         if self.document is not None and self.document.path == self._running and not event.path:

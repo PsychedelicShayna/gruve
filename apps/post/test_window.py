@@ -449,6 +449,21 @@ class CodeInViewTests(WindowCase):
         QTest.mouseClick(window.notice, Qt.LeftButton)                 # A click goes to the mistake.
         self.assertEqual((window.view, window.buffer.path), ('file', broken))
 
+    def test_a_run_says_when_it_used_another_file_as_saved_and_not_as_shown(self):
+        window = self.window
+        shared = self.write('shared.py', 'def loud(text):\n    return text.upper()\n')
+        window.insert('loud', ('ready', None, 'pasted'))
+        window.open_file(shared)
+        window.source.setPlainText('def loud(text):\n    return text.upper() + "!"\n')
+        window.open(self.mine)
+        self.run_it('hello there')
+        self.assertEqual(window.trying.pasted.toPlainText(), 'HELLO THERE.')
+        self.assertIn('shared.py not saved: this run uses it as last saved', window.said[-1])
+        window.save()
+        said = len(window.said)
+        self.run_it('hello there')
+        self.assertEqual((window.trying.pasted.toPlainText(), len(window.said)), ('HELLO THERE.!', said))
+
     def test_a_node_from_another_file_shows_its_code_and_opens_that_file(self):
         window = self.window
         shared = self.write('house.py', 'def shout(text):\n    """Loud."""\n    return text.upper()\n')
