@@ -41,7 +41,7 @@ Some engines are in between: Nemotron and Parakeet recognise speech during recor
 
 **Action**: a final preset stage that acts on the transcript itself, so nothing is pasted.
 
-**Post-processor**: a Python function of what was said, made in the graph editor of `apps/nodes`. It decides everything that happens to the words, also where they go. It is a prototype beside the presets.
+**Post-processor**: a Python function of what was said, made in the graph editor of `apps/nodes`. It decides everything that happens to the words, also where they go. An entry in the menu of presets can run one.
 _Avoid_: pipeline, which suggests a line
 
 **Node**: a function with one common form that a post-processor is made of. It can be code, or a graph of other nodes.
@@ -51,7 +51,7 @@ _Avoid_: step, stage, block
 
 **Rule**: the word for what happens where wires meet: `first`, `prefer`, `every`, `queue` or `each`.
 
-**Rehearsal**: a run in which nothing is pasted, written or sent, and stand-ins answer for the models.
+**Rehearsal**: a run in which nothing leaves the post-processor and no model is asked. It says what would have left.
 
 **Input method**: the program that puts the final text into the focused window.
 
