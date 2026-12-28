@@ -13,6 +13,8 @@ If you change post-processors while recording, **Apply now** switches this take 
 
 **Run** uses the open entry and the edited Python and prompt files linked through GRUVE. A script that opens files itself reads the disk. For a same-name Markdown file opened directly with `Path(__file__).with_suffix(".md")`, Studio asks you to save the prompt before running. To test just one function, right-click its node and choose **Run just this file**. The test status names the file that ran.
 
+While **Test** is open, the bottom of each node shows a short preview of its output. `1/3` means the first of three results. Select the node to read the full text, or hover over it for the count and elapsed time. **{ }** shows additional fields. Closing **Test** hides the previews. Changing the input clears the result.
+
 For a multi-output example, choose **Examples → Inbox** and press **Run**. Select a wire to see the value that travelled along it. **Make a copy** creates a graph and its functions folder. Change the dates node from **One at a time** to **First only** to drop the second calendar entry. **Reading card** demonstrates a join and one held paste. Both examples work offline.
 
 For a past take, open **History**, choose the original words or saved result, optionally highlight a passage, then open **Post-processor…**. Pick a saved processor and press **Run**. Inspect **Changes** or **Copy output**. Replays leave the saved take, active selection and delivery queue alone. If processing failed and history was enabled, choose **Original** and try a different post-processor. Studio can also load a take into **Test** to try a draft.

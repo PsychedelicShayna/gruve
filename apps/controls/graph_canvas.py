@@ -43,6 +43,16 @@ def ink(p, rect, text, size, color, weight=400, face="Fira Sans", align=Qt.Align
                p.fontMetrics().elidedText(text, Qt.ElideRight, int(rect.width())))
 
 
+def preview(text):
+    """Keep the full result in Test. The canvas needs only a short, single-line excerpt."""
+    if text is None:
+        return "No text"
+    if text == "":
+        return "Empty text"
+    line = " ".join(text[:160].split())
+    return (line or "Whitespace") + ("…" if len(text) > 160 else "")
+
+
 def glyph(p, kind, x, y, paint):
     p.save()
     p.translate(x, y)
@@ -88,7 +98,8 @@ class Block(QGraphicsItem):
         help_text = f"{box.name} · {box.path or self.sub}"
         if box.kind == "node":
             help_text += "\nDouble-click to open the file"
-        self.setToolTip(help_text)
+        self.hint = help_text
+        self.setToolTip(self.hint)
 
     def boundingRect(self):
         return QRectF(-11, -7, W+22, self.height+17)
@@ -126,8 +137,14 @@ class Block(QGraphicsItem):
         p.setPen(Qt.NoPen)
         p.drawRoundedRect(QRectF(12, 12, 29, 29), 8, 8)
         glyph(p, "nested" if self.box.path.endswith(".post.py") else self.box.kind, 15, 15, self.shade)
-        ink(p, QRectF(47, 6, W-53, 24), self.label, 15, INK, 500)
-        ink(p, QRectF(47, 28, W-54, 20), self.sub, 12, MUTED)
+        compact = p.worldTransform().m11() < .65
+        if compact:
+            # At overview scale leave the path in the inspector and the tooltip.
+            title = "Paste" if self.box.kind == "paste" else self.label
+            ink(p, QRectF(47, 5, W-53, 42), title, 20, INK, 500)
+        else:
+            ink(p, QRectF(47, 6, W-53, 24), self.label, 15, INK, 500)
+            ink(p, QRectF(47, 28, W-54, 20), self.sub, 12, MUTED)
         stat = self.view.receipts.get(self.box.name)
         if stat:
             text, shade = stat
@@ -140,8 +157,10 @@ class Block(QGraphicsItem):
             text, shade = ("Input", MINT) if self.box.kind == "source" else ("On dictation", GOLD)
         p.setPen(pen("#334255", 1))
         p.drawLine(13, self.height-33, W-13, self.height-33)
-        ink(p, QRectF(12, self.height-30, W-20, 25), text, 13, shade, 500)
-        if self.box.name in self.view.diagram.outputs and self.box.kind != "paste":
+        exported = self.box.name in self.view.diagram.outputs and self.box.kind != "paste"
+        ink(p, QRectF(12, self.height-30, W-65 if exported else W-24, 25), text,
+            17 if compact else 13, shade, 500)
+        if exported:
             ink(p, QRectF(W-52, self.height-30, 39, 25), "OUT", 10, MINT, 600, align=Qt.AlignRight)
         if self.box.kind != "source":
             for i in range(max(1, len(self.box.wires))):
@@ -305,11 +324,16 @@ class Canvas(QGraphicsView):
         positions[key] = (x, y)
         return positions
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Selecting a different node can resize the inspector without a splitter drag.
+        self.fit()
+
     def fit(self):
         if not self.blocks or self.viewport().width() < 40:
             return
-        bounds = self.scene().itemsBoundingRect().adjusted(-22,-18,22,18)
-        scaling = min(1.15, max(.42, min(self.viewport().width()/bounds.width(),
+        bounds = self.scene().itemsBoundingRect().adjusted(-18,-8,18,8)
+        scaling = min(1.15, max(.24, min(self.viewport().width()/bounds.width(),
                                          self.viewport().height()/bounds.height())))
         self.resetTransform()
         self.scale(scaling, scaling)
@@ -341,13 +365,17 @@ class Canvas(QGraphicsView):
             self.picked.emit(self.selected_key())
 
     def receipts_for(self, events):
+        for key in self.receipts:
+            self.blocks[key].setToolTip(self.blocks[key].hint)
         self.receipts.clear()
-        values, times = defaultdict(int), defaultdict(int)
+        values, times, first = defaultdict(int), defaultdict(int), {}
         for event in events:
             key = event["name"]
             if key not in self.blocks:
                 continue
             if event["state"] == "value":
+                if not values[key]:
+                    first[key] = preview(event["text"])
                 values[key] += 1
             elif event["state"] == "finished":
                 times[key] += event["duration"]
@@ -355,7 +383,13 @@ class Canvas(QGraphicsView):
                 self.receipts[key] = ("Result ignored", GOLD)
             elif event["state"] == "done":
                 n = values[key]
-                self.receipts[key] = (f"{n} value{'s' if n != 1 else ''}  ·  {times[key]} ms", MINT if n else MUTED)
+                summary = f"{n} value{'s' if n != 1 else ''}  ·  {times[key]} ms"
+                block = self.blocks[key]
+                block.setToolTip(f"{block.hint}\n{summary}")
+                label = first.get(key, "No output")
+                if n > 1:
+                    label = f"1/{n}  {label}"
+                self.receipts[key] = (label, MINT if n else MUTED)
         self.viewport().update()
 
     def target(self, scene_pos):

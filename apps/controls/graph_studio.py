@@ -145,7 +145,7 @@ class Studio(Actions, Owner):
         self.reference.definition.connect(lambda key: self.file_action("definition", key))
         self.reference.insert.connect(self.insert)
         self.bench.execute.connect(self.test_file)
-        self.bench.results.connect(self.canvas.receipts_for)
+        self.bench.results.connect(self.refresh_receipts)
         self.canvas.picked.connect(self.selected)
         self.canvas.action.connect(self.diagram_action)
         self.canvas.layout_changed.connect(self.moved)
@@ -157,8 +157,6 @@ class Studio(Actions, Owner):
         self.follow = QTimer(self, singleShot=True, interval=0)
         self.follow.timeout.connect(self.follow_selection)
         self.side.splitterMoved.connect(self.arrange_panes)
-        self.vertical.splitterMoved.connect(self.canvas.fit)
-        self.workspace.splitterMoved.connect(self.canvas.fit)
         for key, callback in (("Ctrl+S", self.save), ("Ctrl+Return", self.test_file), ("F5", self.test_file),
                               # Ctrl+N is Vim completion in the editor. Keep it elsewhere.
                               ("Ctrl+Shift+N", self.new_processor), ("Ctrl+N", self.new_processor),
@@ -349,7 +347,6 @@ class Studio(Actions, Owner):
         if self.workspace.orientation() != orientation:
             self.workspace.setOrientation(orientation)
             self.workspace.setSizes([515, 615] if across else [189, 281])
-        QTimer.singleShot(0, self.canvas, self.canvas.fit)
 
     def shown(self):
         super().shown()
@@ -570,8 +567,7 @@ class Studio(Actions, Owner):
         self.canvas.show_diagram(self.canvas.diagram, focus=self.doc.focus)
         self.doc.positions = {}
         self.store_layout(self.doc)
-        if self.bench.reply:
-            self.canvas.receipts_for(self.bench.reply["events"])
+        self.refresh_receipts()
 
     def undo_edit(self, redo=False):
         def change():
@@ -580,9 +576,13 @@ class Studio(Actions, Owner):
                 self.render()
         self.flush(change)
 
+    def refresh_receipts(self):
+        reply = self.bench.reply
+        self.canvas.receipts_for(reply["events"] if reply and self.test.isChecked() else ())
+
     def toggle(self):
         self.bench.setVisible(self.test.isChecked())
-        QTimer.singleShot(0, self.canvas, self.canvas.fit)
+        self.refresh_receipts()
 
     def test_file(self):
         if not self.editing() or self.test.isHidden():

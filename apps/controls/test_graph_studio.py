@@ -102,6 +102,42 @@ class Workspace(unittest.TestCase):
         self.assertFalse(self.recorder.sent)
         self.assertEqual(self.home.preset(), "cleanup-haiku")
 
+    def test_previews_follow_the_test_panel_and_stay_out_of_tooltips(self):
+        p = self.page
+        p.file_action("example", "inbox")
+        p.bench.input.setPlainText("Return tomorrow. Blue   pencil. Call today.")
+        p.bench.go.click()
+        labels = lambda: {key: text for key, (text, _) in p.canvas.receipts.items()}
+        self.assertEqual(labels()["notes"], "Note · Blue pencil.")
+        self.assertEqual(labels()["dates"], "1/2  Calendar · Return tomorrow.")
+        self.assertNotIn("notes/format_line", labels())
+        self.assertIn("2 values", p.canvas.blocks["dates"].toolTip())
+        self.assertNotIn("Blue", p.canvas.blocks["notes"].toolTip())
+        p.test.click()
+        self.assertFalse(labels())
+        p.arrange_nodes()
+        p.bench.results.emit(p.bench.reply["events"])  # A background run can also finish while hidden.
+        self.assertFalse(labels())
+        p.test.click()
+        self.assertEqual(labels()["notes"], "Note · Blue pencil.")
+        p.bench.input.setPlainText("Fresh text")
+        self.assertFalse(labels())
+        self.assertNotIn("2 values", p.canvas.blocks["dates"].toolTip())
+
+    def test_short_previews_keep_fields_private_and_distinguish_zero_results(self):
+        p = self.page
+        p.file_action("example", "inbox")
+        events = [{"name": name, "state": "value", "text": value, "data": {"hidden": "private"}}
+                  for name, value in (("said", "abc" * 400), ("notes", ""), ("dates", None))]
+        events.extend({"name": key, "state": "done"} for key in p.canvas.blocks)
+        p.canvas.receipts_for(events)
+        labels = {key: text for key, (text, _) in p.canvas.receipts.items()}
+        self.assertEqual(labels["dates"], "No text")
+        self.assertEqual(labels["notes"], "Empty text")
+        self.assertEqual(labels["sort"], "No output")
+        self.assertLess(len(labels["said"]), 180)
+        self.assertNotIn("private", repr(labels))
+
     def test_wire_focuses_the_assignment_and_non_callable_files_stay_in_the_tree(self):
         p = self.copy()
         script = self.files / "standalone.py"
@@ -570,13 +606,26 @@ class Workspace(unittest.TestCase):
 
     def test_no_clipping_at_the_reported_window_size(self):
         p = self.copy("reading-card")
+        # Qt can change pane sizes as the controls settle, without a splitter drag.
+        p.workspace.setSizes([210, 160])
+        self.settle()
+        p.canvas.fit()
+        p.workspace.setSizes([155, 215])
+        self.settle()
         for key in (None, "headline", "card", ("card", 0)):
-            p.diagram_action("pick", key)
+            if isinstance(key, str):
+                p.file_action("browse", p.node_path(p.canvas.diagram.names[key]))
+                self.assertEqual(p.canvas.selected_key(), key)
+            else:
+                p.diagram_action("pick", key)
             self.settle()
             self.assertLessEqual(p.inner.width(), p.viewport().width())
             self.assertLessEqual(p.inner.height(), p.viewport().height())
             self.assertGreater(p.canvas.width(), 500)
             self.assertGreaterEqual(p.canvas.height(), 112)
+            for block in p.canvas.blocks.values():
+                rect = p.canvas.mapFromScene(block.sceneBoundingRect()).boundingRect()
+                self.assertTrue(p.canvas.viewport().rect().contains(rect), (key, rect))
             self.assertTrue(p.source.code.isVisible())
             self.assertGreater(p.source.code.height(), 100)
             self.assertGreater(p.bench.input.width(), 150)

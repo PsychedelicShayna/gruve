@@ -91,7 +91,9 @@ class Actions:
                         self.canvas.scene().clearSelection()
                         block = self.canvas.blocks[node.name]
                         block.setSelected(True)
-                        self.canvas.ensureVisible(block)
+                        # The card already includes padding. Qt's default margins pan
+                        # other branches out of a short, fully fitted graph.
+                        self.canvas.ensureVisible(block, 0, 0)
                         self.follow.stop()
                         if self.mode == "graph":
                             self.layout_mode("split")
@@ -494,8 +496,7 @@ class Actions:
             return
         if op == "pick":
             self.canvas.show_diagram(diagram, d.positions, data, fit=False)
-            if self.bench.reply:
-                self.canvas.receipts_for(self.bench.reply["events"])
+            self.refresh_receipts()
             return
         if op in ("open", "uses", "trial"):
             if isinstance(data, tuple):
@@ -607,7 +608,7 @@ class Actions:
         positions = self.canvas.placement(updated, key, point) if point is not None or d.positions else {}
         self.modify(updated, key, positions, new_file=(path, create) if create is not None else None)
         if positions:
-            self.canvas.ensureVisible(self.canvas.blocks[key])
+            self.canvas.ensureVisible(self.canvas.blocks[key], 0, 0)
 
     def is_node(self, entry):
         if entry.kind not in ("Python", "Post-processor"):
