@@ -230,6 +230,12 @@ class CommandLineTest(Case):
         self.assertEqual((code, out), (0, 'HELLO'))
         self.assertEqual(err, "heard := Just('hello')\nloud  := Just('HELLO')\ndone  := Just('HELLO')\n")
 
+    def test_what_a_node_prints_is_kept_out_of_what_is_pasted(self):
+        path = self.graph('print("reading the file")\n(heard | tap(print) | upper | paste,)')
+        code, out, err = self.cli('run', path, said='Hi there')
+        self.assertEqual((code, out), (0, 'HI THERE'))
+        self.assertEqual(err, "reading the file\nJust('Hi there')\n")
+
     def test_a_test_run_prints_what_would_happen_and_does_nothing(self):
         path = self.graph(f'(\n    made := heard | rewrite,\n    kept := made | log({str(self.root / "log")!r}) | paste,\n)')
         code, out, err = self.cli('run', path, '--test', said='um hello')

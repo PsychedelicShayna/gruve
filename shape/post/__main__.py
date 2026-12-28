@@ -5,6 +5,7 @@
     gruve-post use FILE FOLDER     write the two files that let GRUVE dictation run FILE
 """
 import argparse
+import contextlib
 from pathlib import Path
 import sys
 
@@ -33,7 +34,9 @@ def main(argv=None):
                 print(path)
             return 0
         world = Rehearsal(speed=0) if args.test else Live(sys.stdout)
-        done, _ = take(args.file, args.home, args.text if args.text is not None else sys.stdin.read(), world)
+        # Standard output is for what the post-processor pastes. What its Python prints goes beside it.
+        with contextlib.redirect_stdout(sys.stderr):
+            done, _ = take(args.file, args.home, args.text if args.text is not None else sys.stdin.read(), world)
     except (Unusable, OSError) as error:
         print(error, file=sys.stderr)
         return 2
