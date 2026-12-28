@@ -7,12 +7,15 @@ from .testing import SOURCE, WindowCase  # First, because it skips these tests w
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
 from PySide6.QtGui import QDropEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMenu
 
 from ...shape.nodes.shelf import LIBRARY
 from ...shape.nodes.tuples import CannotDraw, End
 from ..editor.drive import wait
 from .cards import AddCard, NameCard, RuleCard, ValueCard
+
+
+PLAIN = SOURCE.replace('        tidy := unstumble(said),\n        paste(tidy),', '        said,')
 
 
 class CanvasTests(WindowCase):
@@ -65,17 +68,74 @@ class CanvasTests(WindowCase):
         self.press(Qt.Key_Z, Qt.ControlModifier)
         self.assertEqual(self.text, SOURCE)
 
-    def test_the_way_out_takes_wires_and_names_them_when_there_are_two(self):
+    def test_the_end_takes_a_second_wire_like_any_other_place(self):
         self.drag(self.at('tidy', 'out'), self.at('', 'in'))
         self.assertEqual(self.body[-1], 'tidy,')
-        self.assertTrue(self.canvas.drawing.results)
         self.drag(self.at('said', 'out'), self.at('', 'in'))
-        self.assertEqual(len(self.canvas.drawing.results), 2)
-        self.assertIn('Out(tidy=tidy, said=said),', self.body)
+        self.assertEqual(self.body[-1], 'first(tidy, said),')
+        card = self.canvas.card
+        self.assertIsInstance(card, RuleCard)
+        self.press(Qt.Key_0, on=card.rows)  # The new one instead of the old one.
+        self.assertEqual(self.body[-1], 'said,')
+        self.drag(self.at('tidy', 'out'), self.at('', 'in'))
+        self.canvas.card._choose('apart')
+        self.assertIn('Out(said=said, tidy=tidy),', self.body)
         self.assertEqual(
             self.window.shelf.true_face(self.window.shelf._known(self.home / 'main.py')['main']).outputs,
-            ('tidy', 'said'),
+            ('said', 'tidy'),
         )
+
+    def test_a_node_that_is_added_is_in_the_flow_at_once(self):
+        self.canvas.document.replace(PLAIN)
+        self.press(Qt.Key_A)
+        QTest.keyClicks(self.canvas.card.search, 'trim')
+        self.press(Qt.Key_Return, on=self.canvas.card.search)
+        self.assertEqual(self.body, ['trimmed := trim(said),'])
+        self.press(Qt.Key_A)  # After the selected one, which leads to the end.
+        QTest.keyClicks(self.canvas.card.search, 'around')
+        self.press(Qt.Key_Return, on=self.canvas.card.search)
+        self.assertEqual(self.body, ['trimmed := trim(said),', 'framed := around(trimmed),'])
+        self.press(Qt.Key_A)
+        QTest.keyClicks(self.canvas.card.search, 'append')
+        self.press(Qt.Key_Return, on=self.canvas.card.search)
+        self.assertEqual(self.body[-2:], ['append(framed),', 'framed,'])  # Nothing comes out of it. It is a branch.
+
+    def test_a_wire_makes_way_for_a_node_with_its_name(self):
+        self.canvas.document.replace(PLAIN.replace('        said,', '        trim := unstumble(said),\n        trim,'))
+        self.canvas.pick({'trim'})
+        self.canvas.add(self.window.shelf.library['trim'], *self.canvas.find_spot())
+        self.assertEqual(self.body, ['trim_1 := unstumble(said),', 'trimmed := trim(trim_1),'])
+        self.run_it('um it works')
+        self.assertEqual(self.bench.last['words'], 'It works.')
+
+    def test_the_right_button_offers_what_can_be_done_there(self):
+        def find(menu, *names):
+            for name in names[:-1]:
+                menu = next(item for item in menu.findChildren(QMenu) if item.title() == name)
+            return next(action for action in menu.actions() if action.text().startswith(names[-1]))
+
+        def open_menu(at):
+            QTest.mouseClick(self.canvas.viewport(), Qt.RightButton, Qt.NoModifier, at)
+            QApplication.processEvents()
+            menu = QApplication.activePopupWidget()
+            self.addCleanup(menu.close)
+            return menu
+
+        self.canvas.document.replace(PLAIN)
+        find(open_menu(self.find_empty()), 'Words', 'swap').trigger()
+        self.assertEqual(self.body, ['swapped := swap(said),'])
+        QApplication.activePopupWidget().close()
+        self.canvas.fit(at_once=True)
+        self.assertEqual(find(open_menu(self.at('swapped')), 'words').text(), 'words: “cash: cache, jason: JSON”')
+        QApplication.activePopupWidget().close()
+        wire = next(wire for wire in self.canvas.wires if not wire.to.id)
+        middle = self.canvas.mapFromScene(wire.path.pointAtPercent(.5))
+        find(open_menu(middle), 'Put a node into it', 'Words', 'trim').trigger()
+        self.assertEqual(self.body, ['swapped := swap(said),', 'trimmed := trim(swapped),'])
+        QApplication.activePopupWidget().close()
+        self.canvas.fit(at_once=True)
+        find(open_menu(self.at('swapped')), 'Remove').trigger()
+        self.assertEqual(self.body, ['trimmed := trim(said),'])
 
     def test_everything_works_with_keys(self):
         self.canvas.setFocus()
@@ -121,7 +181,7 @@ class CanvasTests(WindowCase):
         added = next(part.id for part in self.canvas.drawing.parts if part.calls == 'trim')
         self.canvas.pick({added})
         self.press(Qt.Key_W)
-        self.assertEqual([name for name, *_ in self.canvas.card.items], ['paste', 'Comes out'])
+        self.assertEqual([name for name, *_ in self.canvas.card.items], ['paste', 'Your window'])
 
     def test_a_name_that_cannot_be_used_is_explained_and_changes_nothing(self):
         heard = []
@@ -174,8 +234,11 @@ class CanvasTests(WindowCase):
         QTest.keyClicks(card.search, 'shout loud')
         self.press(Qt.Key_Return, on=card.search)
         self.assertIn('def shout_loud(said: str):', self.text)
-        self.assertTrue(any('shout_loud(tidy)' in row for row in self.body))
+        self.assertIn('loud := shout_loud(tidy),', self.body)
         ast.parse(self.text)
+        source = self.window.source  # It wants to be written now.
+        wait(lambda: 'def shout_loud' in source.editor.text() and source.cursor[0] == self.text.split('\n').index(
+            '    return said'), what='the cursor in its body')
 
     def test_places_are_kept_with_the_file(self):
         before = self.canvas.pieces['tidy'].pos()
@@ -197,7 +260,7 @@ class CanvasTests(WindowCase):
 
         drop('application/x-gruve-node', b'mine.words.names:fix', self.find_empty())
         self.assertIn('from mine.words.names import fix', self.text)
-        self.assertIn('fix()', ' '.join(self.body))
+        self.assertIn('fix()', ' '.join(self.body))  # This graph has no wire to its end that it could go into.
         drop('application/x-gruve-node', b'gruve:ask', QPoint(300, 60))
         ask = next(part.id for part in self.canvas.drawing.parts if part.calls == 'ask')
         drop('application/x-gruve-text', b'prompts/short.md', self.at(ask))

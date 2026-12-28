@@ -6,18 +6,19 @@ draws what that text says.
 import ast
 from contextlib import contextmanager
 from dataclasses import replace
+from math import ceil
 import time
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView, QLabel
+from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView, QLabel, QMenu
 
 from ...shape.nodes import tuples
 from ...shape.nodes.shelf import BLANK, BLANK_CODE, CannotDo
-from ...shape.nodes.tuples import CannotDraw, Drawing, End as Start, Part, Socket
+from ...shape.nodes.tuples import CannotDraw, End as Start, Socket
 from . import look
 from .arrange import STEP_X, arrange, find_gap
-from .cards import AddCard, ModelCard, NameCard, PickCard, RuleCard, ValueCard
+from .cards import AddCard, ModelCard, NameCard, PickCard, RuleCard, ValueCard, group_nodes
 from .pieces import ENDED, FLAG, NAME, Card, End, Hit, State, WirePiece, show_value
 
 GRID = 8
@@ -32,6 +33,8 @@ class Canvas(QGraphicsView):
     said = Signal(str, bool)       # Something to tell the person, and whether it is a problem.
     file_wanted = Signal(str)      # A text file that a setting names.
     left = Signal()
+    made = Signal(object)          # A Known that is new. Its code is still to be written.
+    copy_wanted = Signal()         # What is open belongs to GRUVE, and someone wants one of their own.
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -54,7 +57,6 @@ class Canvas(QGraphicsView):
         self.selection, self.picked_wire = set(), None
         self.states, self.carried, self.said_text, self.is_over = {}, set(), '', False
         self.level = ()    # The parts that were entered to get here.
-        self.is_outside = False  # Whether this shows a node that is code, and not what is in one.
         self.card = self.press = self.pulling = self.area = None
         self.moving = QTimer(self, interval=FRAME)
         self.moving.timeout.connect(self._move_on)
@@ -64,6 +66,10 @@ class Canvas(QGraphicsView):
         self.banner.setStyleSheet(f'background: #3a2a2f; color: {look.RED}; border: 1px solid #7a4a4d;'
                                   'border-radius: 8px; padding: 7px 12px')
         self.banner.hide()
+        self.hint = QLabel('Right-click, or press A, to put a step between what you say and your window', self)
+        self.hint.setStyleSheet(f'color: {look.MUTED}; font-size: 15px')
+        self.hint.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.hint.hide()
 
     # What is shown ------------------------------------------------------------------------------
 
@@ -83,30 +89,16 @@ class Canvas(QGraphicsView):
         """Draw what the text says now. While it cannot be read, what was drawn last stays."""
         problem = self.document.problem
         drawing = None if problem else self.document.draw(self.name)
-        self.is_outside = not problem and not drawing
-        if self.is_outside:
-            drawing = self._draw_outside()
-            if not drawing:
-                problem = f'There is no node called {self.name} in {self.document.path.name}'
-        elif drawing and drawing.problems:
+        if drawing and drawing.problems:
             problem = f'Line {drawing.problems[0][0]}: {drawing.problems[0][1]}'
         self.banner.setText(problem)
         self.banner.setVisible(bool(problem))
         self._place_banner()
-        self.setAccessibleDescription(problem or f'{self.name}: {len(drawing.parts)} nodes')
         if drawing:
+            self.setAccessibleDescription(problem or f'{self.name}: {len(drawing.parts)} nodes')
+            self.hint.setVisible(not drawing.parts and not self.document.is_library)
             self.drawing = drawing
             self._build()
-
-    def _draw_outside(self):
-        """A node that is code, seen from outside: what goes in, itself, and what comes out."""
-        face = self.document.shelf.faces(self.document.path).get(self.name)
-        if not face:
-            return None
-        names = [*face.inputs, *([face.many] if face.many else [])]
-        part = Part(self.name, self.name, tuple(Socket(name, (Start(name),)) for name in names), False, row=face.row)
-        results = tuple(Socket(pin, (Start(self.name, pin),)) for pin in face.outputs)
-        return Drawing(self.name, tuple(names), face.settings, (part,), results, face.doc)
 
     @property
     def can_change(self):
@@ -132,7 +124,7 @@ class Canvas(QGraphicsView):
                 except SyntaxError:
                     pass
             self.pieces[part.id] = Card(part, face, inner, self._find_problem(part))
-        self.pieces[''] = End('', drawing.results, 'comes out' if drawing.results else 'nothing comes out')
+        self.pieces[''] = End('', drawing.results, 'comes out' if self.level else 'your window')
         self._find_places()
         for piece in self.pieces.values():
             self.scene().addItem(piece)
@@ -206,8 +198,6 @@ class Canvas(QGraphicsView):
         """Raise if nothing can be changed here now, with the reason."""
         if self.document.is_library:
             raise CannotDraw(NOT_YOURS)
-        if self.is_outside:
-            raise CannotDraw('This node is written in Python. Its first line decides what it takes and gives')
         if not self.can_change:
             raise CannotDraw('Correct the code first. The canvas cannot read it')
 
@@ -230,27 +220,31 @@ class Canvas(QGraphicsView):
             part = self.drawing.part(to) if to else None
             face = self.pieces[to].face if part else None
             drawing = self.drawing
-            if to == '':
-                drawing = self._add_result(start)
+            if to == '' and drawing.results and drawing.results[0].name:
+                drawing = self._part_results((*(end for socket in drawing.results for end in socket.ends), start))
             else:
-                drawing = tuples.connect(drawing, start, to, socket, face)
-            self.apply(drawing)
-            now = self.drawing.part(to) if to else None
-            meeting = now and now.socket(socket)
-            if meeting and len(meeting.ends) == 2 and not (face and face.many == socket):
-                self.open_rule(to, socket)
+                drawing = tuples.connect(drawing, start, to, socket if to else '', face)
+            names = self.apply(drawing)
+            meeting = next((item for item in self.find_sockets(to) if item.name == socket), None)
+            if meeting and len(meeting.ends) > 1 and not (face and face.many == socket):
+                self.open_rule(to, socket, start._replace(part=names.get(start.part, start.part)))
 
-    def _add_result(self, start):
-        """Something more that comes out. The second one gives both a name."""
-        results = self.drawing.results
-        if not results:
-            return tuples.connect(self.drawing, start, '', '')
-        if any(start in socket.ends for socket in results):
-            return self.drawing
-        if results[0].name == '':
-            results = tuple(tuples.Socket(end.pin or end.part, (end,)) for end in results[0].ends)
-        name = tuples.find_free_name(start.pin or start.part, {socket.name for socket in results})
-        return replace(self.drawing, results=(*results, tuples.Socket(name, (start,))))
+    def find_sockets(self, id):
+        """The inputs of a part, or what the end of the graph gets."""
+        return self.drawing.part(id).sockets if id else self.drawing.results
+
+    def _part_results(self, ends):
+        """Let each thing that comes out have a name, so that another graph can tell them apart."""
+        results = {}
+        for end in dict.fromkeys(ends):
+            results[tuples.find_free_name(end.pin or end.part, results)] = end
+        return replace(self.drawing, results=tuple(Socket(name, (end,)) for name, end in results.items()))
+
+    def set_sockets(self, to, socket, ends):
+        """Let only these lead here."""
+        with self.changing():
+            self.check()
+            self.apply(tuples.put_socket(self.drawing, to, Socket(socket, tuple(ends))))
 
     def disconnect_wire(self, wire):
         with self.changing():
@@ -280,8 +274,13 @@ class Canvas(QGraphicsView):
             source, name = self.document.shelf.need(self.document.text, self.document.path, known)
             face = replace(known.face, name=name)
             true = self.document.shelf.true_face(known)
-            drawing, id = tuples.add_part(self.drawing, replace(face, outputs=true.outputs), after)
+            if not true.outputs and self._find_wire(after, before):
+                place = self._find_side(after.part, Card(tuples.Part('', name), true).room())
+            first = after
+            drawing, after = tuples.free_name(self.drawing, name, after)
+            drawing, id = tuples.add_part(drawing, replace(face, outputs=true.outputs), after)
             if before and true.outputs:
+                self._make_room(first, before, drawing.part(id), true)
                 drawing = self._lead_on(drawing, id, true.outputs[0], after, before)
             shelf = self.document.shelf
             # The new import has to count while the text is written.
@@ -293,6 +292,7 @@ class Canvas(QGraphicsView):
         """A new function above this one, and a call of it on the canvas."""
         with self.changing():
             self.check()
+            name = name.lower()
             text = (BLANK_CODE if is_code else BLANK).format(name=name, doc='What this does with your words.')
             text = text.partition('\n\n\n')[2].rstrip('\n')
             function = tuples.find_functions(ast.parse(self.document.text))[self.name]
@@ -301,11 +301,15 @@ class Canvas(QGraphicsView):
             source = '\n'.join([*rows[:row], *text.split('\n'), '', '', *rows[row:]])
             self.document.shelf.drafts[self.document.path] = source
             known = self.document.shelf.names(self.document.path)[name]
-            drawing, id = tuples.add_part(self.drawing, known.face, after)
+            first = after
+            drawing, after = tuples.free_name(self.drawing, name, after)
+            drawing, id = tuples.add_part(drawing, known.face, after)
             if before:
+                self._make_room(first, before, drawing.part(id), known.face)
                 drawing = self._lead_on(drawing, id, '', after, before)
             names = self.apply(drawing, source, {id: place})
             self._finish_adding(names.get(id, id))
+            self.made.emit(self.document.shelf.names(self.document.path)[name])
 
     def remove(self):
         with self.changing():
@@ -367,6 +371,11 @@ class Canvas(QGraphicsView):
             self.check()
             self.apply(tuples.set_rule(self.drawing, to, socket, rule))
 
+    def set_apart(self, ends):
+        with self.changing():
+            self.check()
+            self.apply(self._part_results(ends))
+
     def tidy_up(self):
         """Arrange everything again, as one step that can be undone."""
         wires = [(end.part, to) for end, to, _ in self.drawing.wires()]
@@ -401,54 +410,87 @@ class Canvas(QGraphicsView):
         """The list of all nodes, at a place on the canvas."""
         if self.document.is_library:
             return self.said.emit(NOT_YOURS, True)
-        ids = [id for id in self.selection if id in self.pieces]
-        if place is None and self.picked_wire:
-            wire = self.picked_wire
-            after, before = wire.end, (wire.to.id, wire.socket)
-            place = self._make_room(wire)
-        elif place is None and len(ids) == 1:
-            piece = self.pieces[ids[0]]
-            outputs = getattr(piece, 'outputs', ('',)) if piece.id else ()
-            if outputs and not after:
-                used = {wire.end.pin for wire in self.wires if wire.end.part == piece.id}
-                after = Start(piece.id, next((pin for pin in outputs if pin not in used), outputs[0]))
-            place = QPointF(piece.x() + piece.width + 92, piece.y())
-        elif place is None:
-            place = self.mapToScene(self.viewport().rect().center()) - QPointF(110, 40)
-        others = [(piece.x(), piece.y(), *piece.room()) for piece in self.pieces.values()]
-        place = QPointF(*find_gap((place.x(), place.y()), (220, 150), others)) if not before else place
-        place = round(place.x() / GRID) * GRID, round(place.y() / GRID) * GRID
-        note = f'It gets {after}' if after else f'It goes to {before[0] or "the way out"}' if before else ''
-        nodes = [known for known in self.document.shelf.all_nodes()
-                 if not (known.path == self.document.path and known.face.name == self.name)]
-        card = AddCard(self, nodes, note)
-        card.chosen.connect(lambda known: self.add(known, place, after, before))
-        card.wanted.connect(lambda name, is_code: self.make_node(name, is_code, place, after, before))
+        spot = self.find_spot(place, after, before)
+        place, after, before = spot
+        goal = 'your window' if before == ('', '') and not self.level else before and (before[0] or 'the end')
+        note = f'Between {after} and {goal}' if after and before else f'After {after}' if after else (
+            f'Before {goal}' if before else '')
+        card = AddCard(self, self.find_nodes(), note)
+        card.chosen.connect(lambda known: self.add(known, *spot))
+        card.wanted.connect(lambda name, is_code: self.make_node(name, is_code, *spot))
         self._show_card(
             card, self.mapFromScene(QPointF(*place)), after.part if after else before[0] if before else None
         )
 
-    def _make_room(self, wire):
-        """Where a node fits into a wire. What stands after it moves on if there is too little room."""
-        start, to = wire.start, wire.to
-        left = start.x() + start.width + STEP_X
-        missing = left + 200 + STEP_X - to.x()
-        if missing > 0:
-            edge = to.x()
-            for piece in self.pieces.values():
-                if piece.x() >= edge:
-                    piece.moveBy(round(missing / GRID) * GRID, 0)
-            self._route()
-        return QPointF(left, (start.y() + to.y()) / 2)
+    def find_nodes(self):
+        """What can stand here: everything but this graph itself."""
+        return [known for known in self.document.shelf.all_nodes()
+                if not (known.path == self.document.path and known.face.name == self.name)]
 
-    def open_rule(self, id, name):
+    def _find_last_wire(self):
+        """The one wire that leads to the end, if there is only one."""
+        last = [wire for wire in self.wires if not wire.to.id]
+        return last[0] if len(last) == 1 else None
+
+    def find_spot(self, place=None, after=None, before=None):
+        """Where a new node goes, as (place, after, before). It always gets into the flow if there is a way:
+
+        into the wire that is given or selected, after the selected node, or else right before the end.
+        """
+        ids = [id for id in self.selection if id in self.pieces]
+        last = self._find_last_wire()
+        if not after and not before:
+            if self.picked_wire:
+                after, before = self.picked_wire.end, (self.picked_wire.to.id, self.picked_wire.socket)
+            elif len(ids) == 1:
+                piece = self.pieces[ids[0]]
+                outputs = getattr(piece, 'outputs', ('',)) if piece.id else ()
+                if outputs:
+                    used = {wire.end.pin for wire in self.wires if wire.end.part == piece.id}
+                    after = Start(piece.id, next((pin for pin in outputs if pin not in used), outputs[0]))
+                    place = place or QPointF(piece.x() + piece.width + 92, piece.y())
+                if last and (not piece.id or [wire for wire in self.wires if wire.end == after] == [last]):
+                    after, before = last.end, ('', last.socket)
+            elif last:
+                after, before = last.end, ('', last.socket)
+        if wire := self._find_wire(after, before):  # There it belongs, wherever the pointer is.
+            place = QPointF(wire.start.x() + wire.start.width + STEP_X, (wire.start.y() + wire.to.y()) / 2)
+        else:
+            place = place or self.mapToScene(self.viewport().rect().center()) - QPointF(110, 40)
+            others = [(piece.x(), piece.y(), *piece.room()) for piece in self.pieces.values()]
+            place = QPointF(*find_gap((place.x(), place.y()), (220, 150), others))
+        return (round(place.x() / GRID) * GRID, round(place.y() / GRID) * GRID), after, before
+
+    def _find_wire(self, after, before):
+        return next((wire for wire in self.wires if after and before and wire.key == (after, *before)), None)
+
+    def _find_side(self, id, room):
+        """A place next to a node, below what it already leads to. Nothing goes on from there."""
+        piece = self.pieces[id]
+        others = [(other.x(), other.y(), *other.room()) for other in self.pieces.values()]
+        x, y = find_gap((piece.x() + piece.width + STEP_X, piece.y()), room, others)
+        return round(x / GRID) * GRID, ceil(y / GRID) * GRID
+
+    def _make_room(self, after, before, part, face):
+        """What stands after a wire moves on, if there is too little room in it for this part."""
+        if wire := self._find_wire(after, before):
+            missing = wire.start.x() + wire.start.width + Card(part, face).width + 2 * STEP_X - wire.to.x()
+            edge = wire.to.x()
+            for piece in self.pieces.values():
+                if missing > 0 and piece.x() >= edge:
+                    piece.moveBy(ceil(missing / GRID) * GRID, 0)
+
+    def open_rule(self, id, name, new=None):
+        """`new` is a wire that has just come here. The person may have wanted it instead of the others."""
         piece = self.pieces.get(id)
-        sockets = self.drawing.part(id).sockets if id else self.drawing.results
-        socket = next((item for item in sockets if item.name == name), None)
-        if not piece or not socket or self.document.is_library:
+        socket = next((item for item in self.find_sockets(id) if item.name == name), None) if piece else None
+        if not socket or self.document.is_library:
             return
-        card = RuleCard(self, self.document.shelf, socket.rule, socket.ends, piece.part.calls if id else 'the way out')
+        target = piece.part.calls if id else 'the end' if self.level else 'your window'
+        card = RuleCard(self, self.document.shelf, socket.rule, socket.ends, target, new, can_part=not id)
         card.chosen.connect(lambda rule: self.set_rule(id, name, rule))
+        card.only_wanted.connect(lambda: self.set_sockets(id, name, [new]))
+        card.apart_wanted.connect(lambda: self.set_apart(socket.ends))
 
         def move(place, to):
             ends = list(socket.ends)
@@ -512,7 +554,7 @@ class Canvas(QGraphicsView):
             if part.id not in sources:
                 title = f'{part.calls} ({part.id})' if part.is_named else part.calls
                 items += [(title, 'node', name, (part.id, name)) for name in names if name not in taken]
-        items.append(('Comes out', 'act', '', ('', '')))
+        items.append(('The end' if self.level else 'Your window', 'act', '', ('', '')))
         card = PickCard(self, f'Lead {start} to…', items)
         card.chosen.connect(lambda target: self.connect_wire(start, *target))
         return self._show_card(card, self.mapFromScene(piece.pos() + QPointF(piece.width + 14, 0)), id)
@@ -608,7 +650,12 @@ class Canvas(QGraphicsView):
         zoom = min(1.15, (room.width() - 50) / rect.width(), (room.height() - 50) / rect.height())
         zoom = max(.25, zoom)
         self.is_whole = True
-        self._look_at(rect.center(), zoom) if at_once else self._glide_to(rect.center(), zoom)
+        if at_once:
+            if self.glide:
+                self.glide.stop()
+            self._look_at(rect.center(), zoom)
+        else:
+            self._glide_to(rect.center(), zoom)
 
     def show_piece(self, piece):
         rect = self.mapFromScene(piece.sceneBoundingRect()).boundingRect()
@@ -636,6 +683,8 @@ class Canvas(QGraphicsView):
     def _place_banner(self):
         self.banner.adjustSize()
         self.banner.move(max(12, (self.width() - self.banner.width()) // 2), 12)
+        self.hint.adjustSize()
+        self.hint.move((self.width() - self.hint.width()) // 2, self.height() * 3 // 4)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -840,8 +889,7 @@ class Canvas(QGraphicsView):
         if press['button'] == Qt.RightButton:
             return self.contextMenuRequested(event.position().toPoint(), item, hit)
         if isinstance(item, WirePiece):
-            sockets = item.to.part.sockets if item.to.id else self.drawing.results
-            socket = next((socket for socket in sockets if socket.name == item.socket), None)
+            socket = next((socket for socket in self.find_sockets(item.to.id) if socket.name == item.socket), None)
             if socket and len(socket.ends) > 1 and not getattr(item.to, 'is_rule', False):
                 self.open_rule(item.to.id, item.socket)
         elif hit and hit.kind == 'rule':
@@ -852,27 +900,83 @@ class Canvas(QGraphicsView):
             self.pick(set(), next((wire for wire in self.wires if wire.key == (hit.end, item.id, hit.name)), None))
 
     def contextMenuRequested(self, point, item, hit):
-        """The right button: what can be done with this, with its keys."""
-        from PySide6.QtWidgets import QMenu
-        menu = QMenu(self)
-        if isinstance(item, Card):
+        """The right button: everything that can be done with what is there, with the keys for it."""
+        menu, place = QMenu(self), self.mapToScene(point)
+        menu.setToolTipsVisible(True)
+        if self.document.is_library:
+            menu.addAction('Copy to my folder, to change it', self.copy_wanted.emit)
+            if isinstance(item, Card):
+                menu.addAction('Open\tEnter', lambda: self.entered.emit(item.id))
+        elif isinstance(item, Card):
             if item.id not in self.selection:
                 self.pick({item.id})
-            menu.addAction('Open\tEnter', lambda: self.entered.emit(item.id))
-            rename = menu.addAction('Name its wire…\tF2', lambda: self.open_renaming(item.id))
-            rename.setEnabled(bool(item.outputs) and item.part.is_named)
-            menu.addAction('Copy\tCtrl+D', self.duplicate)
-            menu.addAction('Make one node of these…\tCtrl+G', self.open_grouping)
+            self._fill_card_menu(menu, item)
+        elif isinstance(item, WirePiece):
+            self.pick(set(), item)
+            self._fill_adding(menu.addMenu('Put a node into it'), (None, item.end, (item.to.id, item.socket)))
+            socket = next(socket for socket in self.find_sockets(item.to.id) if socket.name == item.socket)
+            if len(socket.ends) > 1:
+                menu.addAction('Only this wire', lambda: self.set_sockets(item.to.id, item.socket, [item.end]))
+                menu.addAction('What happens where they meet…\tM', lambda: self.open_rule(item.to.id, item.socket))
             menu.addSeparator()
             menu.addAction('Remove\tDel', self.remove)
-        elif isinstance(item, WirePiece):
-            menu.addAction('Remove this wire\tDel', self.remove)
+        elif isinstance(item, End):
+            self.pick({item.id})
+            self._fill_adding(menu.addMenu('Add before it' if item.is_way_out else 'Add after it'))
+            if not item.is_way_out:
+                menu.addAction('Lead a wire to…\tW', lambda: self.open_wiring(item.id))
         else:
-            place = self.mapToScene(point)
-            menu.addAction('Add a node…\tA', lambda: self.open_adding(place))
+            self.pick(set())
+            self._fill_adding(menu, (place,))
+            menu.addSeparator()
             menu.addAction('Arrange\tT', self.tidy_up)
             menu.addAction('Show all\tF', self.fit)
         menu.popup(self.viewport().mapToGlobal(point))
+
+    def _fill_card_menu(self, menu, card):
+        is_graph = card.inner is not None
+        menu.addAction('Open\tEnter' if is_graph else 'Go to its code\tEnter', lambda: self.entered.emit(card.id))
+        self._fill_adding(menu.addMenu('Add after it'))
+        if card.outputs:
+            menu.addAction('Lead a wire to…\tW', lambda: self.open_wiring(card.id))
+        menu.addSeparator()
+        values = [row for row in card.rows if row.kind == 'value']
+        for row in values:
+            text = look.shorten(show_value(row.text), look.sans(14), 220).replace('&', '&&')
+            menu.addAction(f'{row.name}: {text}', lambda name=row.name: self.open_value(card.id, name))
+        for *_, socket in card.brackets:
+            rules = menu.addMenu(f'Where wires meet: {socket.rule or "queue"}')
+            for rule in tuples.RULES:
+                rules.addAction(rule, lambda rule=rule, name=socket.name: self.set_rule(card.id, name, rule))
+        if values or card.brackets:
+            menu.addSeparator()
+        if card.outputs and card.part.is_named:
+            menu.addAction('Name what comes out…\tF2', lambda: self.open_renaming(card.id))
+        menu.addAction('Duplicate\tCtrl+D', self.duplicate)
+        menu.addAction('Make one node of these…\tCtrl+G', self.open_grouping)
+        menu.addSeparator()
+        menu.addAction('Remove\tDel', self.remove)
+
+    def _fill_adding(self, menu, spot=()):
+        """All that can be added, by what it is for. `spot` is what `find_spot` takes."""
+        def ask(is_code):
+            title, note = ('New Python node', 'A function of yours. You write what it does.') if is_code else (
+                'New graph as a node', 'It stands here as one node, and opens to draw what is inside.')
+            place = self.find_spot(*spot)
+            card = NameCard(self, title, '', note, 'Make')
+            card.chosen.connect(lambda name: self.make_node(name, is_code, *place))
+            self._show_card(card, self.mapFromScene(QPointF(*place[0])))
+
+        menu.addAction('Search all nodes…\tA', lambda: self.open_adding(*spot))
+        menu.addAction('New Python node…', lambda: ask(True))
+        menu.addAction('New graph as a node…', lambda: ask(False))
+        menu.addSeparator()
+        for title, nodes in group_nodes(self.find_nodes()):
+            group = menu.addMenu(title)
+            group.setToolTipsVisible(True)
+            for known in nodes:
+                action = group.addAction(known.face.name, lambda known=known: self.add(known, *self.find_spot(*spot)))
+                action.setToolTip(known.face.headline)
 
     def mouseDoubleClickEvent(self, event):
         point = self.mapToScene(event.position().toPoint())
@@ -987,7 +1091,8 @@ class Canvas(QGraphicsView):
             )
             if known:
                 self._take_copy(event)
-                self.add(known, (round(point.x() / GRID) * GRID - 40, round(point.y() / GRID) * GRID - 16))
+                self.pick(set())
+                self.add(known, *self.find_spot(point - QPointF(40, 16)))
                 self.setFocus()
         elif mime.hasFormat('application/x-gruve-text'):
             item, _ = self.find(point)
@@ -1070,7 +1175,7 @@ class Canvas(QGraphicsView):
         here = '/'.join(self.level)
         has_run = bool(self.states)
         for piece in self.pieces.values():
-            at = here if self.is_outside or not piece.id else f'{here}/{piece.id}'.strip('/')
+            at = f'{here}/{piece.id}'.strip('/') if piece.id else here
             piece.state = self.states.get(at, State()) if piece.id else State()
             if isinstance(piece, Card) and piece.inner:
                 piece.inner_states = {key.removeprefix(f'{at}/'): state for key, state in self.states.items()
@@ -1087,9 +1192,6 @@ class Canvas(QGraphicsView):
             target = f'{here}/{wire.to.id}'.strip('/') if wire.to.id else f'{here}/'
             is_carried = (str(wire.end), target) in self.carried or (str(wire.end), target.lstrip('/')) in self.carried
             source = self.states.get(f'{here}/{wire.start.id}'.strip('/'))
-            if self.is_outside and has_run:  # From outside there is only what went in, and what came out.
-                source = self.states.get(here, State())
-                is_carried = isinstance(wire.start, End) or wire.end.pin in source.outs
             # Nothing came along here if what it comes from has ended, or if everything has.
             has_ended = source and (self.is_over or source.phase in (*ENDED, 'failed'))
             wire.phase = 'carried' if is_carried else 'dropped' if has_ended else ''

@@ -3,8 +3,8 @@ import ast
 import unittest
 
 from .tuples import (CannotDraw, End, Socket, add_part, connect, disconnect, find_free_name, find_functions,
-                     group_parts, read_drawing, read_face, remove_parts, rename_part, reorder_ends, set_rule, set_value,
-                     write_drawing)
+                     free_name, group_parts, name_wire, read_drawing, read_face, remove_parts, rename_part,
+                     reorder_ends, set_rule, set_value, write_drawing)
 
 LIBRARY = '''
 @node(makes='trimmed')
@@ -181,6 +181,18 @@ class Names(unittest.TestCase):
         self.assertEqual(find_free_name('draft', {'draft'}), 'draft_2')
         self.assertEqual(find_free_name('draft_1', {'draft_1', 'draft_2'}), 'draft_3')
         self.assertEqual(find_free_name('draft_1', set()), 'draft_1')
+
+    def test_a_wire_is_named_after_what_was_asked_for(self):
+        drawing = read('@node\ndef tidy(said):\n    return (notes := trim(said), notes)[-1]\n')
+        for calls, name in ('tidy_tasks', 'tasks'), ('shout', 'after_shout'), ('tidy_notes', 'notes_2'), (
+                'send_if', 'if_'):
+            self.assertEqual(name_wire(drawing, calls, None), name)
+
+    def test_a_wire_makes_way_for_a_node_of_its_name(self):
+        drawing = read('@node\ndef tidy(said):\n    return (notes := trim(said), notes)[-1]\n')
+        changed, end, other = free_name(drawing, 'notes', End('notes'), None)
+        self.assertEqual((end, other, changed.results), (End('notes_1'), None, (Socket('', (End('notes_1'),)),)))
+        self.assertEqual(free_name(drawing, 'shout', None), (drawing, None))
 
 
 class Grouping(unittest.TestCase):

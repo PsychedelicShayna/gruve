@@ -3,18 +3,22 @@
 Each opens on the thing that it changes and closes again. None of them is part of the window.
 """
 import ast
+from pathlib import Path
 import re
+import shlex
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QPlainTextEdit, QPushButton, QStyledItemDelegate, QStyle, QVBoxLayout)
 
+from ...shape.nodes.dictation import find_launcher
 from ...shape.nodes.models import CATALOG, EFFORTS, TIERS
 from ...shape.nodes.tuples import RULES
 from . import look
 
 GAP = 8
+ONLY, APART = 'only', 'apart'  # What a RuleCard offers besides the rules.
 
 
 class Card(QFrame):
@@ -173,6 +177,17 @@ def find_kind(known):
     return face.name if face.is_rule else 'circuit' if face.is_drawn else 'act' if not face.outputs else 'node'
 
 
+TITLES = {'words.py': 'Words', 'models.py': 'Models', 'acts.py': 'Effects', 'rules.py': 'Where wires meet'}
+
+
+def group_nodes(nodes):
+    """Nodes by what they are for, as [(title, nodes), ...]: first those of the person."""
+    groups = {'My nodes': [known for known in nodes if not known.is_library]}
+    for file, title in TITLES.items():
+        groups[title] = [known for known in nodes if known.is_library and known.path.name == file]
+    return [(title, found) for title, found in groups.items() if found]
+
+
 class AddCard(Card):
     """Type a few letters, press Enter. What is not there yet can be made on the spot."""
 
@@ -209,18 +224,18 @@ class AddCard(Card):
                 return None
             return 0 if name.startswith(typed) else 1 if typed in name else 2
 
-        group = ''
-        found = [(rank(known), known) for known in self.nodes]
-        found = [item for item in found if item[0] is not None]
         if typed:
-            found.sort(key=lambda item: item[0])
-        for _, known in found:
-            title = ('GRUVE' if known.is_library else 'Yours') if not typed else ''
-            if title and title != group:
+            found = [(rank(known), known) for known in self.nodes]
+            found = sorted((item for item in found if item[0] is not None), key=lambda item: item[0])
+            groups = [('', [known for _, known in found])]
+        else:
+            groups = group_nodes(self.nodes)
+        for title, nodes in groups:
+            if title:
                 add_line(self.rows, title, group=True)
-                group = title
-            aside = '' if known.module == 'gruve' else known.module.partition('.')[2].replace('.', '/')
-            add_line(self.rows, known.face.name, find_kind(known), known.face.headline, known, aside=aside)
+            for known in nodes:
+                aside = '' if known.module == 'gruve' else known.module.partition('.')[2].replace('.', '/')
+                add_line(self.rows, known.face.name, find_kind(known), known.face.headline, known, aside=aside)
         if typed:
             name = to_name(typed).replace('.', '_').replace('/', '_')
             if name.isidentifier() and not any(known.face.name == name for known in self.nodes):
@@ -264,15 +279,22 @@ class RuleCard(Card):
 
     chosen = Signal(str)
     moved = Signal(int, int)
+    only_wanted = Signal()
+    apart_wanted = Signal()
 
-    def __init__(self, parent, shelf, rule, ends, target):
+    def __init__(self, parent, shelf, rule, ends, target, new=None, can_part=False):
         super().__init__(parent, 500)
-        self.add_title(f'When these reach {target}')
-        self.rows = Rows(44)
+        self.add_title(f'{len(ends)} wires reach {target}' if len(ends) > 1 else f'What reaches {target}')
+        self.rows = Rows(44, 400)
+        if new and len(ends) > 1:
+            add_line(self.rows, f'Only {new}', 'node', 'Take off what led here before', ONLY, aside='0')
         for number, name in enumerate(RULES, 1):
             item = add_line(self.rows, name, name, shelf.library[name].face.headline, name, aside=str(number))
             if name == (rule or 'queue'):
                 self.rows.setCurrentItem(item)
+        if can_part and len(ends) > 1:
+            add_line(self.rows, 'All of them, each under its own name', 'circuit',
+                     'For another graph that uses this one as a node, and wires them apart', APART)
         self.rows.fit()
         self.rows.itemClicked.connect(lambda item: self._choose(item.data(Qt.UserRole)))
         self.box.addWidget(self.rows)
@@ -293,10 +315,16 @@ class RuleCard(Card):
 
     def _choose(self, name):
         self.close_card()
-        self.chosen.emit(name)
+        if name in (ONLY, APART):
+            (self.only_wanted if name == ONLY else self.apart_wanted).emit()
+        else:
+            self.chosen.emit(name)
 
     def eventFilter(self, watched, event):
         if event.type() == event.Type.KeyPress:
+            if event.text() == '0' and self.rows.item(0).data(Qt.UserRole) == ONLY:
+                self._choose(ONLY)
+                return True
             if event.text() in tuple('12345'):
                 self._choose(RULES[int(event.text()) - 1])
                 return True
@@ -561,3 +589,61 @@ class NameCard(Card):
         if text := to_name(self.field.text()):
             self.close_card()
             self.chosen.emit(text)
+
+
+class DictationCard(Card):
+    """What it takes to use a post-processor while dictating, and how to stop. Nothing happens before a click."""
+
+    wanted = Signal(str)  # use, add, stop or remove
+
+    def __init__(self, parent, dictation, target, name, used, home, is_unsaved):
+        """`name` is what it is called in the menu of GRUVE if it is there, and `used` what GRUVE uses now."""
+        super().__init__(parent, 440)
+        title = Path(target.partition(':')[0]).name
+        if not dictation.is_there:
+            self.add_title(f'Use {title} while you dictate', 'GRUVE has no settings on this computer yet. Start it '
+                           f'once, and it can be used from here. They would be in {dictation.root}.')
+        elif name and name == used:
+            self.add_title(f'GRUVE uses {title} for what you dictate',
+                           'What comes out of it goes into your window. If it fails, nothing is pasted, and your words '
+                           'are in the history of GRUVE. What you save here counts from the next dictation on.')
+            self._add_buttons(('Stop using it', 'stop', ''), ('Take it out of the menu', 'remove', 'quiet'))
+        else:
+            now = f'Now it uses {used}.' if used else 'Now it uses your words as you say them.'
+            self.add_title(f'Use {title} while you dictate',
+                           f'GRUVE then gives it what you say, and puts what comes out into your window. {now}')
+            use = 'Save and use it' if is_unsaved else 'Use it'
+            self._add_buttons((use, 'use', 'go'), ('Take it out of the menu', 'remove', 'quiet') if name else (
+                'Only put it into the menu', 'add', ''))
+            self._say(f'It is in the menu as {name}.' if name else 'This adds a file to '
+                      f'{shorten_home(dictation.root / "presets")}, and changes nothing else that is there.')
+        self.add_title('From a shell')
+        line = f'{shlex.quote(find_launcher())} run {shlex.quote(target)} --home {shlex.quote(str(home))}'
+        words = QLabel(f'… | gruve-post-processors run {title}', objectName='code')
+        words.setToolTip(line)
+        row = QHBoxLayout()
+        row.addWidget(words, 1)
+        copy = QPushButton('Copy', objectName='quiet')
+        copy.setToolTip('The whole command, which works from any folder')
+        copy.clicked.connect(lambda: (QApplication.clipboard().setText(line), copy.setText('Copied')))
+        row.addWidget(copy)
+        self.box.addLayout(row)
+        self._say('Words in on stdin, the result on stdout. It asks models, and does what the graph says.')
+
+    def _say(self, text):
+        words = QLabel(text, wordWrap=True)
+        words.setStyleSheet(f'color: {look.FAINT}; font-size: 12px')
+        self.box.addWidget(words)
+
+    def _add_buttons(self, *buttons):
+        row = QHBoxLayout()
+        for text, what, kind in buttons:
+            button = QPushButton(text, objectName=kind)
+            button.clicked.connect(lambda _=False, what=what: (self.close_card(), self.wanted.emit(what)))
+            row.addWidget(button)
+        row.addStretch(1)
+        self.box.addLayout(row)
+
+
+def shorten_home(path):
+    return str(path).replace(str(Path.home()), '~', 1)
