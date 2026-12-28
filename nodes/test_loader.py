@@ -15,6 +15,12 @@ class Files(FolderCase):
         self.assertEqual(sorted(path.name for path in self.home.rglob("*") if path.is_file()),
                          ["end.md", "more.py", "notes.py", "text.py"])
 
+    def test_a_plain_path_means_the_folder_wherever_the_run_was_started(self):
+        self.write("names.txt", "Ada")
+        self.write("notes.py", "from gruve.nodes import *\n"
+                               "def process(heard): return paste(open('names.txt').read())\n")
+        self.assertEqual(self.run_file().pasted, "Ada")
+
     def test_text_that_is_not_saved_runs_instead_of_the_file(self):
         self.write("shared/text.py", "def tidy(text): return 'old'\n")
         self.write("notes.py", "from gruve.nodes import *\nfrom shared.text import tidy\nfrom fresh import dot\n"

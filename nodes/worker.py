@@ -58,6 +58,7 @@ def perform(request, tell):
     sys.stdout = sys.stderr = Printer(tell)
     file, name = str(folder.resolve(request["file"])), request.get("function") or "process"
     try:
+        os.chdir(folder.home)  # A plain open("names.txt") is about this folder, whoever started us.
         reader.read(folder.read(file))  # Names the line of a syntax error in our own words.
         module = loader.load_file(file)
         function = getattr(module, name, None)
