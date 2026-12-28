@@ -137,6 +137,7 @@ class Window(QMainWindow):
         wiring.refused.connect(lambda text: self.say(text, is_bad=True))
         wiring.join_wanted.connect(lambda drop: menus.make_join_menu(self, drop).popup(drop.at))
         self.quick_add.picked.connect(self.add_choice)
+        self.quick_add.closed.connect(canvas.hold)
 
         source.line_changed.connect(self.rewrite_line)
         source.line_left.connect(self.leave_line)
@@ -488,6 +489,7 @@ class Window(QMainWindow):
             else "Add a node"
         self.quick_add.open(spot, at, self.list_choices(), self.wiring.module, graph,
                             graph.find_wire(*spot.source) if spot.source else "", note)
+        canvas.hold(spot)
 
     def ask_function(self, spot):
         """Ask for the name of a new function, and use it at once."""

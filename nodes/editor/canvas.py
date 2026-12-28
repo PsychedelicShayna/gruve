@@ -211,6 +211,15 @@ class Canvas(QWidget):
         if self.follows and self.graph:
             self.fit(SMALLEST if self.is_whole else READABLE)
 
+    def hold(self, spot=None):
+        """Keep showing a wire that was pulled to a free place, until the node for it is chosen. Or let go of it."""
+        self.pull, end = None, spot and spot.place and (spot.source or spot.target)
+        if end:
+            card = self.cards[end[0]]
+            self.pull = {"source": spot.source, "target": spot.target, "free": QPointF(*spot.place),
+                         "fixed": self.places[end[0]] + (card.outs if spot.source else card.ins)[end[1]]}
+        self.update()
+
     # What is where --------------------------------------------------------------------------
 
     def find(self, point):

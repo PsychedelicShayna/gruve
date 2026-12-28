@@ -12,6 +12,7 @@ WIDTH, ROW, MOST = 430, 27, 11
 
 class QuickAdd(QFrame):
     picked = Signal(object, object)  # A Choice, and the Spot that it is for.
+    closed = Signal()
 
     def __init__(self, host):
         super().__init__(host)
@@ -64,6 +65,7 @@ class QuickAdd(QFrame):
             QApplication.instance().removeEventFilter(self)
             has_focus = self.field.hasFocus()
             self.hide()
+            self.closed.emit()
             if has_focus and self.home:
                 self.home.setFocus()
 

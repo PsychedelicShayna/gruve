@@ -96,6 +96,10 @@ class Canvas(WindowCase):
 
     def test_a_wire_that_ends_nowhere_asks_what_to_add_there(self):
         drag(self.canvas, self.find_out("loud"), self.find_out("loud") + QPointF(60, 150))
+        self.assertEqual(self.canvas.pull["source"], ("loud", None))  # It stays while somebody chooses.
+        self.window.quick_add.close_up()
+        self.assertIsNone(self.canvas.pull)
+        drag(self.canvas, self.find_out("loud"), self.find_out("loud") + QPointF(60, 150))
         self.quick_add(".strip()")
         self.assertIn("strip_out = loud.strip()", self.read_body())
 
