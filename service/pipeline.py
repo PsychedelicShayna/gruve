@@ -3,7 +3,7 @@
 A failing or empty text stage falls back to the raw transcript. A terminal
 action owns delivery instead; its pipeline never falls back to pasting.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
 from pathlib import Path
 
@@ -17,11 +17,35 @@ STAGE_TIMEOUT = 90
 ACTION_TIMEOUT = 210  # A decision can dispatch a separate 180 s code request.
 
 
+def stamp(path):
+    try:
+        return chain._identity(path)
+    except FileNotFoundError:
+        return None
+
+
+def stage_identity(stage):
+    if not isinstance(stage, Path):
+        return None
+    prompt = (stage.with_suffix('.md') if stage.parent.name == 'presets'
+              else stage.with_name('system-prompt.md'))
+    return stamp(stage), stamp(prompt)
+
+
 @dataclass(frozen=True)
 class Pipeline:
     preset: str | None
     stages: tuple[Path | Transform | Luna, ...]
     input_method: Path
+    method: str | None = None
+    identities: tuple = field(init=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, 'identities', tuple(map(stage_identity, self.stages)))
+
+    @property
+    def delivery_name(self):
+        return self.stages[-1].name if self.action else self.method or self.input_method.name
 
     @property
     def luna(self):
@@ -50,8 +74,8 @@ class Home(Presets, InputMethods):
 
     def resolve(self):
         self.ensure()
-        with chain.lock(self):
-            plan = Pipeline(self.preset(), self.stages(), self.resolve_input())
+        with chain.lock(self, timeout=.5):
+            plan = Pipeline(self.preset(), self.stages(), self.resolve_input(), self.input_method())
             if plan.luna:
                 self.check_luna(plan.preset, plan.luna)
             return plan
@@ -73,6 +97,7 @@ class Execution:
     def __init__(self, plan):
         self.original = self.plan = plan
         self.begun = 0
+        self.claimed = {}
         self.live_started = False
         self.ready = self.delivering = self.locked = False
         self.trace = []
@@ -94,13 +119,15 @@ class Execution:
         for i, old in enumerate(self.plan.stages[:self.begun]):
             if i >= len(candidate.stages) or candidate.stages[i] != old:
                 return f'Step {i + 1} has already started.'
+            if i in self.claimed and self.claimed[i] != candidate.identities[i]:
+                return f'Step {i + 1} already started with different files.'
         if self.ready and self.plan.stages != candidate.stages:
             return 'The text is already ready for delivery.'
         return ''
 
     def result(self):
         return dict(started_preset=self.original.preset, preset=self.plan.preset,
-                    delivery=self.plan.stages[-1].name if self.plan.action else self.plan.input_method.name,
+                    delivery=self.plan.delivery_name,
                     editing=self.plan.luna.mode if self.plan.luna else 'off',
                     trace=list(self.trace), raw_fallback=self.raw_fallback)
 
@@ -119,6 +146,16 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
     index = 0
     while index < len(execution.plan.stages):
         stage = execution.plan.stages[index]
+        if stage.suffix == '.action':
+            # Queue and focus waits are still before the command. A different
+            # approved command (or a new preceding step) may win during them.
+            if before_delivery:
+                await before_delivery(processed)
+            stage = execution.plan.stages[index]
+            if stage.suffix != '.action':
+                continue
+            execution.delivering = True
+        execution.claimed[index] = stage_identity(stage)
         index += 1
         execution.begun = index
         began = monotonic()
@@ -134,10 +171,6 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             if not execution.trace:
                 execution.record(stage, began, 'skipped' if edited is None else 'ok')
             continue
-        if stage.suffix == '.action':
-            execution.delivering = True
-            if before_delivery:
-                await before_delivery(processed)
         await publish(pipeline=f'processing {stage.name}')
         try:
             if isinstance(stage, Transform):

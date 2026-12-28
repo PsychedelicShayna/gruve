@@ -53,10 +53,13 @@ class ChoicesTest(TestCase):
         self.assertEqual(result['applied'], 'next')
         self.assertEqual(self.home.resolve().luna.mode, 'preview')
 
-    def test_aliases_and_unreviewed_commands_are_refused(self):
+    def test_aliases_keep_their_name_and_unreviewed_commands_are_refused(self):
         (self.home.inputs/'redirect').symlink_to(self.home.inputs/'type')
-        with self.assertRaisesRegex(ValueError, 'delivery method'):
-            choices.review(self.home, 'clean', 'redirect')
+        choice = choices.review(self.home, 'clean', 'redirect')
+        choices.apply(self.home, choices.command(self.home, choice))
+        self.assertEqual(self.home.input_method(), 'redirect')
+        self.assertEqual(self.home.resolve().delivery_name, 'redirect')
+        self.home.select_input('ctrl-shift-v')
         script(self.home.presets/'command.action', 'print("never")')
         with self.assertRaisesRegex(ValueError, 'final action'):
             choices.apply(self.home, self.change('command.action'))
@@ -66,6 +69,13 @@ class ChoicesTest(TestCase):
         ordinary = Pipeline(None, (), action.input_method)
         self.assertTrue(Execution(action).reason(ordinary))
         self.assertTrue(Execution(ordinary).reason(action))
+
+    def test_shutdown_during_review_cannot_commit_defaults(self):
+        request = self.change('clean')
+        with self.assertRaisesRegex(RuntimeError, 'shutting down'):
+            choices.apply(self.home, request, cancelled=lambda: True)
+        self.assertIsNone(self.home.preset())
+        self.assertEqual(self.home.input_method(), 'ctrl-shift-v')
 
     def test_offline_path_refuses_in_flight_and_wrong_profile(self):
         request = self.change('clean')
