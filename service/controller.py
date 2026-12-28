@@ -10,6 +10,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from .engine_specs import engine_spec
+from .history import History
 from .pipeline import Execution, Home, Pipeline, deliver
 from ..core.control import peer
 from ..core.engines import engine_names
@@ -69,6 +70,7 @@ class Controller:
     def __init__(self, config, runtime, state_path, home):
         self.config, self.runtime, self.state_path = config, runtime, state_path
         self.home = Home(home)
+        self.history = History(state_path)
         saved = json.loads(state_path.read_text()) if state_path.exists() else {}
         self.state = dict(state='idle', pipeline='idle', engine=saved.get('engine', 'xai'),
                           connected=False, error=None, usage=None)
@@ -419,7 +421,7 @@ class Controller:
                 session.error = f'listener {problem} and was ended'
                 if not session.eof.is_set():
                     session.error += '; the end may be missing'
-                    if session.segments:
+                    if session.segments and self.history.enabled():
                         session.error += ', the text so far is in last-transcript.txt'
                 with contextlib.suppress(ProcessLookupError):
                     proc.started.send_group(signal.SIGKILL)
@@ -438,6 +440,11 @@ class Controller:
             return
         if session.error:
             self.completion_error = session.error
+            if (session.segments and not self.history.enabled() and hasattr(self, "recovery")
+                    and self.selected_pipeline and not self.selected_pipeline.action):
+                text = ' '.join(session.segments)
+                self.recovery.add(self.started, self.state["engine"], self.selected_pipeline.preset, text, text,
+                                  incomplete=True)
             if session.segments is None:
                 # Drain already queued Live phrases without blocking shutdown's deadline.
                 self.recover_error = session.error
@@ -841,7 +848,8 @@ class Controller:
 
     def keep_transcript(self, text):
         # Last raw transcript survives any preset or input-method failure.
-        save(self.state_path.with_name('last-transcript.txt'), text)
+        if self.history.enabled():
+            save(self.state_path.with_name('last-transcript.txt'), text)
 
     async def accept(self, text, session=None, *, target=None, clip=None, plan=None):
         """Queue speech with the recording it belongs to, for _permit_action."""
@@ -925,7 +933,8 @@ class Controller:
                 await self.publish(state='delivering')
             try:
                 # A later phrase must not replace one that never reached the screen.
-                self.undelivered.append(phrase.text)
+                if self.history.enabled():
+                    self.undelivered.append(phrase.text)
                 unsaved = None
                 try:
                     self.keep_transcript('\n'.join(self.undelivered))
@@ -981,10 +990,13 @@ class Controller:
     async def selected(self, name):
         await self.publish(engine=name, state='idle', pipeline='idle', error=None)
 
+    def snapshot(self):
+        return self.state.copy()
+
     async def dispatch(self, request):
         command = request.get('command')
         if command == 'status':
-            return self.state.copy()
+            return self.snapshot()
         if command == 'engines':
             return {'engines': engine_names(self.config['engines']), 'engine': self.state['engine']}
         if command == 'usage':
@@ -1085,7 +1097,7 @@ class Controller:
             if request.get('command') == 'subscribe':
                 subscription = asyncio.Queue(maxsize=8)
                 self.subscribers.add(subscription)
-                subscription.put_nowait((json.dumps(self.state)+'\n').encode())
+                subscription.put_nowait((json.dumps(self.snapshot())+'\n').encode())
                 disconnected = asyncio.create_task(reader.read(1))
                 while True:
                     update = asyncio.create_task(subscription.get())

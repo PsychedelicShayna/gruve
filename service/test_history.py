@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from .history import History, LIMIT
+from .history import History, LIMIT, Recovery
 
 
 class HistoryTest(unittest.TestCase):
@@ -51,6 +51,30 @@ class HistoryTest(unittest.TestCase):
         h.clear()
         self.assertFalse(h.update(late, "Delivered"))
         self.assertEqual(h.recent(), [])
+
+    def test_offline_retention_persists_and_a_legacy_service_cannot_ignore_it(self):
+        from .pipeline import Home
+        home = Home(self.history.path.parent / "profile")
+        runtime = home.root / "offline"
+        self.assertFalse(self.history.configure(home, runtime, False))
+        self.assertFalse(self.history.enabled())
+        with patch("gruve.core.control.request", return_value={"state": "idle"}):
+            with self.assertRaisesRegex(ValueError, "Restart"):
+                self.history.configure(home, runtime, True)
+        self.assertFalse(self.history.enabled())
+        self.assertTrue(self.history.configure(home, runtime, True))
+
+    def test_successful_insert_does_not_displace_real_failures(self):
+        memory = Recovery()
+        prior = [memory.add(i, "xai", None, "raw", "final") for i in range(3)]
+        receipt = memory.add(4, "xai", None, "more", "clean", claimed=True)
+        memory.request(dict(command="discard-unsent", id=receipt))
+        self.assertEqual([r["id"] for r in memory.descriptions()], prior[::-1])
+        for i in range(8):
+            memory.add(i, "xai", None, "claimed", "text", claimed=True)
+        rows = memory.descriptions()
+        self.assertEqual(len(rows), 6)
+        self.assertEqual([r["id"] for r in rows if not r["awaiting_insert"]], prior[::-1])
 
     def test_broken_file_is_never_silently_overwritten(self):
         h = self.history

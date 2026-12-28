@@ -177,7 +177,7 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
                 output = stage.apply(processed)
             else:
                 timeout = ACTION_TIMEOUT if stage.suffix == '.action' else STAGE_TIMEOUT
-                output = await run([str(stage)], processed, timeout, cwd=stage.parent)
+                output = await run([str(stage)], processed, timeout, cwd=stage.parent, private=True)
         except Exception as exc:
             execution.record(stage, began, 'failed')
             if action:
@@ -207,5 +207,5 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
     if send:
         await send(method, processed)
     else:
-        await run([str(method)], processed, INPUT_TIMEOUT, cwd=method.parent)
+        await run([str(method)], processed, INPUT_TIMEOUT, cwd=method.parent, private=True)
     return warning

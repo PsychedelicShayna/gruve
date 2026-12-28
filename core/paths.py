@@ -53,7 +53,7 @@ def state_home() -> Path:
 
 _SETTINGS = ("keys", "presets", "config.toml", "active-preset", "input-methods")
 _DATA = ("auth.json", "models", "silero-v6.2.onnx")
-_STATE = ("selection.json", "dictations.json", "recordings", "last-transcript.txt")
+_STATE = ("selection.json", "dictations.json", "recordings", "last-transcript.txt", "no-history")
 
 
 def _populated(folder, markers):

@@ -60,6 +60,12 @@ for line in sys.stdin:
         clip = dict(ms=100, peaks=[3, 5], path="discard")
         speech.sendall((json.dumps(dict(label="speech", text=word, start_ms=0, end_ms=1, clip=clip))+"\n").encode())
         sent += 1
+        if word == "two-results":
+            speech.sendall((json.dumps(dict(label="speech", text="other-words", start_ms=1, end_ms=2))+"\n").encode())
+            sent += 1
+        if word == "partial-result":
+            send(type="completion", state="error", error="lost the tail", emitted_segments=sent)
+            continue
         send(type="completion", state="idle", emitted_segments=sent)
         while (root/("cleanup-"+word)).exists():
             time.sleep(.005)
@@ -838,6 +844,196 @@ sys.stdout.write(text.upper())''')
             self.assertEqual([r["text"] for r in self.history.recent()], ["z", "late"])
             self.assertEqual(self.history.recent()[-1]["status"], "Kept in history")
 
+    async def test_history_control_notifies_idle_subscribers_and_refuses_a_different_profile(self):
+        async def subscribe():
+            reader, writer = await asyncio.open_unix_connection(self.run_dir/"control.sock")
+            self.addCleanup(writer.close)
+            writer.write(b'{"command":"subscribe"}\n')
+            await writer.drain()
+            return reader
+
+        async def initial(reader):
+            return json.loads(await asyncio.wait_for(reader.readline(), 2))["history_enabled"]
+
+        original = await subscribe()
+        self.assertTrue(await initial(original))
+        self.assertFalse(await asyncio.to_thread(self.history.configure, self.home, self.run_dir, False))
+        self.assertFalse(await initial(original))
+        self.assertFalse(await initial(await subscribe()))
+        different = History(self.root/"other"/"state.json")
+        with self.assertRaisesRegex(RuntimeError, "different history"):
+            await asyncio.to_thread(different.configure, self.home, self.run_dir, True)
+        with self.assertRaisesRegex(RuntimeError, "different history"):
+            await asyncio.to_thread(different.configure, self.home, self.run_dir)
+        self.assertFalse(await asyncio.to_thread(self.history.configure, self.home, self.run_dir))
+        self.assertFalse(self.history.enabled())
+        self.history.set_enabled(self.home, True)  # Outside change before a new subscription.
+        self.assertTrue(await initial(await subscribe()))
+        self.assertTrue(await asyncio.to_thread(self.history.configure, self.home, self.run_dir, True))
+        self.assertTrue(await initial(original))
+
+    async def test_public_history_commands_use_the_running_service_and_do_not_print_words(self):
+        async def command(*args):
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "gruve.service", "--runtime", str(self.run_dir),
+                "--config", str(self.home.root/"config.toml"), "--state", str(self.state), "history", *args,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await asyncio.wait_for(process.communicate(), 4)
+            self.assertEqual(process.returncode, 0, err)
+            return out.decode()
+        self.assertIn("History off", await command("off"))
+        self.assertIn("History off", await command("status"))
+        self.assertFalse((await self.call("status"))["history_enabled"])
+        ident = self.controller.recovery.add(1, "xai", None, "redacted words", "polished words")
+        listing = await command("unsent")
+        self.assertNotIn("words", listing)
+        self.assertEqual(json.loads(listing)[0]["id"], ident)
+        self.assertEqual(await command("discard-unsent", ident), "")
+        self.assertFalse(json.loads(await command("unsent")))
+        self.assertIn("Saving", await command("on"))
+
+    async def test_privacy_is_independent_of_old_results_and_audio(self):
+        self.ready("first", "private", "third")
+        await self.record("first")
+        await self.delivered()
+        files = [self.history.path, self.root/"last-transcript.txt"]
+        before = [p.read_bytes() for p in files]
+        self.history.set_enabled(self.home, False)
+        self.assertFalse((await self.call("status"))["history_enabled"])
+        self.assertFalse(History(self.state).enabled())
+        await self.begin("private")
+        with self.assertRaisesRegex(ValueError, "Finish pending"):
+            self.history.set_enabled(self.home, True)
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual([p.read_bytes() for p in files], before)
+        self.assertFalse((await self.call("status"))["unsent"])
+        self.history.set_enabled(self.home, True)
+        await self.record("third")
+        await self.delivered()
+        self.assertEqual([i["text"] for i in self.history.recent()], ["third", "first"])
+        self.assertEqual(self.file.read_text().splitlines(), ["capture first", "capture private", "capture third"])
+
+    async def test_incomplete_speech_with_saving_off_is_recoverable_but_never_pasted(self):
+        self.history.set_enabled(self.home, False)
+        self.ready("partial-result", "later")
+        await self.record("partial-result")
+        await self.record("later")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture later\n")
+        state = await self.call("status")
+        self.assertNotIn("partial-result", str(state))
+        item, = state["unsent"]
+        self.assertTrue(item["incomplete"])
+        self.assertEqual((await self.call("unsent-text", id=item["id"]))["text"], "partial-result")
+        self.assertFalse(self.history.path.exists() or (self.root/"last-transcript.txt").exists())
+
+    async def test_unsent_in_memory_is_limited_explicit_and_never_in_status(self):
+        self.history.set_enabled(self.home, False)
+        script(self.home.presets/"process", "print('done', sys.stdin.read(), end='')")
+        self.home.select_preset("process")
+        for word in ("one-phrase", "two-phrase", "three-phrase", "four-phrase"):
+            with patch("gruve.service.ordered.focus", side_effect=["42", "42", "99"]):
+                await self.record(word)
+                row = self.controller.state["queue"][0]
+                self.assertFalse(row["can_hold"])
+                with self.assertRaisesRegex(RuntimeError, "Choose a stopped"):
+                    await self.call("hold", id=row["id"])
+                self.ready(word)
+                await self.delivered()
+            state = await self.call("status")
+            self.assertNotIn(word, str(state))
+            if word == "one-phrase":
+                expired = state["unsent"][0]["id"]
+        self.assertEqual(len(state["unsent"]), 3)
+        with self.assertRaisesRegex(RuntimeError, "no longer in memory"):
+            await self.call("unsent-text", id=expired)
+        ident = state["unsent"][0]["id"]
+        self.assertEqual((await self.call("unsent-text", id=ident))["text"], "done four-phrase")
+        self.assertEqual((await self.call("unsent-text", id=ident, raw=True))["text"], "four-phrase")
+        self.assertTrue((await self.call("discard-unsent", id=ident))["discarded"])
+        with self.assertRaisesRegex(RuntimeError, "no longer in memory"):
+            await self.call("unsent-text", id=ident)
+        self.assertFalse(self.file.exists() or self.history.path.exists() or (self.root/"last-transcript.txt").exists())
+
+    async def test_insert_requires_a_waiting_take_and_a_focused_menu_and_skips_paste(self):
+        with (register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="42") as active,
+              patch("gruve.service.ordered.run", return_value="0")):
+            self.ready("words")
+            take = (await self.begin("words"))["recording_plan"]
+            ident = dict(id=take["id"], started=take["started"])
+            with self.assertRaisesRegex(RuntimeError, "Focus Studio"):
+                await self.call("insert-here", **ident)
+            active.return_value = "88"
+            with self.assertRaisesRegex(RuntimeError, "no longer waiting"):
+                await self.call("insert-here", **ident)
+            await self.call("toggle")
+            await self.until(lambda: self.controller.state["queue"][0]["can_insert"])
+            with self.assertRaisesRegex(RuntimeError, "no longer waiting"):
+                await self.call("insert-here", id=take["id"], started=0)
+            self.assertEqual(await self.call("insert-here", **ident), {"text": "words"})
+            with self.assertRaisesRegex(RuntimeError, "no longer waiting"):
+                await self.call("insert-here", **ident)
+            active.return_value = "42"
+            await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["status"], "Sent to Studio")
+
+    async def test_lost_insert_reply_remains_recoverable_and_does_not_consume_a_second_result(self):
+        self.history.set_enabled(self.home, False)
+        self.ready("two-results")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            row = (await self.begin("two-results"))["recording_plan"]
+            active.return_value = "88"
+            with register(self.run_dir, 88):
+                await self.call("toggle")
+                await self.until(lambda: self.controller.state["queue"][0]["can_insert"])
+                _, writer = await asyncio.open_unix_connection(self.run_dir/"control.sock")
+                message = dict(command="insert-here", id=row["id"], started=row["started"])
+                writer.write((json.dumps(message) + "\n").encode())
+                await writer.drain()
+                writer.close()
+                await writer.wait_closed()
+                await self.until(lambda: self.controller.state["unsent"])
+                active.return_value = "42"
+                await self.delivered()
+        later, first = (await self.call("status"))["unsent"]
+        self.assertTrue(first["awaiting_insert"])
+        self.assertFalse(later["awaiting_insert"])
+        self.assertEqual((await self.call("unsent-text", id=first["id"]))["text"], "two-results")
+        self.assertEqual((await self.call("unsent-text", id=later["id"]))["text"], "other-words")
+        self.assertFalse(self.history.path.exists() or self.file.exists())
+
+    async def test_successful_insert_with_saving_off_acknowledges_one_specific_result(self):
+        self.history.set_enabled(self.home, False)
+        self.ready("words")
+        script(self.home.presets/"fail", "sys.exit(9)")
+        self.home.select_preset("fail")
+        with patch("gruve.service.ordered.focus", return_value="42") as active:
+            row = (await self.begin("words"))["recording_plan"]
+            active.return_value = "88"
+            with register(self.run_dir, 88):
+                await self.call("toggle")
+                await self.until(lambda: self.controller.state["queue"][0]["can_insert"])
+                reply = await self.call("insert-here", id=row["id"], started=row["started"])
+                self.assertEqual(reply["text"], "words")
+                self.assertTrue(reply["raw_fallback"])
+                await self.call("discard-unsent", id=reply["receipt"])
+                await self.delivered()
+        self.assertFalse((await self.call("status"))["unsent"])
+        self.assertFalse(self.history.path.exists() or self.file.exists())
+
+    async def test_script_errors_cannot_echo_text_to_status(self):
+        script(self.home.presets/"fail", "sys.stderr.write(sys.stdin.read()); sys.exit(9)")
+        self.home.select_preset("fail")
+        self.ready("secret-phrase")
+        await self.record("secret-phrase")
+        await self.delivered()
+        status = await self.call("status")
+        self.assertNotIn("secret-phrase", str(status))
+        self.assertIn("exited 9", str(status))
+        self.assertEqual(self.file.read_text(), "capture secret-phrase\n")
+
     async def test_stop_in_controls_waits_for_original_target(self):
         with register(self.run_dir, 88), patch("gruve.service.ordered.focus", return_value="42") as active, \
                 patch("gruve.service.ordered.run", return_value="0"):
@@ -912,6 +1108,27 @@ sys.stdout.write(text.upper())''')
             await self.record("mine")
             await self.delivered()
         self.assertEqual(self.file.read_text(), "capture mine\n")
+
+    async def test_cancelled_listener_does_not_keep_words_in_memory(self):
+        from .test_controller import LISTENER_ENGINE
+        self.controller.config["engines"]["parakeet"] = dict(
+            protocol="process", connect_timeout=3,
+            argv=[sys.executable, "-c", LISTENER_ENGINE, "{socket}", str(self.root)])
+        await self.call("engine", name="parakeet-classic")
+        self.history.set_enabled(self.home, False)
+        script(self.home.presets/"pause", f"""
+import pathlib, time
+pathlib.Path({str(self.root/'filtering')!r}).touch()
+time.sleep(15)
+""")
+        self.home.select_preset("pause")
+        with patch("gruve.service.ordered.focus", return_value="42"):
+            await self.call("start")
+            await self.until(lambda: (self.root/"filtering").exists())
+            await self.call("cancel")
+            await self.until(lambda: not self.controller.delivering)
+        self.assertFalse((await self.call("status"))["unsent"])
+        self.assertFalse(self.file.exists() or self.history.path.exists() or (self.root/"last-transcript.txt").exists())
 
     async def test_rejected_listener_start_cannot_retarget_the_last_phrase(self):
         from .test_controller import LISTENER_ENGINE

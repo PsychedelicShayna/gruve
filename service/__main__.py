@@ -42,6 +42,15 @@ def main():
         sub.add_parser('revert', help='Return to the previous desktop installation')
     history = sub.add_parser('history', help='List, copy or clear local dictation history')
     actions = history.add_subparsers(dest='operation')
+    actions.add_parser('on', help='Save new dictation results locally')
+    actions.add_parser('off', help='Stop saving new results, including last-transcript.txt')
+    actions.add_parser('status', help='Show whether new results are being saved')
+    actions.add_parser('unsent', help='List unsent results in service memory without printing their text')
+    recover = actions.add_parser('copy-unsent', help='Copy an unsent result to the clipboard')
+    recover.add_argument('id')
+    recover.add_argument('--raw', action='store_true', help='Use the original words')
+    forget = actions.add_parser('discard-unsent', help='Forget one unsent result in memory')
+    forget.add_argument('id')
     actions.add_parser('clear', help='Remove all saved history entries')
     copy = actions.add_parser('copy', help='Copy an entry to the clipboard by its id')
     copy.add_argument('id')
@@ -74,7 +83,8 @@ def main():
         # An ambiguous profile must never disable the stop key. Socket
         # commands, including shutdown, need no persistent folders.
         args.runtime = args.runtime or runtime_folder(DICTATION)
-        if args.command in ('daemon', 'menu', 'configure', 'filters', 'studio', 'input', 'preset'):
+        if (args.command in ('daemon', 'menu', 'configure', 'filters', 'studio', 'input', 'preset')
+                or args.command == 'history' and args.operation in ('on', 'off', 'status')):
             args.config = args.config or config_path()
             home = Home(args.config.parent)
         if args.command in ('daemon', 'menu', 'configure', 'filters', 'history'):
@@ -105,7 +115,21 @@ def main():
         if args.command == 'history':
             from .history import History
             history = History(args.state)
-            if args.operation == 'clear':
+            if args.operation in ('on', 'off', 'status'):
+                enabled = history.configure(home, args.runtime, {'on': True, 'off': False}.get(args.operation))
+                print('Saving new dictation history' if enabled else 'History off for new dictations')
+            elif args.operation == 'unsent':
+                result = request(args.runtime, {'command': 'status'}, reply=5)
+                if 'unsent' not in result:
+                    raise ValueError('Restart the older GRUVE service to see unsent results')
+                print(json.dumps(result['unsent'], indent=2))
+            elif args.operation == 'copy-unsent':
+                from ..deliver.desktop import copy_clipboard
+                row = request(args.runtime, dict(command='unsent-text', id=args.id, raw=args.raw), reply=5)
+                copy_clipboard(row['text'])
+            elif args.operation == 'discard-unsent':
+                request(args.runtime, dict(command='discard-unsent', id=args.id), reply=5)
+            elif args.operation == 'clear':
                 history.clear()
             elif args.operation == 'copy':
                 history.copy(args.id, raw=args.raw)
