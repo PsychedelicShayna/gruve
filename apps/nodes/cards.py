@@ -596,17 +596,21 @@ class DictationCard(Card):
 
     wanted = Signal(str)  # use, add, stop or remove
 
-    def __init__(self, parent, dictation, target, name, used, home, is_unsaved):
-        """`name` is what it is called in the menu of GRUVE if it is there, and `used` what GRUVE uses now."""
+    def __init__(self, parent, dictation, target, name, used, before, is_unsaved):
+        """`name` is what it is called in the menu of GRUVE if it is there, `used` what GRUVE uses now, and `before`
+        what it goes back to.
+        """
         super().__init__(parent, 440)
-        title = Path(target.partition(':')[0]).name
+        file, _, node = target.rpartition(':')
+        title = Path(file).name if node == Path(file).stem else f'{node} in {Path(file).name}'
         if not dictation.is_there:
             self.add_title(f'Use {title} while you dictate', 'GRUVE has no settings on this computer yet. Start it '
                            f'once, and it can be used from here. They would be in {dictation.root}.')
         elif name and name == used:
             self.add_title(f'GRUVE uses {title} for what you dictate',
                            'What comes out of it goes into your window. If it fails, nothing is pasted, and your words '
-                           'are in the history of GRUVE. What you save here counts from the next dictation on.')
+                           'are in the history of GRUVE. What you save here counts from the next dictation on. If you '
+                           f'stop, GRUVE goes back to {before or "your words as you say them"}.')
             self._add_buttons(('Stop using it', 'stop', ''), ('Take it out of the menu', 'remove', 'quiet'))
         else:
             now = f'Now it uses {used}.' if used else 'Now it uses your words as you say them.'
@@ -618,17 +622,15 @@ class DictationCard(Card):
             self._say(f'It is in the menu as {name}.' if name else 'This adds a file to '
                       f'{shorten_home(dictation.root / "presets")}, and changes nothing else that is there.')
         self.add_title('From a shell')
-        line = f'{shlex.quote(find_launcher())} run {shlex.quote(target)} --home {shlex.quote(str(home))}'
-        words = QLabel(f'… | gruve-post-processors run {title}', objectName='code')
-        words.setToolTip(line)
+        line = f'{shlex.quote(find_launcher())} run {shlex.quote(target)}'
+        words = QLabel(f'… | {shorten_home(line)}', objectName='code', wordWrap=True)
         row = QHBoxLayout()
         row.addWidget(words, 1)
         copy = QPushButton('Copy', objectName='quiet')
-        copy.setToolTip('The whole command, which works from any folder')
         copy.clicked.connect(lambda: (QApplication.clipboard().setText(line), copy.setText('Copied')))
         row.addWidget(copy)
         self.box.addLayout(row)
-        self._say('Words in on stdin, the result on stdout. It asks models, and does what the graph says.')
+        self._say('Words in on stdin, the result on stdout. It does all that the graph says, also asking models.')
 
     def _say(self, text):
         words = QLabel(text, wordWrap=True)
@@ -646,4 +648,4 @@ class DictationCard(Card):
 
 
 def shorten_home(path):
-    return str(path).replace(str(Path.home()), '~', 1)
+    return str(path).replace(f'{Path.home()}/', '~/')

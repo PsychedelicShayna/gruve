@@ -86,10 +86,28 @@ class DictationTests(WindowCase):
     def test_it_follows_a_file_and_goes_with_it(self):
         self.choose('Use it')
         self.window.move_file(self.home / 'main.py', self.home / 'words/first.py')
-        self.assertEqual(self.window.dictation.entries(), {'main.post.py': str(self.home / 'words/first.py')})
+        self.assertEqual(self.window.dictation.entries(), {'main.post.py': f'{self.home}/words/first.py:main'})
         self.assertEqual(self.window.use.text(), 'In use in dictation')
         self.window.delete(self.home / 'words/first.py')
         self.assertEqual((self.used, self.window.dictation.entries()), ('', {}))
+
+    def test_it_goes_back_to_what_was_there_before_any_of_them(self):
+        self.window.dictation.presets.presets.joinpath('mine').mkdir()
+        self.window.dictation.use('mine')
+        self.choose('Use it')
+        self.window.open(self.home / 'words/names.py')
+        self.choose('Use it')
+        self.assertEqual(self.used, 'fix.post.py')
+        self.choose('Stop using it')
+        self.assertEqual(self.used, 'mine')
+        self.window.open(self.home / 'main.py')
+        self.choose('Use it')
+        self.window.open(self.home / 'words/names.py')
+        self.choose('Take it out of the menu')
+        self.assertEqual(self.used, 'main.post.py')  # That one was not in use.
+        self.window.open(self.home / 'main.py')
+        self.choose('Take it out of the menu')
+        self.assertEqual(self.used, 'mine')
 
     def test_without_a_gruve_it_says_so(self):
         (self.gruve / 'presets').rmdir()

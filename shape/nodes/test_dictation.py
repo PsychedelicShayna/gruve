@@ -1,5 +1,6 @@
 """Into the menu of GRUVE and out again. The settings folder here is a new one, and so is everything in it."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
@@ -71,6 +72,26 @@ class Dictating(unittest.TestCase):
         self.assertEqual(self.dictation.used, '')
         self.assertEqual((self.presets / 'loud/10-mine.py').read_text(), 'mine')
         self.assertEqual([path.name for path in (self.presets / 'loud_2').iterdir()], ['more.txt'])
+
+    def test_a_step_that_someone_changed_stays(self):
+        self.make_menu()
+        self.dictation.add(self.target, self.home)
+        (self.presets / 'loud/run.py').write_text('mine now')
+        with self.assertRaisesRegex(ValueError, 'changed by someone'):
+            self.dictation.follow(self.home / 'loud.py', self.home / 'quiet.py', self.home)
+        self.assertEqual((self.presets / 'loud/run.py').read_text(), 'mine now')
+
+    def test_what_cannot_be_chosen_from_here_leaves_your_words(self):
+        """Luna sends words away while someone speaks, so GRUVE itself asks each time before it is chosen."""
+        self.make_menu()
+        (self.presets / 'listening').mkdir()
+        (self.presets / 'listening/.chain.json').write_text(json.dumps({'version': 1, 'stages': [
+            {'type': 'luna', 'mode': 'preview', 'context': False, 'repairs': False}]}))
+        self.dictation.presets.activate_preset('listening', lambda _: True)
+        self.assertEqual(self.dictation.used, 'listening')
+        self.dictation.use(self.dictation.add(self.target, self.home))
+        self.dictation.remove(self.target, 'listening')
+        self.assertEqual((self.dictation.used, os.path.lexists(self.root / 'active-preset')), ('', False))
 
     def test_the_step_starts_it_and_tells_nothing_from_a_failure(self):
         self.make_menu()

@@ -66,7 +66,7 @@ def find_launcher() -> str:
 
 
 class Dictation:
-    """The menu of GRUVE. A post-processor is named here by its file, or as file:node if it is not the main one."""
+    """The menu of GRUVE. What an entry runs is always named as file:node, so it never becomes another node."""
 
     def __init__(self, root: Path | None = None):
         self.root = Path(root or paths.settings_folder())
@@ -111,35 +111,43 @@ class Dictation:
     def add(self, target: str, home: Path) -> str:
         """Put it into the menu, or write it again if it is there. Returns its name."""
         entry = self.find(target)
-        file, _, node = target.partition(':')
-        name = entry.removesuffix(ENDING) or self.find_name(node or Path(file).stem)
+        name = entry.removesuffix(ENDING) or self.find_name(target.rpartition(':')[2])
         self._write(name, target, home)
         return f'{name}{ENDING}'
 
     def follow(self, old: Path, new: Path, home: Path) -> None:
         """A file or a folder has moved. Whatever in the menu runs something in it runs that where it is now."""
         for entry, target in self.entries().items():
-            file, colon, node = target.partition(':')
+            file, _, node = target.rpartition(':')
             if Path(file).is_relative_to(old):
-                self._write(entry.removesuffix(ENDING), f'{new / Path(file).relative_to(old)}{colon}{node}', home)
+                self._write(entry.removesuffix(ENDING), f'{new / Path(file).relative_to(old)}:{node}', home)
 
     def _write(self, name: str, target: str, home: Path) -> None:
         folder = self.presets.presets
+        step = folder / name / 'run.py'
+        if step.exists() and not self._is_ours(step):
+            raise ValueError(f'{step} was changed by someone, so it stays as it is')
         words = {
             'mark': MARK,
             'target': target,
             'name': name,
             'command': [find_launcher(), 'run', target, '--home', str(home)],
         }
-        (folder / name).mkdir(exist_ok=True)
-        files.save(folder / name / 'run.py', STEP.format(**words))
+        step.parent.mkdir(exist_ok=True)
+        files.save(step, STEP.format(**words))
         files.save(folder / f'{name}{ENDING}', ENTRY.format(**words))
         (folder / f'{name}{ENDING}').chmod(0o755)
 
     def use(self, name: str) -> None:
-        """Choose this name in the menu. '' stands for your words as they are."""
-        self.presets.activate_preset(name if name and (self.presets.presets / name).exists() else None,
-                                     lambda _: False)
+        """Choose this name in the menu. '' stands for your words as they are.
+
+        So does one that is gone, or that has to be approved in GRUVE itself each time, because it sends
+        your words somewhere while you speak.
+        """
+        if name and (self.presets.presets / name).exists():
+            self.presets.activate_preset(name, lambda _: False)
+        if self.used != name:
+            self.presets.activate_preset(None, lambda _: False)
 
     def remove(self, target: str, instead: str = '') -> None:
         """Take it out of the menu. If it was in use, GRUVE goes on with `instead`."""

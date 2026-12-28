@@ -622,14 +622,13 @@ class Window(QWidget):
         """What is open, as dictation knows it, or '' if it is not one of the person's own."""
         if not self.levels or not self.levels[0].path.is_relative_to(self.shelf.home):
             return ''
-        path, name, _ = self.levels[0]
-        return str(path) if name == find_main(self.shelf, path) else f'{path}:{name}'
+        return f'{self.levels[0].path}:{self.levels[0].name}'
 
     def _look_at_dictation(self):
         entries = self.dictation.entries()
         self.menu_names = {target: name for name, target in entries.items()}
         self.menu_used = self.dictation.used if self.dictation.is_there else ''
-        used = entries.get(self.menu_used, '').partition(':')[0]
+        used = entries.get(self.menu_used, '').rpartition(':')[0]
         self.folder.used = Path(used) if used else None
         self.folder.refresh()
 
@@ -639,36 +638,46 @@ class Window(QWidget):
         if not target:
             return
         card = DictationCard(self, self.dictation, target, self.menu_names.get(target, ''), self.menu_used,
-                             self.shelf.home, any(document.is_changed for document in self.documents.values()))
+                             self._find_before(), any(document.is_changed for document in self.documents.values()))
         card.wanted.connect(lambda what: self.source.settle(lambda: self._set_dictation(target, what)))
         self._show_card(card, self._find_below(self.use) - QPoint(card.width() - self.use.width(), 0))
+
+    def _find_before(self):
+        """What GRUVE used before anything from here, to go back to."""
+        before = self.state.get('before', '')
+        return '' if before in self.menu_names.values() else before
 
     def _set_dictation(self, target, what):
         """`what` is 'use', 'add', 'stop' or 'remove'."""
         if what in ('use', 'add') and not self.save_all():
             return
-        before = self.state.get('before', '')
+        before, was_used = self._find_before(), self.menu_used
         try:
             if what in ('use', 'add'):
                 name = self.dictation.add(target, self.shelf.home)
                 if what == 'use':
-                    if self.menu_used != name:
-                        self._remember(before=self.menu_used)
+                    if was_used not in self.menu_names.values():
+                        self._remember(before=was_used)
                     self.dictation.use(name)
                     self.say('GRUVE uses it from your next dictation on')
                 else:
                     self.say(f'It is in the menu of GRUVE now, as {name}')
             elif what == 'stop':
                 self.dictation.use(before)
-                self.say(f'GRUVE uses {self.dictation.used} again' if self.dictation.used else 'GRUVE uses your words '
-                         'as you say them')
+                self.say(self._say_used(before))
             else:
                 self.dictation.remove(target, before)
-                self.say('It is out of the menu of GRUVE')
+                self.say(f'It is out of the menu. {self._say_used(before) if was_used != self.dictation.used else ""}')
         except (OSError, ValueError) as problem:
             self.say(f'That did not work: {problem}', True)
         self._look_at_dictation()
         self._show_buttons()
+
+    def _say_used(self, wanted):
+        if self.dictation.used:
+            return f'GRUVE uses {self.dictation.used} again'
+        return 'GRUVE uses your words as you say them' + (
+            f'. Choose {wanted} in its own menu to have that again' if wanted else '')
 
     # Files --------------------------------------------------------------------------------------
 
@@ -772,8 +781,14 @@ class Window(QWidget):
         except (CannotDo, OSError) as problem:
             return self.say(str(problem), True)
         after = new.relative_to(self.shelf.home)
-        self.dictation.follow(old, new, self.shelf.home)
+        try:
+            self.dictation.follow(old, new, self.shelf.home)
+            problem = ''
+        except (OSError, ValueError) as error:
+            problem = f'GRUVE still looks for {old.name} when you dictate: {error}'
         self._reopen(lambda path: new / path.relative_to(old) if path.is_relative_to(old) else path)
+        if problem:
+            return self.say(problem, True)
         self.say(
             f'Moved to {after}'
             + (f'. {len(changed)} file{"s" * (len(changed) > 1)} that use it now say so' if changed else '')
@@ -790,10 +805,14 @@ class Window(QWidget):
             return self.say(str(problem), True)
         notes = [f'{users[0].name} still uses it.'] if users else []
         for name, target in self.dictation.entries().items():
-            if Path(target.partition(':')[0]).is_relative_to(path):
-                if name == self.dictation.used:
-                    notes.append('GRUVE used it for dictation, and does not any more.')
-                self.dictation.remove(target, self.state.get('before', ''))
+            if Path(target.rpartition(':')[0]).is_relative_to(path):
+                was_used = name == self.dictation.used
+                try:
+                    self.dictation.remove(target, self._find_before())
+                except (OSError, ValueError) as problem:
+                    notes.append(f'{name} is still in the menu of GRUVE: {problem}.')
+                else:
+                    notes += [f'{self._say_used(self._find_before())}.'] * was_used
         self._reopen()
         card = Card(self, 330)
         card.add_title(f'{path.name} is in the trash', ' '.join(notes))
