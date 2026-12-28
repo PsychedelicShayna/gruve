@@ -560,11 +560,18 @@ class OrderedController(Controller):
                 return reply
         raise ValueError("That recording is no longer waiting here")
 
+    def snapshot(self):
+        return dict(self.state, history_enabled=self.history.enabled(), unsent=self.recovery.descriptions())
+
     async def dispatch(self, request):
         command = request.get("command")
-        if command == "status":
-            self.state["history_enabled"] = self.history.enabled()
-            self.state["unsent"] = self.recovery.descriptions()
+        if command == "set-history":
+            if (request.get("root") != str(self.home.root.resolve()) or
+                    request.get("state") != str(self.history.path.parent.resolve())):
+                raise ValueError("The service and this menu use different history or settings folders")
+            await asyncio.to_thread(self.history.set_enabled, self.home, request.get("enabled"))
+            await self.publish()
+            return dict(history_enabled=self.state["history_enabled"])
         if command in ("unsent-text", "discard-unsent"):
             reply = self.recovery.request(request)
             if command == "discard-unsent":

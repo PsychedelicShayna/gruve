@@ -45,6 +45,12 @@ def main():
     actions.add_parser('on', help='Save new dictation results locally')
     actions.add_parser('off', help='Stop saving new results, including last-transcript.txt')
     actions.add_parser('status', help='Show whether new results are being saved')
+    actions.add_parser('unsent', help='List unsent results in service memory without printing their text')
+    recover = actions.add_parser('copy-unsent', help='Copy an unsent result to the clipboard')
+    recover.add_argument('id')
+    recover.add_argument('--raw', action='store_true', help='Use the original words')
+    forget = actions.add_parser('discard-unsent', help='Forget one unsent result in memory')
+    forget.add_argument('id')
     actions.add_parser('clear', help='Remove all saved history entries')
     copy = actions.add_parser('copy', help='Copy an entry to the clipboard by its id')
     copy.add_argument('id')
@@ -111,8 +117,19 @@ def main():
             history = History(args.state)
             if args.operation in ('on', 'off', 'status'):
                 if args.operation != 'status':
-                    history.set_enabled(home, args.operation == 'on')
+                    history.configure(home, args.runtime, args.operation == 'on')
                 print('Saving new dictation history' if history.enabled() else 'History off for new dictations')
+            elif args.operation == 'unsent':
+                result = request(args.runtime, {'command': 'status'}, reply=5)
+                if 'unsent' not in result:
+                    raise ValueError('Restart the older GRUVE service to see unsent results')
+                print(json.dumps(result['unsent'], indent=2))
+            elif args.operation == 'copy-unsent':
+                from ..deliver.desktop import copy_clipboard
+                row = request(args.runtime, dict(command='unsent-text', id=args.id, raw=args.raw), reply=5)
+                copy_clipboard(row['text'])
+            elif args.operation == 'discard-unsent':
+                request(args.runtime, dict(command='discard-unsent', id=args.id), reply=5)
             elif args.operation == 'clear':
                 history.clear()
             elif args.operation == 'copy':

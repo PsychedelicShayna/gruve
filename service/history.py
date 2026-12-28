@@ -24,6 +24,20 @@ class History:
             return False
         return False
 
+    def configure(self, home, runtime, enabled):
+        """Tell the running controller, or change this profile directly when offline."""
+        from ..core.control import request
+        try:
+            status = request(runtime, dict(command='status'), connect=1, reply=5)
+        except (FileNotFoundError, ConnectionRefusedError):
+            self.set_enabled(home, enabled)
+            return self.enabled()
+        if 'history_enabled' not in status:
+            raise ValueError('Restart the older GRUVE service before changing history storage')
+        reply = request(runtime, dict(command='set-history', enabled=enabled, root=str(home.root.resolve()),
+                                      state=str(self.path.parent.resolve())), connect=1, reply=5)
+        return reply['history_enabled']
+
     def set_enabled(self, home, enabled):
         """Change future retention only at a boundary between recordings."""
         from ..shape.filters import chain

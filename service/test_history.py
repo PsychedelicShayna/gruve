@@ -52,6 +52,18 @@ class HistoryTest(unittest.TestCase):
         self.assertFalse(h.update(late, "Delivered"))
         self.assertEqual(h.recent(), [])
 
+    def test_offline_retention_persists_and_a_legacy_service_cannot_ignore_it(self):
+        from .pipeline import Home
+        home = Home(self.history.path.parent / "profile")
+        runtime = home.root / "offline"
+        self.assertFalse(self.history.configure(home, runtime, False))
+        self.assertFalse(self.history.enabled())
+        with patch("gruve.core.control.request", return_value={"state": "idle"}):
+            with self.assertRaisesRegex(ValueError, "Restart"):
+                self.history.configure(home, runtime, True)
+        self.assertFalse(self.history.enabled())
+        self.assertTrue(self.history.configure(home, runtime, True))
+
     def test_broken_file_is_never_silently_overwritten(self):
         h = self.history
         h.path.parent.mkdir()

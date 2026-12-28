@@ -990,10 +990,13 @@ class Controller:
     async def selected(self, name):
         await self.publish(engine=name, state='idle', pipeline='idle', error=None)
 
+    def snapshot(self):
+        return self.state.copy()
+
     async def dispatch(self, request):
         command = request.get('command')
         if command == 'status':
-            return self.state.copy()
+            return self.snapshot()
         if command == 'engines':
             return {'engines': engine_names(self.config['engines']), 'engine': self.state['engine']}
         if command == 'usage':
@@ -1094,7 +1097,7 @@ class Controller:
             if request.get('command') == 'subscribe':
                 subscription = asyncio.Queue(maxsize=8)
                 self.subscribers.add(subscription)
-                subscription.put_nowait((json.dumps(self.state)+'\n').encode())
+                subscription.put_nowait((json.dumps(self.snapshot())+'\n').encode())
                 disconnected = asyncio.create_task(reader.read(1))
                 while True:
                     update = asyncio.create_task(subscription.get())

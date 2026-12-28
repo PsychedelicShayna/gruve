@@ -844,6 +844,50 @@ sys.stdout.write(text.upper())''')
             self.assertEqual([r["text"] for r in self.history.recent()], ["z", "late"])
             self.assertEqual(self.history.recent()[-1]["status"], "Kept in history")
 
+    async def test_history_control_notifies_idle_subscribers_and_refuses_a_different_profile(self):
+        async def subscribe():
+            reader, writer = await asyncio.open_unix_connection(self.run_dir/"control.sock")
+            self.addCleanup(writer.close)
+            writer.write(b'{"command":"subscribe"}\n')
+            await writer.drain()
+            return reader
+
+        async def initial(reader):
+            return json.loads(await asyncio.wait_for(reader.readline(), 2))["history_enabled"]
+
+        original = await subscribe()
+        self.assertTrue(await initial(original))
+        self.assertFalse(await asyncio.to_thread(self.history.configure, self.home, self.run_dir, False))
+        self.assertFalse(await initial(original))
+        self.assertFalse(await initial(await subscribe()))
+        different = History(self.root/"other"/"state.json")
+        with self.assertRaisesRegex(RuntimeError, "different history"):
+            await asyncio.to_thread(different.configure, self.home, self.run_dir, True)
+        self.assertFalse(self.history.enabled())
+        self.history.set_enabled(self.home, True)  # Outside change before a new subscription.
+        self.assertTrue(await initial(await subscribe()))
+        self.assertTrue(await asyncio.to_thread(self.history.configure, self.home, self.run_dir, True))
+        self.assertTrue(await initial(original))
+
+    async def test_public_history_commands_use_the_running_service_and_do_not_print_words(self):
+        async def command(*args):
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "gruve.service", "--runtime", str(self.run_dir),
+                "--config", str(self.home.root/"config.toml"), "--state", str(self.state), "history", *args,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await asyncio.wait_for(process.communicate(), 4)
+            self.assertEqual(process.returncode, 0, err)
+            return out.decode()
+        self.assertIn("History off", await command("off"))
+        self.assertFalse((await self.call("status"))["history_enabled"])
+        ident = self.controller.recovery.add(1, "xai", None, "redacted words", "polished words")
+        listing = await command("unsent")
+        self.assertNotIn("words", listing)
+        self.assertEqual(json.loads(listing)[0]["id"], ident)
+        self.assertEqual(await command("discard-unsent", ident), "")
+        self.assertFalse(json.loads(await command("unsent")))
+        self.assertIn("Saving", await command("on"))
+
     async def test_privacy_is_independent_of_old_results_and_audio(self):
         self.ready("first", "private", "third")
         await self.record("first")
