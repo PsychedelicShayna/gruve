@@ -102,7 +102,8 @@ class Node:
             parameters = list(inspect.signature(self.fn).parameters.values())[1:]
         except (TypeError, ValueError):
             return self.name
-        return f'{self.name}({", ".join(str(p) for p in parameters)})' if parameters else self.name
+        written = [str(p) if len(str(p)) <= 30 else f'{p.name}=…' for p in parameters]
+        return f'{self.name}({", ".join(written)})' if parameters else self.name
 
     @property
     def shape(self):
