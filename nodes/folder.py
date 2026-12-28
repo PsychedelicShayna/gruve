@@ -85,6 +85,12 @@ class Folder:
     def read(self, path):
         return self.drafts[path] if path in self.drafts else read_text(self.place(path))
 
+    def has_file(self, path):
+        return path in self.drafts or self.place(os.path.expanduser(path)).is_file()
+
+    def has_folder(self, path):
+        return self.place(path).is_dir() or any(draft.startswith(f"{path}/") for draft in self.drafts)
+
     def read_module(self, path):
         """What a Python file defines. Raises Refused for a syntax error, and an OSError without a file."""
         text = self.read(path)
@@ -93,6 +99,7 @@ class Folder:
             try:
                 module = self.last_good[path] = reader.read(text)
             except reader.Refused as problem:
+                problem.file = path
                 module = problem
             known = self.known[path] = text, module
         if isinstance(known[1], reader.Refused):
@@ -156,18 +163,24 @@ class Folder:
         if head in module.functions:
             return None if rest else Found(path, module.functions[head])
         if head in module.imports:
-            source = module.imports[head]
-            origin = source.module
-            if origin.startswith("."):
-                level = len(origin) - len(origin.lstrip("."))
-                parts = path.split("/")[:-1]
-                origin = ".".join([*parts[:len(parts) - level + 1], *filter(None, [origin.lstrip(".")])])
-            return self.find_dotted(".".join(filter(None, (origin, source.name, rest))))
+            return self.find_dotted(self.resolve(path, module, title))
         if module.has_library and not rest and title in library_names():
             return Found(LIBRARY_FILE, read_library().functions[title])
         if hasattr(builtins, head) and head not in module.constants:
             return find_in_python(title)
         return None
+
+    @staticmethod
+    def resolve(path, module, title):
+        """The whole name of something that a file imports: `tidy` or `text.tidy` may be `shared.text.tidy`."""
+        head, _, rest = title.partition(".")
+        source = module.imports[head]
+        origin = source.module
+        if origin.startswith("."):
+            level = len(origin) - len(origin.lstrip("."))
+            parts = path.split("/")[:-1]
+            origin = ".".join([*parts[:len(parts) - level + 1], *filter(None, [origin.lstrip(".")])])
+        return ".".join(filter(None, (origin, source.name, rest)))
 
     def find_dotted(self, dotted):
         """`shared.text.tidy`, wherever the file ends and the function begins."""
@@ -176,7 +189,7 @@ class Folder:
             return Found(LIBRARY_FILE, function) if function else None
         module, _, name = dotted.rpartition(".")
         file = module.replace(".", "/") + ".py"
-        if self.place(file).is_file() or file in self.drafts:
+        if self.has_file(file):
             try:
                 function = self.read_module(file).functions.get(name)
             except (reader.Refused, OSError, UnicodeDecodeError):

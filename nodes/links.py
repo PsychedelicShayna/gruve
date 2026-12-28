@@ -106,7 +106,7 @@ def _find_chains(tree, dotted):
 # Moves -------------------------------------------------------------------------------------
 
 
-def _find_package(path, node):
+def find_package(path, node):
     """What `from ..text import x` means from the root of the folder."""
     parts = path.split("/")[:-1]
     parts = parts[:len(parts) - (node.level - 1)] if node.level else []
@@ -114,7 +114,7 @@ def _find_package(path, node):
 
 
 def _follow_from(node, lines, path, moves, has_moved):
-    old = _find_package(path, node)
+    old = find_package(path, node)
     new = _move_module(old, moves) or old
     start, end = lines.span(node)
     match = re.match(r"from\s*(\.*(?:\s*[\w.]+)?)\s*import\b", lines.text[start:end])
@@ -173,6 +173,15 @@ def _find_paths(call):
             yield one
 
 
+def find_prompts(node):
+    """The files whose text one node of a graph takes, by prompt("tidy.md") as the node itself or in its settings."""
+    given = [one.code for one in node.arguments if node.title == "prompt" and one.key in (0, "path")]
+    for code in filter(None, (node.code, *(one.code for one in node.arguments))):
+        given += [text for call in ast.walk(code) if isinstance(call, ast.Call)
+                  and getattr(call.func, "id", "") == "prompt" for text in _find_paths(call)]
+    return [one.value for one in given if isinstance(one, ast.Constant) and isinstance(one.value, str) and one.value]
+
+
 def find_paths(module):
     """The files that prompt() and append() name in a file."""
     return [constant.value for node in ast.walk(module.tree) if isinstance(node, ast.Call)
@@ -186,7 +195,7 @@ def find_imports(module, path):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
-            package = _find_package(path, node)
+            package = find_package(path, node)
             names = [package, *(f"{package}.{alias.name}" for alias in node.names)]
         yield from (name.strip(".").replace(".", "/") + ".py" for name in names)
 
@@ -206,7 +215,7 @@ def rename_function(module, path, home, old, new):
         return edits + [(*lines.span(use), new) for use in find_global_uses(tree, old)]
     is_free = new not in module.functions and new not in module.imports and new not in module.constants
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and _find_package(path, node) == dotted:
+        if isinstance(node, ast.ImportFrom) and find_package(path, node) == dotted:
             for alias in node.names:
                 if alias.name != old:
                     continue
@@ -217,7 +226,7 @@ def rename_function(module, path, home, old, new):
                     edits += [(*lines.span(use), new) for use in find_global_uses(tree, old)]
         elif isinstance(node, (ast.ImportFrom, ast.Import)):
             for alias in node.names:
-                full = alias.name if isinstance(node, ast.Import) else f"{_find_package(path, node)}.{alias.name}"
+                full = alias.name if isinstance(node, ast.Import) else f"{find_package(path, node)}.{alias.name}"
                 if full.removeprefix(".") == dotted:
                     local = alias.asname or alias.name
                     for _, parent in _find_chains(tree, local):

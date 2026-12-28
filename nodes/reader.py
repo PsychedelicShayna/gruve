@@ -32,11 +32,21 @@ REST = {"rest", "others"}
 
 
 class Refused(Exception):
-    """This text cannot be drawn. `line` counts from 1."""
+    """This text cannot be drawn, or cannot work. `line` counts from 1, and 0 means the file as a whole.
 
-    def __init__(self, line, why):
+    `file` is where that is, if it can be another file than the one that somebody looks at.
+    """
+
+    def __init__(self, line, why, file=None):
         super().__init__(f"line {line}: {why}")
-        self.line, self.why = line, why
+        self.line, self.why, self.file = line, why, file
+
+    def tell(self, path=None):
+        """In words, for somebody who looks at the file `path`."""
+        line = f"line {self.line}" if self.line else ""
+        if self.file and self.file != path:
+            return f"{', '.join(filter(None, (self.file, line)))}: {self.why}"
+        return f"{line.capitalize()}: {self.why}" if line else self.why
 
 
 class Lines:
@@ -126,6 +136,7 @@ class Module:
         self.has_library = False  # `from gruve.nodes import *`
         self.last_import = None   # The span of the last import, to write another one after it.
         self.constants = set()
+        self.names = None  # Everything that it gives a meaning to, or None if we cannot tell.
 
 
 # Names -------------------------------------------------------------------------------------
@@ -152,6 +163,15 @@ def find_free_names(node, bound=frozenset()):
     else:
         for child in ast.iter_child_nodes(node):
             yield from find_free_names(child, bound)
+
+
+def find_chain(code, name):
+    """What an expression asks of one of its names, as far as that is written with dots: `shared.text.tidy`."""
+    parents = {part.value: part for part in ast.walk(code) if isinstance(part, ast.Attribute)}
+    said = name.id
+    while name := parents.get(name):
+        said += f".{name.attr}"
+    return said
 
 
 def squeeze(text):
@@ -469,6 +489,7 @@ class _Body:
 
 JOINTS = "first", "within"
 LIBRARY = "gruve.nodes"
+MAKES_NAMES = {"globals", "exec", "__getattr__"}  # A file that uses one of these can have names that it never shows.
 
 
 def _read_import(module, part, lines):
@@ -485,17 +506,18 @@ def _read_import(module, part, lines):
             module.imports[alias.asname or alias.name] = Import(source, alias.name, part.lineno, *span)
 
 
-def _find_known(module):
-    """Every name that means something at the top level of a file. None if it takes in names that we do not see."""
-    if any(isinstance(part, ast.ImportFrom) and part.names[0].name == "*" and part.module != LIBRARY
-           for part in ast.walk(module.tree)):
-        return None
+def _find_names(module):
+    """Every name that the top level of a file gives a meaning to. None if there may be some that we do not see."""
+    for part in ast.walk(module.tree):
+        if isinstance(part, ast.ImportFrom) and part.names[0].name == "*" and part.module != LIBRARY \
+                or getattr(part, "id", getattr(part, "name", "")) in MAKES_NAMES:
+            return None
     try:
         symbols = symtable.symtable(module.text, "", "exec").get_symbols()
     except SyntaxError:  # Such as an `await` in the wrong place, which has a better explanation further down.
         return None
-    known = {one.get_name() for one in symbols if one.is_assigned() or one.is_imported() or one.is_namespace()}
-    return known | {*dir(builtins), "__file__"} | {*(sys.modules[LIBRARY].__all__ if module.has_library else ())}
+    names = {one.get_name() for one in symbols if one.is_assigned() or one.is_imported() or one.is_namespace()}
+    return names | {*(sys.modules[LIBRARY].__all__ if module.has_library else ())}
 
 
 def read(text):
@@ -522,7 +544,8 @@ def read(text):
               and name not in module.imports}
     joints |= {name for name, source in module.imports.items() if source.module == LIBRARY and source.name in JOINTS}
     graphs = [name for name, function in module.functions.items() if function.kind == "graph"]
-    known = _find_known(module) if graphs else None
+    module.names = _find_names(module)
+    known = None if module.names is None else module.names | {*dir(builtins), "__file__"}
     for name in graphs:
         try:
             module.graphs[name] = _Body(lines, module.functions[name], definitions[name], joints, known).build()

@@ -95,6 +95,7 @@ class Names(unittest.TestCase):
 
     def test_nobody_can_tell_what_comes_with_a_star(self):
         self.assertEqual(self.read("from words import *\n").missing, ())
+        self.assertEqual(self.read("globals().update(lost=1, gone=2)\n").missing, ())
 
 
 class Refusals(unittest.TestCase):
