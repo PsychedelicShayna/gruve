@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 try:
     from PySide6.QtWidgets import QApplication
-except ImportError:
+except ModuleNotFoundError as exc:
+    if exc.name != 'PySide6':
+        raise
     raise unittest.SkipTest('PySide6 is optional') from None
 
 from . import language_server
