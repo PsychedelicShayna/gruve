@@ -74,6 +74,8 @@ def perform(request, tell):
 
 def main():
     request = json.loads(sys.stdin.buffer.read())
+    if request.get("alone"):
+        os.setsid()  # So that whoever started us can end what the nodes started, too.
     channel = take_output()
 
     def tell(event):
