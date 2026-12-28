@@ -14,7 +14,11 @@ class TrialProfiles(unittest.TestCase):
         config = Path(self.enterContext(tempfile.TemporaryDirectory()))
         regular = config / "gruve/config.toml"
         regular.parent.mkdir()
-        original = b'[converse]\nenabled = false\nmodel = "example/regular"\nscout_model_at = "localhost:1234"\n'
+        original = (
+            '[converse]\nenabled = false\nmodel = "example/regular"\n'
+            'voice_model = "/tmp/ä.wav"\nscout_model = "example/lookup"\n'
+            'scout_model_at = "localhost:1234"\npause_media = false\n'
+        ).encode("utf-8")
         regular.write_bytes(original)
         prepare(config)
         self.assertEqual(regular.read_bytes(), original)
@@ -23,6 +27,10 @@ class TrialProfiles(unittest.TestCase):
         self.assertIn("Number One · Codex trial", text)
         data = tomllib.loads(text)
         self.assertEqual(list(data), ["converse"])
+        self.assertEqual(data["converse"]["voice_model"], "/tmp/ä.wav")
+        self.assertEqual(data["converse"]["scout_model"], "example/lookup")
+        self.assertIs(data["converse"]["pause_media"], False)
+        self.assertIs(data["converse"]["enabled"], True)
         self.assertEqual(data["converse"]["scout_model_at"], "localhost:1234")
         self.assertEqual(data["converse"]["model"], "openai-codex/gpt-6.3-astra")
         self.assertTrue(data["converse"]["wake_words"])

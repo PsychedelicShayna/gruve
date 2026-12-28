@@ -23,7 +23,7 @@ def prepare_settings(config):
     regular = (old if use_old and (old / "config.toml").exists() else current) / "config.toml"
     settings = {}
     if regular.is_file():
-        settings = tomllib.loads(regular.read_text()).get("converse", {})
+        settings = tomllib.loads(regular.read_text(encoding="utf-8")).get("converse", {})
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as output:
         print('[converse] # Number One · Codex trial', file=output)
