@@ -112,7 +112,7 @@ class Runtime:
         diagram = program.diagram.validate(runnable=True)
         live = diagram.needed()
         boxes = {b.name: b for b in diagram.boxes if b.name in live}
-        outputs = {name: [] for name in diagram.outputs}
+        outputs = {name: [] for name in diagram.returns}
         inbox = {name: asyncio.Queue() for name in boxes}
         users = {name: set() for name in boxes}
         for box in boxes.values():

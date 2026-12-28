@@ -268,8 +268,20 @@ class Workspace(unittest.TestCase):
         self.assertIs(p.doc, original)
         self.assertEqual(p.canvas.diagram.names["deliver"].wires, (Wire("said"),))
         self.assertEqual(p.canvas.diagram.names["stats"].wires, (Wire("said"),))
-        self.assertEqual(p.canvas.diagram.outputs, ("deliver", "stats"))
+        self.assertEqual(p.canvas.diagram.returns, ("deliver", "stats"))
+        self.assertIn("process = graph()", p.doc.source)
         self.assertFalse(p.canvas.blocks["stats"].collidesWithItem(p.canvas.blocks["deliver"]))
+
+    def test_paste_can_feed_another_function_without_rewriting_the_request(self):
+        p = self.page
+        p.open_processor(None)
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("audit", True)):
+            p.new_document("function", add_to=p.doc, origin="deliver")
+        self.settle()
+        self.assertEqual(p.canvas.diagram.names["audit"].wires, (Wire("deliver"),))
+        self.assertEqual(p.canvas.diagram.names["deliver"].wires, (Wire("said"),))
+        self.assertIn("process = graph()", p.doc.source)
+        self.assertFalse(p.inputs.out.isVisible())
 
     def test_refusing_a_fork_insert_does_not_leave_a_file(self):
         p = self.copy()

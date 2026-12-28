@@ -628,7 +628,7 @@ class Actions:
                 studio.insertion_point(self.canvas.diagram, key)
             except ValueError:
                 menu.addAction("Select a wire to insert a node").setEnabled(False)
-                if not insert_label and key and self.canvas.diagram.names[key].kind != "paste":
+                if not insert_label and key:
                     self.populate_nodes(menu.addMenu("Add branch"), key, point)
                 return
             if insert_label:
@@ -677,8 +677,9 @@ class Actions:
                 target = self.canvas.diagram.names[key[0] if edge else key]
                 mode = "Insert on wire" if edge else "Insert before paste" if target.kind == "paste" else "Insert after"
                 self.populate_nodes(menu, insert_label=mode)
-                if not edge and target.kind != "paste":
-                    self.populate_nodes(menu.addMenu("Add branch"), key)
+                if not edge:
+                    label = "Continue from paste" if target.kind == "paste" else "Add branch"
+                    self.populate_nodes(menu.addMenu(label), key)
                 menu.addSeparator()
             self.inputs.populate(menu)
         if d.readonly:

@@ -79,6 +79,25 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(3):
             return await self.engine.evaluate(path, Value("speech"))
 
+    async def test_graph_without_exports_runs_effects_and_continues_from_paste(self):
+        self.write("observe.py", "def process(v): return None")
+        self.write("suffix.py", "def process(v): return v.with_text(v.text+'!')")
+        result = await self.run_graph("""send = paste(said)
+later = node('suffix.py', send)
+side = node('observe.py', said)
+process = graph()""")
+        self.assertEqual([v.text for v in result.values], ["speech!"])
+        self.assertEqual(result.delivery, "speech")
+        self.assertIn(("side", "finished"), [(e["name"], e["state"]) for e in result.events])
+        self.assertEqual(result.values[0].inputs[0].origin, "send")
+
+    async def test_explicit_returns_still_leave_unselected_effects_off(self):
+        result = await self.run_graph("""unused = paste(said)
+keep = node('identity.py', said)
+process = graph(keep)""")
+        self.assertIsNone(result.delivery)
+        self.assertEqual([v.text for v in result.values], ["speech"])
+
     async def test_first_winner_cancels_only_unneeded_work(self):
         result = await self.run_graph("""slow = node('wait.py', said)
 pick = node('identity.py', slow, said, when='first')

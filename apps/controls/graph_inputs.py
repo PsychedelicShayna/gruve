@@ -39,9 +39,9 @@ class Inputs(QFrame):
         self.open = Button("Enter graph", lambda: self.action.emit("open", self.key), name="Open node source")
         self.port = Button("Port…", self.rename_port, name="Choose named output")
         self.order = Button("Order", self.order_wires, name="Move wire in input order")
-        self.out = Button("Output", self.toggle, name="Return this result")
+        self.out = Button("Return", self.toggle, name="Return this result")
         self.out.setCheckable(True)
-        self.out.setToolTip("Include this node in process = graph(…). Only returned nodes and their inputs run.")
+        self.out.setToolTip("This graph names its returns. Only those branches run. Clear all returns to run every branch.")
         self.cut = Button("Remove", lambda: self.action.emit("remove", self.key), "danger")
         self.more = Button("•••", self.menu, name="Node and wire actions")
         for widget in (self.open, self.port, self.order, self.out, self.cut, self.more):
@@ -68,7 +68,7 @@ class Inputs(QFrame):
         self.port.setVisible(edge)
         self.order.setVisible(bool(edge and len(b.wires) > 1))
         self.rule.setVisible(bool(b and b.kind != "source"))
-        self.out.setVisible(bool(b and not edge))
+        self.out.setVisible(bool(b and not edge and diagram.outputs))
         self.out.setChecked(bool(b and b.name in diagram.outputs))
         self.more.setVisible(bool(b))
         self.cut.setVisible(bool(b and b.kind != "source"))
@@ -137,7 +137,7 @@ class Inputs(QFrame):
         if b.kind != "source":
             connect = menu.addMenu("Connect from")
             for other in self.diagram.boxes:
-                if other != b and other.kind != "paste" and Wire(other.name) not in b.wires:
+                if other != b and Wire(other.name) not in b.wires:
                     connect.addAction(other.name).triggered.connect(
                         lambda _, name=other.name: self.action.emit("connect", (name, b.name)))
             connect.setEnabled(bool(connect.actions()))
@@ -145,6 +145,8 @@ class Inputs(QFrame):
                 menu.addAction("Inspect wire from " + wire.code()).triggered.connect(
                     lambda _, index=i: self.action.emit("pick", (b.name, index)))
         menu.addSeparator()
+        if not self.diagram.outputs:
+            menu.addAction("Limit the graph to this branch and its inputs").triggered.connect(self.toggle)
         menu.addAction("Rename binding…").triggered.connect(lambda: self.action.emit("rename", b.name))
         if b.kind != "source":
             menu.addAction("Remove from graph").triggered.connect(lambda: self.action.emit("remove", b.name))

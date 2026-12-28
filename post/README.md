@@ -32,7 +32,7 @@ from gruve.post import graph, node, paste, run, source
 said = source()
 formatted = node("format_note.py", said)
 deliver = paste(formatted)
-process = graph(deliver)
+process = graph()
 
 if __name__ == "__main__":
     run(process)
@@ -52,7 +52,8 @@ For the drawable part, keep the import, one assignment per binding, the final `p
 
 - A function can return a Value, several Values as a tuple, or None to send nothing. `Value(None)` sends an arrival without text. Empty text is distinct from both.
 - `value.data` holds immutable JSON-like fields. `value.inputs` holds the immediate inputs. Walk `value.history()` for earlier results. Use `value.to("note")` and `item["note"]` to send and receive a named output. An unqualified wire gets every arrival.
-- **Return** chooses what the graph returns. Only those nodes and their dependencies run. Returning text alone keeps it available without pasting. A reachable `paste(...)` requests one ordered delivery. Multiple paste requests fail the take. A graph failure never causes GRUVE to paste the unprocessed transcript.
+- `graph()` runs every connected branch. A logger may return `None`, or pass its input to another function with `return value`. Unconsumed values come back to callers in binding order. To expose only part of a graph, use `graph(formatted)`. Only the named nodes and their dependencies run in that form, including in older graphs.
+- `paste(formatted)` requests one ordered delivery and passes the same value on. Drag from its output dot or choose **Continue from paste**. Downstream changes leave the queued text alone. The request waits for the foreground graph to succeed. Two requests fail the take. A graph failure never causes GRUVE to paste the unprocessed transcript.
 
 | Input rule | Python | What runs |
 | --- | --- | --- |
@@ -61,7 +62,7 @@ For the drawable part, keep the import, one assignment per binding, the final `p
 | First only | `first` | One call on the first value. Shared work continues for other consumers. |
 | Join all | `all` | Wait for every connected input to finish. Run once with the values in wire order in `.inputs`. No values means no call. |
 
-Each take runs in one Python worker. Synchronous calls use threads. Cancelling their results cannot undo an external action or forcibly stop an already-running Python thread. Module globals are shared between calls to the same file in that worker.
+Each take runs in one Python worker. The working directory is the folder containing the entry file. A relative `open("notes.json")` in any of its functions refers to that folder. Entries in the same folder share that file. Choose distinct names or separate folders for unrelated state. `prompt()` and `node()` paths are always relative to the file containing the call. Synchronous calls use threads. Cancelling their results cannot undo an external action or forcibly stop an already-running Python thread. Module globals are shared between calls to the same file in that worker.
 
 ## Files, prompts and models
 

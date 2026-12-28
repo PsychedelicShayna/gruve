@@ -167,10 +167,9 @@ class Block(QGraphicsItem):
                 p.setPen(pen(self.shade, 1.8))
                 p.setBrush(QColor(SURFACE))
                 p.drawEllipse(self.input(i), 5, 5)
-        if self.box.kind != "paste":
-            p.setBrush(QColor(self.shade))
-            p.setPen(pen(SURFACE, 2))
-            p.drawEllipse(self.output(), 6.5, 6.5)
+        p.setBrush(QColor(self.shade))
+        p.setPen(pen(SURFACE, 2))
+        p.drawEllipse(self.output(), 6.5, 6.5)
 
 
 class Cable(QGraphicsPathItem):
@@ -404,7 +403,7 @@ class Canvas(QGraphicsView):
         point = self.mapToScene(pos)
         if self.editable and event.button() == Qt.LeftButton and isinstance(item, Block):
             relative = item.mapFromScene(point)
-            if item.box.kind != "paste" and (relative-item.output()).manhattanLength() <= 17:
+            if (relative-item.output()).manhattanLength() <= 17:
                 ghost = self.scene().addPath(QPainterPath(), pen(item.shade, 2.5))
                 self.lead = (item, ghost)
                 self.viewport().setCursor(Qt.CrossCursor)

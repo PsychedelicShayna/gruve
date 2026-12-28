@@ -319,7 +319,7 @@ class Studio(Actions, Owner):
             description = "Read only"
         elif graph:
             diagram = self.canvas.diagram
-            description = "" if diagram.outputs else "Choose an output"
+            description = "Named returns" if diagram.outputs else "All branches run"
         elif not d.python:
             description = "Text file"
         elif d.owner:

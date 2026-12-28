@@ -26,7 +26,8 @@ async def launch(root, file, text, *, revision="", draft=None, linked=None, trac
     payload = dict(text=text, revision=revision, trace=trace, draft=draft,
                    linked={str(path): source for path, source in (linked or {}).items()})
     raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
-                    json.dumps(payload, ensure_ascii=False), 90, cwd=root, private=True)
+                    json.dumps(payload, ensure_ascii=False), 90, cwd=checked(root, file, exists=draft is None).parent,
+                    private=True)
     reply = json.loads(raw)
     if reply.get("error"):
         raise ValueError(reply["error"])

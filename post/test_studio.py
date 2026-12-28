@@ -24,7 +24,8 @@ class Documents(unittest.TestCase):
         doc = studio.from_processor(self.root, None)
         start = doc.source
         diagram, name = studio.insert(syntax.read(start).diagram, script.name, "said")
-        self.assertEqual(diagram.outputs, ("deliver",))
+        self.assertEqual(diagram.outputs, ())
+        self.assertEqual(diagram.returns, ("deliver",))
         self.assertEqual(diagram.names["deliver"].wires, (Wire(name),))
         doc.edit(syntax.read(start).write(diagram), focus=name)
         self.assertTrue(doc.dirty)

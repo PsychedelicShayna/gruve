@@ -46,7 +46,7 @@ class Document:
 
         def append(name, unchanged, code):
             entry = self.lines.get(name, Line("", "", self.newline))
-            parts.extend((entry.before, entry.body if unchanged else code, entry.after or self.newline))
+            parts.extend((entry.before, entry.body if unchanged and name in self.lines else code, entry.after or self.newline))
 
         for b in diagram.ordered():
             append(b.name, previous.get(b.name) == b, b.code())
@@ -59,7 +59,7 @@ class Document:
 
 def create(diagram=None):
     if diagram is None:
-        diagram = bind({"said": (said := source())}, (said,))
+        diagram = bind({"said": source()}, ())
     return Document(Diagram((), ()), HEADER, {}, FOOTER, "\n").write(diagram)
 
 

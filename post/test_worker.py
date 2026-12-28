@@ -21,6 +21,24 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
         self.prompt = self.root / "format.md"
         self.prompt.write_text("notes · ")
 
+    async def test_files_belong_to_the_entry_directory_even_with_shared_nodes(self):
+        folder = self.root/"private"
+        folder.mkdir()
+        entry = folder/"notes.post.py"
+        entry.write_text(HEADER + "said = source()\nstep = node('../format.py', said)\nprocess = graph()\n" + FOOTER)
+        self.child.write_text("""from pathlib import Path
+def process(v):
+    log = Path('visits.txt')
+    count = int(log.read_text()) + 1 if log.exists() else 1
+    log.write_text(str(count))
+    return v.with_text(str(count))
+""")
+        plan = program(self.root, entry)
+        self.assertEqual(output(await execute(plan, "one")), "1")
+        self.assertEqual(output(await launch(self.root, entry, "two")), "2")
+        self.assertFalse((self.root/"visits.txt").exists())
+        self.assertEqual((folder/"visits.txt").read_text(), "2")
+
     async def test_shared_prompt_changes_invalidate_a_review(self):
         plan = program(self.root, self.entry)
         result = await execute(plan, "two")

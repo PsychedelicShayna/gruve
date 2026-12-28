@@ -66,14 +66,12 @@ class Diagram:
             if len(set(b.wires)) != len(b.wires):
                 raise ValueError(f"That wire already goes into {b.name}.")
             for wire in b.wires:
-                if wire.name not in names or names[wire.name].kind == "paste":
-                    raise ValueError(f"Choose an output other than {wire.name!r}.")
+                if wire.name not in names:
+                    raise ValueError(f"Unknown input {wire.name!r}.")
             if runnable and b.kind != "source" and not b.wires:
                 raise ValueError(f"Connect an input to {b.name} or remove it.")
         if len(set(self.outputs)) != len(self.outputs) or not set(self.outputs) <= names.keys():
             raise ValueError("Choose distinct outputs from this graph.")
-        if runnable and not self.outputs:
-            raise ValueError("Select an output before running.")
         self.ordered()
         return self
 
@@ -88,7 +86,17 @@ class Diagram:
         except CycleError:
             raise ValueError("That wire would feed a result back into itself.") from None
 
+    @property
+    def returns(self):
+        """Without explicit exports every branch runs. Surface its loose ends to Python callers."""
+        if self.outputs:
+            return self.outputs
+        connected = {wire.name for b in self.boxes for wire in b.wires}
+        return tuple(b.name for b in self.ordered() if b.name not in connected)
+
     def needed(self):
+        if not self.outputs:
+            return set(self.names)
         live = set(self.outputs)
         for b in reversed(self.ordered()):
             if b.name in live:
@@ -104,6 +112,8 @@ class Diagram:
     def with_wires(self, target, wires):
         previous = self.names[target]
         result = self.change(replace(previous, wires=tuple(wires)))
+        if not self.outputs:
+            return result
         # Extending a leaf moves the return to its successor. Existing branches
         # that have another consumer can also be explicitly marked as outputs.
         ends = list(self.outputs)
@@ -123,7 +133,8 @@ class Diagram:
         name, index = base, 2
         while name in self.names:
             name, index = f"{base}_{index}", index + 1
-        made = Diagram((*self.boxes, Box(name, kind, path)), (*self.outputs, name)).validate()
+        outputs = (*self.outputs, name) if self.outputs else ()
+        made = Diagram((*self.boxes, Box(name, kind, path)), outputs).validate()
         if origin:
             made = made.with_wires(name, (Wire(origin),))
         return made, name
@@ -134,6 +145,8 @@ class Diagram:
         boxes = tuple(replace(b, wires=tuple(w for w in b.wires if w.name != name))
                       for b in self.boxes if b.name != name)
         result = Diagram(boxes, tuple(n for n in self.outputs if n != name))
+        if not self.outputs:
+            return result.validate()
         parents = [w.name for w in self.names[name].wires if not result.consumers(w.name)]
         return replace(result, outputs=tuple(dict.fromkeys((*result.outputs, *parents)))).validate()
 
@@ -175,7 +188,7 @@ def node(path: str, *inputs: Expression | Outlet, when: str = "each") -> Express
 
 
 def paste(*inputs: Expression | Outlet, when: str = "each") -> Expression:
-    """Request one ordered paste for this take. History and Studio only show the request."""
+    """Queue one ordered paste and pass the value on. History and Studio hold the request."""
     return Expression("paste", inputs=inputs, when=when)
 
 
@@ -210,6 +223,6 @@ class Graph:
 
 
 def graph(*outputs: Expression) -> Graph:
-    """Return a callable graph. Only the named outputs and their dependencies run."""
+    """Run every branch. Passing names restricts execution to those exports and their inputs."""
     frame = sys._getframe(1)
     return Graph(Path(frame.f_globals["__file__"]).resolve(), bind(frame.f_locals, outputs))
