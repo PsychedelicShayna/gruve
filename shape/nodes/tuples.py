@@ -411,11 +411,24 @@ def find_taken(drawing: Drawing) -> set[str]:
 
 
 def name_wire(drawing: Drawing, calls: str, face: Face | None) -> str:
-    """A name for what a part gives. It may never be the name of a node, or Python could no longer find that node."""
+    """A name for what a part gives, such as `notes` after `tidy_notes`, and `after_shout` after `shout`.
+
+    It may never be the name of a node, or Python could no longer find that node.
+    """
     plain = calls.rpartition('.')[2]
-    return find_free_name(
-        face.makes if face and face.makes else f'{plain}_1', find_taken(drawing) | {calls, plain, *RULES}
-    )
+    first, _, rest = plain.partition('_')
+    wanted = face.makes if face and face.makes else rest or f'after_{first}'
+    return find_free_name(wanted, find_taken(drawing) | {calls, plain, *RULES})
+
+
+def free_name(drawing: Drawing, name: str, *ends: End | None) -> tuple:
+    """A node with this name is about to be called here, so no wire may have it. Returns the drawing and the ends."""
+    part = drawing.part(name)
+    if not part or not part.is_named:
+        return drawing, *ends
+    new = find_free_name(f'{name}_1', find_taken(drawing) | {*RULES})
+    return rename_part(drawing, name, new), *(end._replace(part=new) if end and end.part == name else end
+                                              for end in ends)
 
 
 def follow_name(sockets, id: str, name: str):
