@@ -420,10 +420,15 @@ class ValueCard(Card):
             self.add_title('Or take it from a file')
             self.rows = Rows(28, 150)
             for file in files:
+        # Words may go here, but what stands here is the name of some that are written elsewhere.
+        self.is_unset = value is None and 'str' in kind and text == default != ''
+        if self.is_unset:
+            value = ''
                 add_line(self.rows, file, 'text', '', file)
             self.rows.fit()
             self.rows.itemClicked.connect(lambda item: self._keep(f'Text({item.data(Qt.UserRole)!r})'))
             self.rows.itemActivated.connect(lambda item: self._keep(f'Text({item.data(Qt.UserRole)!r})'))
+        self.field.setPlaceholderText(default if self.is_unset else '')
             self.box.addWidget(self.rows)
         self.setFocusProxy(self.field)
         self.field.selectAll()
@@ -444,7 +449,7 @@ class ValueCard(Card):
         if event.type() == event.Type.KeyPress:
             if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers() & Qt.ShiftModifier:
                 text = self.field.toPlainText()
-                self._keep(repr(text) if self.is_text else text.strip())
+                self._keep('' if self.is_unset and not text else repr(text) if self.is_text else text.strip())
                 return True
             if event.key() == Qt.Key_Escape:
                 self.close_card()
