@@ -223,6 +223,19 @@ class GatesTest(unittest.TestCase):
         take = run(graph, Just('a'), self.world, stopped=stop.is_set)
         self.assertEqual(self.states(take), {'slow': 'cancelled', 'paste': 'skipped'})
 
+    def test_nothing_starts_after_a_stop(self):
+        """A fallback that already has its envelope must not run because the stop closed the edge
+        it preferred. With a real world that would paste after Stop was pressed."""
+        never, stop = threading.Event(), threading.Event()
+
+        def build(heard, _):
+            words = heard | tidy
+            return prefer(words | waits_for(never, 'slow'), words) | paste
+        threading.Timer(0.03, stop.set).start()
+        take = run(made(build), Just('a'), self.world, stopped=stop.is_set)
+        self.assertEqual(self.states(take), {'tidy': 'done', 'slow': 'cancelled', 'paste': 'skipped'})
+        self.assertEqual(self.world.effects, [])
+
     def test_a_run_that_takes_too_long_is_cancelled(self):
         never = threading.Event()
         take = run(made(lambda heard, _: heard | waits_for(never, 'slow')), Just('a'), self.world, limit=0.05)

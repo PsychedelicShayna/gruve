@@ -136,6 +136,7 @@ class _Run:
         self.feeds = {placed: graph.feeds(placed) for placed in [None, *graph.placed]}
         self.unclosed = len(graph.placed)
         self.began = time.perf_counter()
+        self.stopping = None  # When the whole run was told to stop.
 
     def report(self, event):
         if self._listener:
@@ -155,18 +156,15 @@ class _Run:
         for placed in self.graph.placed:
             if not placed.inputs:
                 self._settle(placed)  # Not wired to anything, so it can never run.
-        stopping = None
         while self.unclosed:
             try:
                 self._finished(*self.inbox.get(timeout=0.02))
             except queue.Empty:
                 pass
             late = limit is not None and time.perf_counter() - self.began > limit
-            if stopping is None and (self.stopped() or late):
-                stopping = time.perf_counter()
-                for placed in self.graph.placed:
-                    self._cancel(placed, 'took too long' if late else 'stopped')
-            if stopping is not None and time.perf_counter() - stopping > GRACE:
+            if self.stopped() or late:
+                self._stop('took too long' if late else 'stopped')
+            if self.stopping is not None and time.perf_counter() - self.stopping > GRACE:
                 break  # A node that ignores cancelling keeps its thread. Its result is dropped.
         outputs = self.steps[self.graph.result.name].outputs if self.graph.result else []
         take.result = next((o for o in outputs if o.is_just), outputs[-1] if outputs else take.result)
@@ -285,9 +283,9 @@ class _Run:
         state.active.discard(token)
         if result is None and not state.cancelled:
             # The node noticed that the run was stopped before this thread did.
-            state.cancelled = True
             step.state = 'cancelled'
             self.note('cancel', placed, detail='stopped')
+            self._stop('stopped')
         if state.cancelled:
             self._settle(placed)
             return
@@ -341,15 +339,35 @@ class _Run:
         if state.closed or state.cancelled:
             return
         state.cancelled = True
+        self._drop(placed, why)
+        for edge in placed.inputs:
+            self._cancel_behind(edge)
+        self._settle(placed)
+
+    def _stop(self, why):
+        """Give up the whole run. Every node is cancelled before any of them is closed: a node that
+        closes tells the nodes it feeds, and one of those would start on its fallback, and paste,
+        if it were not cancelled yet."""
+        if self.stopping is not None:
+            return
+        self.stopping = time.perf_counter()
+        live = [placed for placed in self.graph.placed if not self.state[placed].closed]
+        for placed in live:
+            self.state[placed].cancelled = True
+        for placed in live:
+            self._drop(placed, why)
+            self._settle(placed)
+
+    def _drop(self, placed, why):
+        """End the work of a cancelled node. Only work that was under way is cancelled: what was done
+        stays done, and a node that never ran is skipped."""
+        state = self.state[placed]
         state.waiting.clear()
-        if state.active:  # Only work that was under way is cancelled. What was done stays done.
+        if state.active:
             for token in state.active:
                 token.set()
             self.steps[placed.name].state = 'cancelled'
             self.note('cancel', placed, detail=why)
-        for edge in placed.inputs:
-            self._cancel_behind(edge)
-        self._settle(placed)
 
 
 def run(graph, heard, world=None, report=None, stopped=None, limit=None):
