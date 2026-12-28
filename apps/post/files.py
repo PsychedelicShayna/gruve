@@ -1,8 +1,7 @@
-"""The folders of the post-processors, shown as they are on disk.
+"""The folder of the post-processors, shown as it is on disk.
 
-Nothing is invented here: a row is a file or a folder, and moving a row moves the file. Dragging a
-node file one folder up is how it becomes shared. The only marks are the kind of a file, taken
-from what it contains, and which post-processor dictation uses.
+Nothing is invented here: a row is a file or a folder, and moving a row moves the file. The only
+mark is the kind of a file, taken from what it contains: a post-processor, a file of nodes, a text.
 """
 from pathlib import Path
 
@@ -10,13 +9,19 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QInputDialog, QMenu, QTreeWidget, QTreeWidgetItem
 
-from ...shape.post.folders import GRAPH_FILE, NEW_GRAPH, NEW_NODE
+from ...shape.post.folders import EXAMPLES, NEW_GRAPH, NEW_NODE
 from . import theme
 
 PATH = Qt.UserRole
+KINDS = {'folder': 'A folder.', 'graph': 'A post-processor.', 'python': 'Python that gives nodes to the post-processors '
+         'beside and below it.', 'text': 'Text. A post-processor beside or below reads it with asset("…").', 'other': ''}
+ASKED = {'graph': ('New post-processor', 'Its name:', 'cleanup'),
+         'node': ('New file of nodes', 'The name of its first function:', 'my_node'),
+         'text': ('New text file', 'Its name:', 'prompt.md'),
+         'folder': ('New folder', 'Its name:', 'work')}
 
 
-def icon(kind, in_use=False):
+def icon(kind):
     """A small drawing for a kind of row: folder, graph, python, text or other."""
     picture = QPixmap(36, 36)
     picture.setDevicePixelRatio(2)
@@ -42,18 +47,15 @@ def icon(kind, in_use=False):
         painter.drawRoundedRect(QRectF(4.5, 2.5, 9, 13), 1.8, 1.8)
         for y in (6.5, 9, 11.5):
             painter.drawLine(QPointF(6.5, y), QPointF(11.5 if y < 11 else 9.5, y))
-    if in_use:
-        painter.setPen(QPen(QColor(theme.GROUND), 1.2))
-        painter.setBrush(QColor(theme.MINT))
-        painter.drawEllipse(QPointF(14.5, 14.5), 3, 3)
     painter.end()
     return QIcon(picture)
 
 
 class Files(QTreeWidget):
-    opened = Signal(object)     # A path that was chosen.
+    opened = Signal(object)     # A file that was chosen.
     changed = Signal(object)    # Files were made, moved or deleted. Carries a path to show, or None.
     refused = Signal(str)
+    use_wanted = Signal(object)  # A post-processor to put to use.
 
     def __init__(self, home):
         super().__init__()
@@ -76,50 +78,28 @@ class Files(QTreeWidget):
         select = select or self.current()
         self._filling = True
         self.clear()
-        in_use = self.home.in_use
-        for base, label in ((self.home.root, 'post'), (self.home.examples, 'examples')):
-            if base.is_dir():
-                top = self._row(self.invisibleRootItem(), base, in_use, label)
-                top.setExpanded(True)
-                top.setToolTip(0, f'{base}\n' + ('Yours. Every change here is a change on disk.'
-                                                  if label == 'post' else 'They come with GRUVE and cannot be changed.'))
+        if self.home.root.is_dir():
+            self._fill(self.invisibleRootItem(), self.home.root)
         for item in self._items():
             path = item.data(0, PATH)
-            if path in open_paths or (select and Path(select) != path and path in Path(select).parents):
+            if path in open_paths or (select and path in Path(select).parents):
                 item.setExpanded(True)
             if select and path == Path(select):
                 self.setCurrentItem(item)
         self._filling = False
 
-    def _row(self, parent, path, in_use, label=None):
-        item = QTreeWidgetItem(parent, [label or path.name])
-        item.setData(0, PATH, path)
-        graph = self.home.graph_file(path)
-        used = in_use is not None and graph is not None and graph == in_use
-        kind = ('graph' if graph is not None and (path.is_file() or label is None) else 'folder' if path.is_dir()
-                else 'python' if path.suffix == '.py' else 'text' if path.suffix in ('.md', '.txt') else 'other')
-        item.setIcon(0, icon(kind, used))
-        locked = self.home.read_only(path)
-        flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
-        if not locked and label is None:
-            flags |= Qt.ItemIsDragEnabled
-        if not locked and path.is_dir():
-            flags |= Qt.ItemIsDropEnabled
-        item.setFlags(flags)
-        if used:
-            shown = item.font(0)
-            shown.setBold(True)
-            item.setFont(0, shown)
-            item.setForeground(0, QColor(theme.MINT))
-            item.setToolTip(0, 'Dictation uses this post-processor.')
-        elif label is None:
-            item.setToolTip(0, self.home.shown(path))
-        if path.is_dir():
-            entries = [entry for entry in path.iterdir() if not entry.name.startswith(('.', '__pycache__'))
-                       and entry.name != 'in-use']
-            for entry in sorted(entries, key=lambda e: (e.is_file(), e.name != GRAPH_FILE, e.name.lower())):
-                self._row(item, entry, in_use)
-        return item
+    def _fill(self, parent, folder):
+        entries = [entry for entry in folder.iterdir() if not entry.name.startswith('.') and entry.name != '__pycache__']
+        for path in sorted(entries, key=lambda entry: (entry.is_file(), entry.name.lower())):
+            item = QTreeWidgetItem(parent, [path.name])
+            item.setData(0, PATH, path)
+            kind = self.home.kind(path)
+            item.setIcon(0, icon(kind))
+            item.setToolTip(0, f'{path}\n{KINDS[kind]}'.strip())
+            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
+                          | (Qt.ItemIsDropEnabled if path.is_dir() else Qt.NoItemFlags))
+            if path.is_dir():
+                self._fill(item, path)
 
     def _items(self):
         found, todo = [], [self.invisibleRootItem()]
@@ -144,7 +124,7 @@ class Files(QTreeWidget):
                 return
 
     def _selected(self):
-        if not self._filling and self.current() is not None:
+        if not self._filling and self.current() is not None and self.current().is_file():
             self.opened.emit(self.current())
 
     # Changing the disk.
@@ -153,11 +133,10 @@ class Files(QTreeWidget):
         moved = self.currentItem()
         target = self.itemAt(event.position().toPoint())
         event.ignore()
-        if moved is None or target is None:
+        if moved is None:
             return
-        folder = target.data(0, PATH)
-        folder = folder if folder.is_dir() else folder.parent
-        self.move_into(moved.data(0, PATH), folder)
+        folder = target.data(0, PATH) if target is not None else self.home.root   # Below the last row: the home.
+        self.move_into(moved.data(0, PATH), folder if folder.is_dir() else folder.parent)
 
     def move_into(self, path, folder):
         try:
@@ -168,10 +147,9 @@ class Files(QTreeWidget):
             self.refused.emit(str(error))
 
     def folder_for_new(self):
-        """Where a new file goes: the chosen folder, or the folder of the chosen file, if it is yours."""
+        """Where a new file goes: the chosen folder, or the folder of the chosen file."""
         path = self.current() or self.home.root
-        folder = path if path.is_dir() else path.parent
-        return self.home.root if self.home.read_only(folder) else folder
+        return path if path.is_dir() else path.parent
 
     def _ask(self, title, label, value=''):
         name, ok = QInputDialog.getText(self, title, label, text=value)
@@ -180,33 +158,21 @@ class Files(QTreeWidget):
     def new(self, kind, name=None, folder=None):
         """Make a post-processor, a file of nodes, a text file or a folder, and show it."""
         folder = folder or self.folder_for_new()
-        asked = {'graph': ('New post-processor', 'Its name, as you will write it in other graphs:', 'mine'),
-                 'node': ('New file of nodes', 'The name of its first function:', 'my_node'),
-                 'text': ('New text file', 'Its name:', 'prompt.md'),
-                 'folder': ('New folder', 'Its name:', 'shared')}[kind]
-        name = name or self._ask(*asked)
+        name = name or self._ask(*ASKED[kind])
         if not name:
             return None
         try:
-            if kind in ('graph', 'node') and not name.isidentifier():
-                raise ValueError(f'{name!r} cannot be used as a name in a graph. Use letters, digits and _.')
-            if kind == 'graph':
-                (folder / name).mkdir()
-                made = folder / name / GRAPH_FILE
-                made.write_text(NEW_GRAPH, encoding='utf-8')
-            elif kind == 'node':
-                made = folder / f'{name}.py'
-                if made.exists():
-                    raise FileExistsError(f'{folder.name} already has {made.name}')
-                made.write_text(NEW_NODE.format(name=name), encoding='utf-8')
-            elif kind == 'text':
-                made = folder / name
-                if made.exists():
-                    raise FileExistsError(f'{folder.name} already has {name}')
-                made.write_text('', encoding='utf-8')
-            else:
-                made = folder / name
+            if kind in ('graph', 'node'):
+                name = name.removesuffix('.py')
+                if not name.isidentifier():
+                    raise ValueError(f'{name!r} cannot be used as a name in a graph. Use letters, digits and _.')
+            made = folder / (f'{name}.py' if kind in ('graph', 'node') else name)
+            if made.exists():
+                raise FileExistsError(f'There is already {made.name} here')
+            if kind == 'folder':
                 made.mkdir()
+            else:
+                made.write_text({'graph': NEW_GRAPH, 'node': NEW_NODE.format(name=name), 'text': ''}[kind], encoding='utf-8')
         except (OSError, ValueError) as error:
             self.refused.emit(str(error))
             return None
@@ -214,20 +180,27 @@ class Files(QTreeWidget):
         self.changed.emit(made)
         return made
 
+    def new_from(self, example):
+        """Copy an example into the folder. It is the user's file from then on."""
+        try:
+            made = self.home.duplicate(example, self.folder_for_new())
+        except OSError as error:
+            self.refused.emit(str(error))
+            return None
+        self.changed.emit(made)
+        return made
+
     def rename(self, path, name=None):
         name = name or self._ask('Rename', 'New name:', path.name)
         if not name or name == path.name:
             return None
+        if path.is_file() and not Path(name).suffix:
+            name += path.suffix
         target = path.with_name(name)
         try:
-            if self.home.read_only(path):
-                raise PermissionError('An example cannot be renamed')
             if target.exists():
-                raise FileExistsError(f'There is already {name}')
-            was_used = self.home.in_use is not None and self.home.graph_file(path) == self.home.in_use
+                raise FileExistsError(f'There is already {name} here')
             path.rename(target)
-            if was_used:
-                self.home.use(self.home.graph_file(target))
         except OSError as error:
             self.refused.emit(str(error))
             return None
@@ -245,35 +218,43 @@ class Files(QTreeWidget):
 
     def duplicate(self, path):
         try:
-            self.changed.emit(self.home.duplicate(path, None if self.home.read_only(path) else path.parent))
+            self.changed.emit(self.home.duplicate(path))
         except OSError as error:
             self.refused.emit(str(error))
 
     def _menu(self, point):
         item = self.itemAt(point)
-        path = item.data(0, PATH) if item else self.home.root
-        menu = self.menu_for(path)
-        menu.exec(self.viewport().mapToGlobal(point))
+        self.menu = self.menu_for(item.data(0, PATH) if item else None)
+        self.menu.popup(self.viewport().mapToGlobal(point))
 
-    def menu_for(self, path):
-        menu = QMenu(self)
-        top = path in (self.home.root, self.home.examples)
-        locked = self.home.read_only(path)
-        if item := next((i for i in self._items() if i.data(0, PATH) == path), None):
-            self.setCurrentItem(item)
+    def add_new(self, menu):
+        """The ways to make a file, as entries of `menu`."""
         menu.addAction('New post-processor…', lambda: self.new('graph'))
+        examples = theme.submenu(menu, 'New from an example')
+        for example in sorted(EXAMPLES.glob('*.py')):
+            about = (example.read_text(encoding='utf-8').split('"""')[1:2] or [''])[0].strip().split('\n')[0]
+            examples.addAction(f'{example.stem}    {about}', lambda e=example: self.new_from(e))
+        menu.addSeparator()
         menu.addAction('New file of nodes…', lambda: self.new('node'))
         menu.addAction('New text file…', lambda: self.new('text'))
         menu.addAction('New folder…', lambda: self.new('folder'))
-        if not top:
+
+    def menu_for(self, path):
+        """What can be done with a row, or with the folder itself for None."""
+        menu = QMenu(self)
+        if path is None:
+            self.clearSelection()
+            self.setCurrentItem(None)
+        elif item := next((i for i in self._items() if i.data(0, PATH) == path), None):
+            self._filling = True     # A right-click chooses the row without opening the file.
+            self.setCurrentItem(item)
+            self._filling = False
+        if path is not None:
+            if self.home.is_graph(path):
+                menu.addAction('Use…', lambda: self.use_wanted.emit(path))
+            menu.addAction('Duplicate', lambda: self.duplicate(path))
+            menu.addAction('Rename…', lambda: self.rename(path))
+            menu.addAction('Delete', lambda: self.delete(path))
             menu.addSeparator()
-            graph = self.home.graph_file(path)
-            if graph is not None and not locked:
-                used = self.home.in_use == graph
-                menu.addAction('Stop using it for dictation' if used else 'Use for dictation',
-                               lambda: (self.home.use(None if used else graph), self.changed.emit(path)))
-            menu.addAction('Duplicate into post' if locked else 'Duplicate', lambda: self.duplicate(path))
-            if not locked:
-                menu.addAction('Rename…', lambda: self.rename(path))
-                menu.addAction('Delete', lambda: self.delete(path))
+        self.add_new(menu)
         return menu
