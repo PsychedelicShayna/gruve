@@ -66,7 +66,7 @@ Set capture limits, speech detection and sound gates where available. In Segment
 
 **Pipeline** chooses the text processing steps. Delivery is shared across ordinary pipelines. A terminal action replaces pasting and requires confirmation when selected. The preset and input method are separate links, so check both after a storage error. **Overlay** controls word preview and lets you hide the latest result on the home page. **History** still stores both versions for review and copying. The menu can also control read-aloud voices, phone input, sounds and installed Number One assistants. Opening it never turns on an assistant.
 
-**Number One** uses the `[converse]` settings table. Regular reads `config.toml` in the GRUVE settings folder. The Codex trial reads `converse/codex.toml` in that folder. You can [check either profile](../service/converse/README.md#which-settings-does-number-one-use) without starting the assistant. Changing a dictation pipeline leaves both profiles alone.
+**Number One** uses the `[converse]` settings table. Regular reads `config.toml` in the GRUVE settings folder. The Codex trial always reads `gruve/converse/codex.toml` under your configuration directory, even if Regular still uses the old folder. You can [check either profile](../service/converse/README.md#which-settings-does-number-one-use) without starting the assistant. Changing a dictation pipeline leaves both profiles alone.
 
 ### Queue and history
 

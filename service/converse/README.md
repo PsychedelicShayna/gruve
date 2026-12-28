@@ -1,6 +1,6 @@
 # Number One
 
-Speak or type an order. GRUVE passes it to the [assistant](../../converse/machine) and reports progress with short sounds.
+Speak or type an order. GRUVE’s [decision logic](../../converse/machine) chooses when to send the order to NeoPi and which sounds to play as it runs.
 
 ## Which settings does Number One use?
 
@@ -13,7 +13,7 @@ The menu calls the assistant **Number One**. Both launchers read a table named `
 
 The first trial installation copies any configured voice model, scout model and address, and media pause preference from Regular. The two files stay independent after that. Upgrading the trial leaves existing settings alone.
 
-The scout helps Number One look things up. `scout_model_at` gives a local or home-network address for that helper. The dictation pipeline and its cleanup provider have their own settings in [Studio](../../docs/dictation.md#filter-studio).
+The scout runs on this computer and helps Number One look things up. `scout_model_at` is the address of the server hosting its model. The dictation pipeline and its cleanup provider have their own settings in [Studio](../../docs/dictation.md#filter-studio).
 
 ## Try it
 
