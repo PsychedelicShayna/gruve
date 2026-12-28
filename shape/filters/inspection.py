@@ -14,7 +14,9 @@ def label(stage):
     return stage.name
 
 
-@lru_cache(maxsize=256)
+# Reopening a large library visits the same paths in sorted order. Keep a
+# bounded working set of small descriptions, never source text or prompts.
+@lru_cache(maxsize=1024)
 def _adapter(path, identity):
     # Cache only supported settings and the expected filename. A changed
     # file must never be remembered under another file's identity.

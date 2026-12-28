@@ -131,6 +131,27 @@ class InspectionTests(TestCase):
             self.assertTrue(current['entries'][0]['model']['overrides'])
             self.assertEqual(parse.call_count, before)
 
+    def test_sorted_large_library_does_not_evict_every_adapter_on_each_visit(self):
+        # A batch of independent scripts in one folder, only one enabled.
+        from . import chain
+        chain.manifest(self.folder).write_text('{"version":1,"stages":[{"type":"file","name":"10-cleanup.py"}]}')
+        for i in range(300):
+            path = self.folder / f'example-{i}.py'
+            path.write_bytes(self.script.read_bytes())
+            path.chmod(0o700)
+
+        inspection._adapter.cache_clear()
+        self.addCleanup(inspection._adapter.cache_clear)
+        gallery.catalog(self.home)
+        with patch.object(source_files, 'model_info', wraps=source_files.model_info) as parse:
+            gallery.catalog(self.home)
+            parse.assert_not_called()
+            path.write_text(path.read_text().replace('claude-haiku-5-5', 'claude-opus-5-6'))
+            doc = gallery.document(self.home, self.folder.name)
+            parse.assert_called_once()
+        edited = next(item for item in doc['entries'] if item['name'] == path.name)
+        self.assertEqual(edited['model']['model'], 'claude-opus-5-6')
+
     def test_external_replacement_cannot_be_cached_under_the_old_identity(self):
         from . import chain
         old = chain._identity(self.script)

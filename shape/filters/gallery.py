@@ -36,15 +36,15 @@ def _companion(path):
     return source_files.companion(path) if path.is_file() else None
 
 
-def _paths(path):
+def _paths(path, candidates):
     if path.is_dir():
         return sorted((p for p in path.iterdir() if not p.name.startswith('.')), key=lambda p: p.name)
-    prompt = _companion(path)
+    prompt = source_files.companion(path, candidates=candidates)
     return [path, prompt] if prompt else [path]
 
 
-def _entries(path):
-    for item in _paths(path):
+def _entries(path, candidates=None):
+    for item in _paths(path, candidates):
         if item.is_symlink() or item.name == '__pycache__' and item.is_dir():
             continue
         prompt = ((item != path if path.is_file() else item.name == 'system-prompt.md')
@@ -65,7 +65,7 @@ def _entries(path):
         yield entry
 
 
-def _revision(path):
+def _revision(path, candidates):
     """Review editable files and execution inputs. Ignore logs and runtime caches."""
     if path.is_dir():
         info = path.lstat()
@@ -74,8 +74,11 @@ def _revision(path):
                        or not p.name.startswith('.') and (p.is_symlink() or executable(p)))
     else:
         snapshot = []
-        paths = _paths(path)
+        paths = [path]
         if chain.has_manifest(path):
+            # Preserve the existing order of the prompt and sidecar in the
+            # stamp. Without a sidecar the neighbor below covers both cases.
+            paths = _paths(path, candidates)
             paths.append(chain.manifest(path))
         # Remember name collisions even when a script's prompt is absent.
         neighbor = path.with_suffix('.md')
@@ -117,13 +120,19 @@ def _problem(step, local, rows):
     return ''
 
 
-class Library:
+class _Index:
+    """Build the revision graph without compiling every pipeline or collecting model settings."""
+
     def __init__(self, home):
         self.home = home
         self.rows, self.graph, self.paths, self.versions = {}, {}, {}, {}
-        self.resolver = chain._Resolver(home)
         self.active = home.preset()
-        for name in home.preset_names():
+        names = home.preset_names()
+        self.candidates = {}
+        for name in names:
+            path = home.presets / name
+            self.candidates.setdefault(path.with_suffix('.md'), []).append(path)
+        for name in names:
             self.rows[name] = self._scan(name)
         self.callers = {}
         for caller, deps in self.graph.items():
@@ -138,11 +147,6 @@ class Library:
         for name, row in self.rows.items():
             row['active'] = name in current
             row['selected'] = name == self.active
-            row['used_by'] = self.callers.get(name, [])
-            row['callers'] = sorted(_reachable(name, self.callers) - {name})
-            row['revision'] = self.stamp(name)
-            local = {p['name']: p for p in row['files'] if p['kind'] in ('python', 'action', 'executable')}
-            row['problems'] = [_problem(s, local, self.rows) for s in row['stages']]
 
     def _scan(self, name):
         row = dict(name=name, kind='pipeline', folder=False, files=[], stages=[], error='',
@@ -155,25 +159,20 @@ class Library:
                 raise ValueError(f'Pipeline {name!r} contains symlinks. Remove the links before editing.')
             self.paths[name] = path
             row['legacy'] = not chain.has_manifest(path)
-            row['kind'] = source_files.kind(path) if row['legacy'] else 'pipeline'
-            row['files'] = list(_entries(path))
-            row['models'] = [item['model'] for item in row['files'] if item.get('model')]
-            self.versions[name] = _revision(path)
+            self.versions[name] = _revision(path, self.candidates[path.with_suffix('.md')])
             stages = row['stages'] = chain._read(path)
             self.graph[name] = [s['name'] for s in stages if s['type'] == 'preset']
             row['repairable'] = True
-            resolved, _ = self.resolver.expand(path)
-            row['step_info'] = [inspection.describe(s, chain._identity(s) if isinstance(s, Path) else None)
-                                for s in resolved]
-            row['action'] = bool(resolved and resolved[-1].suffix == '.action')
-            if resolved and isinstance(resolved[0], Luna):
-                row['editing'] = resolved[0].mode
-                try:
-                    row['separate_preview'] = self.home.check_luna(name, resolved[0])
-                except ValueError:
-                    row['needs_approval'] = True
         except (OSError, ValueError, RecursionError) as exc:
             row['error'] = str(exc) or 'Cannot read this pipeline'
+        return row
+
+    def editable(self, name):
+        row = self.rows.get(name)
+        if row is None:
+            raise Changed('That pipeline is no longer available')
+        if not row['repairable']:
+            raise ValueError(row['error'])
         return row
 
     def stamp(self, name):
@@ -186,12 +185,51 @@ class Library:
         selection = self.selection if self.rows[name]['active'] else None
         return hashlib.sha256(repr((versions, selection)).encode()).hexdigest()
 
-    def document(self, name):
-        row = self.rows.get(name)
-        if row is None:
-            raise Changed('That pipeline is no longer available')
+
+class Library(_Index):
+    """Enrich the index with available steps, model settings and execution order."""
+
+    def __init__(self, home):
+        super().__init__(home)
+        definitions = {self.paths[n]: row['stages'] for n, row in self.rows.items() if row['repairable']}
+        self.resolver = chain._Resolver(home, definitions=definitions)
+        for name, row in self.rows.items():
+            if name in self.paths:
+                self._describe(name, row)
+        for name, row in self.rows.items():
+            row['used_by'] = self.callers.get(name, [])
+            row['callers'] = sorted(_reachable(name, self.callers) - {name})
+            row['revision'] = self.stamp(name)
+            local = {p['name']: p for p in row['files'] if p['kind'] in ('python', 'action', 'executable')}
+            row['problems'] = [_problem(s, local, self.rows) for s in row['stages']]
+
+    def _describe(self, name, row):
+        path = self.paths[name]
+        try:
+            row['kind'] = source_files.kind(path) if row['legacy'] else 'pipeline'
+            row['files'] = list(_entries(path, self.candidates[path.with_suffix('.md')]))
+            row['models'] = [item['model'] for item in row['files'] if item.get('model')]
+        except (OSError, ValueError, RecursionError) as exc:
+            row['repairable'] = False
+            row['error'] = str(exc) or 'Cannot read this pipeline'
         if not row['repairable']:
-            raise ValueError(row['error'])
+            return
+        try:
+            resolved, _ = self.resolver.expand(path)
+            row['step_info'] = [inspection.describe(s, chain._identity(s) if isinstance(s, Path) else None)
+                                for s in resolved]
+            row['action'] = bool(resolved and resolved[-1].suffix == '.action')
+            if resolved and isinstance(resolved[0], Luna):
+                row['editing'] = resolved[0].mode
+                try:
+                    row['separate_preview'] = self.home.check_luna(name, resolved[0])
+                except ValueError:
+                    row['needs_approval'] = True
+        except (OSError, ValueError, RecursionError) as exc:
+            row['error'] = str(exc) or 'Cannot read this pipeline'
+
+    def document(self, name):
+        row = self.editable(name)
         path = self.paths[name]
         if not row['error']:
             local = self.resolver.sources[path][1]
@@ -218,8 +256,8 @@ def document(home, name):
         return Library(home).document(name)
 
 
-def _file(path, doc, filename):
-    entry = next((e for e in doc['entries'] if e['name'] == filename and e['editable']), None)
+def _file(path, entries, filename):
+    entry = next((e for e in entries if e['name'] == filename and e['editable']), None)
     if not entry:
         raise ValueError('Choose an editable Python script or its prompt in this document')
     return (path if path.is_dir() else path.parent) / filename, entry['kind']
@@ -227,11 +265,12 @@ def _file(path, doc, filename):
 
 def read(home, name, filename):
     with chain.lock(home, shared=True):
-        library_view = Library(home)
-        doc = library_view.document(name)
-        path = library_view.paths[name]
-        item, kind = _file(path, doc, filename)
-        return dict(source=source_files.read(item), stamp=doc['stamp'], kind=kind)
+        index = _Index(home)
+        index.editable(name)
+        path = index.paths[name]
+        chain._files(path)  # Keep the document's checks on links inside auxiliary folders.
+        item, kind = _file(path, _entries(path), filename)
+        return dict(source=source_files.read(item), stamp=index.stamp(name), kind=kind)
 
 
 def _validate_filename(name, *, limit=220):
@@ -267,7 +306,7 @@ def _prepare(path, doc, changes):
             if os.path.lexists(target) or source is None:
                 raise Changed(f'{name} already exists or is unavailable')
         else:
-            target, kind = _file(path, doc, name)
+            target, kind = _file(path, doc['entries'], name)
             if source_files.read(target) != original:
                 raise Changed(f'{name} changed on disk. Compare the saved version first.')
         if source is None:

@@ -63,6 +63,80 @@ class LibraryTests(TestCase):
             with self.subTest(filename=filename), self.assertRaises(ValueError):
                 gallery.read(self.home, 'cleanup-luna', filename)
 
+    def test_file_read_checks_caller_and_sibling_revisions_without_compiling_other_pipelines(self):
+        sibling = self.home.presets / 'cleanup-haiku'
+        parent = gallery.create(self.home, 'combined')
+        self.save(parent, [link(self.folder.name), link(sibling.name)])
+        self.home.select_preset('combined')
+
+        def stamp():
+            doc = self.doc()
+            with patch.object(chain._Resolver, 'expand', side_effect=AssertionError('unnecessary compilation')), \
+                    patch.object(gallery, '_entries', wraps=gallery._entries) as entries:
+                opened = gallery.read(self.home, self.folder.name, self.script.name)
+            entries.assert_called_once_with(self.folder)
+            self.assertEqual(opened['stamp'], doc['stamp'])
+            self.assertEqual(opened['source'], self.script.read_text())
+            return opened['stamp']
+
+        first = stamp()
+        (sibling / 'system-prompt.md').write_text('different instructions')
+        changed = stamp()
+        self.assertNotEqual(changed, first)
+        self.home.select_preset(None)
+        self.assertNotEqual(stamp(), changed)
+        parent = self.doc('combined')
+        before = stamp()
+        self.save(parent, [link(sibling.name)])
+        self.assertNotEqual(stamp(), before)
+
+    def test_edit_while_opening_a_file_cannot_be_overwritten_by_that_view(self):
+        before = self.doc()
+        original = gallery._file
+
+        def changed_while_opening(*args):
+            item, kind = original(*args)
+            item.write_text('Edited outside the studio')
+            return item, kind
+
+        with patch.object(gallery, '_file', changed_while_opening):
+            opened = gallery.read(self.home, self.folder.name, self.prompt.name)
+        self.assertEqual(opened['source'], 'Edited outside the studio')
+        self.assertEqual(opened['stamp'], before['stamp'])
+        with self.assertRaises(gallery.Changed):
+            self.save(before, changes=[edit(self.prompt.name, 'overwrite', opened['source'])])
+        self.assertEqual(self.prompt.read_text(), 'Edited outside the studio')
+
+    def test_opening_one_file_keeps_nested_link_and_manifest_checks(self):
+        nested = self.folder / 'more'
+        nested.mkdir()
+        link = nested / 'linked-file'
+        link.symlink_to(self.prompt)
+        with self.assertRaisesRegex(ValueError, 'symlinks'):
+            gallery.read(self.home, self.folder.name, self.script.name)
+        link.unlink()
+        chain.manifest(self.folder).write_text('{')
+        with self.assertRaisesRegex(ValueError, 'manifest'):
+            gallery.read(self.home, self.folder.name, self.script.name)
+
+    def test_expanding_links_reuses_each_manifest_only_within_the_scan(self):
+        # The first parent sorts before the child, the second one after it.
+        for name in ('a-first', 'z-last'):
+            self.save(gallery.create(self.home, name), [link(self.folder.name)])
+        self.save(self.doc(), [STEP, {'type': 'trim'}])
+
+        def models():
+            with patch.object(chain, '_read', wraps=chain._read) as read:
+                rows = {row['name']: row for row in gallery.catalog(self.home)}
+            self.assertEqual([c.args[0] for c in read.call_args_list].count(self.folder), 1)
+            for key in ('a-first', 'z-last'):
+                self.assertEqual(rows[key]['step_info'], rows[self.folder.name]['step_info'])
+            return rows[self.folder.name]['step_info']
+
+        self.assertEqual(len(models()), 2)
+        chain.manifest(self.folder).write_text('{"version":1, "stages":[{"type":"lower"}]}')
+        self.assertEqual(models(), [{'kind': 'builtin', 'name': 'lower'}])
+
     def test_legacy_folder_gets_an_explicit_order_before_an_unused_script_is_added(self):
         doc = self.doc()
         self.assertTrue(doc['legacy'])
@@ -200,6 +274,42 @@ class LibraryTests(TestCase):
         restored = gallery.restore(self.home, saved['id'])
         self.assertEqual(restored['name'], 'third.py')
         self.assertEqual(occupied.read_text(), 'first')
+
+    def test_many_shared_prompts_use_one_listing_and_check_competing_names_again_on_the_next_open(self):
+        root = self.home.presets
+        code = CODE + "from pathlib import Path\nprompt = Path(__file__).with_suffix('.md')\n"
+        for i in range(30):
+            path = root / f'helper-{i}.py'
+            path.write_text(code)
+            path.chmod(0o700)
+            path.with_suffix('.md').write_text(f'instructions {i}')
+        chain.manifest(root / 'helper-5.py').write_text(
+            '{"version":1,"stages":[{"type":"file","name":"self"}]}')
+        listings = []
+        children = Path.iterdir
+
+        def count(folder):
+            if folder == root:
+                listings.append(folder)
+            return children(folder)
+
+        with patch.object(Path, 'iterdir', count):
+            rows = {row['name']:row for row in gallery.catalog(self.home)}
+            self.assertEqual(len(listings), 1)
+        for i in (1, 5):
+            owner, prompt = f'helper-{i}.py', f'helper-{i}.md'
+            item = gallery.read(self.home, owner, prompt)
+            self.assertEqual(item['source'], f'instructions {i}')
+            self.assertEqual(item['stamp'], rows[owner]['revision'])
+            self.assertEqual(len(rows[owner]['files']), 2)
+            conflict = root / f'helper-{i}.other'
+            conflict.write_text(CODE)
+            conflict.chmod(0o700)
+            self.assertEqual(len(self.doc(owner)['entries']), 1)
+            with self.assertRaises(ValueError):
+                gallery.read(self.home, owner, prompt)
+            conflict.chmod(0o600)
+            self.assertEqual(len(self.doc(owner)['entries']), 2)
 
     def test_retire_only_stock_command_folders_and_restore_them_unchanged(self):
         actions = EXAMPLES.parents[1]/'vim/examples'
