@@ -7,7 +7,7 @@ from pathlib import Path
 import signal
 import sys
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
@@ -653,6 +653,38 @@ class Window(QMainWindow):
             self.trying.clear()
             self.wiring.close()
 
+    # What others can see -----------------------------------------------------------------------------
+
+    def describe(self):
+        """The state of the window and the things in it, for the UI map."""
+        wiring, problem, tree, table = self.wiring, self.wiring.problem, self.tree, self.bench.table
+        state = {"file": wiring.file, "graph": wiring.name, "selection": self.canvas.selection,
+                 "dirty": self.buffers.find_changed(), "status": self.drawing.said,
+                 "problem": f"line {problem.line}: {problem.why}" if problem else None,
+                 "source": str(self.source.buffer.path) if self.source.buffer else None,
+                 "running": self.trying.runner.is_running}
+        things = []
+        for item in tree.each():
+            row, rect = item.data(0, Qt.UserRole), tree.visualItemRect(item)
+            title = f"{row.path}::{row.function}" if row.function else row.path
+            things.append((tree.viewport(), {"kind": "tree", "name": title, "rect": rect, "text": item.text(1)}))
+        library = self.library.list
+        for number in range(library.count()):
+            item = library.item(number)
+            things.append((library.viewport(), {"kind": "library", "name": item.data(Qt.UserRole),
+                                                "rect": library.visualItemRect(item)}))
+        things += [(self.canvas, thing) for thing in self.canvas.describe_items()]
+        for number, (title, text) in enumerate(self.bench.rows):
+            rect = table.visualItemRect(table.item(number, 0)).united(table.visualItemRect(table.item(number, 1)))
+            things.append((table.viewport(), {"kind": "bench", "name": title, "text": text, "rect": rect}))
+        choices = self.quick_add.list
+        for number in range(choices.topLevelItemCount()):
+            item = choices.topLevelItem(number)
+            rect = choices.visualItemRect(item)
+            things.append((choices.viewport(), {"kind": "menu", "name": item.text(0), "text": item.text(1),
+                                                "enabled": True, "rect": QRectF(rect)}))
+        return state, things
+
     # The end -----------------------------------------------------------------------------------------
 
     def closeEvent(self, event):
@@ -691,6 +723,9 @@ def start(options):
     app.setFont(font(13))
     now.folder = now.Folder(options.home)
     window = Window(options)
+    if options.ui_map:
+        from .uimap import UiMap
+        window.ui_map = UiMap(window, options.ui_map.absolute(), window.describe)
     signal.signal(signal.SIGTERM, lambda *_: window.close())
     beat = QTimer(app, interval=500)  # Python sees a signal only when it gets to run.
     beat.timeout.connect(lambda: None)

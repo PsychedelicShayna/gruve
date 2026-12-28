@@ -1,13 +1,16 @@
 """Files, runs, and leaving: what the window does around the graph."""
+import json
 import unittest
 
 from .testing import WindowCase  # This skips all tests where there is no Qt.
 
-from PySide6.QtWidgets import QPlainTextEdit
+from PySide6.QtCore import QPoint
+from PySide6.QtWidgets import QLineEdit, QPlainTextEdit
 
 from gruve.apps.editor.drive import wait
 from gruve.nodes.editor import menus
 from gruve.nodes.editor.tree import Row
+from gruve.nodes.editor.uimap import UiMap
 
 NOTES = '''\
 from gruve.nodes import *
@@ -202,6 +205,32 @@ class Leaving(FilesCase):
         self.start()
         self.assertEqual((self.wiring.file, self.wiring.name), ("notes.py", "polish"))
         self.assertEqual(self.find_widget("Words to try", QPlainTextEdit).toPlainText(), "some words")
+
+    def test_the_ui_map_says_what_is_on_the_screen(self):
+        place = self.private / "map.json"
+        self.window.setMinimumSize(0, 0)
+        self.window.resize(790, 700)  # The screen of a test ends there.
+        map = UiMap(self.window, place, self.window.describe)
+        self.canvas.choose(["tidied"])
+        self.settle()
+        map.write()
+        known = json.loads(place.read_text(encoding="utf-8"))
+        self.assertEqual((known["file"], known["graph"], known["selection"], known["dirty"], known["problem"]),
+                         ("notes.py", "process", ["tidied"], [], None))
+        items = {(one["kind"], one["name"]): one for one in known["items"]}
+        for thing in (("widget", "Run"), ("widget", "Call line"), ("tree", "shared/text.py"), ("node", "tidied"),
+                      ("in", "tidied.text"), ("out", "heard"), ("wire", "heard>tidied.text"), ("library", "ask")):
+            self.assertIn(thing, items)
+        self.assertEqual(items["widget", "Call line"]["text"], "tidied = tidy(heard)")
+        x, y, width, height = items["node", "tidied"]["rect"]
+        found = self.canvas.find(self.canvas.mapFromGlobal(QPoint(x + width // 2, y + 8)).toPointF())
+        self.assertEqual(found, ("node", "tidied"))
+        self.window.filing.rename(Row("file", "notes.py"))
+        map.write()
+        items = {(one["kind"], one["name"]) for one in json.loads(place.read_text(encoding="utf-8"))["items"]}
+        self.assertIn(("widget", "Name"), items)
+        self.assertNotIn(("widget", "Run"), items)  # It is covered.
+        self.find_widget("Name", QLineEdit)
 
 
 if __name__ == "__main__":
