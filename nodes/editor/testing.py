@@ -28,9 +28,9 @@ def send_mouse(widget, kind, point, button=Qt.LeftButton, held=None):
                                                button if held is None else held, Qt.NoModifier))
 
 
-def click(widget, point):
-    send_mouse(widget, QEvent.MouseButtonPress, point)
-    send_mouse(widget, QEvent.MouseButtonRelease, point, held=Qt.NoButton)
+def click(widget, point, button=Qt.LeftButton):
+    send_mouse(widget, QEvent.MouseButtonPress, point, button)
+    send_mouse(widget, QEvent.MouseButtonRelease, point, button, held=Qt.NoButton)
 
 
 def drag(widget, start, end):

@@ -6,11 +6,14 @@ from unittest.mock import patch
 from .testing import WindowCase, click, drag, press, send_mouse, turn_wheel  # This skips all without Qt.
 
 from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QContextMenuEvent
+from PySide6.QtWidgets import QApplication
 
 from gruve.apps.editor import neovim
 from gruve.apps.editor.drive import wait
 from gruve.nodes.editor import menus
 from gruve.nodes.editor.canvas import READABLE, Spot
+from gruve.nodes.folder import LIBRARY_FILE
 
 NOTES = '''\
 from gruve.nodes import *
@@ -86,6 +89,28 @@ class Canvas(WindowCase):
         self.assertIn("copy(loud)", self.read_body())
         self.window.open_file("notes.py")
         self.assertEqual(self.window.source.note.text(), "not saved")
+
+    def open_library_menu(self, function):
+        rows = self.window.library.list
+        point = rows.visualItemRect(rows.findItems(f"{function}(", Qt.MatchStartsWith)[0]).center()
+        click(rows.viewport(), point, Qt.RightButton)
+        QApplication.sendEvent(rows.viewport(), QContextMenuEvent(QContextMenuEvent.Mouse, point,
+                                                                  rows.viewport().mapToGlobal(point)))
+        return self.find_menu()
+
+    def test_the_menu_of_the_library_adds_a_function_or_shows_its_code(self):
+        self.canvas.choose(["loud"])
+        self.settle()
+        menu = self.open_library_menu("copy")
+        self.assertEqual((self.canvas.selection, self.window.source.buffer.path), (["loud"], "notes.py"))
+        self.choose(menu, "Add to the graph")
+        menu.close()
+        self.assertIn("copy(loud)", self.read_body())
+        self.choose(self.open_library_menu("ask"), "Show its code")
+        editor = self.window.source.editor
+        line, _ = editor.surface.find_caret_place()
+        self.assertTrue(editor.read_only)
+        self.assertRegex(LIBRARY_FILE.read_text(encoding="utf-8").splitlines()[line], r"def ask\(")
 
     def test_a_wire_is_pulled_from_one_node_to_the_next(self):
         self.window.add_function("notes.py", "triage", Spot((0, 300)))

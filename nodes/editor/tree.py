@@ -231,6 +231,7 @@ class FunctionList(QWidget):
     chosen = Signal(str)     # Show this one.
     doubled = Signal(str)    # The second click on the one that was chosen just now.
     added = Signal(str)      # Put this one into the graph.
+    menu_wanted = Signal(str, QPoint)  # For this one, at a place on the screen.
 
     def __init__(self, functions, path):
         super().__init__()
@@ -275,6 +276,11 @@ class _DraggedList(QListWidget):
         self.setTextElideMode(Qt.ElideRight)
         self.setIconSize(QSize(16, 16))
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+    def contextMenuEvent(self, event):
+        item = self.itemAt(event.pos())
+        if item:
+            self.owner.menu_wanted.emit(item.data(DATA), event.globalPos())
 
     def startDrag(self, actions):
         if self.currentItem():

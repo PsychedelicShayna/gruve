@@ -162,6 +162,7 @@ class Window(QMainWindow):
         self.library.chosen.connect(self.show_library)
         self.library.added.connect(lambda name: self.add_function(str(LIBRARY_FILE), name))
         self.library.doubled.connect(self.add_from_library)
+        self.library.menu_wanted.connect(lambda name, at: menus.make_library_menu(self, name).popup(at))
 
         self.bench.node_chosen.connect(self.choose_node)
         self.bench.place_chosen.connect(self.open_place)

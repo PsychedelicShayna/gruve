@@ -1,4 +1,4 @@
-"""The menus behind the right mouse button: on the files, the canvas, a node, a wire, and where two wires meet."""
+"""The menus of the right mouse button: on files, functions, the canvas, a node, a wire, and where two wires meet."""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QMenu
@@ -69,6 +69,10 @@ def make_new_menu(window):
     return menu
 
 
+def add_graph_row(menu, window, path, function):
+    menu.add("Add to the graph", lambda: window.add_function(path, function), is_enabled=bool(window.wiring.graph))
+
+
 def make_uses_rows(window, uses):
     return [(f"{path}, line {line}: {text[:70]}", lambda path=path, line=line: window.open_place(path, line))
             for path, line, text in uses]
@@ -88,8 +92,7 @@ def make_tree_menu(window, row):
     elif row.kind == "function":
         menu.add("Show in the source", lambda: window.choose_row(row, focuses=True))
         if not window.is_on_canvas(row.path, row.function):
-            menu.add("Add to the graph", lambda: window.add_function(row.path, row.function),
-                     is_enabled=bool(window.wiring.graph))
+            add_graph_row(menu, window, row.path, row.function)
     else:
         entry = window.folder.describe(row.path)
         if row.path.endswith(".py"):
@@ -106,6 +109,13 @@ def make_tree_menu(window, row):
         menu.add_list("Move to", [(folder or "The top folder", lambda folder=folder: filing.move_into(row.path, folder))
                                   for folder in filing.find_folders(row.path)])
     menu.add("Delete", lambda: filing.delete(row), keys="Del")
+    return menu
+
+
+def make_library_menu(window, function):
+    menu = Menu(window)
+    add_graph_row(menu, window, str(LIBRARY_FILE), function)
+    menu.add("Show its code", lambda: window.show_library(function))
     return menu
 
 
