@@ -99,7 +99,11 @@ class Document:
         self.home.forget()
 
     def reload(self):
+        """Take the file as it is on disk now. What was here instead can be had back with undo."""
         self.saved = self.path.read_text(encoding='utf-8')
+        if self.saved != self.text:
+            self.past.append(self.text)
+            self.future.clear()
         self._take(self.saved)
 
     def refresh(self):

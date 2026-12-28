@@ -13,7 +13,7 @@ from dataclasses import fields
 import inspect
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, QPushButton, QSplitter, QVBoxLayout,
                                QWidget)
@@ -24,7 +24,7 @@ from ...shape.post.wiring import GATES, Node
 from . import theme
 from .canvas import Canvas
 from .document import Document, Refused
-from .files import Files
+from .files import Files, folder_state
 from .palette import Palette, placeable
 from .source import ModelForm, Source, find_call, write_call
 from .trying import Trying
@@ -50,6 +50,17 @@ class Buffer:
     def save(self):
         self.path.write_text(self.text, encoding='utf-8')
         self.saved = self.text
+
+    def reload(self):
+        self.saved = self.text = self.path.read_text(encoding='utf-8')
+
+
+def on_disk(held):
+    """What the file of something open holds now, or None if it cannot be read."""
+    try:
+        return held.path.read_text(encoding='utf-8')
+    except (OSError, ValueError):
+        return None
 
 
 def defined_at(value):
@@ -137,6 +148,7 @@ class Window(QWidget):
         self.said = []            # Everything the window told the user, newest last.
         self._editor_key = None
         self._running = None
+        self._seen = None         # The folder as it was when it was last looked at.
         self.finder = self.menu = self.form = self.using = None
         self.setWindowTitle('GRUVE  ·  Post-processors')
         self.resize(1680, 1020)
@@ -328,6 +340,7 @@ class Window(QWidget):
 
     def open(self, path, line=None):
         """Show a file: a post-processor on the canvas and in the editor, anything else in the editor."""
+        self.look_again()
         path = Path(path)
         if self.home.is_graph(path) or path in self.documents:
             self.open_graph(path)
@@ -699,8 +712,20 @@ class Window(QWidget):
             self._apply_typing()
 
     def save(self):
-        """Write every change to disk."""
+        """Write every change to disk. A file that another program has changed since is asked about first."""
         self._flush_typing()
+        newer = [held for held in self.unsaved() if on_disk(held) not in (None, held.saved)]
+        if newer:
+            names = ', '.join(held.path.name for held in newer)
+            answer = QMessageBox.question(
+                self, 'Changed by another program',
+                f'{names}: another program has changed the file since it was opened here.\n\n'
+                'Save writes what is here over it. Discard takes the file as it is now; undo brings back what was here.',
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
+            if answer not in (QMessageBox.Save, QMessageBox.Discard):
+                return
+            if answer == QMessageBox.Discard:
+                self._take_from_disk(newer)
         waiting = self.unsaved()
         try:
             for held in waiting:
@@ -716,6 +741,35 @@ class Window(QWidget):
                 self._forget_run(self.document.path)
         self.files.refresh()
         self._refresh()
+        self._seen = folder_state(self.home.root)
+
+    def _take_from_disk(self, changed):
+        for held in changed:
+            held.reload()
+            self._forget_run(held.path)
+        if self.document is not None:
+            self.document.refresh()
+        self._refresh()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.look_again()
+
+    def look_again(self):
+        """Another program may have changed the folder while this window was behind: show what is there now.
+
+        A file with changes here that are not saved is left as it is. Save asks which of the two to keep.
+        """
+        if folder_state(self.home.root) == self._seen:
+            return
+        self._flush_typing()
+        changed = [held for held in (*self.documents.values(), *self.buffers.values()) if on_disk(held) not in (None, held.saved)]
+        self._take_from_disk([held for held in changed if not held.unsaved])
+        self._files_changed(None)
+        if both := [held.path.name for held in changed if held.unsaved]:
+            self.say(f'{", ".join(both)}: another program has changed the file, and it has changes here that are not saved. '
+                     'Save asks which to keep.')
 
     def undo(self):
         self._step(lambda document: document.undo())
@@ -1033,6 +1087,7 @@ class Window(QWidget):
         if self.document is not None:
             self.document.refresh()
         self._refresh()
+        self._seen = folder_state(self.home.root)
         if show is not None and Path(show).is_file():
             self.open(show)
 

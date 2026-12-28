@@ -826,6 +826,39 @@ class SavingAndUsingTests(WindowCase):
             self.assertTrue(again.close())
         asked.assert_not_called()
 
+    def test_a_file_that_another_program_changed_is_read_again_and_not_written_over_unasked(self):
+        window = self.window
+        elsewhere = self.on_disk().replace('ready | paste', 'ready | lower | paste')
+        self.assertNotEqual(elsewhere, self.on_disk())
+        self.mine.write_text(elsewhere)                                # Another editor saves the file.
+        (self.home.root / 'made-elsewhere.py').write_text('(heard | paste,)\n')
+        window.look_again()                                            # As when the window comes to the front again.
+        self.assertEqual((self.text(), window.state.text()), (elsewhere, 'Saved'))
+        self.assertIn('made-elsewhere.py', [item.text(0) for item in window.files._items()])
+        window.add('upper', QPointF(0, 0), 'words')                    # Changed here and not saved, and then there too.
+        here = self.text()
+        self.mine.write_text(elsewhere + '# a note made elsewhere\n')
+        window.look_again()
+        self.assertEqual(self.text(), here)
+        self.assertIn('another program has changed the file', window.said[-1])
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Cancel) as asked:
+            window.save()
+        self.assertIn('cleanup.py', asked.call_args.args[2])
+        self.assertEqual((self.on_disk(), self.text()), (elsewhere + '# a note made elsewhere\n', here))
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Discard):
+            window.save()                                              # The file as it is on disk is taken.
+        self.assertEqual((self.text(), window.state.text()), (elsewhere + '# a note made elsewhere\n', 'Saved'))
+        self.assertNotIn('loud', window.canvas.nodes)
+        window.undo()                                                  # What was here is one undo away,
+        self.assertEqual(self.text(), here)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Save):
+            window.save()                                              # and can be written over the other after all.
+        self.assertEqual((self.on_disk(), window.state.text()), (here, 'Saved'))
+        with patch.object(QMessageBox, 'question') as asked:
+            window.add('lower', QPointF(0, 90), 'words')
+            window.save()                                              # Nobody else has touched it: nothing is asked.
+        asked.assert_not_called()
+
     def test_use_gives_the_command_and_writes_the_files_for_dictation(self):
         window = self.window
         window.add('upper', QPointF(0, 0), 'words')

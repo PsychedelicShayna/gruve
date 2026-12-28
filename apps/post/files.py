@@ -4,6 +4,7 @@ Nothing is invented here: a row is a file or a folder, and moving a row moves th
 mark is the kind of a file, taken from what it contains: a post-processor, a file of nodes, a text.
 """
 import keyword
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -62,6 +63,21 @@ def icon(kind):
             painter.drawLine(QPointF(6.5, y), QPointF(11.5 if y < 11 else 9.5, y))
     painter.end()
     return QIcon(picture)
+
+
+def folder_state(root):
+    """Everything the tree would show with when it last changed, to tell that another program has been here."""
+    found = []
+    for folder, folders, names in os.walk(root):
+        folders[:] = [name for name in folders if not name.startswith('.') and name != '__pycache__']
+        for name in (*folders, *names):
+            try:
+                info = os.stat(os.path.join(folder, name))
+            except OSError:
+                continue
+            if not name.startswith('.'):
+                found.append((folder, name, info.st_mtime_ns, info.st_size))
+    return sorted(found)
 
 
 def _files_at(path):
