@@ -3,12 +3,14 @@
 Nothing is invented here: a row is a file or a folder, and moving a row moves the file. The only
 mark is the kind of a file, taken from what it contains: a post-processor, a file of nodes, a text.
 """
+import keyword
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QInputDialog, QMenu, QTreeWidget, QTreeWidgetItem
 
+from ...shape.post import prelude
 from ...shape.post.folders import EXAMPLES, NEW_GRAPH, NEW_NODE
 from . import theme
 
@@ -19,6 +21,16 @@ ASKED = {'graph': ('New post-processor', 'Its name:', 'cleanup'),
          'node': ('New file of nodes', 'The name of its first function:', 'my_node'),
          'text': ('New text file', 'Its name:', 'prompt.md'),
          'folder': ('New folder', 'Its name:', 'work')}
+
+
+def usable(name, as_node):
+    """The name, if a Python file may have it. A post-processor is a node under its name, so it may
+    not take the name of a node that is already there for every graph."""
+    if not name.isidentifier() or keyword.iskeyword(name):
+        raise ValueError(f'{name!r} cannot be used as a name in a graph. Use letters, digits and _.')
+    if as_node and (name in prelude.__all__ or name in ('heard', 'unwired')):
+        raise ValueError(f'{name} is already the name of something that comes with GRUVE. Choose another name.')
+    return name
 
 
 def icon(kind):
@@ -163,9 +175,7 @@ class Files(QTreeWidget):
             return None
         try:
             if kind in ('graph', 'node'):
-                name = name.removesuffix('.py')
-                if not name.isidentifier():
-                    raise ValueError(f'{name!r} cannot be used as a name in a graph. Use letters, digits and _.')
+                name = usable(name.removesuffix('.py'), kind == 'graph')
             made = folder / (f'{name}.py' if kind in ('graph', 'node') else name)
             if made.exists():
                 raise FileExistsError(f'There is already {made.name} here')
@@ -198,10 +208,12 @@ class Files(QTreeWidget):
             name += path.suffix
         target = path.with_name(name)
         try:
+            if self.home.is_graph(path):
+                usable(target.stem, True)
             if target.exists():
                 raise FileExistsError(f'There is already {name} here')
             path.rename(target)
-        except OSError as error:
+        except (OSError, ValueError) as error:
             self.refused.emit(str(error))
             return None
         self.home.forget()

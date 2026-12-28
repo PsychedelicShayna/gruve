@@ -117,6 +117,11 @@ class StartTests(WindowCase):
         self.assertEqual(window.files.new('graph', 'mine.py'), self.home.root / 'mine.py')   # The ending may be typed.
         self.assertIsNone(window.files.new('graph', 'mine'))
         self.assertIn('already mine.py', window.said[-1])
+        # A post-processor is a node under its name: it may not hide a node every graph already has.
+        self.assertIsNone(window.files.new('graph', 'tidy'))
+        self.assertIn('tidy is already the name of something that comes with GRUVE', window.said[-1])
+        self.assertIsNone(window.files.rename(self.home.root / 'mine.py', 'paste'))
+        self.assertEqual(sorted(path.name for path in self.home.root.iterdir()), ['mine.py'])
 
     def test_an_example_is_copied_in_as_a_file_of_ones_own(self):
         window = self.window
