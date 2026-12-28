@@ -1,13 +1,26 @@
-# The conversation service
+# Number One
 
-You speak or type an order, and an assistant answers with short sounds. This service joins GRUVE's parts for that: it takes what happened, asks the [machine](../../converse/machine) what to do about it, and does that.
+Speak or type an order. GRUVE’s [decision logic](../../converse/machine) chooses when to send the order to NeoPi and which sounds to play as it runs.
+
+## Which settings does Number One use?
+
+The menu calls the assistant **Number One**. Both launchers read a table named `[converse]`. Keep that spelling in TOML. The selected profile determines which file the launcher reads.
+
+| Number One profile | Default settings file | Check its status |
+|---|---|---|
+| Regular | `~/.config/gruve/config.toml` | `gruve-converse status` |
+| [Codex trial](#separate-desktop-trial) | `~/.config/gruve/converse/codex.toml` | `number-one-codex status` |
+
+The first trial installation copies any configured voice model, scout model and address, and media pause preference from Regular. The two files stay independent after that. Upgrading the trial leaves existing settings alone.
+
+The scout runs on this computer and helps Number One look things up. `scout_model_at` is the address of the server hosting its model. The dictation pipeline and its cleanup provider have their own settings in [Studio](../../docs/dictation.md#filter-studio).
 
 ## Try it
 
-It needs PipeWire, `clang` and `libdbus` to build, and NeoPi as `npi-nightly`. It is off until you set it up, and you choose the model. In `~/.config/gruve/config.toml`:
+Building Number One requires PipeWire, `clang` and `libdbus`. The service uses NeoPi as `npi-nightly`. Regular stays off until you enable it and choose a model in `~/.config/gruve/config.toml`.
 
 ```toml
-[converse]
+[converse] # Number One · Regular
 enabled = true
 model = "…"       # which model directs, as `npi-nightly models` lists it: provider/model
 thinking = "…"    # off, minimal, low, medium, high, xhigh or max

@@ -66,6 +66,8 @@ Set capture limits, speech detection and sound gates where available. In Segment
 
 **Pipeline** chooses the text processing steps. Delivery is shared across ordinary pipelines. A terminal action replaces pasting and requires confirmation when selected. The preset and input method are separate links, so check both after a storage error. **Overlay** controls word preview and lets you hide the latest result on the home page. **History** still stores both versions for review and copying. The menu can also control read-aloud voices, phone input, sounds and installed Number One assistants. Opening it never turns on an assistant.
 
+**Number One** uses the `[converse]` settings table. Regular reads `config.toml` in the GRUVE settings folder. The Codex trial always reads `gruve/converse/codex.toml` under your configuration directory, even if Regular still uses the old folder. You can [check either profile](../service/converse/README.md#which-settings-does-number-one-use) without starting the assistant. Changing a dictation pipeline leaves both profiles alone.
+
 ### Queue and history
 
 Press the same toggle again as soon as capture stops. The microphone closes and the WAV is finalized before the stop acknowledgment. After stop, Segmented and Streaming each allow another recording while earlier requests or filters run. The foreground indicator follows the newest recording. `gruve status` and `gruve subscribe` include a `queue` with times, engine names and progress, without the dictation text. Optional `[sounds]` start/stop commands mark capture transitions.
