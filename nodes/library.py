@@ -17,6 +17,9 @@ class Value(str):
     `data` is what functions attached on the way: return Value(text, language="en") to attach something.
     """
 
+    origin: str
+    data: dict
+
     def __new__(cls, text="", **data):
         value = super().__new__(cls, text)
         value.origin, value.data = "", data
@@ -95,7 +98,7 @@ def append(text, path):
 # Wait --------------------------------------------------------------------------------------
 
 
-def first(*values):
+def first(*values) -> Value:
     """Take whichever comes first and stop the others. One that fails or is empty does not count.
 
     For a fixed order of preference, write `polished or heard` instead.
@@ -104,7 +107,7 @@ def first(*values):
     return next((value for value in values if value), None)
 
 
-def within(value, seconds=4):
+def within(value, seconds: float = 4):
     """Stop waiting for a value that takes longer than this, or that fails: `within(answer) or heard`."""
     # In a graph the run counts from when the value starts being made. Elsewhere it is already here.
     return value
