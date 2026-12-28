@@ -271,3 +271,32 @@ class BridgeTest(Case):
         with self.assertRaisesRegex(daily.Unusable, 'not a folder'):
             daily.write_bridge(path, there / 'nowhere')
         self.assertEqual(self.cli('use', path, there)[0], 0)
+
+    def test_a_name_that_dictation_already_runs_is_not_given_to_another_file(self):
+        mine = self.graph('(heard | upper | paste,)', 'personal/notes.py')
+        other = self.graph('(heard | lower | paste,)', 'work/notes.py')
+        there = self.root.parent / 'gruve-presets'
+        there.mkdir()
+        _, node = daily.write_bridge(mine, there, self.root)
+        before = node.read_text()
+        code, _, said = self.cli('use', self.root / 'nowhere' / 'notes.py', there)   # A path with a slip in it.
+        self.assertEqual((code, node.read_text()), (2, before))
+        self.assertIn('is not a post-processor that can be read', said)
+        with self.assertRaisesRegex(daily.Unusable, f'notes.post.py in .* already runs {mine}'):
+            daily.write_bridge(other, there, self.root)
+        self.assertEqual((node.read_text(), daily.runs_now(node)), (before, mine))
+        moved = mine.rename(mine.with_name('diary.py'))                # What it ran is gone: the name is free again.
+        daily.write_bridge(other, there, self.root)
+        self.assertEqual(daily.runs_now(node), other)
+        self.assertIsNotNone(daily.bridge_for(other, there))
+        self.assertIsNone(daily.bridge_for(moved, there))
+
+    def test_nothing_is_written_through_a_link(self):
+        path = self.graph('(heard | paste,)', 'cleanup.py')
+        there = self.root.parent / 'gruve-presets'
+        there.mkdir()
+        outside = self.root.parent / 'outside.py'
+        (there / 'cleanup.editor.py').symlink_to(outside)              # It points at nothing yet.
+        with self.assertRaisesRegex(daily.Unusable, 'cleanup.editor.py in .* is a link'):
+            daily.write_bridge(path, there)
+        self.assertEqual((outside.exists(), sorted(entry.name for entry in there.iterdir())), (False, ['cleanup.editor.py']))

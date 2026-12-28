@@ -6,8 +6,10 @@ form, `source → node → paste`, and the one function that node calls. The fun
 from where it lies and runs the saved file. So what was made in the editor is what dictation runs,
 GRUVE keeps the order of the pastes, and a model is asked by GRUVE itself, with its keys.
 """
+import ast
 import io
 from pathlib import Path
+import re
 
 from .envelope import Just
 from .folders import Home
@@ -15,6 +17,7 @@ from .running import run
 from .world import Live
 
 MARK = 'Written by the GRUVE post-processor editor.'
+_FILE = re.compile(r'^FILE = (.+)$', re.M)
 GRAPH = '''#!/usr/bin/env python3
 """{name}. {mark}
 
@@ -106,18 +109,36 @@ def bridge_for(file, folder):
     return (graph, node) if ours else None
 
 
+def runs_now(node):
+    """The saved file that the bridge function in `node` runs, or None if it names none."""
+    try:
+        found = _FILE.search(node.read_text(encoding='utf-8', errors='replace'))
+        return Path(ast.literal_eval(found[1])) if found else None
+    except (OSError, ValueError, SyntaxError):
+        return None
+
+
 def write_bridge(file, folder, home=None):
     """Write the two files that let GRUVE dictation run `file`. Gives their paths.
 
-    A file that is already there is only replaced if this editor wrote it.
+    A file that is already there is only replaced if this editor wrote it, and only if it runs this
+    post-processor or one that is gone. Nothing is written unless both files may be.
     """
     file, folder = Path(file).resolve(), Path(folder).expanduser()
     if not folder.is_dir():
         raise Unusable(f'{folder} is not a folder')
+    if not Home(home or file.parent).is_graph(file):
+        raise Unusable(f'{file} is not a post-processor that can be read')
     graph, node = bridge_paths(file, folder)
     for path in (graph, node):
+        if path.is_symlink():   # Writing would go to where the link points, and GRUVE runs no links.
+            raise Unusable(f'{path.name} in {folder} is a link. Remove it first.')
         if path.exists() and MARK not in path.read_text(encoding='utf-8', errors='replace'):
             raise Unusable(f'{path.name} is already in {folder} and was not written here. Rename one of the two.')
+    other = runs_now(node)
+    if other is not None and other != file and other.is_file():
+        raise Unusable(f'{graph.name} in {folder} already runs {other}. Rename one of the two post-processors, '
+                       f'or delete {graph.name} and {node.name} there to give the name to this one.')
     parts = dict(name=file.stem, mark=MARK, file=str(file), home=str(Path(home or file.parent).resolve()),
                  library=str(Path(__file__).resolve().parent), node=node.name, graph=graph.name)
     node.write_text(NODE.format(**parts), encoding='utf-8')
