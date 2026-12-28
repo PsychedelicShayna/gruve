@@ -16,7 +16,7 @@ import subprocess
 
 from gruve.core.process import installed, refuse_in_test
 
-from . import links, reader, take
+from . import take
 from .folder import read_text, write_text
 from .writer import CannotEdit
 
@@ -84,17 +84,8 @@ def find_sum(data):
 
 def find_models(folder, path):
     """The models by which GRUVE knows whom a file can ask, together with everything that it imports."""
-    found, waiting, known = set(), [path], set()
-    while waiting:
-        file = waiting.pop()
-        if file in known:
-            continue
-        known.add(file)
-        try:
-            module = folder.read_module(file)
-        except (reader.Refused, OSError, UnicodeDecodeError):
-            continue
-        waiting += links.find_imports(module, file)
+    found = set()
+    for module in filter(None, folder.find_imported(path).values()):
         for node in ast.walk(module.tree):
             if isinstance(node, ast.Name) and node.id in OWNERS.values():
                 found.add(node.id)

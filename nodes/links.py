@@ -162,11 +162,11 @@ def follow_moves(module, path, moves):
     return [*dict.fromkeys(edits)]
 
 
-def _find_paths(call):
+def _find_paths(call, names=READS_FILES):
     name = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "attr", "")
-    index = READS_FILES.get(name)
-    if index is None:
+    if name not in names:
         return
+    index = READS_FILES[name]
     given = [*call.args[index:index + 1], *(one.value for one in call.keywords if one.arg == "path")]
     for one in given:
         if isinstance(one, ast.Constant) and isinstance(one.value, str):
@@ -182,10 +182,10 @@ def find_prompts(node):
     return [one.value for one in given if isinstance(one, ast.Constant) and isinstance(one.value, str) and one.value]
 
 
-def find_paths(module):
-    """The files that prompt() and append() name in a file."""
+def find_paths(module, names=READS_FILES):
+    """The files that prompt() and append(), or only one of them, name in a file."""
     return [constant.value for node in ast.walk(module.tree) if isinstance(node, ast.Call)
-            for constant in _find_paths(node)]
+            for constant in _find_paths(node, names)]
 
 
 def find_imports(module, path):

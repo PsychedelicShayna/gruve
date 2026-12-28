@@ -204,6 +204,19 @@ class Folder:
             return Found(file, function) if function else None
         return find_in_python(dotted)
 
+    def find_imported(self, path):
+        """A file with everything that it may import, directly or not: {path: Module, or None if it cannot be read}."""
+        found, waiting = {}, [path]
+        while waiting:
+            file = waiting.pop()
+            if file not in found:
+                try:
+                    found[file] = self.read_module(file)
+                    waiting += links.find_imports(found[file], file)
+                except (reader.Refused, OSError, UnicodeDecodeError):
+                    found[file] = None
+        return found
+
     def find_uses(self, path, name=None):
         """[(path, line, text of the line)] wherever a file, or one function of it, is used."""
         found = []

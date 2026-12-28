@@ -3,6 +3,7 @@ import time
 
 from PySide6.QtCore import QObject, QTimer
 
+from gruve.nodes import links
 from gruve.nodes.writer import find_pins_start
 
 from .bench import make_rows
@@ -42,7 +43,7 @@ class Trying(QObject):
         """Forget the last run."""
         self.runner.stop()
         self.events, self.effects, self.printed, self.done = {}, [], [], None
-        self.texts = {}  # What the open files said when the run began.
+        self.texts = {}  # What each file said that the run used.
         self.is_stale, self.note = False, ""
 
     # The words ----------------------------------------------------------------------------
@@ -78,7 +79,7 @@ class Trying(QObject):
         root = self.wiring.trail[0]
         self.clear()
         self.keep_words()
-        self.texts = {path: find_code(buffer.text) for path, buffer in self.buffers.open_ones.items()}
+        self.texts = {path: self.read_code(path) for path in self.find_used(root.file)}
         self.note = "Running…"
         self.runner.start({"home": str(self.folder.home), "file": root.file, "function": root.graph,
                            "words": self.bench.words.toPlainText(), "drafts": dict(self.folder.drafts)})
@@ -115,7 +116,8 @@ class Trying(QObject):
         self.clear()
         self.dictated = last["words"]
         self.bench.words.setPlainText(last["words"])
-        self.texts = {path: find_code(text) for path, text in last["texts"].items()}
+        self.texts = {path: find_code(buffer.disk) for path, buffer in self.buffers.open_ones.items() if buffer.is_ours}
+        self.texts |= {path: find_code(text) for path, text in last["texts"].items()}
         for event in last["events"]:
             self.hear(event)
         self.note = f"Your last dictation, {say_when(last['when'])}. " + (
@@ -127,8 +129,13 @@ class Trying(QObject):
     def check(self):
         """Find out whether the results still belong to the texts as they are now."""
         if self.events or self.done:
-            before = {path: find_code(buffer.disk) for path, buffer in self.buffers.open_ones.items() if buffer.is_ours}
-            self.is_stale = any(self.read_code(path) != code for path, code in {**before, **self.texts}.items())
+            self.is_stale = any(self.read_code(path) != code for path, code in self.texts.items())
+
+    def find_used(self, path):
+        """Everything that a run of this file may read: what it imports, and the texts of prompts."""
+        modules = self.folder.find_imported(path)
+        prompts = [links.find_paths(module, ["prompt"]) for module in modules.values() if module]
+        return {*modules}.union(*prompts)
 
     def read_code(self, path):
         try:

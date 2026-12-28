@@ -159,10 +159,15 @@ class Files(FilesCase):
         self.assertEqual(self.window.buffers.find_changed(), [])
 
     def test_a_change_from_outside_is_seen_in_a_file_that_is_only_used(self):
+        self.window.trying.run()
+        wait(lambda: self.window.trying.done, what="the run")
+        self.settle()
         self.assertNotIn("shared/text.py", self.window.buffers.open_ones)
+        self.assertFalse(self.canvas.is_stale)
         with open(self.home / "shared/text.py", "w", encoding="utf-8") as file:
             file.write("def trim(text):\n    return text.strip()\n")
         wait(lambda: self.canvas.looks["tidied"].problem == "shared/text.py has no `tidy`.", what="the mark")
+        self.assertTrue(self.canvas.is_stale)
 
     def test_a_change_from_outside_is_seen_after_a_save(self):
         with open(self.home / "notes.py"):  # Pyright keeps the files that it began with, too.
