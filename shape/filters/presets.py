@@ -36,7 +36,6 @@ class Presets:
     def processor_names(self):
         """Keep support files in Studio, out of the dictation and History pickers.
 
-        A new empty folder can still be selected to build its first sequence.
         An existing selection stays visible even if its last step was removed.
         """
         from . import chain
@@ -46,14 +45,12 @@ class Presets:
             try:
                 if name == active or not path.is_dir() or chain.has_manifest(path):
                     return True
-                found = False
                 for child in path.iterdir():
                     if child.name.startswith('.'):
                         continue
                     if executable(child):
                         return True
-                    found = True
-                return not found
+                return False
             except OSError:
                 # Keep the normal explanation for a folder that cannot be read.
                 return True

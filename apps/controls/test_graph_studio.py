@@ -42,6 +42,8 @@ class Workspace(unittest.TestCase):
         self.recorder = Recorder(self.session)
         self.shell = Shell(self.session)
         self.shell.screen_area = QRect(0, 0, 992, 823)
+        from .script_editor import services
+        services(self.shell).wants_vim = False
         self.shell.open(Studio)
         self.shell.show()
         self.page = self.shell.current
@@ -83,7 +85,9 @@ class Workspace(unittest.TestCase):
 
     def test_private_run_shows_wire_values_and_never_changes_live_settings(self):
         p = self.page
-        self.assertEqual(p.doc.adapter, "cleanup-haiku")
+        self.assertEqual(p.doc.owner, "cleanup-haiku")
+        self.assertEqual(p.source.doc.path, self.files / "cleanup-haiku" / "10-cleanup.py")
+        self.assertEqual(p.source.tabs.tabText(1), "system-prompt.md")
         p.file_action("example", "inbox")
         p.bench.go.click()
         self.assertIn("pencil", p.bench.output.toPlainText())
@@ -174,8 +178,10 @@ class Workspace(unittest.TestCase):
         point = p.canvas.blocks["deliver"].sceneBoundingRect().center()
         with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("stats", True)):
             p.new_document("function", add_to=original, origin="said", point=point)
-        self.assertEqual(p.doc.path.name, "stats.py")
-        p.previous()
+        self.assertEqual(p.source.doc.path.name, "stats.py")
+        self.assertIs(p.doc, original)
+        self.assertTrue(p.canvas.isVisible())
+        self.assertTrue(p.source.isVisible())
         for _ in range(100):
             if not p.busy:
                 break
@@ -200,14 +206,16 @@ class Workspace(unittest.TestCase):
         from .script_editor import services
         services(self.shell).wants_vim = False
         p = self.copy()
-        p.show_mode(False)
+        p.display_selection(p.doc.path)
+        p.layout_mode("source")
         p.source.code.set_vim(False)
         self.settle()
-        self.assertFalse(p.doc.graph)
+        self.assertTrue(p.page.isHidden())
         self.assertEqual(p.doc.source.count("serial"), 1)
         p.source.code.replace_all(p.doc.source.replace("serial", "first"))
         self.settle()
-        p.show_mode(True)
+        p.sync_diagram()
+        p.layout_mode("split")
         self.assertTrue(p.doc.graph)
         self.assertEqual(p.canvas.diagram.names["dates"].when, "first")
         self.assertTrue(p.doc.dirty)
@@ -240,6 +248,38 @@ class Workspace(unittest.TestCase):
         self.assertEqual(call.rewrite(adapter, ModelDialog(self.page, call).options()), adapter)
         self.assertEqual(definition("ask")[0].name, "models.py")
 
+    def test_create_edit_test_and_save_linked_code_without_leaving_the_graph(self):
+        p = self.page
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("My notes", True)):
+            p.sidebar.create.click()
+        self.settle()
+        graph, code = self.files/"My notes.post.py", self.files/"My notes.py"
+        self.assertEqual(p.doc.path, graph)
+        self.assertEqual(p.source.doc.path, code)
+        self.assertIn(code.name, graph.read_text())
+        self.assertEqual(p.source.code.text(), code.read_text())
+        p.source.code.replace_all("def process(value): return value.map(str.title)\n")
+        self.settle()
+        p.bench.load("test input")
+        p.test_file()
+        self.assertEqual(p.bench.output.toPlainText(), "Test Input")
+        self.assertEqual(code.read_text(), studio.STARTER)
+        self.assertFalse(p.apply_button.isEnabled())
+        p.canvas.scene().clearSelection()
+        p.canvas.blocks["said"].setSelected(True)
+        self.settle()
+        self.assertEqual(p.source.doc.path, graph)
+        p.canvas.scene().clearSelection()
+        p.canvas.blocks["My_notes"].setSelected(True)
+        self.settle()
+        self.assertEqual(p.source.doc.path, code)
+        self.assertIn("str.title", p.source.code.text())
+        p.save()
+        self.assertIn("str.title", code.read_text())
+        self.assertTrue(p.apply_button.isEnabled())
+        p.apply_button.click()
+        self.assertEqual(self.home.preset(), graph.name)
+
     def test_no_clipping_at_the_reported_window_size(self):
         p = self.copy("reading-card")
         for key in (None, "headline", "card", ("card", 0)):
@@ -248,5 +288,7 @@ class Workspace(unittest.TestCase):
             self.assertLessEqual(p.inner.width(), p.viewport().width())
             self.assertLessEqual(p.inner.height(), p.viewport().height())
             self.assertGreater(p.canvas.width(), 500)
-            self.assertGreater(p.canvas.height(), 200)
+            self.assertGreaterEqual(p.canvas.height(), 112)
+            self.assertTrue(p.source.code.isVisible())
+            self.assertGreater(p.source.code.height(), 100)
             self.assertGreater(p.bench.input.width(), 150)

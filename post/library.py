@@ -88,21 +88,40 @@ def _stage(stack, file, text, mode, *, directory=None):
 
 
 def save(home, file, text, expected):
+    return save_many(home, {file: (text, expected)})[file]
+
+
+def save_many(home, changes, *, check=None):
+    """Publish linked edits together. Keep the old files until the whole change passes."""
+    root = home.presets
     with chain.lock(home, timeout=.5), ExitStack() as stack:
-        file = checked(home.presets, file, exists=expected is not None)
-        if expected is None:
-            destination(home.presets, file.parent, file.name)
-            mode = 0o700 if file.name.endswith(".post.py") and file.parent == home.presets else 0o600
-        else:
+        if any(expected is not None for _, expected in changes.values()):
             stack.enter_context(chain.scripts_in_use(home, replacing=True))
-            mode = expected[2]
-            if identity(file) != expected:
-                raise ValueError("This file changed on disk. Save a copy or reopen it.")
-        pending = _stage(stack, file, text, mode)
-        if expected is not None and identity(file) != expected:
-            raise ValueError("File changed while saving. Reopen it first.")
-        library.rename(pending, file, exchange=expected is not None)
-        return identity(file)
+        staged = {}
+        for file, (text, expected) in changes.items():
+            file = checked(root, file, exists=expected is not None)
+            if expected is None:
+                destination(root, file.parent, file.name)
+                mode = 0o700 if file.name.endswith(".post.py") and file.parent == root else 0o600
+            else:
+                mode = expected[2]
+                if identity(file) != expected:
+                    raise ValueError(f"{file.name} changed on disk. Save a copy or reload it.")
+            staged[file] = (_stage(stack, file, text, mode), expected)
+        published = []
+        try:
+            for file, (pending, expected) in staged.items():
+                if expected is not None and identity(file) != expected:
+                    raise ValueError(f"{file.name} changed while saving. Reload it first.")
+                library.rename(pending, file, exchange=expected is not None)
+                published.append((file, pending, expected is not None))
+            if check is not None:
+                check()
+            return {file: identity(file) for file in staged}
+        except BaseException:
+            for file, pending, replaced in reversed(published):
+                library.rename(file, pending, exchange=replaced)
+            raise
 
 
 def _translated(path, old, new):

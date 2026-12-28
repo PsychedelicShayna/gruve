@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox
 
 from ...post import library, studio, syntax
 from ...post.diagram import Wire
-from ...post.files import checked
+from ...post.files import checked, program
 from ...shape.filters import source_files
 from . import graph_reference
 from .theme import GOLD
@@ -27,6 +27,10 @@ class Actions:
     def files(self, action, data):
         if action == "open":
             self.open_path(data)
+        elif action == "source":
+            self.display_selection(Path(os.path.abspath(data)))
+        elif action == "make":
+            self.create_processor(use=data)
         elif action == "definition":
             path, row = graph_reference.definition(data)
             if path not in self.docs:
@@ -48,12 +52,14 @@ class Actions:
             self.shell.notify("Reloaded saved files. Drafts are still open.")
         elif action == "new":
             self.new_document(data)
+        elif action == "new-here":
+            self.create_processor(folder=data)
         elif action == "attach":
             if not self.doc.graph:
                 if not self.last_graph or self.last_graph.readonly:
-                    self.open_processor(None)
-                else:
-                    self.visit(self.last_graph)
+                    self.create_processor(use=data)
+                    return
+                self.visit(self.last_graph)
             self.attach(data)
         elif action == "uses":
             self.show_uses(data)
@@ -76,22 +82,16 @@ class Actions:
         root = studio.EXAMPLES if example else self.root
         path = checked(root, path)
         if path.is_dir():
-            if path.parent == self.root:
-                self.current_name = path.name
-                self.open_processor(path.name)
-            elif item := self.sidebar.tree.items.get(path):
+            if item := self.sidebar.tree.items.get(path):
                 item.setExpanded(True)
             return
-        self.visit(studio.open_file(root, path, readonly=example))
+        self.visit(self.buffer(path))
 
     def reload_unchanged(self):
         doc = self.doc
-        self.docs = {path: item for path, item in self.docs.items() if item.dirty or item.readonly or
-                     item.pending and not item.adapter}
+        self.docs = {path: item for path, item in self.docs.items() if item.dirty or item.pending}
         if doc.path in self.docs:
-            return
-        if doc.adapter:
-            self.open_processor(doc.adapter)
+            self.render()
         elif doc.path.exists():
             self.open_path(doc.path)
         else:
@@ -144,15 +144,10 @@ class Actions:
             doc = self.doc
             self.docs.clear()
             self.trail.clear()
-            self.current_name = self.active
             self.doc = self.last_graph = None
             self.refresh()
             if doc.path.is_relative_to(previous):
                 self.open_path(target / doc.path.relative_to(previous))
-            elif doc.adapter and self.root / doc.adapter == previous:
-                self.open_processor(target.name)
-            elif doc.adapter:
-                self.open_processor(doc.adapter)
             elif doc.path.is_relative_to(self.root) and doc.path.is_file():
                 self.open_path(doc.path)
             else:
@@ -164,20 +159,50 @@ class Actions:
         self.run(lambda: library.move(home, previous, target, entry.stamp), lambda count: self.safe(lambda: done(count)),
                  finally_=self.finished, finish_on_close=True)
 
+    def create_processor(self, *, use=None, folder=None):
+        if use and (item := self.docs.get(use)) and item.dirty:
+            raise ValueError(f"Save {use.name} before making a post-processor from it.")
+        folder = folder or self.root
+        if use:
+            text = f"Name for the .post.py graph that calls {use.relative_to(self.root)}"
+            proposed = studio.unique(self.root, use.stem, ".post.py").name.removesuffix(".post.py")
+        else:
+            location = "" if folder == self.root else f" in {folder.relative_to(self.root)}"
+            text = ("Name your post-processor\n\nCreates a .post.py graph and a Python function" + location +
+                    ".\nThe function starts by tidying spaces. Edit it and run a test.")
+            proposed = "Tidy words"
+            index = 1
+            while (self.root / (proposed + ".post.py")).exists() or (folder / (proposed + ".py")).exists():
+                index += 1
+                proposed = f"Tidy words {index}"
+        name, ok = QInputDialog.getText(self, "New post-processor", text, text=proposed)
+        if not ok:
+            return
+        doc = studio.make_processor(self.home, name.strip(), use=use, folder=folder)
+        doc.owner = doc.path.name
+        self.sidebar.search.clear()
+        self.refresh()
+        self.visit(doc)
+        self.session.saved.emit()
+        self.shell.notify(f"Created {doc.path.name}", delay=1500)
+
     def new_document(self, kind, *, add_to=None, origin=None, point=None):
+        if kind == "graph":
+            self.create_processor()
+            return
         path = self.sidebar.path()
-        parent = self.root if kind == "graph" or path is None else path if path.is_dir() else path.parent
+        parent = self.root if path is None else path if path.is_dir() else path.parent
         if add_to:
             parent = add_to.path.parent
         title, base, ext, source = {
-            "graph": ("Post-processor", "untitled", ".post.py", studio.initial()),
             "folder": ("Folder", "functions", "", ""),
             "prompt": ("Prompt", "instructions", ".md", "Describe the task here.\n"),
             "function": ("Python function", "format_text", ".py", studio.NEW_FUNCTION),
             "model": ("Model function", "rewrite", ".py", studio.NEW_MODEL),
         }[kind]
         proposed = studio.unique(parent, base, ext).name
-        name, ok = QInputDialog.getText(self, "New " + title.lower(), f"{title} in presets/{parent.relative_to(self.root)}",
+        where = parent.relative_to(self.root.parent)
+        name, ok = QInputDialog.getText(self, "New " + title.lower(), f"{title} in {where}",
                                         text=proposed)
         if not ok:
             return
@@ -194,7 +219,7 @@ class Actions:
         self.sidebar.reveal(target)
         if add_to:
             self.attach(target, origin, point)
-        if kind != "folder":
+        elif kind != "folder":
             self.open_path(target)
         self.session.saved.emit()
         self.shell.notify("Created " + name)
@@ -206,7 +231,7 @@ class Actions:
                 self.copy_example()
             elif doc.pending:
                 self.write_copy(doc)
-            elif doc.dirty:
+            elif any(item.dirty for item in studio.related(self.root, doc, self.docs)):
                 self.write(doc)
             else:
                 self.shell.notify("No unsaved changes")
@@ -251,61 +276,72 @@ class Actions:
         self.write(new, previous=doc)
 
     def write(self, doc, *, previous=None):
-        if doc.path.name.endswith(".post.py"):
-            if doc.graph:
-                syntax.read(doc.source).diagram.validate(runnable=True)
-            elif not studio.callable_source(doc.source):
+        group = studio.related(self.root, doc, self.docs)
+        changes = {d.path: (d.source, d.stamp) for d in group if d.dirty or d.pending}
+        if not changes:
+            return
+        for item in group:
+            if not item.path.name.endswith(".post.py"):
+                continue
+            if item.graph:
+                syntax.read(item.source).diagram.validate(runnable=True)
+            elif not studio.callable_source(item.source):
                 raise ValueError("A post-processor needs a graph or a process(value) function.")
-        if doc.path.parent == self.root and doc.path.name.endswith(".post.py") and not source_files.python_header(
-                doc.source.partition("\n")[0]):
-            raise ValueError("Keep a Python shebang on the first line of a selectable graph.")
-        home, source = self.home, doc.source
+            if item.path.parent == self.root and not source_files.python_header(item.source.partition("\n")[0]):
+                raise ValueError("Keep a Python shebang on the first line of a selectable graph.")
+        home, root = self.home, self.root
         self.busy = True
         self.status()
-        if self.source and not self.doc.graph:
-            self.source.code.setEnabled(False)
+        self.source.code.setEnabled(False)
+        self.page.setEnabled(False)
 
-        def done(stamp):
-            doc.stamp, doc.original, doc.adapter = stamp, source, ""
+        def check():
+            if doc.path.name.endswith(".post.py"):
+                program(root, doc.path)
+
+        def done(stamps):
+            for item in group:
+                if item.path in stamps:
+                    item.stamp, item.original = stamps[item.path], changes[item.path][0]
+                    if self.source.doc is item:
+                        self.source.code.mark_saved(item.original)
             if previous:
                 if previous.pending:
                     self.docs.pop(previous.path, None)
                     if previous is self.doc:
                         self.doc = None
+                doc.owner = studio.owner_of(root, doc.path)
                 self.visit(doc)
             if doc.graph:
                 self.moved()
-            else:
-                self.source.code.mark_saved(source)
+            self.source.files(self.source_paths, self.source.doc.path)
             self.session.saved.emit()
-            self.shell.notify(f"Saved {doc.path.name}")
+            self.shell.notify("Saved " + ", ".join(p.name for p in changes))
 
-        self.run(lambda: library.save(home, doc.path, source, doc.stamp), done, finally_=self.finished,
+        self.run(lambda: library.save_many(home, changes, check=check), done, finally_=self.finished,
                  change="Save post-processor", finish_on_close=True)
 
     def finished(self):
         self.busy = False
-        if self.source:
-            self.source.code.setEnabled(True)
+        self.source.code.setEnabled(True)
+        self.page.setEnabled(True)
         self.status()
         self.elide()
 
     def apply(self):
         def choose():
-            if self.doc.dirty:
+            if any(d.dirty for d in studio.related(self.root, self.doc, self.docs)):
                 raise ValueError("Save changes before applying.")
-            if self.doc.pending and not self.doc.adapter:
-                raise ValueError("Save a copy before applying.")
-            self.apply_named(self.doc.name)
+            name = self.doc.owner
+            if not name or studio.direct_file(self.root, name) != self.doc.path:
+                raise ValueError("This selection changed. Refresh the files before applying.")
+            self.apply_named(name)
         self.flush(choose)
 
     def document_menu(self):
         menu = QMenu(self)
         menu.addAction("Save as…").triggered.connect(self.save_as)
         menu.addAction("Reload saved file").triggered.connect(self.reload_file)
-        if self.current_name and not self.current_name.endswith(".post.py"):
-            action = menu.addAction(f"Step settings for {self.current_name}…")
-            action.triggered.connect(lambda: self.edit_named(self.current_name))
         menu.addAction("New post-processor…").triggered.connect(lambda: self.file_action("new", "graph"))
         self.popup(menu, self.file_menu)
 
@@ -316,8 +352,8 @@ class Actions:
                 return
             self.docs.pop(d.path, None)
             self.doc = None
-            if d.adapter or d.pending:
-                self.open_processor(d.adapter or None)
+            if d.pending:
+                self.open_processor(None)
             elif d.path.is_relative_to(self.root) or d.path.is_relative_to(studio.EXAMPLES):
                 self.open_path(d.path)
             else:
@@ -328,8 +364,7 @@ class Actions:
         if self.opening:
             return
         if operation == "changed":
-            self.bench.reset()
-            self.status()
+            self.sync_editor(self.source.code.text())
         elif operation == "close":
             if data:
                 self.reload_file()
@@ -341,13 +376,13 @@ class Actions:
             self.file_action(operation, data)
 
     def definition(self):
-        if self.doc.graph:
+        if self.doc.graph and self.canvas.hasFocus():
             self.diagram_action("open", self.canvas.selected_key())
         else:
             self.source.definition()
 
     def insert(self, text):
-        if self.doc.graph or self.doc.readonly:
+        if self.source.isHidden() or self.source.doc.readonly:
             self.shell.notify("Open an editable source file to insert a snippet.", GOLD)
             return
         self.source.code.setFocus()
@@ -376,7 +411,8 @@ class Actions:
                 return
             b = diagram.names[data]
             if not b.path:
-                self.show_mode(False)
+                self.display_selection(d.path)
+                self.layout_mode("source")
                 return
             path = self.node_path(b)
             if op == "uses":
@@ -433,6 +469,8 @@ class Actions:
         doc.edit(rewrite, focus=key, positions=positions)
         self.bench.reset()
         self.canvas.show_diagram(diagram, doc.positions, key, fit=not bool(doc.positions))
+        self.follow.stop()
+        self.display_selection()
         self.status()
 
     def attach(self, path, origin=None, point=None, *, paste=False):

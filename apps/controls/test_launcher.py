@@ -546,8 +546,13 @@ class RealTimelineTests(LauncherCase):
         page = self.chooser("cleanup-haiku")
         page.edit.click()
         studio = self.shell.current
-        self.assertEqual(studio.doc.adapter, "cleanup-haiku")
+        self.assertEqual(studio.doc.owner, "cleanup-haiku")
+        self.assertEqual(studio.doc.path, self.home.presets/"cleanup-haiku"/"10-cleanup.py")
         studio.apply_button.click()
+        for _ in range(100):
+            if self.shell.current is not studio:
+                break
+            QTest.qWait(15)
         self.assertIsInstance(self.shell.current, ApplyPage)
         self.assertEqual(self.home.preset(), "cleanup-luna")
         QTest.keyClick(self.shell.current.decision.use, ENTER)

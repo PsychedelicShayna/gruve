@@ -10,7 +10,7 @@ import re
 from ..shape.filters import source_files, stages
 from . import library, syntax
 from .diagram import Diagram, Wire
-from .files import checked, identity
+from .files import checked, identity, program, references
 
 EXAMPLES = Path(__file__).parent.resolve() / "examples"
 DEMOS = {
@@ -24,6 +24,12 @@ NEW_FUNCTION = '''from gruve.post import Value
 def process(value: Value) -> Value:
     """Change this function, then try it on a phrase."""
     return value.map(str.strip)
+'''
+STARTER = '''from gruve.post import Value
+
+
+def process(value: Value) -> Value:
+    return value.map(lambda text: " ".join(text.split()))
 '''
 NEW_MODEL = '''from gruve.post import Model, Value, ask
 
@@ -70,7 +76,7 @@ class Document:
     source: str
     stamp: tuple | None
     original: str = field(init=False)
-    adapter: str = ""
+    owner: str = ""
     readonly: bool = False
     focus: object = None
     positions: dict = field(default_factory=dict)
@@ -98,7 +104,7 @@ class Document:
 
     @property
     def name(self):
-        return self.adapter if self.adapter and not self.dirty else self.path.name
+        return self.owner or self.path.name
 
     @property
     def python(self):
@@ -128,7 +134,7 @@ class Document:
         if self.readonly:
             raise ValueError("Make a copy first.")
         self.stamp = library.save(home, self.path, self.source, self.stamp)
-        self.original, self.adapter = self.source, ""
+        self.original = self.source
 
 
 def open_file(root, path, *, readonly=False):
@@ -138,28 +144,90 @@ def open_file(root, path, *, readonly=False):
     return Document(file, text, stamp, readonly=readonly or file.suffix not in (".py", ".md", ".txt"))
 
 
+def direct_file(root, name):
+    """An older selection can name a directory. Never give that directory a fictitious source."""
+    file = checked(root, root / name)
+    if file.is_file() and file.name.endswith(".post.py"):
+        return file
+    steps = stages.preset_stages(file)
+    if len(steps) != 1 or not isinstance(steps[0], Path):
+        raise ValueError("This selection has several steps or no single entry file.")
+    return checked(root, steps[0])
+
+
 def from_processor(root, name):
-    """Expose a compatible old executable as a linked, unsaved graph. Leave its owner intact."""
     if not name:
         return Document(unique(root, "untitled", ".post.py"), initial(), None)
-    file = checked(root, root / name)
-    if file.name.endswith(".post.py") and file.is_file():
-        return open_file(root, file)
-    paths = stages.preset_stages(file)
-    graph = syntax.read(syntax.create()).diagram
-    previous = "said"
-    if not paths:
-        raise ValueError("This folder has no executable steps. Open a file or create a graph.")
-    for path in paths:
-        if not isinstance(path, Path) or path.suffix != ".py":
-            raise ValueError("This post-processor has its own steps. Open its files or use Step settings.")
-        script = open_file(root, path)
-        if not callable_source(script.source):
-            raise ValueError(f"{path.name} runs as a standalone script. Open it in Files.")
-        graph, previous = graph.add(str(path.relative_to(root)), previous)
-    graph, _ = graph.add(origin=previous, kind="paste")
-    dest = unique(root, file.stem, ".post.py")
-    return Document(dest, syntax.create(graph), None, adapter=name)
+    file = direct_file(root, name)
+    doc = open_file(root, file)
+    doc.owner = name
+    return doc
+
+
+def owner_of(root, path):
+    """Only show Apply for a file that is itself the complete runnable selection."""
+    name = path.relative_to(root).parts[0]
+    try:
+        return name if direct_file(root, name) == path else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def linked_paths(doc):
+    if not doc.python:
+        return ()
+    paths = [Path(os.path.abspath(doc.path.parent / item.path)) for item in references(doc.source)]
+    if source_files.paired_prompt(doc.source):
+        paths.append(doc.path.with_suffix(".md"))
+    return tuple(dict.fromkeys(paths))
+
+
+def related(root, doc, opened):
+    """Find linked drafts, including those behind an unopened saved graph."""
+    dirty = {path: d for path, d in opened.items() if d is not doc and d.dirty}
+    if not dirty or not doc.path.is_relative_to(root):
+        return [doc]
+    result, seen, todo = [doc], {doc.path}, list(linked_paths(doc))
+    while dirty and todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        if len(seen) > 1024:
+            raise ValueError("Too many linked files to collect the drafts.")
+        if item := dirty.pop(path, None):
+            result.append(item)
+        if path.suffix == ".py":
+            try:
+                item = opened.get(path) or open_file(root, path)
+            except (OSError, ValueError):
+                continue
+            todo.extend(linked_paths(item))
+    return result
+
+
+def make_processor(home, name, *, use=None, folder=None):
+    """Create the entry last. The recorder can never observe it without its function."""
+    root = home.presets
+    stem = name.removesuffix(".post.py").removesuffix(".py")
+    if not stem:
+        raise ValueError("Give the post-processor a name.")
+    entry = library.destination(root, root, stem + ".post.py")
+    changes = {}
+    if use is None:
+        function = library.destination(root, folder or root, stem + ".py")
+        changes[function] = (STARTER, None)
+    else:
+        function = checked(root, use)
+        if function.suffix != ".py" or not callable_source(source_files.read(function)):
+            raise ValueError("Choose a Python file with process(value) or transform(text).")
+    base = syntax.read(initial())
+    diagram, key = insert(base.diagram, str(function.relative_to(root)), "said")
+    changes[entry] = (base.write(diagram), None)
+    library.save_many(home, changes, check=lambda: program(root, entry))
+    doc = open_file(root, entry)
+    doc.focus = key
+    return doc
 
 
 def insert(diagram: Diagram, path, parent, *, kind="node"):

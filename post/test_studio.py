@@ -43,16 +43,61 @@ class Documents(unittest.TestCase):
         self.assertEqual(asyncio.run(reprocess.process(self.home, plan, "two words"))[0], "Two Words")
         self.assertIsNone(self.home.preset())
 
-    def test_existing_profile_is_only_a_view_until_saved(self):
+    def test_existing_profile_opens_the_executable_instead_of_unsaved_wiring(self):
         self.home.select_preset("cleanup-haiku")
         doc = studio.from_processor(self.root, self.home.preset())
-        self.assertTrue(doc.pending)
-        self.assertFalse(doc.path.exists())
-        self.assertEqual(doc.adapter, "cleanup-haiku")
-        self.assertEqual(syntax.read(doc.source).diagram.names["cleanup"].path, "cleanup-haiku/10-cleanup.py")
-        doc.save(self.home)
+        self.assertFalse(doc.pending)
+        self.assertFalse(doc.graph)
+        self.assertEqual(doc.path, self.root/"cleanup-haiku"/"10-cleanup.py")
+        self.assertEqual(doc.source, doc.path.read_text())
+        self.assertEqual(doc.owner, "cleanup-haiku")
+        new = studio.make_processor(self.home, "New graph", use=doc.path)
+        self.assertTrue(new.graph)
+        self.assertEqual(syntax.read(new.source).diagram.names["cleanup"].path, "cleanup-haiku/10-cleanup.py")
         self.assertEqual(self.home.preset(), "cleanup-haiku")
-        self.assertEqual(choices.review(self.home, doc.path.name)["step_info"][0]["providers"], ("Anthropic",))
+        self.assertEqual(choices.review(self.home, new.path.name)["step_info"][0]["providers"], ("Anthropic",))
+
+    def test_a_new_processor_is_an_entry_and_one_named_function(self):
+        (self.root/"group").mkdir()
+        self.assertNotIn("group", self.home.processor_names())
+        doc = studio.make_processor(self.home, "Speak clearly", folder=self.root/"group")
+        function = self.root/"group"/"Speak clearly.py"
+        self.assertTrue(doc.graph)
+        self.assertEqual(syntax.read(doc.source).diagram.names[doc.focus].path, "group/Speak clearly.py")
+        self.assertTrue(os.access(doc.path, os.X_OK))
+        self.assertFalse(os.access(function, os.X_OK))
+        self.assertNotIn("group", self.home.processor_names())
+        self.assertEqual(studio.direct_file(self.root, doc.name), doc.path)
+        self.assertFalse(studio.owner_of(self.root, function))
+        plan = reprocess.inspect(self.home, doc.name)
+        self.assertEqual(asyncio.run(reprocess.process(self.home, plan, "a  new   phrase"))[0], "a new phrase")
+        self.assertIsNone(self.home.preset())
+        with self.assertRaises(FileExistsError):
+            studio.make_processor(self.home, "Speak clearly")
+        self.assertFalse((self.root/"Speak clearly.py").exists())
+
+    def test_no_file_is_left_by_dangling_reference(self):
+        child = self.root/"broken.py"
+        child.write_text("from gruve.post import prompt\ndef process(v): return v.with_text(prompt('missing.md'))")
+        with self.assertRaises(FileNotFoundError):
+            studio.make_processor(self.home, "Test", use=child)
+        self.assertFalse((self.root/"Test.post.py").exists())
+
+    def test_linked_edits_rollback_together(self):
+        from .library import save_many
+        doc = studio.make_processor(self.home, "draft")
+        child = studio.open_file(self.root, self.root/"draft.py")
+        child.edit(child.source.replace("split", "rsplit"))
+        doc.edit(doc.source + "# changed\n")
+        opened = {d.path:d for d in (doc, child)}
+        self.assertEqual(studio.related(self.root, doc, opened), [doc, child])
+        def fail():
+            self.assertEqual(child.path.read_text(), child.source)
+            raise ValueError("bad graph")
+        with self.assertRaisesRegex(ValueError, "bad graph"):
+            save_many(self.home, {d.path:(d.source, d.stamp) for d in (doc, child)}, check=fail)
+        self.assertEqual(child.path.read_text(), child.original)
+        self.assertEqual(doc.path.read_text(), doc.original)
 
     def test_two_local_examples_are_real_reusable_programs(self):
         for key, (_, sample) in studio.DEMOS.items():

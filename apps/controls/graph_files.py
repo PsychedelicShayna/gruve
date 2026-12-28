@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 
 from ...post.studio import DEMOS
 from .graph_canvas import MIME, VIOLET
-from .theme import Button, GOLD, MINT, MUTED, SKY, box, font, line, note, pen, rule
+from .theme import Button, GOLD, MINT, MUTED, SKY, box, font, line, pen
 
 STYLE = """
 QFrame#library {background:#19212d; border:1px solid #303e51; border-radius:12px;}
@@ -123,10 +123,9 @@ class Sidebar(QFrame):
         self.api = Button("Reference", lambda: self.tab(1))
         for btn in (self.files, self.api):
             btn.setCheckable(True)
-        self.new = Button("+", self.new_menu, name="Create a file or folder")
-        self.new.setToolTip("New graph, function, prompt or folder")
-        self.new.setFixedWidth(29)
-        layout.addLayout(line((self.files, 1), (self.api, 2), self.new, gap=5))
+        self.new = Button("+ File", self.new_menu, name="Create a file or folder")
+        self.new.setToolTip("New function, prompt or folder")
+        layout.addLayout(line((self.files, 1), (self.api, 2), gap=5))
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         folder = QWidget()
@@ -147,28 +146,19 @@ class Sidebar(QFrame):
         self.tree.setDefaultDropAction(Qt.CopyAction)
         self.tree.setDragEnabled(True)
         self.tree.setAcceptDrops(True)
+        self.tree.itemClicked.connect(self.activated)
         self.tree.itemActivated.connect(self.activated)
-        self.tree.currentItemChanged.connect(self.selected)
         self.tree.customContextMenuRequested.connect(self.context_menu)
         self.tree.moved.connect(lambda old, new: self.action.emit("move", (old, new)))
         self.tree.items = {}
         column.addWidget(self.tree, 1)
-        self.open = Button("Open", lambda: self.action.emit("open", self.path()))
-        self.attach = Button("+ Node", lambda: self.action.emit("attach", self.path()), name="Add file to graph")
-        self.more = Button("•••", lambda: self.context_menu(None), name="File actions")
-        column.addLayout(line((self.open, 1), (self.attach, 1), self.more, gap=4))
-        self.about = note("", MUTED)
-        column.addWidget(self.about)
-        layout.addWidget(rule())
-        examples = line(gap=3)
-        for key, (title, _) in DEMOS.items():
-            example = Button("◇  " + title, lambda ex=key: self.action.emit("example", ex), "link",
-                             name=f"Open {title.lower()} example")
-            example.setToolTip("A local, read-only example you can run or copy")
-            examples.addWidget(example)
-        layout.addLayout(examples)
+        self.create = Button("+ New post-processor", lambda: self.action.emit("new", "graph"), "primary",
+                             name="New post-processor")
+        self.create.setToolTip("Create a runnable Python file and its graph   Ctrl+N")
+        self.examples = Button("Examples", self.examples_menu, "link")
+        column.addLayout(line(self.new, None, self.examples))
+        column.addWidget(self.create)
         self.tab(0)
-        self.selected(None)
 
     def tab(self, index):
         self.stack.setCurrentIndex(index)
@@ -194,7 +184,7 @@ class Sidebar(QFrame):
         for entry in sorted(entries, key=lambda e: (len(e.path.parts), not e.folder, e.path.name.casefold())):
             path = entry.path
             title = path.name
-            if path.parent == self.root and path.name == active:
+            if path == active and not entry.folder:
                 title += "   •"
             item = add(tree.items[path.parent], title, entry.kind, f"{entry.kind}  ·  {path.relative_to(self.root)}")
             item.entry = entry
@@ -218,14 +208,6 @@ class Sidebar(QFrame):
             self.tree.setCurrentItem(item)
             self.tree.scrollToItem(item)
 
-    def selected(self, item, *_):
-        entry = getattr(item, "entry", None)
-        self.open.setEnabled(bool(entry and entry.kind not in ("Protected", "Link")))
-        self.attach.setEnabled(bool(entry and entry.kind in ("Python", "Post-processor")))
-        self.more.setEnabled(bool(entry))
-        self.about.setText("Drag Python to the graph." if self.attach.isEnabled() else
-                           "Drop here to move a file." if not entry or entry.folder else entry.kind)
-
     def filter(self, query):
         query = query.casefold().strip()
         visible = {self.root}
@@ -242,29 +224,56 @@ class Sidebar(QFrame):
             self.action.emit("open", item.entry.path)
 
     def context_menu(self, point):
+        tree = self.tree
         if point is not None:
-            self.tree.setCurrentItem(self.tree.itemAt(point))
-        item = self.tree.currentItem()
-        if not getattr(item, "entry", None):
-            return
-        path = item.entry.path
+            tree.setCurrentItem(tree.itemAt(point))
+        item = tree.currentItem()
+        entry = getattr(item, "entry", None)
         menu = QMenu(self)
-        for text, op in (("Open", "open"), ("Add to graph", "attach"), ("Save a copy…", "copy"),
-                         ("Rename…", "rename"), ("Move to…", "choose-folder"), ("Show uses", "uses")):
-            action = menu.addAction(text)
-            action.triggered.connect(lambda _, key=op: self.action.emit(key, path))
-            if op == "attach":
-                action.setEnabled(self.attach.isEnabled())
-            elif op in ("copy", "uses"):
-                action.setEnabled(not item.entry.folder)
+        if entry and not entry.folder:
+            path = entry.path
+            def command(title, key):
+                menu.addAction(title).triggered.connect(lambda: self.action.emit(key, path))
+            if entry.kind not in ("Link", "Protected"):
+                command("Open file", "open")
+                if entry.kind in ("Python", "Post-processor"):
+                    command("Add to graph", "attach")
+                    if entry.kind == "Python":
+                        command("Make post-processor…", "make")
+                command("Show uses", "uses")
+                if entry.kind in ("Python", "Post-processor", "Markdown") or path.suffix == ".txt":
+                    command("Duplicate…", "copy")
+                menu.addSeparator()
+        else:
+            self.populate(menu, folder=entry.path if entry else self.root)
+            if entry:
+                menu.addSeparator()
+        if entry and entry.kind not in ("Protected", "Link"):
+            menu.addAction("Rename…").triggered.connect(lambda: self.action.emit("rename", entry.path))
+            menu.addAction("Move to…").triggered.connect(lambda: self.action.emit("choose-folder", entry.path))
+        if menu.isEmpty():
+            menu.deleteLater()
+            return
         menu.setAttribute(Qt.WA_DeleteOnClose)
-        menu.popup(self.tree.viewport().mapToGlobal(point) if point is not None
-                   else self.more.mapToGlobal(self.more.rect().bottomLeft()))
+        menu.popup(tree.viewport().mapToGlobal(point if point is not None else tree.visualItemRect(item).bottomLeft()))
+
+    def populate(self, menu, *, folder=None):
+        if folder:
+            menu.addAction("New post-processor…").triggered.connect(
+                lambda: self.action.emit("new-here", folder))
+        for title, key in (("New Python function…", "function"),
+                           ("New model function…", "model"), ("New prompt…", "prompt"), ("New folder…", "folder")):
+            menu.addAction(title).triggered.connect(lambda _, option=key: self.action.emit("new", option))
 
     def new_menu(self):
         menu = QMenu(self)
-        for title, key in (("Post-processor graph…", "graph"), ("Python function…", "function"),
-                           ("Model function…", "model"), ("Prompt…", "prompt"), ("Folder…", "folder")):
-            menu.addAction(title).triggered.connect(lambda _, option=key: self.action.emit("new", option))
+        self.populate(menu)
         menu.setAttribute(Qt.WA_DeleteOnClose)
         menu.popup(self.new.mapToGlobal(self.new.rect().bottomLeft()))
+
+    def examples_menu(self):
+        menu = QMenu(self)
+        for key, (title, _) in DEMOS.items():
+            menu.addAction(title).triggered.connect(lambda _, ex=key: self.action.emit("example", ex))
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.popup(self.examples.mapToGlobal(self.examples.rect().bottomLeft()))
