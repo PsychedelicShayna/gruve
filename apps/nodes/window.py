@@ -524,6 +524,9 @@ class Window(QWidget):
                     self._show_parts()
             elif self.has_graph:
                 self.canvas.refresh()  # The face of a node that stands here may be another one now.
+            if self.source.document is document and self.source.name not in ('', *self.shelf.faces(document.path)):
+                # The node in the source is gone, such as after an undo. The canvas has to follow first.
+                QTimer.singleShot(0, lambda: self._follow_pick(self.canvas.selection))
         self._show_buttons()
         self.folder.soon.start()
 

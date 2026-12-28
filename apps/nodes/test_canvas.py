@@ -99,6 +99,11 @@ class CanvasTests(WindowCase):
         QTest.keyClicks(self.canvas.card.search, 'append')
         self.press(Qt.Key_Return, on=self.canvas.card.search)
         self.assertEqual(self.body[-2:], ['append(framed),', 'framed,'])  # Nothing comes out of it. It is a branch.
+        boxes = [piece.mapRectToScene(piece.rect()) for piece in self.canvas.pieces.values()]
+        self.assertFalse(any(one.intersects(other) for one in boxes for other in boxes if one is not other))
+        self.canvas.pick({'framed'})  # What only branches off is not where the words go.
+        self.canvas.add(self.window.shelf.library['trim'], *self.canvas.find_spot())
+        self.assertEqual(self.body[-2:], ['append(framed),', 'trimmed_2 := trim(framed),'])
 
     def test_a_wire_makes_way_for_a_node_with_its_name(self):
         self.canvas.document.replace(PLAIN.replace('        said,', '        trim := unstumble(said),\n        trim,'))

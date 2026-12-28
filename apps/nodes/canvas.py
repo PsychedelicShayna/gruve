@@ -449,7 +449,10 @@ class Canvas(QGraphicsView):
                     used = {wire.end.pin for wire in self.wires if wire.end.part == piece.id}
                     after = Start(piece.id, next((pin for pin in outputs if pin not in used), outputs[0]))
                     place = place or QPointF(piece.x() + piece.width + 92, piece.y())
-                if last and (not piece.id or [wire for wire in self.wires if wire.end == after] == [last]):
+                # What only branches off, such as a line for a file, does not count as where the words go.
+                onward = [wire for wire in self.wires if wire.end == after and (
+                    not wire.to.id or getattr(wire.to, 'outputs', ('',)))]
+                if last and (not piece.id or onward == [last]):
                     after, before = last.end, ('', last.socket)
             elif last:
                 after, before = last.end, ('', last.socket)

@@ -94,6 +94,7 @@ class Source(QWidget):
         self.strip.setFixedHeight(38)
         box.addWidget(self.strip)
         self.catching_up = 0  # Versions that the editor was given and may not show yet.
+        self.name = ''  # The node whose code is shown, or '' for the whole file.
         self.cursor = 0, 0
         self.at = None  # What is at the cursor: ('Model', …), ('Text', …) or ('name', Known).
         self.typing = QTimer(self, singleShot=True, interval=120)
@@ -123,6 +124,7 @@ class Source(QWidget):
             if not document.is_library:
                 self.editor.mark_saved(document.saved_text)
         place = f'gruve/{document.path.relative_to(LIBRARY)}, read only' if document.is_library else document.key
+        self.name = name
         self.title.setText(name or document.path.name)
         self.note.setText('' if place == self.title.text() else f'in {place}' if name else place)
         self.note.setToolTip(str(document.path))

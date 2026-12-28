@@ -70,6 +70,16 @@ class FolderTests(WindowCase):
         self.assertTrue(source.isAncestorOf(QApplication.focusWidget()))
         self.assertEqual(self.canvas.name, 'main')
 
+    def test_the_source_lets_go_of_a_node_that_is_gone(self):
+        self.canvas.setFocus()
+        self.canvas.pick({'tidy'})
+        self.canvas.group('both')
+        self.canvas.pick({next(part.id for part in self.canvas.drawing.parts if part.calls == 'both')})
+        self.assertEqual(self.window.source.title.text(), 'both')
+        self.canvas.document.undo(-1)
+        QApplication.processEvents()
+        self.assertNotEqual(self.window.source.title.text(), 'both')
+
     def test_a_function_that_becomes_a_graph_is_drawn(self):
         self.window.open(self.home / 'words/names.py')
         document = self.window.find_document(self.home / 'words/names.py')
