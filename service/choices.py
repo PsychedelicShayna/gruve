@@ -1,6 +1,6 @@
 """Review one saved pipeline and apply the same version to subsequent recordings."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import os
 
@@ -21,7 +21,7 @@ def timing(engine):
 def describe(plan):
     return dict(preset=plan.preset, delivery=plan.delivery_name,
                 action=plan.action, steps=[label(stage) for stage in plan.stages],
-                step_info=list(plan.step_info), plan_revision=plan.plan_revision,
+                step_info=list(plan.step_info), plan_revision=plan.plan_revision, separate_preview=plan.separate_preview,
                 editing=plan.luna.mode if plan.luna else 'off')
 
 
@@ -31,9 +31,13 @@ class Choice:
     revision: str
 
     def public(self):
+        consent = self.plan.luna.disclosure() if self.plan.luna else None
+        if self.plan.luna and self.plan.luna.mode == 'preview':
+            consent += (' A separate Preview window can show edits even when Words on screen is off.'
+                        ' Preview changes are temporary.')
         return dict(**describe(self.plan), revision=self.revision,
                     method=self.plan.method,
-                    consent=self.plan.luna.disclosure() if self.plan.luna else None)
+                    consent=consent)
 
 
 def _read(home, name, method):
@@ -80,6 +84,10 @@ def apply(home, request, *, cancelled=None):
             raise ValueError('The delivery method changed. Review it again before applying.')
         if choice.revision != request.get('revision'):
             raise ValueError('This pipeline changed. Review it again before applying.')
+        if request.get('separate_preview') is True:
+            if not plan.luna or plan.luna.mode != 'preview':
+                raise ValueError('Select Luna Preview before authorizing its separate window')
+            plan = replace(plan, separate_preview=True)
         if request.get('preview') is True:
             return plan
         if plan.luna and request.get('allow_luna') is not True:
@@ -99,7 +107,7 @@ def apply(home, request, *, cancelled=None):
         try:
             if not plan.action and old_method != plan.method:
                 home.select_input(plan.method)
-            home.select_preset(plan.preset)
+            home.select_preset(plan.preset, separate_preview=plan.separate_preview)
         except BaseException:
             # Reinstating the link can change the identity to which Luna
             # consent was bound. Never grant new consent during recovery.
@@ -113,11 +121,12 @@ def apply(home, request, *, cancelled=None):
 
 
 def command(home, choice, *, current=None, allow_luna=False, allow_action=False, preview=False,
-            keep_delivery=False):
+            keep_delivery=False, separate_preview=False):
     """Pin the id and start time. A late click must never land on a newer recording."""
     return dict(command='apply-pipeline', root=str(home.root.resolve()), name=choice['preset'],
                 method=choice['method'], revision=choice['revision'],
                 allow_luna=allow_luna, allow_action=allow_action, preview=preview, keep_delivery=keep_delivery,
+                separate_preview=separate_preview,
                 current={k: current[k] for k in ('id', 'started')} if current else None)
 
 

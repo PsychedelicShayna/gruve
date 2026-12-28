@@ -40,6 +40,7 @@ class Pipeline:
     stages: tuple[Path | Transform | Luna, ...]
     input_method: Path
     method: str | None = None
+    separate_preview: bool = False
     identities: tuple = field(init=False)
     step_info: tuple = field(init=False, compare=False, repr=False)
     plan_revision: str = field(init=False, compare=False, repr=False)
@@ -84,10 +85,11 @@ class Home(Presets, InputMethods):
     def resolve(self):
         self.ensure()
         with chain.lock(self, timeout=.5, follow_root=True, shared=True):
-            plan = Pipeline(self.preset(), self.stages(), self.resolve_input(), self.input_method())
-            if plan.luna:
-                self.check_luna(plan.preset, plan.luna)
-            return plan
+            name, stages = self.preset(), self.stages()
+            separate_preview = False
+            if stages and isinstance(stages[0], Luna):
+                separate_preview = self.check_luna(name, stages[0])
+            return Pipeline(name, stages, self.resolve_input(), self.input_method(), separate_preview)
 
 
 class Execution:
@@ -116,7 +118,8 @@ class Execution:
             return 'This listener has already processed speech.'
         if self.plan.action != candidate.action:
             return 'Changing between a command and pasted text requires a new recording.'
-        if self.live_started and self.plan.luna != candidate.luna:
+        if self.live_started and (self.plan.luna != candidate.luna
+                                  or self.plan.separate_preview != candidate.separate_preview):
             return 'The live editing phase has already started.'
         for i, old in enumerate(self.plan.stages[:self.begun]):
             if i >= len(candidate.stages) or candidate.stages[i] != old:

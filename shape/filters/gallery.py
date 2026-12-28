@@ -148,7 +148,7 @@ class Library:
     def _scan(self, name):
         row = dict(name=name, kind='pipeline', folder=False, files=[], stages=[], error='',
                    action=False, editing='off', needs_approval=False, legacy=False,
-                   repairable=False, models=[], step_info=[])
+                   repairable=False, models=[], step_info=[], separate_preview=False)
         try:
             path = library.preset_path(self.home, name, allow_links=True)
             row['folder'] = path.is_dir()
@@ -170,7 +170,7 @@ class Library:
             if resolved and isinstance(resolved[0], Luna):
                 row['editing'] = resolved[0].mode
                 try:
-                    self.home.check_luna(name, resolved[0])
+                    row['separate_preview'] = self.home.check_luna(name, resolved[0])
                 except ValueError:
                     row['needs_approval'] = True
         except (OSError, ValueError, RecursionError) as exc:
@@ -428,7 +428,8 @@ def _check_prompts(doc, prepared):
             raise ValueError(f'{filename} needs {prompt.name}. Add its prompt before saving.')
 
 
-def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_action=False, references=None):
+def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_action=False, references=None,
+         separate_preview=False):
     """Commit one document. Capture legacy order before adding a file to a folder."""
     with chain.lock(home, shared=True):
         view = Library(home)
@@ -493,8 +494,9 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
                 if approval:
                     # Last fallible step. A failed read above rolls the files back
                     # without disturbing the original selection's approval.
-                    home.approve_luna(name, approval)
+                    home.approve_luna(name, approval, separate_preview=separate_preview is True)
                     result['needs_approval'] = False
+                    result['separate_preview'] = separate_preview is True
                 return result
 
 
