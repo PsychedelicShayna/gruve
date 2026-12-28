@@ -228,6 +228,7 @@ class FileTree(QTreeWidget):
 class FunctionList(QWidget):
     """The functions that every post-processor can use, with what they take and what they are for."""
     chosen = Signal(str)     # Show this one.
+    doubled = Signal(str)    # The second click on the one that was chosen just now.
     added = Signal(str)      # Put this one into the graph.
 
     def __init__(self, functions, path):
@@ -241,7 +242,7 @@ class FunctionList(QWidget):
         self.list = _DraggedList(self)
         name(self.list, "Library")
         self.list.itemClicked.connect(lambda item: self.chosen.emit(item.data(DATA)))
-        self.list.itemDoubleClicked.connect(lambda item: self.added.emit(item.data(DATA)))
+        self.list.itemDoubleClicked.connect(lambda item: self.doubled.emit(item.data(DATA)))
         self.search.returnPressed.connect(lambda: self.list.count() and self.added.emit(self.list.item(0).data(DATA)))
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)

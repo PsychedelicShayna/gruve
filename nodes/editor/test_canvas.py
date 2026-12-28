@@ -1,9 +1,9 @@
 """Everything that somebody does on the canvas becomes a small edit of the source."""
 import unittest
 
-from .testing import WindowCase, drag, press  # This skips all tests where there is no Qt.
+from .testing import WindowCase, click, drag, press, send_mouse  # This skips all tests where there is no Qt.
 
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QEvent, QPointF, Qt
 
 from gruve.nodes.editor import menus
 from gruve.nodes.editor.canvas import Spot
@@ -51,6 +51,20 @@ class Canvas(WindowCase):
         self.window.undo()
         self.settle()
         self.assertEqual(self.read(), NOTES)
+
+    def test_a_double_click_in_the_library_adds_behind_the_selected_node(self):
+        self.canvas.choose(["loud"])
+        rows = self.window.library.list
+        point = rows.visualItemRect(rows.findItems("copy", Qt.MatchStartsWith)[0]).center()
+        click(rows.viewport(), point)
+        self.settle()
+        self.assertEqual((self.canvas.selection, self.window.source.note.text()), ([], "only to read"))
+        send_mouse(rows.viewport(), QEvent.MouseButtonDblClick, point)
+        send_mouse(rows.viewport(), QEvent.MouseButtonRelease, point, held=Qt.NoButton)
+        self.settle()
+        self.assertIn("copy(loud)", self.read_body())
+        self.window.open_file("notes.py")
+        self.assertEqual(self.window.source.note.text(), "not saved")
 
     def test_a_wire_is_pulled_from_one_node_to_the_next(self):
         self.window.add_function("notes.py", "triage", Spot((0, 300)))

@@ -51,6 +51,7 @@ class Window(QMainWindow):
         self.presets = options.gruve_presets
         self.memory = Memory(self.folder.home)
         self.is_leaving = False
+        self.selected_before = []  # The nodes that were selected when somebody clicked into the library.
         self.conflicts = {}   # Files with unsaved changes that somebody else changed, too: path to what to say.
         self.services = EditorServices(libraries=self.find_libraries(), parent=self)
         self.importable = None  # What the files define, as Pyright saw them when it started.
@@ -159,6 +160,7 @@ class Window(QMainWindow):
         tree.rename_wanted.connect(self.filing.rename)
         self.library.chosen.connect(self.show_library)
         self.library.added.connect(lambda name: self.add_function(str(LIBRARY_FILE), name))
+        self.library.doubled.connect(self.add_from_library)
 
         self.bench.node_chosen.connect(lambda id: canvas.graph and id in canvas.graph.nodes and canvas.choose([id]))
         self.bench.place_chosen.connect(self.open_place)
@@ -319,6 +321,7 @@ class Window(QMainWindow):
             self.open_file(row.path, row.function, focuses=focuses)
 
     def show_library(self, function):
+        self.selected_before = self.canvas.selection
         found = next(one for one in self.library.functions if one.name == function)
         self.show_source(LIBRARY_FILE, found.line, found.end_line)
         self.select_users(LIBRARY_FILE, function)
@@ -520,6 +523,11 @@ class Window(QMainWindow):
             self.say(f"{path} cannot be used right now: {problem}", is_bad=True)
             return
         self.wiring.add(choice, spot or self.find_spot())
+
+    def add_from_library(self, function):
+        """A double-click. Its first click selected something else already, but what counts is what was selected."""
+        self.canvas.select(self.selected_before)
+        self.add_function(str(LIBRARY_FILE), function)
 
     def find_spot(self):
         """Where a node goes if nobody says where: behind the selected one."""
