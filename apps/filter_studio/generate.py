@@ -53,11 +53,6 @@ The user explicitly chose terminal action mode. The resulting pipeline must have
 exactly one final executable with suffix .action. An action consumes stdin and owns
 delivery; stdout is ignored and there is NO paste or raw fallback, even on failure.
 Never translate dictated text into arbitrary code, shell commands or key sequences.
-For Vim commands, delegate the fixed allowlisted behavior to the installed helper.
-Example 90-vim.action for Jev (use 'openai' for Luna Decisions):
-#!/usr/bin/env python3
-from gruve.shape.vim.filter import main
-raise SystemExit(main('openrouter'))
 '''
 
 _NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}')

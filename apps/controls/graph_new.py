@@ -48,7 +48,7 @@ class Create(QWidget):
         content.addWidget(self.name)
         self.start = Choice("Starting function")
         self.start.fill([(text, kind) for kind, (text, _, _) in STARTS.items()])
-        self.start.currentIndexChanged.connect(self.preview)
+        self.start.currentIndexChanged.connect(self.change_start)
         self.name.textChanged.connect(self.preview)
         self.kind = caption("Starting function")
         content.addWidget(self.kind)
@@ -72,18 +72,31 @@ class Create(QWidget):
         self.start.setVisible(not use)
         self.kind.setVisible(not use)
         self.cancel.setVisible(self.page.doc is not None)
+        self.start.blockSignals(True)
         self.start.setCurrentIndex(0)
-        base = use.stem if use else "Tidy words"
-        proposed = base
-        index = 1
-        while (self.page.root / (proposed + ".post.py")).exists() or (
-                not use and (folder / (proposed + ".py")).exists()):
-            index += 1
-            proposed = f"{base} {index}"
-        self.name.setText(proposed)
+        self.start.blockSignals(False)
+        self.suggest_name()
         self.preview()
         self.name.setFocus()
         self.name.selectAll()
+
+    def change_start(self):
+        if self.name.text() == self.proposed:
+            self.suggest_name()
+        self.preview()
+
+    def suggest_name(self):
+        base = self.use.stem if self.use else {
+            "tidy": "Tidy words", "blank": "Untitled", "score": "Decision score", "model": "Rewrite text",
+        }[self.start.currentData()]
+        proposed = base
+        index = 1
+        while (self.page.root / (proposed + ".post.py")).exists() or (
+                not self.use and (self.folder / (proposed + ".py")).exists()):
+            index += 1
+            proposed = f"{base} {index}"
+        self.proposed = proposed
+        self.name.setText(proposed)
 
     def preview(self, *_):
         root = self.page.root

@@ -461,7 +461,8 @@ class Studio(Actions, Owner):
         try:
             diagram = syntax.read(d.source).diagram
         except (ValueError, RecursionError) as error:
-            self.drawing_error = str(error)
+            self.drawing_error = ("A function alone won’t paste. Edit a node’s .py file or save a separate copy."
+                                  if studio.callable_source(d.source) else str(error))
             self.follow.stop()
             self.page.hide()
             self.source.show()
