@@ -8,7 +8,7 @@ along it, so the canvas reads like the tuple with its values filled in.
 """
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QBrush, QColor, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsObject, QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
@@ -446,6 +446,15 @@ class Canvas(QGraphicsView):
         scale = min(at_most, room.width() / max(bounds.width(), 1), room.height() / max(bounds.height(), 1))
         self.scale(max(scale, 0.5), max(scale, 0.5))
         self.centerOn(bounds.center())
+
+    def resizeEvent(self, event):
+        """A graph that was all in view stays all in view, as when the source first appears beside the canvas."""
+        before = event.oldSize()
+        whole = before.isValid() and self.mapToScene(QRect(QPoint(0, 0), before)).boundingRect().contains(
+            self.scene().itemsBoundingRect())
+        super().resizeEvent(event)
+        if whole:
+            self.center_on_graph(max(1.0, self.transform().m11()))
 
     def keep_in_view(self):
         """After a node was added: if part of the graph left the view, show all of it again."""

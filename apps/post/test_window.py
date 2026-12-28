@@ -112,6 +112,9 @@ class StartTests(WindowCase):
                          ('Saved', False, False))
         heard, pasted = window.canvas.nodes['heard'], window.canvas.nodes['pasted']
         self.assertLess(abs((heard.pos().y() + heard.height / 2) - (pasted.pos().y() + pasted.height / 2)), 6)  # One row.
+        QTest.qWait(30)                                                # The source has just appeared beside the canvas,
+        canvas = window.canvas                                         # and the graph is still all in view.
+        self.assertTrue(canvas.mapToScene(canvas.viewport().rect()).boundingRect().contains(canvas.scene().itemsBoundingRect()))
 
     def test_a_name_that_cannot_be_used_or_is_taken_is_refused(self):
         window = self.window
