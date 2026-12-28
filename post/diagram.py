@@ -116,7 +116,8 @@ class Diagram:
         return replace(result, outputs=tuple(ends))
 
     def add(self, path="", origin=None, *, kind="node"):
-        base = re.sub(r"[^a-zA-Z0-9_]", "_", Path(path).name.split(".")[0]) or "deliver"
+        filename = re.sub(r"^\d+[-_]", "", Path(path).name)
+        base = re.sub(r"[^a-zA-Z0-9_]", "_", filename.split(".")[0]) or "deliver"
         if not base.isidentifier() or keyword.iskeyword(base) or base in RESERVED:
             base = "use_" + base
         name, index = base, 2
