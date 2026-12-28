@@ -143,7 +143,7 @@ function pythonWorkspace({ api, h, $, addStage, revision, saved }) {
     work(async () => {
       output.textContent = '';
       const result = await post('try', { source: code.value, sample: sample.value });
-      output.textContent = result.output || 'No output';
+      output.textContent = result.skipped ? 'Skipped offline' : result.output || 'No output';
       error.textContent = [result.exit ? 'Exit ' + result.exit : '', result.stderr].filter(Boolean).join('\n');
     });
   }

@@ -109,6 +109,8 @@ def _run(step, scripts, text, cancelled, deadline):
         return 'custom', text, 'Only Python scripts can run offline'
     result = nodes.preview(script.source, text, cancelled, filename=step.name,
                            companions=script.companions, deadline=deadline)
+    if result.get('skipped'):
+        return 'custom', text, result['stderr']
     if result['exit']:
         reason = result['stderr'].strip()[-1024:] or f"Script exited with code {result['exit']}"
         raise ValueError(reason)

@@ -82,6 +82,11 @@ class Sample:
             code = result["exit"]
             text = result["output"]
             extra = result["stderr"]
+            if result.get("skipped"):
+                self.status.setStyleSheet(f"color:{GOLD}")
+                self.status.setText("Skipped offline")
+                self.output.setPlainText(extra)
+                return
             self.status.setStyleSheet(f"color:{GOLD if code or not text.strip() else MINT}")
             self.status.setText(f"Exit {code}" if code else f"Complete · {len(text)} characters"
                                 if text.strip() else "Empty output · Falls back to raw words or cancels an action.")

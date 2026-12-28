@@ -199,3 +199,16 @@ def transform(text):
             self.assertEqual(body['model'], reviewed.model)
             self.assertEqual(body['service_tier'], reviewed.tier)
             self.assertNotIn('synthetic', str(body))
+
+    def test_all_bundled_model_programs_skip_offline_and_do_not_stop_later_steps(self):
+        with patch.object(nodes, '_try', side_effect=AssertionError('No network script launch')):
+            for owner in ('cleanup-haiku', 'cleanup-luna', 'cleanup-xai', 'cleanup-codex'):
+                with self.subTest(owner=owner):
+                    trial = self.attempt(stages=[dict(type='preset', name=owner), dict(type='trim')])
+                    self.assertTrue(trial['ok'])
+                    self.assertEqual(trial['steps'][0]['outcome'], 'skipped')
+                    self.assertTrue(trial['steps'][1]['substituted'])
+                    self.assertEqual(trial['output'], 'blue 🎨')
+            self.assertFalse(nodes.network_imports('# import socket\nimport urllib.parse'))
+            self.assertTrue(nodes.network_imports('from urllib import request as url'))
+            self.assertTrue(nodes.network_imports('from gruve.shape.filters import cleanup'))

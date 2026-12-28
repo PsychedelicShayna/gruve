@@ -163,10 +163,32 @@ def _sample_io(child, sample, cancelled, trial_deadline):
     return out, err
 
 
+def network_imports(source):
+    """A hint for offline trials. The sandbox still isolates every other script."""
+    modules = {'urllib.request', 'http.client', 'socket', 'requests', 'httpx', 'aiohttp',
+               'openai', 'anthropic', 'gruve.shape.filters.cleanup'}
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            imports = [node.module, *(node.module + '.' + alias.name for alias in node.names)]
+        else:
+            continue
+        if modules.intersection(imports):
+            return True
+    return False
+
+
 def preview(source, sample, cancelled, *, filename='node.py', companions=None, deadline=None):
     """Native and web Studio use the same isolated sample runner."""
     if info := source_files.model_info(source):
         return dict(output=sample, stderr=f"Needs {info['provider']}, skipped offline", exit=0, skipped=True)
+    if network_imports(source):
+        return dict(output=sample, stderr='Imports networking code, skipped offline', exit=0, skipped=True)
     # runpy needs no shebang. Omit only the generated comment lines so source
     # locations in the traceback match the function editor's line numbers.
     body = function_body(source)
