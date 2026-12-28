@@ -180,7 +180,7 @@ class GenerateTest(unittest.TestCase):
         self.assertFalse(list(self.home.presets.glob('.generate-*')))
 
     def test_bundled_cleanup_sources_are_selectable_but_bearer_literals_are_not(self):
-        for name in ('cleanup-codex', 'cleanup-xai'):
+        for name in ('cleanup-codex', 'cleanup-xai', 'cleanup-luna', 'cleanup-haiku'):
             path = self.home.presets / name / '10-cleanup.py'
             self.assertEqual(generate._source(path), path.read_text())
         self.target.mkdir()

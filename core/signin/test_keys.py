@@ -22,7 +22,7 @@ class KeyTests(unittest.TestCase):
     def setUp(self):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"XDG_CONFIG_HOME": temp}))
-        self.run_token = self.enterContext(patch.object(keys.subprocess, "run"))
+        self.run_token = self.enterContext(patch.object(subprocess, "run"))
         self.run_token.return_value = subprocess.CompletedProcess([], 0, b"synthetic-old\n")
         self.directory = Path(temp) / "gruve/keys"
         self.path = self.directory / "soniox.b64"

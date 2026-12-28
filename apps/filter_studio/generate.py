@@ -121,7 +121,7 @@ def _validate(name, text, executable):
             raise ValueError('Only Markdown may be added as a non-executable file')
         return
     shebang = text.partition('\n')[0]
-    if shebang in ('#!/usr/bin/env python3', '#!/usr/bin/python3'):
+    if shebang in ('#!/usr/bin/env python3', '#!/usr/bin/python3', '#!/usr/bin/python3 -PS'):
         try:
             compile(text.encode(), name, 'exec', dont_inherit=True)
         except (SyntaxError, ValueError) as exc:

@@ -4,9 +4,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import os
-import secrets
 import stat
-import subprocess
 import sys
 
 from ..paths import command_line, settings_folder
@@ -69,6 +67,7 @@ def load_key(provider: str) -> str:
 
 
 def _store(provider: str, raw: bytes) -> None:
+    import secrets
     with _directory(create=True) as directory:
         name = f".tmp-{secrets.token_hex(16)}"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -116,6 +115,7 @@ def availability() -> dict[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import subprocess
     args = sys.argv[1:] if argv is None else argv
     direct = args[:1] == ["--direct"]
     if direct:
