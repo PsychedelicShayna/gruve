@@ -136,9 +136,12 @@ QScrollBar:horizontal {{ border:0; background:transparent; height:9px; margin:2p
 QScrollBar::handle:horizontal {{ background:#3b4a5f; min-width:30px; border-radius:3px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width:0; height:0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background:none; }}
-QComboBox {{ background:{GROUND}; border:1px solid {EDGE}; border-radius:8px; padding:5px 9px; }}
-QComboBox QAbstractItemView {{ background:{RAISED}; border:1px solid #414f61; selection-background-color:#2c4a4e; }}
-QComboBox::drop-down {{ border:0; width:22px; }}
+QComboBox {{ background:{GROUND}; border:1px solid {EDGE}; border-radius:8px; padding:5px 9px; combobox-popup:0; }}
+QComboBox QAbstractItemView {{ background:{RAISED}; border:1px solid #414f61; selection-background-color:#2c4a4e;
+    outline:0; padding:3px; }}
+QComboBox::drop-down {{ border:0; width:24px; }}
+QComboBox::down-arrow {{ image:none; width:0; height:0; margin-right:10px; border-left:4px solid transparent;
+    border-right:4px solid transparent; border-top:5px solid {MUTED}; }}
 QCheckBox {{ spacing:8px; background:transparent; }}
 QCheckBox::indicator {{ width:15px; height:15px; border-radius:4px; border:1px solid #61718a; background:{GROUND}; }}
 QCheckBox::indicator:checked {{ background:{MINT}; border-color:{MINT}; }}
