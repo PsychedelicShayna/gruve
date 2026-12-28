@@ -36,15 +36,15 @@ def _companion(path):
     return source_files.companion(path) if path.is_file() else None
 
 
-def _paths(path):
+def _paths(path, candidates):
     if path.is_dir():
         return sorted((p for p in path.iterdir() if not p.name.startswith('.')), key=lambda p: p.name)
-    prompt = _companion(path)
+    prompt = source_files.companion(path, candidates=candidates)
     return [path, prompt] if prompt else [path]
 
 
-def _entries(path):
-    for item in _paths(path):
+def _entries(path, candidates=None):
+    for item in _paths(path, candidates):
         if item.is_symlink() or item.name == '__pycache__' and item.is_dir():
             continue
         prompt = ((item != path if path.is_file() else item.name == 'system-prompt.md')
@@ -65,7 +65,7 @@ def _entries(path):
         yield entry
 
 
-def _revision(path):
+def _revision(path, candidates):
     """Review editable files and execution inputs. Ignore logs and runtime caches."""
     if path.is_dir():
         info = path.lstat()
@@ -74,8 +74,11 @@ def _revision(path):
                        or not p.name.startswith('.') and (p.is_symlink() or executable(p)))
     else:
         snapshot = []
-        paths = _paths(path)
+        paths = [path]
         if chain.has_manifest(path):
+            # Preserve the existing order of the prompt and sidecar in the
+            # stamp. Without a sidecar the neighbor below covers both cases.
+            paths = _paths(path, candidates)
             paths.append(chain.manifest(path))
         # Remember name collisions even when a script's prompt is absent.
         neighbor = path.with_suffix('.md')
@@ -124,7 +127,12 @@ class _Index:
         self.home = home
         self.rows, self.graph, self.paths, self.versions = {}, {}, {}, {}
         self.active = home.preset()
-        for name in home.preset_names():
+        names = home.preset_names()
+        self.candidates = {}
+        for name in names:
+            path = home.presets / name
+            self.candidates.setdefault(path.with_suffix('.md'), []).append(path)
+        for name in names:
             self.rows[name] = self._scan(name)
         self.callers = {}
         for caller, deps in self.graph.items():
@@ -151,7 +159,7 @@ class _Index:
                 raise ValueError(f'Pipeline {name!r} contains symlinks. Remove the links before editing.')
             self.paths[name] = path
             row['legacy'] = not chain.has_manifest(path)
-            self.versions[name] = _revision(path)
+            self.versions[name] = _revision(path, self.candidates[path.with_suffix('.md')])
             stages = row['stages'] = chain._read(path)
             self.graph[name] = [s['name'] for s in stages if s['type'] == 'preset']
             row['repairable'] = True
@@ -199,7 +207,7 @@ class Library(_Index):
         path = self.paths[name]
         try:
             row['kind'] = source_files.kind(path) if row['legacy'] else 'pipeline'
-            row['files'] = list(_entries(path))
+            row['files'] = list(_entries(path, self.candidates[path.with_suffix('.md')]))
             row['models'] = [item['model'] for item in row['files'] if item.get('model')]
         except (OSError, ValueError, RecursionError) as exc:
             row['repairable'] = False

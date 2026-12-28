@@ -258,6 +258,42 @@ class LibraryTests(TestCase):
         self.assertEqual(restored['name'], 'third.py')
         self.assertEqual(occupied.read_text(), 'first')
 
+    def test_many_shared_prompts_use_one_listing_and_check_competing_names_again_on_the_next_open(self):
+        root = self.home.presets
+        code = CODE + "from pathlib import Path\nprompt = Path(__file__).with_suffix('.md')\n"
+        for i in range(30):
+            path = root / f'helper-{i}.py'
+            path.write_text(code)
+            path.chmod(0o700)
+            path.with_suffix('.md').write_text(f'instructions {i}')
+        chain.manifest(root / 'helper-5.py').write_text(
+            '{"version":1,"stages":[{"type":"file","name":"self"}]}')
+        listings = []
+        children = Path.iterdir
+
+        def count(folder):
+            if folder == root:
+                listings.append(folder)
+            return children(folder)
+
+        with patch.object(Path, 'iterdir', count):
+            rows = {row['name']:row for row in gallery.catalog(self.home)}
+            self.assertEqual(len(listings), 1)
+        for i in (1, 5):
+            owner, prompt = f'helper-{i}.py', f'helper-{i}.md'
+            item = gallery.read(self.home, owner, prompt)
+            self.assertEqual(item['source'], f'instructions {i}')
+            self.assertEqual(item['stamp'], rows[owner]['revision'])
+            self.assertEqual(len(rows[owner]['files']), 2)
+            conflict = root / f'helper-{i}.other'
+            conflict.write_text(CODE)
+            conflict.chmod(0o700)
+            self.assertEqual(len(self.doc(owner)['entries']), 1)
+            with self.assertRaises(ValueError):
+                gallery.read(self.home, owner, prompt)
+            conflict.chmod(0o600)
+            self.assertEqual(len(self.doc(owner)['entries']), 2)
+
     def test_retire_only_stock_command_folders_and_restore_them_unchanged(self):
         actions = EXAMPLES.parents[1]/'vim/examples'
         for name in ['vim-jev', 'vim-luna']:

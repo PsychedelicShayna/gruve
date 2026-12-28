@@ -91,7 +91,7 @@ def paired_prompt(source):
         return False
 
 
-def companion(path):
+def companion(path, *, candidates=None):
     """Only a named, non-executable Markdown companion belongs to a shared script."""
     if not python_script(path):
         return None
@@ -103,9 +103,14 @@ def companion(path):
             return None
     except (OSError, ValueError):
         return None
-    siblings = [p for p in path.parent.iterdir() if not p.name.startswith('.')
-                and p != path and p.with_suffix('.md') == prompt and python_script(p)]
-    return None if siblings else prompt
+    # A Gallery scan has already listed every executable. Standalone file
+    # operations still check the directory at the point of use.
+    if candidates is None:
+        candidates = path.parent.iterdir()
+    if any(p != path and not p.name.startswith('.') and p.with_suffix('.md') == prompt
+           and python_script(p) for p in candidates):
+        return None
+    return prompt
 
 
 def kind(path):
