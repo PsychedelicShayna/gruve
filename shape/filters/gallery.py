@@ -328,14 +328,17 @@ def _idle(home):
 
 
 @contextmanager
-def _publish(pairs, *, replace_existing=False):
+def _publish(pairs, *, replacing=(), guard=None):
     """Exchange prepared files under the library lock and undo on an ordinary I/O failure."""
     done = []
     try:
-        for staged, target in pairs:
-            exchange = replace_existing and os.path.lexists(target)
-            library.rename(staged, target, exchange=exchange)
-            done.append((staged, target, exchange))
+        # The caller holds the exclusive preset lock. A recorder can reserve
+        # files after these renames, but cannot snapshot a half-finished save.
+        with _idle(guard) if guard else nullcontext():
+            for staged, target in pairs:
+                exchange = target in replacing
+                library.rename(staged, target, exchange=exchange)
+                done.append((staged, target, exchange))
         yield
     except BaseException:
         for staged, target, exchange in reversed(done):
@@ -348,6 +351,13 @@ def _stage(temp, path, prepared, proposed, write_order):
     pairs = []
     staged = temp / path.name
     folder = path.is_dir()
+    if folder and len(prepared) == 1 and not write_order:
+        target, source, mode = next(iter(prepared.values()))
+        if source is not None:
+            draft = temp / target.name
+            files.save(draft, source)
+            draft.chmod(mode)
+            return [(draft, target)]
     if folder and prepared:
         _copy_folder(path, staged)
     for name, (target, source, mode) in prepared.items():
@@ -371,18 +381,54 @@ def _stage(temp, path, prepared, proposed, write_order):
     return pairs
 
 
-def _copy_folder(path, dest):
+def _inventory(path):
+    """Guard the bytes we copy, including runtime files outside a document revision."""
+    entries = {}
+    size = 0
     for member in path.rglob('*'):
         info = member.lstat()
         if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
             raise ValueError('Studio cannot duplicate linked files or special devices')
+        size += info.st_size
+        if len(entries) >= 8192 or size > 256 * 1024 * 1024:
+            raise ValueError('This folder is too large to copy safely. Move large resources outside it first.')
+        entries[member.relative_to(path)] = chain._identity(member)
+    return entries
+
+
+def _copy_folder(path, dest):
+    _inventory(path)
     shutil.copytree(path, dest, symlinks=True)
     chain._files(dest)  # Also reject a link that appeared during staging.
 
 
+def _check_prompts(doc, prepared):
+    """A known cleanup must never lose its instructions as a side effect of Save."""
+    for item in doc['entries']:
+        if 'prompt' not in item:
+            continue
+        filename = item['name']
+        if filename in prepared:  # A removed or rewritten script has its own check below.
+            continue
+        prompt = item['prompt']
+        if prompt in prepared and prepared[prompt][1] is None:
+            raise ValueError(f'{filename} still needs {prompt}. Keep its prompt or remove the script too.')
+    for filename, (target, source, mode) in prepared.items():
+        if source is None or mode != 0o700 or not source_files.model_info(source):
+            continue
+        prompt = (target.with_suffix('.md') if source_files.paired_prompt(source)
+                  else target.with_name('system-prompt.md'))
+        if prompt.name in prepared:
+            present = prepared[prompt.name][1] is not None and prepared[prompt.name][2] == 0o600
+        else:
+            present = prompt.is_file() and not prompt.is_symlink() and not executable(prompt)
+        if not present:
+            raise ValueError(f'{filename} needs {prompt.name}. Add its prompt before saving.')
+
+
 def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_action=False, references=None):
     """Commit one document. Capture legacy order before adding a file to a folder."""
-    with chain.lock(home):
+    with chain.lock(home, shared=True):
         view = Library(home)
         doc = view.document(name)
         if doc['stamp'] != stamp:
@@ -396,6 +442,7 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
                     references[target] != doc['references'].get(target)):
                 raise Changed(f'Review the saved version of {target} before linking it')
         prepared = _prepare(path, doc, changes)
+        _check_prompts(doc, prepared)
         direct = library.active_path(home) if home.active_preset.is_symlink() else None
         if direct and any(source is None and target.resolve() == direct
                           for target, source, _ in prepared.values()):
@@ -413,18 +460,40 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
                                allow_action=allow_action)
         if not native and doc['active'] and (prepared or proposed != doc['stages']):
             raise NativeOnly('Review changes to a pipeline in use in the native Studio.')
-        with TemporaryDirectory(dir=home.presets, prefix='.studio-') as directory:
-            pairs = _stage(Path(directory), path, prepared, proposed, write_order)
-            # Nothing blocks a running script until the actual replacement.
-            with _idle(home) if prepared else nullcontext():
-                final = Library(home)
-                if (name not in final.paths or final.stamp(name) != stamp
-                        or any(t not in final.paths or final.stamp(t) != references[t] for t in introduced)):
-                    raise Changed('The pipeline changed while preparing the save')
-                with _publish(pairs, replace_existing=True):
-                    if approval:
-                        home.approve_luna(name, approval)
-                    return Library(home).document(name)
+        # RENAME_EXCHANGE only for targets that existed at review. A new
+        # script must never replace a non-executable file created in the meantime.
+        replacing = {target for target, _, _ in prepared.values() if os.path.lexists(target)}
+        if not doc['legacy']:
+            replacing.add(chain.manifest(path))
+        copying = (path.is_dir() and prepared and
+                   (write_order or len(prepared) > 1 or any(e[1] is None for e in prepared.values())))
+        if copying:
+            replacing.add(path)
+        snapshot = _inventory(path) if copying else None
+
+    # No preset or script lock while writing drafts or copying large folders.
+    with TemporaryDirectory(dir=home.presets, prefix='.studio-') as directory:
+        temp = Path(directory)
+        pairs = _stage(temp, path, prepared, proposed, write_order)
+        for filename, (target, source, mode) in prepared.items():
+            if source is None:
+                entry = _receipt(temp, name, filename)
+                shutil.copy2(target, entry / 'files' / filename, follow_symlinks=False)
+                pairs.append((entry, _trash_root(home) / entry.name))
+        with chain.lock(home):
+            final = Library(home)
+            if (name not in final.paths or final.stamp(name) != stamp
+                    or any(t not in final.paths or final.stamp(t) != references[t] for t in introduced)
+                    or snapshot is not None and _inventory(path) != snapshot):
+                raise Changed('The pipeline changed while preparing the save')
+            with _publish(pairs, replacing=replacing, guard=home if prepared else None):
+                result = Library(home).document(name)
+                if approval:
+                    # Last fallible step. A failed read above rolls the files back
+                    # without disturbing the original selection's approval.
+                    home.approve_luna(name, approval)
+                    result['needs_approval'] = False
+                return result
 
 
 def _checked(home, name, stamp):
@@ -501,14 +570,14 @@ def duplicate(home, name, stamp, new_name):
 
 
 def rename(home, name, stamp, new_name):
-    with chain.lock(home), _idle(home):
+    with chain.lock(home):
         source = _checked(home, name, stamp)
         chain.check_unreferenced(home, name)
         target = library.new_path(home, new_name)
         active = library.active_path(home)
         if active is not None and active.is_relative_to(source.resolve()):
             raise ValueError('Switch to another pipeline before renaming the one in use')
-        with _publish(_parts(source, target)):
+        with _publish(_parts(source, target), guard=home):
             return Library(home).document(new_name)
 
 
@@ -521,21 +590,55 @@ def _trash_root(home):
     return root
 
 
+def _receipt(parent, name, filename=None):
+    folder = Path(mkdtemp(dir=parent, prefix='item-'))
+    (folder / 'files').mkdir(mode=0o700)
+    files.save(folder / 'name', name)
+    if filename is not None:
+        files.save(folder / 'member', filename)
+    return folder
+
+
+def _read_receipt(folder):
+    contents = folder / 'files'
+    if folder.is_symlink() or contents.is_symlink() or not contents.is_dir():
+        raise ValueError('Cannot restore through a link or missing folder')
+    name = source_files.read(folder / 'name')
+    _validate_filename(name)
+    member = source_files.read(folder / 'member') if os.path.lexists(folder / 'member') else None
+    if member is not None:
+        _validate_filename(member)
+    if not os.path.lexists(contents / (member or name)):
+        raise ValueError('Missing Trash item')
+    return dict(id=folder.name, name=name, filename=member, removed=folder.stat().st_mtime)
+
+
+def trashed(home):
+    """List complete receipts again after Studio closes, most recent first."""
+    with chain.lock(home, shared=True):
+        if not os.path.lexists(home.presets / '.trash'):
+            return []
+        rows = []
+        for folder in _trash_root(home).glob('item-*'):
+            with suppress(OSError, ValueError):
+                rows.append(_read_receipt(folder))
+        return sorted(rows, key=lambda row: row['removed'], reverse=True)
+
+
 def trash(home, name, stamp):
     """Move the entire document. The receipt allows an explicit restore without overwriting."""
-    with chain.lock(home), _idle(home):
+    with chain.lock(home):
         source = _checked(home, name, stamp)
         chain.check_unreferenced(home, name)
         active = library.active_path(home)
         if active is not None and active.is_relative_to(source.resolve()):
             raise ValueError('Switch to another pipeline before removing the one in use')
-        folder = Path(mkdtemp(dir=_trash_root(home), prefix='item-'))
-        dest = folder / 'files'
-        dest.mkdir(mode=0o700)
-        files.save(folder / 'name', name)
-        pairs = _parts(source, dest / name)
-        with _publish(pairs):
-            return dict(id=folder.name, name=name)
+        with TemporaryDirectory(dir=home.presets, prefix='.move-') as directory:
+            folder = _receipt(Path(directory), name)
+            pairs = _parts(source, folder / 'files' / name)
+            pairs.append((folder, _trash_root(home) / folder.name))
+            with _publish(pairs, guard=home):
+                return dict(id=folder.name, name=name)
 
 
 def restore(home, ident):
@@ -545,21 +648,34 @@ def restore(home, ident):
     with chain.lock(home):
         folder = _trash_root(home) / ident
         contents = folder / 'files'
-        if folder.is_symlink() or contents.is_symlink():
-            raise ValueError('Cannot restore through a link')
-        name = source_files.read(folder / 'name')
-        target = library.new_path(home, name)
-        source = contents / name
-        if source.is_symlink() or not (source.is_dir() or executable(source)):
-            raise ValueError('Missing or invalid Trash item')
-        pairs = _parts(source, target)
+        receipt = _read_receipt(folder)
+        name, member = receipt['name'], receipt['filename']
+        if member:
+            owner = library.preset_path(home, name)
+            if not owner.is_dir() or not chain.has_manifest(owner):
+                raise Changed('Restore the original pipeline with an explicit order first')
+            source, target = contents / member, owner / member
+            if source.is_symlink() or not source.is_file() or source.lstat().st_nlink != 1:
+                raise ValueError('Missing or invalid file in Trash')
+            pairs = [(source, target)]
+        else:
+            target = library.new_path(home, name)
+            source = contents / name
+            if source.is_symlink() or not (source.is_dir() or executable(source)):
+                raise ValueError('Missing or invalid Trash item')
+            pairs = _parts(source, target)
         if any(os.path.lexists(dest) for _, dest in pairs):
             raise Changed('A file with this name already exists')
-        with _publish(reversed(pairs)):
-            restored = Library(home).document(name)
-        contents.rmdir()
-        (folder / 'name').unlink()
-        folder.rmdir()
+        with _publish(reversed(pairs), guard=home):
+            view = Library(home)
+            row = view.rows[name]
+            # A malformed document belongs back on disk even if it cannot yet be edited.
+            restored = view.document(name) if row['repairable'] else row
+        with suppress(OSError):  # An empty receipt does not undo a completed restore.
+            contents.rmdir()
+            (folder / 'name').unlink()
+            (folder / 'member').unlink(missing_ok=True)
+            folder.rmdir()
         return restored
 
 

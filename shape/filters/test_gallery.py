@@ -315,3 +315,106 @@ class LibraryTests(TestCase):
         self.assertIn('symlinks', row['error'])
         with self.assertRaisesRegex(ValueError, 'symlinks'):
             gallery.trash(self.home, row['name'], row['revision'])
+
+    def test_cannot_remove_the_instructions_of_a_known_cleanup(self):
+        old = self.prompt.read_text()
+        with self.assertRaisesRegex(ValueError, 'still needs'):
+            self.save(self.doc(), changes=[edit(self.prompt.name, None, old)])
+        self.assertEqual(self.prompt.read_text(), old)
+        self.assertFalse(gallery.trashed(self.home))
+        with self.assertRaisesRegex(ValueError, 'needs system-prompt'):
+            self.save(gallery.create(self.home, 'new'), [STEP], [edit(STEP['name'], self.script.read_text())])
+
+    def test_local_removal_can_be_restored_after_reopening_without_rescheduling_or_overwrite(self):
+        data = self.script.read_text()
+        removed = self.save(self.doc(), [], [edit(self.script.name, None, data)])
+        self.assertEqual(removed['stages'], [])
+        reopened = Home(self.home.root)
+        item, = gallery.trashed(reopened)
+        self.assertEqual((item['name'], item['filename']), (self.folder.name, self.script.name))
+        self.script.write_text('different')
+        with self.assertRaises(gallery.Changed):
+            gallery.restore(reopened, item['id'])
+        self.assertEqual(self.script.read_text(), 'different')
+        self.script.unlink()
+        with chain.scripts_in_use(self.home), self.assertRaises(gallery.Busy):
+            gallery.restore(reopened, item['id'])
+        result = gallery.restore(reopened, item['id'])
+        self.assertEqual(result['stages'], [])
+        self.assertEqual(self.script.read_text(), data)
+        self.assertTrue(os.access(self.script, os.X_OK))
+        self.assertEqual(gallery.trashed(reopened), [])
+
+    def test_malformed_pipeline_restores_exactly_and_still_reports_the_error(self):
+        broken = self.folder/'.chain.json'
+        broken.write_bytes(b'{"bad":\n')
+        old = {f.name: f.read_bytes() for f in self.folder.iterdir()}
+        row = next(r for r in gallery.catalog(self.home) if r['name'] == self.folder.name)
+        ticket = gallery.trash(self.home, row['name'], row['revision'])
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(gallery.trashed(self.home)[0]['id'], ticket['id'])
+        with patch.object(Path, 'rmdir', side_effect=PermissionError):
+            result = gallery.restore(self.home, ticket['id'])
+        self.assertIn('manifest', result['error'])
+        self.assertEqual({f.name:f.read_bytes() for f in self.folder.iterdir()}, old)
+        self.assertFalse(gallery.trashed(self.home))
+
+    def test_failed_luna_save_keeps_original_approval(self):
+        doc = self.save(self.doc(), [LUNA, STEP])
+        self.home.select_preset(doc['name'])
+        old = self.doc()
+        real = gallery.Library.document
+
+        def fail(view, name):
+            if view.rows[name]['editing'] == 'apply':
+                raise OSError('post-publication read failed')
+            return real(view, name)
+
+        with patch.object(gallery.Library, 'document', fail), self.assertRaises(OSError):
+            self.save(old, [dict(LUNA, mode='apply'), STEP], allow_luna=True)
+        self.assertEqual(self.home.resolve().luna.mode, 'preview')
+
+    def test_runtime_file_changed_during_copy_survives(self):
+        log = self.folder/'output.log'
+        log.write_text("before")
+        real = gallery._stage
+
+        def change(*args):
+            pairs = real(*args)
+            log.write_text("after")
+            return pairs
+
+        with patch.object(gallery, '_stage', change), self.assertRaises(gallery.Changed):
+            self.save(self.doc(), changes=[edit('unused.py', CODE)])
+        self.assertEqual(log.read_text(), 'after')
+        self.assertFalse((self.folder/'unused.py').exists())
+
+    def test_only_publication_reserves_scripts_and_a_single_prompt_skips_copy(self):
+        real = gallery.Library
+
+        def scan(home):
+            with chain.scripts_in_use(home):
+                return real(home)
+
+        # Every scan is outside the exclusive reservation, including the reply.
+        with patch.object(gallery, 'Library', scan):
+            doc = self.save(self.doc(), changes=[edit('unused.py', CODE)])
+            with patch.object(gallery, '_copy_folder', side_effect=AssertionError):
+                doc = self.save(doc, changes=[edit(self.prompt.name, 'new', self.prompt.read_text())])
+            renamed = gallery.rename(self.home, doc['name'], doc['stamp'], 'renamed')
+            item = gallery.trash(self.home, renamed['name'], renamed['stamp'])
+            gallery.restore(self.home, item['id'])
+
+    def test_new_script_cannot_overwrite_a_document_created_during_staging(self):
+        doc = self.save(self.doc(), [STEP, dict(type='trim')])
+        other = self.folder/'other.py'
+        real = gallery._stage
+
+        def concurrent_creation(*args):
+            pairs = real(*args)
+            other.write_text('external work')
+            return pairs
+
+        with patch.object(gallery, '_stage', concurrent_creation), self.assertRaises(FileExistsError):
+            self.save(doc, changes=[edit(other.name, CODE)])
+        self.assertEqual(other.read_text(), 'external work')
