@@ -107,3 +107,14 @@ class InspectionTests(TestCase):
             with self.assertRaisesRegex(ValueError, "still needs"):
                 gallery.save(self.home, folder, doc['stamp'], None,
                              [dict(name=prompt.name, original=prompt.read_text(), source=None)], native=True)
+
+    def test_model_form_checks_the_combined_options_before_saving(self):
+        source = self.script.read_text()
+        for changes in ({'model':'claude-opus-5-6'}, {'effort':'none'}, {'effort':'minimal'},
+                        {'model':'claude-sonnet-5-6'}, {'effort':'max'}, {'effort':'xhigh'}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                source_files.configure(source, changes)
+        for changes in ({'effort':'high'}, {'effort':'max', 'thinking':'adaptive'},
+                        {'model':'claude-opus-5-6', 'thinking':'adaptive'}):
+            edited = source_files.configure(source, changes)
+            self.assertLessEqual(changes.items(), source_files.model_info(edited).items())

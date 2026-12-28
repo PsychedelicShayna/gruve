@@ -215,6 +215,22 @@ def _model_id(provider, name):
     return isinstance(name, str) and re.fullmatch(pattern, name)
 
 
+def validate_settings(details):
+    """Reject known incompatible combinations without claiming a model is available."""
+    provider, model = details['provider'], details['model']
+    for name in ('effort', 'tier' if provider == 'openai' else 'thinking'):
+        if details[name] not in _OPTIONS[name]:
+            raise ValueError(f'Choose a valid {name} for this provider')
+    if provider == 'anthropic':
+        effort = details['effort']
+        if effort in ('none', 'minimal'):
+            raise ValueError('Choose low, medium, high, xhigh or max for Anthropic')
+        if details['thinking'] == 'disabled' and (
+                model.startswith(('claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5', 'claude-opus-5-5'))
+                or model.startswith(('claude-haiku-5-5', 'claude-opus-5')) and effort in ('max', 'xhigh')):
+            raise ValueError(f'Choose adaptive thinking for {model} at {effort} effort')
+
+
 def configure(source, changes):
     """Edit only the selected literal arguments, preserving comments and line breaks."""
     if not model_info(source):
@@ -249,6 +265,8 @@ def configure(source, changes):
         data = data[:begin] + replacement + data[end:]
     result = data.decode('utf-8')
     check_python('cleanup.py', result)
-    if not model_info(result):
+    updated = model_info(result)
+    if not updated:
         raise ValueError('Could not update the cleanup settings')
+    validate_settings(updated)
     return result
