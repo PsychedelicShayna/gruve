@@ -177,8 +177,10 @@ class Buffers(QObject):
             buffer.move(replace_text)
             editor.read(finish)
 
-        def finish(_):
+        def finish(new):
             self.editing -= 1
+            if new is not None:  # Without Neovim, the editor tells of a change only after this.
+                self.folder.drafts[path] = new
             if done:
                 done()
 

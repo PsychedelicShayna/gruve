@@ -1,10 +1,13 @@
 """Everything that somebody does on the canvas becomes a small edit of the source."""
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from .testing import WindowCase, click, drag, press, send_mouse  # This skips all tests where there is no Qt.
 
 from PySide6.QtCore import QEvent, QPointF, Qt
 
+from gruve.apps.editor import neovim
 from gruve.nodes.editor import menus
 from gruve.nodes.editor.canvas import Spot
 
@@ -31,6 +34,23 @@ def process(heard):
     loud = shout(heard)
     return paste(loud)
 '''
+
+
+class WithoutNeovim(WindowCase):
+    def test_the_canvas_still_edits_the_source(self):
+        with patch.object(neovim, "NEOVIM", Path("/nonexistent/nvim")):
+            self.write("notes.py", NOTES)
+            self.start("notes.py")
+        self.canvas.choose(["loud"])
+        self.window.ask_node()
+        self.quick_add("tidy")
+        self.assertEqual((self.canvas.selection, self.wiring.problem), (["tidy_out"], None))
+        self.type("!")
+        self.assertIn("    !return text\n", self.read())
+        self.window.undo()
+        self.window.undo()
+        self.settle()
+        self.assertEqual(self.read(), NOTES)
 
 
 class Canvas(WindowCase):
