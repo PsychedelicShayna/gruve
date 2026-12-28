@@ -24,14 +24,30 @@ def prepare_settings(config):
     settings = {}
     if regular.is_file():
         settings = tomllib.loads(regular.read_text(encoding="utf-8")).get("converse", {})
+    lines = [
+        '[converse] # Number One · Codex trial',
+        'enabled = true',
+        'wake_words = true',
+        'model = "openai-codex/gpt-6.3-astra"',
+        'thinking = "low"',
+    ]
+    for key in ("voice_model", "scout_model", "scout_model_at", "pause_media"):
+        if key in settings:
+            lines.append(f"{key} = {json.dumps(settings[key], ensure_ascii=False)}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8") as output:
-        print('[converse] # Number One · Codex trial', file=output)
-        print('enabled = true\nwake_words = true', file=output)
-        print('model = "openai-codex/gpt-6.3-astra"\nthinking = "low"', file=output)
-        for key in ("voice_model", "scout_model", "scout_model_at", "pause_media"):
-            if key in settings:
-                print(f"{key} = {json.dumps(settings[key], ensure_ascii=False)}", file=output)
+    # A partial first install looks like a user-edited profile on the next run.
+    # Publish only after close, and let an editor that created the file first win.
+    staged = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".codex-", delete=False)
+    try:
+        with staged:
+            staged.write(("\n".join(lines) + "\n").encode("utf-8"))
+        try:
+            os.link(staged.name, path)
+        except FileExistsError:
+            if not path.is_file():
+                raise
+    finally:
+        Path(staged.name).unlink()
 
 
 def install(directory, prefix, config):
