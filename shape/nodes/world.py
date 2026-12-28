@@ -50,7 +50,13 @@ class World:
 
     def stop(self):
         for process in list(self.programs):
-            end(process)
+            self._end(process)
+
+    def _end(self, process):
+        """Stop a program that is still being listened to, and whatever it started, even if it is gone itself."""
+        if process in self.programs:
+            with suppress(ProcessLookupError):  # It ended by itself just now.
+                process.started.send_group(signal.SIGKILL)
 
     # Answers ------------------------------------------------------------------------------------
 
@@ -62,13 +68,15 @@ class World:
             ['/bin/sh', '-c', line], cwd=self.home, text=True, start_new_session=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
         self.programs.add(process)
-        ticket.closers.append(lambda: end(process))
+        ticket.closers.append(lambda: self._end(process))
         try:
             ticket.check()
             said, problem = process.communicate(text)
             ticket.check()
+        except BaseException:
+            self._end(process)
+            raise
         finally:
-            end(process)
             process.wait()
             self.programs.discard(process)
         if process.returncode:
@@ -95,13 +103,6 @@ class World:
         choice = decide('openrouter' if model.provider == 'openrouter' else 'openai', f'{question}\n{meaning}', text,
                         list(options))
         return {name: float(name == choice) for name in options}, {}
-
-
-def end(process):
-    """Stop a program, and whatever it started."""
-    if process.poll() is None:
-        with suppress(ProcessLookupError):  # It ended by itself just now.
-            process.started.send_group(signal.SIGKILL)
 
 
 def hang_up(connection):

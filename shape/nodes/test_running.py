@@ -358,17 +358,18 @@ class Programs(unittest.TestCase):
         self.assertIn('`exit 3` ended with 3', self.run_line('exit 3').problem)
 
     def test_a_program_that_nobody_waits_for_is_ended(self):
-        began = time.monotonic()
-        outcome = self.run_line('sleep 30 & echo $! > number; wait', 'x', either)
-        self.assertEqual(outcome.value, 'own x')
-        self.assertLess(time.monotonic() - began, 5)
-        number = int((self.home / 'number').read_text())
-        for _ in range(100):
-            if birth(number) is None:
-                break
-            time.sleep(.02)
-        else:
-            self.fail('it is still running')
+        for line in 'sleep 30 & echo $! > number; wait', 'sleep 30 & echo $! > number':  # The shell may be gone first.
+            began = time.monotonic()
+            outcome = self.run_line(line, 'x', either)
+            self.assertEqual(outcome.value, 'own x')
+            self.assertLess(time.monotonic() - began, 5)
+            number = int((self.home / 'number').read_text())
+            for _ in range(100):
+                if birth(number) is None:
+                    break
+                time.sleep(.02)
+            else:
+                self.fail('it is still running')
 
 
 class Leaving(unittest.TestCase):
