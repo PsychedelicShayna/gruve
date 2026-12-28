@@ -174,6 +174,12 @@ class Files(QTreeWidget):
 
     # Changing the disk.
 
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_F2 and self.current() is not None:   # As on the canvas: F2 renames what is chosen.
+            self.rename(self.current())
+        else:
+            super().keyPressEvent(event)
+
     def dropEvent(self, event):
         moved = self.currentItem()
         target = self.itemAt(event.position().toPoint())

@@ -832,6 +832,13 @@ class FilesTests(WindowCase):
         self.assertEqual((kept / 'prompt.md').read_text(), 'typed and not saved')
         self.assertEqual(sorted(path.name for path in self.home.root.rglob('*') if path.is_file()), ['prompt.md', 'tidied.py'])
 
+    def test_f2_renames_the_file_that_is_chosen_in_the_tree(self):
+        files = self.window.files
+        files.select(self.mine)
+        with patch.object(QInputDialog, 'getText', return_value=('tidied', True)) as asked:
+            QTest.keyClick(files, Qt.Key_F2)
+        self.assertEqual((asked.call_args.kwargs['text'], self.window.document.path.name), ('cleanup.py', 'tidied.py'))
+
     def test_the_menu_of_a_row_and_of_the_folder(self):
         files = self.window.files
         nodes = self.write('house.py', 'def shout(text):\n    return text.upper()\n')
