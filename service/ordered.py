@@ -197,7 +197,8 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
         if edited is not None and not editor.preview:
             execution.record(plan.luna, began, 'failed' if edited.warning else 'ok')
         warning = await deliver(plan, phrase.text, owner.publish, before_delivery=before, send=send,
-                                edited=edited, execution=execution)
+                                edited=edited, execution=execution,
+                                supervise=service.supervise_post if turn else None)
     except SentToStudio:
         if ident:
             await update("Sent to Studio", final_text)
@@ -392,6 +393,17 @@ class OrderedController(Controller):
         monitor = asyncio.create_task(coroutine)
         self.monitors.add(monitor)
         monitor.add_done_callback(self.monitors.discard)
+
+    def supervise_post(self, task):
+        """Draining waits for observers. Forced shutdown cancels their process groups."""
+        def completed(worker):
+            self.monitors.discard(worker)
+            if not worker.cancelled() and worker.exception() and not self.abandoned:
+                self.problem = self.problem or "Background post-processor work failed"
+                self.monitor(self.refresh())
+
+        self.monitors.add(task)
+        task.add_done_callback(completed)
 
     async def finish_preview(self, editor, text, target):
         try:

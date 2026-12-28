@@ -67,6 +67,20 @@ For a race inside one function use `await race(a(), b(), timeout=2)`. The first 
 
 Each take runs in one Python worker. The working directory is the folder containing the entry file. A relative `open("notes.json")` in any of its functions refers to that folder. Entries in the same folder share that file. Choose distinct names or separate folders for unrelated state. `prompt()` and `node()` paths are always relative to the file containing the call. Synchronous calls use threads. Cancelling their results cannot undo an external action or forcibly stop an already-running Python thread. Module globals are shared between calls to the same file in that worker.
 
+### Keep an observer off the delivery path
+
+Connect a second node to the transcript or to the output of Paste. Use an async function and defer the part that may finish later.
+
+```python
+from gruve.post import defer
+
+async def process(value):
+    defer(review(value))  # Your own async function, for example a second opinion.
+    return value          # Or return None to end this branch.
+```
+
+Ordinary branches finish before a paste. A deferred coroutine can outlive the paste and overlap the next recording. Its return value is ignored. The recorder supervises the worker under the same 90-second total limit. Shutdown can cancel it. A background error cannot recall text already delivered. Studio and History wait for the work and report errors. Each take allows up to 64 deferred calls. Pass self-contained inputs and coordinate concurrent edits to shared files in your code.
+
 ## Files, prompts and models
 
 **Files** shows the real presets folder. Double-click a folder to expand it. A top-level executable `.post.py` is a selectable post-processor. New functions and prompts are support files. **+ File** creates them individually. A single click on a linked file keeps the graph open. Use **Open file** in its context menu or press Enter to work on it separately. Select a node for its code, a wire for the corresponding assignment or **Enter graph** for a nested graph. Drag the divider to resize either pane.

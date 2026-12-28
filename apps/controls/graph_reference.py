@@ -31,6 +31,8 @@ ENTRIES = {
     "ask": (post.ask, 'await ask(model, value.text or "", instructions=prompt("task.md"))',
             "Generate text with OpenAI or Anthropic. Uses the keys saved in GRUVE."),
     "prompt": (post.prompt, 'prompt("../shared.md")', "Read a text file relative to this script."),
+    "defer": (post.defer, "defer(review(value))",
+              "In async process, start a coroutine that can finish after delivery. Tests wait for its result."),
     "race": (post.race, "await race(first(), second(), timeout=3)",
              "Run calls together. Ignore failed attempts, None and blank text. Set accept= to choose your own rule."),
     "score": (post.score, 'await score(JEV, value.text or "", question="Is this a question?")',

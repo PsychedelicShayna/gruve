@@ -7,6 +7,7 @@ import inspect
 from pathlib import Path
 from time import monotonic
 
+from .concurrent import deferred_work
 from .diagram import Graph
 from .value import Value, plain, values
 
@@ -90,7 +91,14 @@ class Runtime:
                 result = await result
         return values(result)
 
-    async def evaluate(self, entry, value: Value) -> Outcome:
+    async def evaluate(self, entry, value: Value, *, release=None) -> Outcome:
+        async with deferred_work() as jobs:
+            outcome = await self._evaluate(entry, value)
+            if jobs and release is not None:
+                release(outcome)
+        return outcome
+
+    async def _evaluate(self, entry, value: Value) -> Outcome:
         if isinstance(entry, Graph):
             result = await self._flow(entry, value, "", (entry.path,))
         else:
@@ -233,6 +241,9 @@ def run(process):
     value = Value(sys.stdin.read())
     result = process(value)
     if inspect.isawaitable(result):
-        result = asyncio.run(result)
+        async def finish(awaitable):
+            async with deferred_work():
+                return await awaitable
+        result = asyncio.run(finish(result))
     for item in values(result):
         print(item.text if item.text is not None else json.dumps(plain(item.data), ensure_ascii=False))

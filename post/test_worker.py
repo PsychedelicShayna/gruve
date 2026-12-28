@@ -1,4 +1,5 @@
 """Exercise real Python workers. Provider tests intercept the transport before sending."""
+import asyncio
 import json
 from pathlib import Path
 import tempfile
@@ -68,6 +69,44 @@ def process(v):
                 await launch(self.root, self.entry, "two", revision=saved.revision, linked=linked)
         with self.assertRaises(ValueError):
             await launch(self.root, self.entry, "two", linked={self.root.parent/"outside.py": ""})
+
+    async def test_replay_reports_an_observer_failure_without_exposing_its_message(self):
+        self.child.write_text("""from gruve.post import defer
+async def crash(v):
+    raise ValueError(v.text)
+async def process(v):
+    defer(crash(v))
+    return v
+""")
+        plan = program(self.root, self.entry)
+        with self.assertRaisesRegex(ValueError, "format.py.*ValueError"):
+            await execute(plan, "secret")
+        pending = []
+        result = await execute(plan, "white", supervise=pending.append)
+        self.assertEqual(output(result), "white")
+        self.assertEqual(len(pending), 1)
+        with self.assertRaisesRegex(RuntimeError, "exited"):
+            await pending[0]
+
+    async def test_supervisor_can_cancel_deferred_work_and_reap_worker(self):
+        self.child.write_text("""from gruve.post import defer
+from pathlib import Path
+import os, asyncio
+async def process(v):
+    Path("worker.pid").write_text(str(os.getpid()))
+    defer(asyncio.Event().wait())
+    return v
+""")
+        pending = []
+        async with asyncio.timeout(4):
+            result = await execute(program(self.root, self.entry), "test", supervise=pending.append)
+            self.assertTrue(result["deferred"])
+            self.assertEqual(len(pending), 1)
+            pid = (self.root/"worker.pid").read_text()
+            pending[0].cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending[0]
+            self.assertFalse((Path("/proc") / pid).exists())
 
     async def test_worker_error_reports_location_without_secrets_or_transcript(self):
         self.child.write_text("def process(v): raise RuntimeError('secret' + v.text)")

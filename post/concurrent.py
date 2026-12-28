@@ -3,9 +3,60 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
+from contextvars import ContextVar, copy_context
 from typing import TypeVar
 
 T = TypeVar("T")
+
+
+_jobs = ContextVar("post_jobs", default=None)
+
+
+def defer(work):
+    """Start a coroutine without blocking ordered delivery. Call from async process().
+
+    The worker still supervises this job. A Studio test or History replay waits
+    for it. Results are ignored. Use a normal wire to share a return value.
+    """
+    jobs = _jobs.get()
+    if not asyncio.iscoroutine(work):
+        raise TypeError("Pass a coroutine, for example defer(review(value)).")
+    if jobs is None or len(jobs) >= 64:
+        work.close()
+        if jobs is None:
+            raise RuntimeError("Call defer from a post-processor function.")
+        raise ValueError("At most 64 deferred calls per recording.")
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        work.close()
+        raise RuntimeError("Use async def process(value) to defer a coroutine.") from None
+    context = copy_context()
+    context.run(_jobs.set, None)
+    jobs.append(loop.create_task(work, context=context))
+
+
+@asynccontextmanager
+async def deferred_work():
+    jobs = []
+    token = _jobs.set(jobs)
+    try:
+        yield jobs
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
+    except BaseException:
+        for task in jobs:
+            task.cancel()
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
+        raise
+    finally:
+        _jobs.reset(token)
+    failures = [exc for task in jobs if not task.cancelled() and (exc := task.exception())]
+    if failures:
+        raise BaseExceptionGroup("A deferred call failed", failures)
 
 
 def present(result):
