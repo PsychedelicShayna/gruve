@@ -130,6 +130,15 @@ class Running(InAFolder):
         self.assertEqual(self.run_it('main.py', '--for-real').returncode, 0)
         self.assertEqual((self.home / 'log/notes.md').read_text(), 'hello\n')
 
+    def test_what_is_not_saved_yet_can_be_rehearsed(self):
+        drafts = {str(self.home / 'words/names.py'): NAMES.replace('return said', 'return f"new {said}"'),
+                  str(self.home / 'main.py'): MAIN.replace('paste(fixed)', 'trimmed := trim(fixed), paste(trimmed)')}
+        result = self.run_it('main.py', '--events', said=json.dumps({'said': 'hello', 'drafts': drafts}) + '\n')
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([event['text'] for event in events if event['is'] == 'act'], ['new hello'])
+        self.assertIn('trimmed', [event['at'] for event in events])
+        self.assertEqual((self.home / 'main.py').read_text(), MAIN)
+
     def test_events(self):
         (self.home / 'words/names.py').write_text(NAMES.replace('return said', 'print("noise"); return said'))
         result = self.run_it('main.py', '--events', said=json.dumps({'said': 'hello'}) + '\n')

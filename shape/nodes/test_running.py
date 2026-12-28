@@ -20,7 +20,7 @@ def run(function, *args, **options):
         record.clear()
     events = []
     outcome = run_node(function, *args, world=Rehearsal(haste=0), tell=events.append, **options)
-    outcome.states = {event['at']: event['is'] for event in events if event['is'] not in ('act', 'took', 'made', 'running')}
+    outcome.states = {event['at']: event['is'] for event in events if event['is'] not in ('act', 'took', 'gave', 'made', 'running')}
     outcome.events = events
     return outcome
 

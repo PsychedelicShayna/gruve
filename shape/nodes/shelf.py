@@ -119,12 +119,12 @@ class Shelf:
         """The text of a file as Python, which for Coconut and Hy is what they were turned into."""
         if path.suffix == '.py':
             return self.text(path)
-        return to_python(path, self.home).read_text(encoding='utf-8')
+        return to_python(path, self.home, self.drafts.get(path)).read_text(encoding='utf-8')
 
     def faces(self, path: Path) -> dict[str, Face]:
         """The nodes in a file. What cannot be read has none."""
         try:
-            mark = self.drafts.get(path) or path.stat().st_mtime_ns
+            mark = self.drafts[path] if path in self.drafts else path.stat().st_mtime_ns
             if self.cache.get(path, (None,))[0] != mark:
                 found = find_functions(ast.parse(self.python(path)))
                 self.cache[path] = mark, {name: face for name, item in found.items() if (face := read_face(item))}

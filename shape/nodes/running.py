@@ -32,6 +32,7 @@ from .tuples import CannotDraw, find_functions, read_drawing, read_face
 building: ContextVar[Any] = ContextVar('building', default=None)  # The sheet whose tuple is being read.
 attempt: ContextVar[Any] = ContextVar('attempt', default=None)    # What is running in this thread.
 _faces: dict[str, tuple[str, dict]] = {}
+texts: dict[str, str] = {}  # What files say that are being edited, by path. It goes before what is on disk.
 
 
 class LetGo(BaseException):
@@ -193,12 +194,12 @@ class Wire:
         return Tap(self._lines[''], self)
 
 
-def hold(run, value):
+def hold(run, value, name=''):
     """A wire that already has its value."""
     line = Line(run)
     line.send(wrap(value))
     line.close()
-    return Wire({'': line})
+    return Wire({'': line}, name)
 
 
 class Task:
@@ -337,7 +338,8 @@ class Attempt:
         """A value was taken from a wire. The canvas shows it moving."""
         if tap.wire and tap.wire._name:
             pin = f'.{tap.wire._pin}' if tap.wire._pin else ''
-            self.task.say('took', of=f'{tap.wire._name}{pin}')
+            # What a drawing takes from inside itself is what it gives.
+            self.task.say('gave' if tap in self.task.relays else 'took', of=f'{tap.wire._name}{pin}')
 
     def send(self, pin, value):
         if value is None:
@@ -412,7 +414,7 @@ class Attempt:
         """Run the tuple inside: a circuit in a circuit, with wires of its own."""
         task = self.task
         sheet = Sheet(self.run, task.path, task.node)
-        sheet.draw({name: hold(self.run, envelope) for name, envelope in given.items()}, task.settings)
+        sheet.draw({name: hold(self.run, envelope, name) for name, envelope in given.items()}, task.settings)
         outs = {pin: wire._tap() for pin, wire in sheet.results.items() if pin in task.lines}
         task.relays += outs.values()
         sheet.seal()
@@ -544,7 +546,7 @@ class Node:
     def _find_face(self, out, is_rule):
         """From the text of its file, exactly as the canvas reads it."""
         filename = self.function.__code__.co_filename
-        source = ''.join(linecache.getlines(filename, self.function.__globals__))
+        source = texts.get(filename) or ''.join(linecache.getlines(filename, self.function.__globals__))
         if _faces.get(filename, ('',))[0] != source:
             import ast
             try:

@@ -65,6 +65,7 @@ def main(arguments=None, home=None):
             print(json.dumps(event, ensure_ascii=False, default=str), file=out, flush=True)
 
         asked = json.loads(sys.stdin.readline())
+        running.texts.update(asked.get('drafts') or {})
         try:
             outcome = go(path, name, asked['said'], home, options.for_real, tell, asked.get('pretend'), asked.get('haste', 1))
         except Exception as problem:
