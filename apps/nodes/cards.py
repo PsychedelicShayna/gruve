@@ -452,6 +452,53 @@ class ValueCard(Card):
         return False
 
 
+class PickCard(Card):
+    """One of a few things, found by typing: where a wire should go, or which value to change."""
+
+    chosen = Signal(object)
+
+    def __init__(self, parent, title, items):
+        """`items` are (name, sign, note, data)."""
+        super().__init__(parent, 320)
+        self.items = items
+        self.add_title(title)
+        self.search = QLineEdit()
+        self.search.setAccessibleName(title)
+        self.search.textChanged.connect(self._fill)
+        self.search.installEventFilter(self)
+        self.box.addWidget(self.search)
+        self.rows = Rows(28, 300)
+        self.rows.itemClicked.connect(self._take)
+        self.box.addWidget(self.rows)
+        self.setFocusProxy(self.search)
+        self._fill('')
+
+    def _fill(self, typed):
+        self.rows.clear()
+        for name, sign, note, data in self.items:
+            if all(word in f'{name} {note}'.lower() for word in typed.lower().split()):
+                add_line(self.rows, name, sign, '', data, aside=note)
+        self.rows.fit()
+        self.rows.step(1)
+        self.adjustSize()
+
+    def _take(self, item):
+        data = item.data(Qt.UserRole)
+        self.close_card()
+        self.chosen.emit(data)
+
+    def eventFilter(self, watched, event):
+        if event.type() == event.Type.KeyPress:
+            if event.key() in (Qt.Key_Down, Qt.Key_Up, Qt.Key_Tab):
+                self.rows.step(-1 if event.key() == Qt.Key_Up else 1)
+                return True
+            if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+                if self.rows.currentItem():
+                    self._take(self.rows.currentItem())
+                return True
+        return False
+
+
 def to_name(text):
     """A name as it may have been dictated, as one that code can use: “Quick race.” is Quick_race."""
     return re.sub(r'[^\w./]+', '_', text.strip(' .,!?\n')).strip('_')

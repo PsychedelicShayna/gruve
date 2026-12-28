@@ -3,7 +3,7 @@
 A row is a real folder, a real file, or a node in a file. Dragging a row onto a folder moves the file,
 and dragging it onto the canvas uses the node that is in it.
 """
-from PySide6.QtCore import QFileSystemWatcher, QMimeData, QPoint, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QFileSystemWatcher, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QMenu, QTreeWidget, QTreeWidgetItem
 
@@ -198,6 +198,21 @@ class Folder(QTreeWidget):
             self.opened.emit(path, name)
         elif kind == NODE:
             self._look(item)
+        elif item.parent() or kind == GROUP:
+            item.setExpanded(not item.isExpanded())
+
+    def drawBranches(self, painter, rect, index):
+        """A small arrow for what can be opened. The style sheet hides that of the system."""
+        if self.model().hasChildren(index):
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(look.pen(look.FAINT, 1.5))
+            x, y = rect.right() - 8, rect.center().y() + 1
+            if self.isExpanded(index):
+                painter.drawPolyline([QPointF(x - 3.5, y - 2), QPointF(x, y + 2), QPointF(x + 3.5, y - 2)])
+            else:
+                painter.drawPolyline([QPointF(x - 1.5, y - 3.5), QPointF(x + 2, y), QPointF(x - 1.5, y + 3.5)])
+            painter.restore()
 
     def _activate(self, item):
         kind, path, name = item.data(0, Qt.UserRole)

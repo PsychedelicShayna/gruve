@@ -29,6 +29,7 @@ KEYS = (
         (
             ('A  or  Tab', 'Add a node after the selected one, or into the selected wire'),
             ('Drag from a ring', 'Draw a wire. Let go anywhere to add a node there'),
+            ('W', 'Lead a wire from the selected node, without the mouse'),
             ('Double-click', 'Add a node here, or open the one under it'),
             ('Ctrl+G', 'Make one node of the selected ones'),
             ('Ctrl+D', 'Another copy'),
@@ -48,7 +49,7 @@ KEYS = (
     (
         'Change',
         (
-            ('Click a value', 'Change it'),
+            ('Click a value  or  V', 'Change it'),
             ('Click a gold word  or  M', 'Choose what happens where wires meet'),
             ('Drag a wire off its ring', 'Put it somewhere else, or let it go'),
             ('F2', 'Name a wire'),
@@ -344,6 +345,7 @@ class Window(QWidget):
     def _show_level(self, is_new_run=True):
         level = self.levels[-1]
         document = self.find_document(level.path)
+        self.canvas.pretend = self.pretend.get(self._find_root(), {})
         self.canvas.open(document, level.name, tuple(item.part for item in self.levels[1:]))
         if is_new_run and len(self.levels) == 1:
             self.canvas.forget_run()
@@ -514,6 +516,8 @@ class Window(QWidget):
         if value:
             known[at] = value
         self.shelf.remember('pretend', {key: value for key, value in self.pretend.items() if value})
+        self.canvas.pretend = known
+        self.canvas._show_states()
         self._run_again()
 
     def _run_again(self):
@@ -725,7 +729,9 @@ class Window(QWidget):
     # The rest -----------------------------------------------------------------------------------
 
     def find_anything(self):
-        card = AddCard(self, self.shelf.all_nodes(), 'Opens where it is written')
+        examples = [known for path in sorted((LIBRARY / 'examples').iterdir()) if path.suffix in ENDINGS
+                    for known in self.shelf._known(path).values()]
+        card = AddCard(self, [*self.shelf.all_nodes(), *examples], 'Opens where it is written')
         card.search.setPlaceholderText('Open a node…')
         card.chosen.connect(self.open_known)
         card.wanted.connect(

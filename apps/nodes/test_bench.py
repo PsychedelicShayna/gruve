@@ -56,6 +56,7 @@ class BenchTests(WindowCase):
         self.window._keep_pretend('tidy', {'seconds': 50})
         self.bench.start()
         wait(lambda: self.canvas.states.get('tidy') and self.canvas.states['tidy'].phase == 'running', 20)
+        wait(lambda: self.canvas.pieces['tidy'].state.took > .2, what='counting the seconds')
         began = time.monotonic()
         self.bench.toggle()
         self.assertLess(time.monotonic() - began, 2)

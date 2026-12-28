@@ -1,5 +1,6 @@
 """The code of what is open, in the editor with Vim keys, and what can be done at the cursor."""
 import ast
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
@@ -7,10 +8,13 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWi
 
 from ...shape.nodes.loading import ENDINGS
 from ..editor import CodeEditor
+from ..editor.languages import LANGUAGES
 from . import look
 from .pieces import show_value
 
 LANGUAGE = {'.py': 'python', '.md': 'markdown'}
+# For reading. Problems in the library are not for whoever looks at it.
+FINISHED = replace(LANGUAGES['python'], checked=False)
 
 
 def find_calls(text):
@@ -102,8 +106,9 @@ class Source(QWidget):
             document.reshaped.connect(self._reshape)
             document.saved.connect(self._note_saved)
             self.is_setting = True
-            self.editor.open(document.text, LANGUAGE.get(document.path.suffix, 'text'), document.path.name,
-                             read_only=document.is_library)
+            is_finished = document.is_library and document.path.suffix == '.py'
+            language = FINISHED if is_finished else LANGUAGE.get(document.path.suffix, 'text')
+            self.editor.open(document.text, language, document.path.name, read_only=document.is_library)
             self.is_setting = False
             if not document.is_library:
                 self.editor.mark_saved(document.saved_text)

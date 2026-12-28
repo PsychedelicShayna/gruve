@@ -32,6 +32,7 @@ QTreeWidget::branch {{ background: transparent; }}
 QPlainTextEdit#say, QPlainTextEdit#code, QLineEdit {{ background: {INSET}; border: 1px solid #33425a;
     border-radius: 8px; padding: 6px 9px; }}
 QPlainTextEdit#say:focus, QPlainTextEdit#code:focus, QLineEdit:focus {{ border-color: {SKY}; }}
+QLineEdit:disabled {{ color: #56657b; border-color: #26313f; }}
 QPushButton, QToolButton {{ background: #263243; border: 1px solid #3a485b; border-radius: 8px; padding: 6px 12px; }}
 QPushButton:hover, QToolButton:hover {{ background: #324359; }}
 QPushButton:focus, QToolButton:focus {{ border-color: {SKY}; }}

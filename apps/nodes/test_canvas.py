@@ -96,6 +96,25 @@ class CanvasTests(WindowCase):
         self.press(Qt.Key_Delete)
         self.assertEqual(self.text, SOURCE)
 
+    def test_wires_and_values_need_no_mouse(self):
+        self.canvas.pick({'said'})
+        self.press(Qt.Key_W)
+        QTest.keyClicks(self.canvas.card.search, 'paste')
+        self.press(Qt.Key_Return, on=self.canvas.card.search)
+        self.assertIn('paste(first(tidy, said)),', self.body)
+        self.press(Qt.Key_Escape, on=self.canvas.card)
+        paste = next(part.id for part in self.canvas.drawing.parts if part.calls == 'paste')
+        self.canvas.pick({paste})
+        self.press(Qt.Key_M)
+        self.assertIsInstance(self.canvas.card, RuleCard)
+        self.press(Qt.Key_2, on=self.canvas.card.rows)
+        self.canvas.pick({paste})
+        self.press(Qt.Key_V)
+        self.assertIsInstance(self.canvas.card, ValueCard)
+        self.canvas.card.field.setPlainText('ctrl+v')
+        self.press(Qt.Key_Return, on=self.canvas.card.field)
+        self.assertIn("paste(prefer(tidy, said), keys='ctrl+v'),", self.body)
+
     def test_a_name_that_cannot_be_used_is_explained_and_changes_nothing(self):
         heard = []
         self.canvas.said.connect(lambda text, is_problem: heard.append((text, is_problem)))

@@ -18,8 +18,8 @@ from ...shape.nodes.shelf import BLANK, BLANK_CODE, CannotDo
 from ...shape.nodes.tuples import CannotDraw, Drawing, End as Start, Part, Socket
 from . import look
 from .arrange import STEP_X, arrange, find_gap
-from .cards import AddCard, ModelCard, NameCard, RuleCard, ValueCard
-from .pieces import ENDED, FLAG, NAME, Card, End, Hit, State, WirePiece
+from .cards import AddCard, ModelCard, NameCard, PickCard, RuleCard, ValueCard
+from .pieces import ENDED, FLAG, NAME, Card, End, Hit, State, WirePiece, show_value
 
 GRID = 8
 FRAME = 16  # Milliseconds between two pictures while something moves.
@@ -55,6 +55,7 @@ class Canvas(QGraphicsView):
         self.selection, self.picked_wire = set(), None
         self.states, self.carried, self.said_text, self.is_over = {}, set(), '', False
         self.level = ()    # The parts that were entered to get here.
+        self.pretend = {}  # What parts pretend in a rehearsal, by the way to them.
         self.is_outside = False  # Whether this shows a node that is code, and not what is in one.
         self.card = self.press = self.pulling = self.area = None
         self.moving = QTimer(self, interval=FRAME)
@@ -495,6 +496,43 @@ class Canvas(QGraphicsView):
         card.chosen.connect(lambda name: self.rename(id, name))
         self._show_card(card, self.mapFromScene(piece.pos() + QPointF(0, -NAME)))
 
+    def open_wiring(self, id, pin=None):
+        """Lead a wire from a node to one that is there already, with keys alone."""
+        piece = self.pieces[id]
+        outputs = getattr(piece, 'outputs', ('',)) if id else ()
+        if not outputs or self.document.is_library:
+            return
+        if pin is None and len(outputs) > 1:
+            card = PickCard(self, 'Which of these?', [(name, 'node', '', name) for name in outputs])
+            card.chosen.connect(lambda name: self.open_wiring(id, name))
+            return self._show_card(card, self.mapFromScene(piece.pos() + QPointF(piece.width + 14, 0)), id)
+        start = Start(id, outputs[0] if pin is None else pin)
+        items = []
+        for part in self.drawing.parts:
+            other = self.pieces[part.id]
+            names = dict.fromkeys(row.name for row in other.rows if row.kind in ('input', 'more'))
+            taken = {socket.name for socket in part.sockets if start in socket.ends}
+            if part.id != id:
+                title = f'{part.calls} ({part.id})' if part.is_named else part.calls
+                items += [(title, 'node', name, (part.id, name)) for name in names if name not in taken]
+        items.append(('Comes out', 'act', '', ('', '')))
+        card = PickCard(self, f'Lead {start} to…', items)
+        card.chosen.connect(lambda target: self.connect_wire(start, *target))
+        return self._show_card(card, self.mapFromScene(piece.pos() + QPointF(piece.width + 14, 0)), id)
+
+    def open_values(self, id):
+        """Choose a value of a node with keys. If there is only one, it opens at once."""
+        piece = self.pieces[id]
+        rows = [row for row in getattr(piece, 'rows', ()) if row.kind == 'value' or row.kind == 'input' and not row.end]
+        if not id or isinstance(piece, End) or not rows:
+            return
+        if len(rows) == 1:
+            return self.open_value(id, rows[0].name)
+        card = PickCard(self, f'Change what of {piece.part.calls}?', [
+            (row.name, 'text', look.shorten(show_value(row.text), look.sans(12), 170), row.name) for row in rows])
+        card.chosen.connect(lambda name: self.open_value(id, name))
+        self._show_card(card, self.mapFromScene(piece.pos() + QPointF(piece.width + 14, 0)), id)
+
     def open_grouping(self):
         ids = [id for id in self.selection if self.drawing.part(id)]
         if not ids:
@@ -835,7 +873,7 @@ class Canvas(QGraphicsView):
         else:
             place = self.mapToScene(point)
             menu.addAction('Add a node…\tA', lambda: self.open_adding(place))
-            menu.addAction('Arrange\tL', self.tidy_up)
+            menu.addAction('Arrange\tT', self.tidy_up)
             menu.addAction('Show all\tF', self.fit)
         menu.popup(self.viewport().mapToGlobal(point))
 
@@ -903,6 +941,10 @@ class Canvas(QGraphicsView):
             self.fit()
         elif key == Qt.Key_T:
             self.tidy_up()
+        elif key == Qt.Key_W and one is not None:
+            self.open_wiring(one)
+        elif key == Qt.Key_V and one is not None:
+            self.open_values(one)
         elif key == Qt.Key_M and one and (meeting := self._find_meeting(one)):
             self.open_rule(one, meeting)
         elif key == Qt.Key_Escape:
@@ -922,11 +964,17 @@ class Canvas(QGraphicsView):
 
     # Dropping -----------------------------------------------------------------------------------
 
+    @staticmethod
+    def _take_copy(event):
+        """What is dropped stays in the folder too. The rows there would take it away after a move."""
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+
     def dragEnterEvent(self, event):
         if event.mimeData().hasFormat('application/x-gruve-node') or event.mimeData().hasFormat(
             'application/x-gruve-text'
         ):
-            event.acceptProposedAction()
+            self._take_copy(event)
 
     dragMoveEvent = dragEnterEvent
 
@@ -941,7 +989,7 @@ class Canvas(QGraphicsView):
                 None,
             )
             if known:
-                event.acceptProposedAction()
+                self._take_copy(event)
                 self.add(known, (round(point.x() / GRID) * GRID - 40, round(point.y() / GRID) * GRID - 16))
                 self.setFocus()
         elif mime.hasFormat('application/x-gruve-text'):
@@ -950,7 +998,7 @@ class Canvas(QGraphicsView):
             takes = [setting.name for setting in item.face.settings if 'Text' in setting.kind] if isinstance(
                 item, Card) and item.face else []
             if takes:
-                event.acceptProposedAction()
+                self._take_copy(event)
                 self.set_value(item.id, takes[0], f'Text({path!r})')
             else:
                 self.said.emit('Drop a text on a node that takes one, such as ask', True)
@@ -1021,6 +1069,8 @@ class Canvas(QGraphicsView):
         for piece in self.pieces.values():
             at = here if self.is_outside or not piece.id else f'{here}/{piece.id}'.strip('/')
             piece.state = self.states.get(at, State()) if piece.id else State()
+            if isinstance(piece, Card):
+                piece.is_pretending = at in self.pretend
             if isinstance(piece, Card) and piece.inner:
                 piece.inner_states = {key.removeprefix(f'{at}/'): state for key, state in self.states.items()
                                       if key.startswith(f'{at}/') and '/' not in key.removeprefix(f'{at}/')}
@@ -1060,7 +1110,7 @@ class Canvas(QGraphicsView):
                 wire.update()
                 is_moving = True
         now = time.monotonic()
-        for state in self.states.values():
+        for state in (*self.states.values(), *(piece.state for piece in self.pieces.values())):
             if state.phase == 'running':
                 state.took = now - state.began
                 is_moving = True

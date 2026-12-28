@@ -92,7 +92,7 @@ class About(QWidget):
         self.links = {}
 
     def _tell(self, *_):
-        self.answer.setVisible(self.is_pretending.isChecked())
+        self.answer.setEnabled(self.is_pretending.isChecked())  # It stays there, so nothing moves under the pointer.
         self.seconds.setEnabled(self.is_pretending.isChecked())
         if self.is_setting:
             return
@@ -125,6 +125,8 @@ class About(QWidget):
                 f'<p><b>{escape(part.calls)}</b></p>'
                 f'<p style="color:{look.RED}">There is no node with this name here.</p>'
             )
+        if state and state.phase == 'nothing' and known and not shelf.true_face(known).outputs:
+            state = None  # Nothing should come out of this one. What it did is listed below the canvas.
         if state and (
             state.count or state.act or state.phase == 'running' or state.phase in ENDED or state.phase == 'failed'
         ):

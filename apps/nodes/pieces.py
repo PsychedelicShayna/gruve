@@ -209,6 +209,7 @@ class Card(Piece):
         self.is_act = face is not None and not self.outputs
         self.is_rule = face is not None and face.is_rule
         self.inner_states, self.mini = {}, None
+        self.is_pretending = False  # In a rehearsal it gives an answer that a person wrote.
         self._lay_out()
 
     def _lay_out(self):
@@ -486,6 +487,8 @@ class Card(Piece):
                 f'picked {state.facts["picked"]}' if 'picked' in state.facts else '',
             ]
             note = ' · '.join(filter(None, parts))
+        if self.is_pretending and not note:
+            note = 'pretends to answer'
         text = state.text if state.count or state.act else ''
         if text and state.out and self.outs:
             text = f'{state.out}: {text}'
