@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 
 from gruve.nodes import library, reader, writer
-from gruve.nodes.writer import CannotEdit, Sketch
+from gruve.nodes.writer import CannotEdit, Sketch, read_pins
 
 HEAD = '''"""Notes."""
 from gruve.nodes import *
@@ -298,6 +298,27 @@ class Nodes(SketchCase):
         self.refuse("not wiring", sketch.rewrite, "a", "if heard: pass")
         sketch.rewrite("a", " ")
         self.check(sketch, "return paste(a)")
+
+    def test_a_wire_that_gets_another_name_in_its_line_keeps_its_users(self):
+        sketch = self.sketch("a, b = triage(heard)", "c = shout(a)", "return paste(a or b or c)")
+        sketch.rewrite("a", "urgent, b = triage(heard)")
+        self.check(sketch, "urgent, b = triage(heard)", "c = shout(urgent)", "return paste(urgent or b or c)")
+        sketch.rewrite("urgent", "b, urgent = triage(heard)")  # Two parts changed places, and that is meant.
+        self.check(sketch, "b, urgent = triage(heard)", "c = shout(urgent)", "return paste(urgent or b or c)")
+        sketch.rewrite("c", "loud, rest = triage(urgent)")
+        self.check(sketch, "b, urgent = triage(heard)", "loud, rest = triage(urgent)",
+                   "return paste(urgent or b or loud)")
+        sketch.rewrite("b", "b, loud = triage(heard)")  # This name would mean something else further down.
+        self.check(sketch, "b, loud = triage(heard)", "loud, rest = triage(urgent)",
+                   "return paste(urgent or b or loud)")
+
+    def test_a_node_stays_where_it_was_put_when_its_line_is_written_by_hand(self):
+        sketch = self.sketch("a = shout(tidy(heard))", "return paste(a)")
+        sketch.pin({"a": (10, 20), "tidy": (30, 40)})
+        sketch.rewrite("a", "louder = shout(text=tidy(heard))")
+        self.assertEqual(read_pins(sketch.finish())["process"], {"louder": (10, 20), "tidy": (30, 40)})
+        sketch.rewrite("louder", "louder = shout(heard)")
+        self.assertEqual(read_pins(sketch.finish())["process"], {"louder": (10, 20)})
 
 
 class Shapes(SketchCase):

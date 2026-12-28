@@ -676,18 +676,45 @@ class Sketch:
         self.selected = self.held_node("split").id
 
     def rewrite(self, id, line):
-        """Replace the whole line of a node, as somebody typed it."""
-        node = self.graph.nodes[id]
-        if node.statement is None:
+        """Replace the whole line of a node, as somebody typed it. A wire that gets another name keeps its users."""
+        index = self.graph.nodes[id].statement
+        if index is None:
             raise CannotEdit("The inputs of a graph are in its `def` line.")
-        statement = self.graph.statements[node.statement]
+        statement = self.graph.statements[index]
         if not line.strip():
             self.give_lines()
-            self.remove_line(node.statement)
+            self.remove_line(index)
             return
-        self.apply((statement.start, statement.end, line.strip()))
-        if node.statement < len(self.graph.statements):
-            self.selected = self.graph.statements[node.statement].node
+        put = {key: node for key in self.pinned for node in self.graph.nodes.values()
+               if node.statement == index and node.span == self.held[key]}
+        self.apply((statement.start, statement.end, line.strip()), *self._follow_names(index, line))
+        if index >= len(self.graph.statements):
+            return
+        self.selected = self.graph.statements[index].node
+        for key, old in put.items():
+            now = self.selected if old.id == statement.node else next(
+                (node.id for node in self.graph.nodes.values()
+                 if (node.statement, node.title) == (index, old.title)), None)
+            if now:
+                self.hold(key, now)
+            else:
+                del self.pinned[key]
+
+    def _follow_names(self, index, line):
+        """Edits for whoever uses a wire of this line, if the line that replaces it calls the wire something else."""
+        try:
+            part, = ast.parse(line.strip()).body
+            target = part.targets[0] if isinstance(part, ast.Assign) else part.target
+        except (SyntaxError, ValueError, AttributeError):
+            return []  # It binds nothing, or it cannot be read, and then it is refused.
+        names = [getattr(one, "id", "_") for one in getattr(target, "elts", [target])]
+        statement, edits = self.graph.statements[index], []
+        later = {name for other in self.graph.statements[index + 1:] for name in other.names}
+        for slot, (old, new) in enumerate(zip(statement.names, names)):
+            if old not in names and new not in later and new != "_":
+                edits += [edit for edit in self.rename_edits(self.graph.nodes[statement.node], slot, new)
+                          if edit[:2] not in statement.targets]
+        return edits
 
     def pin(self, places):
         """Remember where nodes were put by hand: {id: (x, y)}."""
