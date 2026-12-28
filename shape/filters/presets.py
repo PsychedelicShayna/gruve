@@ -58,7 +58,7 @@ class Presets:
         """Ask outside the editor lock, then select only the reviewed steps."""
         from . import chain
         if name in (None, '', 'none'):
-            with chain.lock(self):
+            with chain.lock(self, follow_root=True):
                 return self.select_preset(name)
         path = self.presets / name
         stages = preset_stages(path)

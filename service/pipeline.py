@@ -69,12 +69,12 @@ class Home(Presets, InputMethods):
         self.ensure_inputs()
 
     def activate_input(self, name):
-        with chain.lock(self):
+        with chain.lock(self, follow_root=True):
             self.select_input(name)
 
     def resolve(self):
         self.ensure()
-        with chain.lock(self, timeout=.5):
+        with chain.lock(self, timeout=.5, follow_root=True):
             plan = Pipeline(self.preset(), self.stages(), self.resolve_input(), self.input_method())
             if plan.luna:
                 self.check_luna(plan.preset, plan.luna)

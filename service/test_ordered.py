@@ -355,6 +355,19 @@ print("old", sys.stdin.read(), end="")''')
         with chain.scripts_in_use(self.home, replacing=True):
             pass
 
+    async def test_record_from_a_linked_presets_directory_without_enabling_writes(self):
+        real = self.root/"dotfiles"
+        self.home.presets.rename(real)
+        self.home.presets.symlink_to(real)
+        script(real/"upper", 'print(sys.stdin.read().upper(), end="")')
+        self.home.select_preset("upper")
+        self.ready("words")
+        await self.record("words")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture WORDS\n")
+        with self.assertRaises(OSError), chain.lock(self.home):
+            self.fail("Editor writes must still refuse a symlinked library")
+
     async def test_editor_lock_does_not_hold_the_microphone_or_leave_a_late_change(self):
         script(self.home.presets/"later", 'print("late")')
         row = (await self.begin("lock"))["recording_plan"]
