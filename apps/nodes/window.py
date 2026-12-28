@@ -427,7 +427,11 @@ class Window(QWidget):
 
     def _show_side(self, document, face=None):
         """Something in the source that is not what is open, such as a text that a node uses."""
-        self.source.show_document(document, face.name if face else '', face, can_go_back=bool(self.levels))
+        if self.levels and not self.has_graph and (document.path, face and face.name) == self.levels[-1][:2]:
+            self.show_source()  # It is what is open.
+        else:
+            back = 'the graph' if self.has_graph else self.levels[-1].path.name if self.levels else ''
+            self.source.show_document(document, face.name if face else '', face, back)
         if self.has_graph and self.view == 'graph':
             self.set_view('both')
         self._show_parts()
@@ -545,7 +549,7 @@ class Window(QWidget):
         if self.view == 'graph' or focus and self.source.isAncestorOf(focus):
             return
         if known:
-            self.source.show_document(self.find_document(known.path), known.face.name, known.face, can_go_back=True)
+            self.source.show_document(self.find_document(known.path), known.face.name, known.face, 'the graph')
         else:
             self.show_source()
 

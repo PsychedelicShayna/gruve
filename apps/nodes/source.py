@@ -66,7 +66,7 @@ class Source(QWidget):
         self.note.setStyleSheet(f'color: {look.FAINT}; font-size: 12px')
         self.mine = QPushButton('Copy to my folder', objectName='quiet')
         self.mine.clicked.connect(self.copy_wanted)
-        self.back = QPushButton('Back to the graph', objectName='quiet')
+        self.back = QPushButton(objectName='quiet')
         self.back.clicked.connect(self.back_wanted)
         head.addWidget(self.title)
         head.addWidget(self.note, 1)
@@ -106,8 +106,8 @@ class Source(QWidget):
         self.editor.surface.installEventFilter(self)
         self._set_chip(None)
 
-    def show_document(self, document, name='', face=None, can_go_back=False):
-        """Show a file, at one node of it if a face is given."""
+    def show_document(self, document, name='', face=None, back=''):
+        """Show a file, at one node of it if a face is given. `back` is what else was open, if anything was."""
         self.take()
         if self.document is not document:
             if self.document:
@@ -129,7 +129,8 @@ class Source(QWidget):
         self.note.setText('' if place == self.title.text() else f'in {place}' if name else place)
         self.note.setToolTip(str(document.path))
         self.mine.setVisible(document.is_library and document.path.parent.name == 'examples')
-        self.back.setVisible(can_go_back)
+        self.back.setText(f'Back to {back}')
+        self.back.setVisible(bool(back))
         self._set_chip(None)
         if face:  # First to its end and then to its beginning, so that as much of it as possible can be seen.
             self.go_to(face.end_row - 1)

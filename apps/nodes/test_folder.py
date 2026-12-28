@@ -33,6 +33,8 @@ class FolderTests(WindowCase):
         self.assertIn('# mine', (self.home / 'main.py').read_text())
 
     def test_new_copied_deleted_and_back(self):
+        self.window.make('.py', self.home / 'plain.py')
+        self.assertFalse(self.window.source.back.isVisible())
         self.window.make('graph', self.home / 'fresh.py')
         self.assertEqual(self.canvas.name, 'fresh')
         self.window.copy_to_mine(LIBRARY / 'examples/never_lose_words.py')
@@ -51,6 +53,11 @@ class FolderTests(WindowCase):
         self.assertEqual(self.window.source.path, self.home / 'words/names.py')
         self.run_it('jason')
         self.assertEqual(self.bench.last['words'], 'JSON')
+        self.assertFalse(self.window.source.back.isVisible())
+        self.window.open(self.home / 'prompts/short.md')
+        self.assertEqual(self.window.source.back.text(), 'Back to names.py')
+        self.window.source.back.click()
+        self.assertEqual(self.window.source.path, self.home / 'words/names.py')
         self.window.open(self.home / 'main.py')
         self.assertTrue(self.canvas.isVisible())
 
