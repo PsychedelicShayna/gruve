@@ -10,7 +10,7 @@ import tempfile
 
 from ..core import files
 from ..shape.filters import chain, library, source_files
-from .files import checked, identity, references
+from .files import checked, identity, references, validate_edits
 
 
 @dataclass(frozen=True)
@@ -76,7 +76,7 @@ def _stage(stack, file, text, mode, *, directory=None):
         try:
             compile(text, str(file), "exec", dont_inherit=True)
         except SyntaxError as error:
-            raise ValueError(f"Line {error.lineno} · {error.msg}") from None
+            raise ValueError(f"{file.name}, line {error.lineno} · {error.msg}") from None
     with tempfile.NamedTemporaryFile(dir=directory or file.parent, prefix=".studio-", delete=False) as f:
         path = Path(f.name)
         stack.callback(path.unlink, missing_ok=True)
@@ -91,7 +91,7 @@ def save(home, file, text, expected):
     return save_many(home, {file: (text, expected)})[file]
 
 
-def save_many(home, changes, *, check=None):
+def save_many(home, changes, *, entry=None):
     """Publish linked edits together. Keep the old files until the whole change passes."""
     root = home.presets
     with chain.lock(home, timeout=.5), ExitStack() as stack:
@@ -108,6 +108,8 @@ def save_many(home, changes, *, check=None):
                 if identity(file) != expected:
                     raise ValueError(f"{file.name} changed on disk. Save a copy or reload it.")
             staged[file] = (_stage(stack, file, text, mode), expected)
+        if entry is not None:
+            validate_edits(root, entry, {path: text for path, (text, _) in changes.items()})
         published = []
         try:
             for file, (pending, expected) in staged.items():
@@ -115,8 +117,6 @@ def save_many(home, changes, *, check=None):
                     raise ValueError(f"{file.name} changed while saving. Reload it first.")
                 library.rename(pending, file, exchange=expected is not None)
                 published.append((file, pending, expected is not None))
-            if check is not None:
-                check()
             return {file: identity(file) for file in staged}
         except BaseException:
             for file, pending, replaced in reversed(published):

@@ -109,7 +109,10 @@ def identity(path):
 @lru_cache(maxsize=1024)
 def describe(path, stamp):
     """Remember names and dependency paths only. Do not cache program or prompt text."""
-    text = source_files.read(path, expected=stamp)
+    return describe_text(path, source_files.read(path, expected=stamp))
+
+
+def describe_text(path, text):
     try:
         tree = ast.parse(text)
     except SyntaxError as error:
@@ -155,16 +158,16 @@ class Program:
         return self.file.name
 
 
-def program(root, entry):
-    """Pin all statically addressed files, including nested graphs and shared prompts."""
-    root = Path(root).resolve(strict=True)
+def _inspect(root, entry, drafts):
+    """Walk the same literal links for a test of staged edits and a recording."""
     files, expanded, providers = {}, set(), set()
 
     def visit(path, ancestors, python=True):
-        path = checked(root, path)
+        path = Path(os.path.abspath(path))
+        path = checked(root, path, exists=path not in drafts)
         if path in ancestors or len(ancestors) > 32:
             raise ValueError(f"Recursive reference or too many levels at {path.name}.")
-        stamp = files.setdefault(path, identity(path))
+        stamp = files.setdefault(path, None if path in drafts else identity(path))
         if len(files) > 1024:
             raise ValueError("Too many referenced files.")
         if not python or path in expanded:
@@ -172,13 +175,25 @@ def program(root, entry):
         if path.suffix != ".py":
             raise ValueError("Choose a Python file for this node.")
         expanded.add(path)
-        dependencies, names, graph = describe(path, stamp)
+        dependencies, names, graph = (describe_text(path, drafts[path]) if path in drafts else describe(path, stamp))
         providers.update(names)
         for child, code in dependencies:
             visit(path.parent / child, (*ancestors, path), code)
         return graph
 
-    entry = checked(root, entry)
     graph = visit(entry, ())
+    return files, providers, graph
+
+
+def validate_edits(root, entry, drafts):
+    """Reject unresolved or invalid links before any file identities change."""
+    _inspect(root, entry, drafts)
+
+
+def program(root, entry):
+    """Pin all statically addressed files, including nested graphs and shared prompts."""
+    root = Path(root).resolve(strict=True)
+    entry = checked(root, entry)
+    files, providers, graph = _inspect(root, entry, {})
     revision = hashlib.sha256(repr(sorted(files.items())).encode()).hexdigest()
     return Program(entry, root, revision, tuple(sorted(providers)), graph)

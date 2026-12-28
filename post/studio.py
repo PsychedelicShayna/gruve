@@ -10,7 +10,7 @@ import re
 from ..shape.filters import source_files, stages
 from . import library, syntax
 from .diagram import Diagram, Wire
-from .files import checked, identity, program, references
+from .files import checked, identity, references
 
 EXAMPLES = Path(__file__).parent.resolve() / "examples"
 DEMOS = {
@@ -227,7 +227,7 @@ def make_processor(home, name, *, use=None, folder=None, source=STARTER):
     base = syntax.read(initial())
     diagram, key = insert(base.diagram, str(function.relative_to(root)), "said")
     changes[entry] = (base.write(diagram), None)
-    library.save_many(home, changes, check=lambda: program(root, entry))
+    library.save_many(home, changes, entry=entry)
     doc = open_file(root, entry)
     doc.focus = key
     doc.owner = entry.name

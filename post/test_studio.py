@@ -91,11 +91,23 @@ class Documents(unittest.TestCase):
         doc.edit(doc.source + "# changed\n")
         opened = {d.path:d for d in (doc, child)}
         self.assertEqual(studio.related(self.root, doc, opened), [doc, child])
-        def fail():
-            self.assertEqual(child.path.read_text(), child.source)
-            raise ValueError("bad graph")
-        with self.assertRaisesRegex(ValueError, "bad graph"):
-            save_many(self.home, {d.path:(d.source, d.stamp) for d in (doc, child)}, check=fail)
+        from .files import identity
+        from ..shape.filters import library
+        from unittest.mock import patch
+        replace = library.rename
+        def fail(old, new, **kwargs):
+            if new == child.path:
+                self.assertEqual(doc.path.read_text(), doc.source)
+                raise OSError("second write failed")
+            replace(old, new, **kwargs)
+        changes = {d.path:(d.source, d.stamp) for d in (doc, child)}
+        child.edit("def still_writing(v): return v")
+        with self.assertRaisesRegex(ValueError, "draft.py"):
+            save_many(self.home, {d.path:(d.source, d.stamp) for d in (doc, child)}, entry=doc.path)
+        self.assertEqual(identity(doc.path), doc.stamp)
+        self.assertEqual(identity(child.path), child.stamp)
+        with patch.object(library, "rename", fail), self.assertRaisesRegex(OSError, "second write failed"):
+            save_many(self.home, changes, entry=doc.path)
         self.assertEqual(child.path.read_text(), child.original)
         self.assertEqual(doc.path.read_text(), doc.original)
 

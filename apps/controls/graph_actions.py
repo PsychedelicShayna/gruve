@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox
 
 from ...post import library, studio, syntax
 from ...post.diagram import Wire
-from ...post.files import checked, program
+from ...post.files import checked
 from ...shape.filters import source_files
 from . import graph_reference
 from .theme import GOLD
@@ -302,6 +302,8 @@ class Actions:
 
     def write(self, doc, *, previous=None):
         group = studio.related(self.root, doc, self.docs)
+        if previous and len(group) > 1:
+            raise ValueError("A copy shares the linked files. Save or duplicate their edits first.")
         changes = {d.path: (d.source, d.stamp) for d in group if d.dirty or d.pending}
         if not changes:
             return
@@ -320,9 +322,7 @@ class Actions:
         self.source.code.setEnabled(False)
         self.page.setEnabled(False)
 
-        def check():
-            if doc.path.name.endswith(".post.py"):
-                program(root, doc.path)
+        entry = doc.path if doc.path.name.endswith(".post.py") else None
 
         def done(stamps):
             for item in group:
@@ -343,7 +343,7 @@ class Actions:
             self.session.saved.emit()
             self.shell.notify("Saved " + ", ".join(p.name for p in changes))
 
-        self.run(lambda: library.save_many(home, changes, check=check), done, finally_=self.finished,
+        self.run(lambda: library.save_many(home, changes, entry=entry), done, finally_=self.finished,
                  change="Save post-processor", finish_on_close=True)
 
     def finished(self):
@@ -365,7 +365,7 @@ class Actions:
 
     def document_menu(self):
         menu = QMenu(self)
-        menu.addAction("Save as…").triggered.connect(self.save_as)
+        menu.addAction("Save a copy of " + self.doc.path.name + "…").triggered.connect(self.save_as)
         menu.addAction("Reload " + self.source.doc.path.name).triggered.connect(self.reload_file)
         menu.addAction("New post-processor…").triggered.connect(lambda: self.file_action("new", "graph"))
         self.popup(menu, self.file_menu)
