@@ -64,7 +64,7 @@ Provider, mode and exact model are separate choices. After stop processes a reco
 
 Set capture limits, speech detection and sound gates where available. In Segmented mode you can also tune the cuts. Switching between providers keeps drafts while this page is open. Reset defaults loads the built-in values for the visible provider and mode. **Use for dictation** saves just that selection and its displayed settings. If another editor changed the settings, reopen the page to load them. Changes apply to future recordings.
 
-**Pipeline** switches the processing used for dictation. **Edit** beside it opens the current timeline. **Studio** opens the full library, including shared scripts and pipelines that are not selected. **Words on screen** controls the display during recognition. Use **Privacy** to hide the last dictation on the home page or stop saving future dictations. **History** lets you copy a result or its original words even after using the clipboard for something else.
+**Post-processor** chooses how to process the transcript. **Edit** beside it and **Studio** both open the [native post-processor editor](../post/README.md) with the active selection and the files it uses. **Words on screen** controls the display during recognition. Use **Privacy** to hide the last dictation on the home page or stop saving future dictations. **History** lets you copy a result or its original words even after using the clipboard for something else.
 
 **API keys** reports which providers have a key and lets you add or replace one without displaying the stored value. The menu also controls read-aloud voices, phone input, sounds and installed Number One assistants. Opening it never turns on an assistant.
 
@@ -188,9 +188,13 @@ Use `gruve filters --classic` to open the rofi manager for Neovim, NeoPi and the
 
 In the classic manager, manual creation opens an executable Python stage in Neovim. The editor and NeoPi actions launch `alacritty` with `nvim` or `npi-nightly`. For prompt-based authoring, import a dedicated NeoProxy inference key from a terminal with `PYTHONPATH=core/python python3 -m gruve.core.signin.keys neoproxy` (hidden input, or pipe one token line). Never put a key in a prompt, script, or command argument. The client verifies `https://127.0.0.1:8800/v1/responses` with `$XDG_CONFIG_HOME/neoproxy/tls/root-ca.crt` (default `~/.config`). It requests GPT-6.3 Astra at medium reasoning and priority service. Prompt edits send selected filter source to the model; review the diff and treat generated executables as code running under your account.
 
-### Filter Studio
+### Post-processor Studio
 
-For the selected pipeline, choose **Edit** beside **Pipeline** on the home page. For another pipeline, choose **Studio** and open a name with Enter. Ctrl+N creates a new pipeline. The **More** menu in Studio can duplicate, rename, move to Trash or restore an entry. A referenced file or pipeline may need to be removed from its users first.
+In the native **Studio**, press Ctrl+N to name a post-processor and pick a starting function. Check the graph and function filenames, then choose **Create and edit**. Select a node to edit its source. Select a wire to see its Python assignment. Right-click to insert a function. Ctrl+Enter runs the draft on test text. Ctrl+S saves its files. **Apply** changes the selection for dictation. See the [walkthrough](../post/README.md) for a first script, examples and model calls.
+
+### Existing recording steps
+
+For an older selection that runs several steps, choose **Edit recording steps**. For a single existing script this command is in the document menu beside **Apply**. These controls describe that sequence.
 
 The upper rows are settings. **Speech to text** selects capture, speech detection and recognition. **Words on screen** controls the shared display. **Luna** belongs to this pipeline. The numbered rows below run in order. **Deliver** shows what happens to the result. Where available the waveform uses the last saved levels. The blocks illustrate the current mode, without measuring latency or reconstructing exact pauses.
 

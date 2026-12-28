@@ -2,12 +2,16 @@
 
 Open **Studio** in the native GRUVE menu. **Edit** beside the selected post-processor opens the same workspace. **Post-processor** is the quick picker for dictation.
 
-## First run
+## Make a post-processor from scratch
 
-1. Choose **Inbox** at the bottom of Files, then **Run**. The local example splits a note into separate calendar and note entries. Select a wire to see what passed along it. Double-click a purple node to open its graph.
-2. Choose **Make a copy**. The tree now contains a `.post.py` file and a folder with the functions it calls. Select the dates node and change **One at a time** to **First only**. Run again to see the second calendar entry disappear. **Source** shows the changed `when` argument.
-3. **Reading card** demonstrates a join followed by one request to paste. Both examples work offline. **Test** suppresses GRUVE delivery. **Copy** places the result on the clipboard.
-4. **Save** writes code. **Apply** selects a saved post-processor for dictation. Editing a file shared with an already selected post-processor affects future runs of that file. The menu shows the current and next selections separately when they differ.
+1. In **Studio**, press Ctrl+N. Name it `Journal`, pick **Tidy spaces** and choose **Create and edit**. The two filenames in the preview are the files GRUVE writes. Nothing gets selected for dictation yet.
+2. In **Split**, select the middle node. Its **Journal.py** tab contains the function. Replace its return line with `return value.with_text("Entry · " + value.text.title())`. Enter `violet notebook` as the test input. Press Ctrl+Enter and copy the result, `Entry · Violet Notebook`.
+3. Open the **Journal.post.py** tab to see the wiring. Right-click the wire into **Paste in order** and choose **Insert on wire** to add another function. A new file is created immediately. The wiring and subsequent code edits stay in the draft until saved.
+4. Press Ctrl+S to save the entry and its edited dependencies. **Apply** selects the saved entry for dictation. If an active post-processor already uses a file you edited, saving affects its future runs too. The menu shows the current and next selections separately when they differ.
+
+**Run** uses the open entry and the edited Python and prompt files linked through GRUVE. A script that opens files itself still reads the disk. To test just one function, right-click its node and choose **Run just this file**. The test status names the file that ran.
+
+For a multi-output example, choose **Examples → Inbox** and press **Run**. Select a wire to see the value that travelled along it. **Make a copy** creates a graph and its functions folder. Change the dates node from **One at a time** to **First only** to drop the second calendar entry. **Reading card** demonstrates a join and one held paste. Both examples work offline.
 
 For a past take, open **History**, choose the original words or saved result, optionally highlight a passage, then open **Post-processor…**. Pick a saved processor and press **Run**. Inspect **Changes** or **Copy output**. Replays leave the saved take, active selection and delivery queue alone. Studio can also load a take into **Test** to try a draft.
 
@@ -57,11 +61,20 @@ Each take runs in one Python worker. Synchronous calls use threads. Cancelling t
 
 ## Files, prompts and models
 
-**Files** shows the real presets folder. A top-level executable `.post.py` is selectable. Use **+** to create a graph, function, model function, folder or prompt. A compatible existing folder opens as a graph draft with links to the original functions. Saving a graph copy keeps those links. Its old sequence remains available under the document menu's **Step settings**.
+**Files** shows the real presets folder. Double-click a folder to expand it. A top-level executable `.post.py` is a selectable post-processor. New functions and prompts are support files. **+ File** creates them individually. A single click on a linked file keeps the graph open. Use **Open file** in its context menu or press Enter to work on it separately. Select a node for its code, a wire for the corresponding assignment or **Enter graph** for a nested graph. Drag the divider to resize either pane.
+
+Older selections can refer to a folder. For a single executable, Studio shows the exact file and the path taken by dictation. **Make graph** creates a new entry linked to the existing function. **Edit recording steps** opens the sequence for an older selection. Empty folders and folders of support files stay out of the picker.
+
+**Move to Trash** hands one file or empty folder to your desktop. Restore it in the file manager. The editor protects active selections and recognized links. It cannot infer every use by arbitrary Python.
 
 A path such as `prompt("../shared.md")` is relative to the file containing that call. Moving a file through Studio updates recognized literal GRUVE references. Check calculated paths and custom file access yourself. **Show uses** lists direct links. If another program edits the same file, reopen it or save your draft as a copy.
 
-Double-click a literal `Model(...)` in Source to edit its arguments. **Reference** has snippets and opens the installed definitions. `ask` sends text to an OpenAI or Anthropic model. `score` returns named Decisions probabilities for a supported model. Your Python chooses how to act on the scores. Both use GRUVE's saved provider keys.
+Double-click a literal `Model(...)` in Source or choose **Model…**. **Update draft** changes only that call. The form suggests providers for `ask` or `score` when the file uses one of them. Model names remain editable. **Reference** has snippets and opens the installed definitions.
+
+- **Rewrite text** uses `ask` with OpenAI or Anthropic.
+- **Decision score** uses `score` with OpenAI or OpenRouter. It keeps the original text and attaches a probability to `value.data["question"]`. Inspect it with **{ }**. Your Python chooses how to act on the score.
+
+Both use GRUVE’s saved provider keys and can incur charges.
 
 Try a top-level file from the repository root or with the installed command. The trace includes the test text and intermediate values.
 

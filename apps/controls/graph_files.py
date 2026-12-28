@@ -111,9 +111,10 @@ def add(parent, name, kind, tooltip=""):
 class Sidebar(QFrame):
     action = Signal(str, object)
 
-    def __init__(self, root, reference):
+    def __init__(self, page, reference):
         super().__init__()
-        self.root = root
+        self.page = page
+        self.root = page.root
         self.setObjectName("library")
         self.setStyleSheet(STYLE)
         self.setMinimumWidth(196)
@@ -141,7 +142,7 @@ class Sidebar(QFrame):
         self.refresh.setToolTip("Refresh files from disk")
         column.addLayout(line((self.search, 1), self.refresh, gap=2))
         self.tree = Tree("Post-processor files")
-        self.tree.root = root
+        self.tree.root = self.root
         self.tree.setDragDropMode(QAbstractItemView.DragDrop)
         self.tree.setDefaultDropAction(Qt.CopyAction)
         self.tree.setDragEnabled(True)
@@ -236,8 +237,10 @@ class Sidebar(QFrame):
                 menu.addAction(title).triggered.connect(lambda: self.action.emit(key, path))
             if entry.kind not in ("Link", "Protected"):
                 command("Open file", "open")
-                if entry.kind in ("Python", "Post-processor"):
-                    command("Add to graph", "attach")
+                if self.page.is_node(entry):
+                    graph = self.page.last_graph
+                    if graph and not graph.readonly and graph.path != path and not self.page.creating():
+                        command("Add to " + graph.path.name, "attach")
                     if entry.kind == "Python":
                         command("Make post-processor…", "make")
                 command("Show uses", "uses")

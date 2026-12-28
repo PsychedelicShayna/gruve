@@ -102,6 +102,20 @@ class Workspace(unittest.TestCase):
         self.assertFalse(self.recorder.sent)
         self.assertEqual(self.home.preset(), "cleanup-haiku")
 
+    def test_wire_focuses_the_assignment_and_non_callable_files_stay_in_the_tree(self):
+        p = self.copy()
+        script = self.files / "standalone.py"
+        script.write_text("print('A script without a function')\n")
+        p.refresh()
+        p.diagram_action("pick", ("dates", 0))
+        self.settle()
+        self.assertIs(p.source.doc, p.doc)
+        row = p.source.code.surface.find_caret_place()[0]
+        self.assertTrue(p.doc.source.splitlines()[row].startswith("dates = "))
+        self.assertIn(script, p.sidebar.tree.items)
+        self.assertFalse(p.is_node(p.sidebar.tree.items[script].entry))
+        self.assertTrue(p.is_node(p.sidebar.tree.items[p.node_path(p.canvas.diagram.names["dates"])].entry))
+
     def test_edit_an_arrival_from_a_wire_save_and_select_the_program(self):
         p = self.copy()
         p.diagram_action("pick", ("dates", 0))
@@ -400,12 +414,18 @@ class Workspace(unittest.TestCase):
         p.refresh()
         untouched = set(p.docs)
         p.open_processor("several")
-        self.assertTrue(p.creating())
+        self.assertFalse(p.creating())
         self.assertEqual(set(p.docs), untouched)
-        self.assertTrue(p.creator.existing.isVisible())
-        with patch.object(p, "edit_named") as opened:
-            p.creator.existing.click()
-            opened.assert_called_once_with("several")
+        self.assertTrue(p.existing.isVisible())
+        p.existing.click()
+        self.settle()
+        steps = self.shell.current
+        self.assertEqual(steps.name, "several")
+        steps.library_changed()
+        self.shell.back()
+        self.settle()
+        self.assertTrue(p.existing.isVisible())
+        self.assertEqual(p.step_name.text(), "several")
 
     def test_no_clipping_at_the_reported_window_size(self):
         p = self.copy("reading-card")

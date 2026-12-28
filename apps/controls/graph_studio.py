@@ -22,7 +22,7 @@ from .graph_new import Create
 from .graph_reference import Reference
 from .graph_run import Bench
 from .launcher_apply import Owner
-from .theme import Button, GOLD, MINT, MUTED, RED, SKY, box, label, line
+from .theme import Button, GOLD, MINT, MUTED, RED, SKY, box, label, line, note
 
 
 class Studio(Actions, Owner):
@@ -55,7 +55,7 @@ class Studio(Actions, Owner):
         self.side.setChildrenCollapsible(False)
         self.body.addWidget(self.side, 1)
         self.reference = Reference()
-        self.sidebar = Sidebar(self.root, self.reference)
+        self.sidebar = Sidebar(self, self.reference)
         self.side.addWidget(self.sidebar)
         self.book = QStackedWidget()
         self.side.addWidget(self.book)
@@ -64,6 +64,17 @@ class Studio(Actions, Owner):
         self.book.addWidget(desk)
         self.creator = Create(self)
         self.book.addWidget(self.creator)
+        self.steps = QWidget()
+        summary = box(self.steps, vertical=True, gap=15, margin=24)
+        self.step_name = label("", 22, weight=600, wrap=True)
+        self.step_info = note("")
+        self.existing = Button("Edit recording steps", lambda: self.edit_named(self.step_name.text()), "primary")
+        summary.addStretch()
+        summary.addWidget(self.step_name)
+        summary.addWidget(self.step_info)
+        summary.addLayout(line(self.existing, None))
+        summary.addStretch()
+        self.book.addWidget(self.steps)
         self.side.setSizes([239, 1170])
         self.side.setStretchFactor(0, 0)
         self.side.setStretchFactor(1, 1)
@@ -164,6 +175,9 @@ class Studio(Actions, Owner):
     def creating(self):
         return self.book.currentWidget() is self.creator
 
+    def editing(self):
+        return self.book.currentWidget() is self.desk and bool(self.doc)
+
     def refresh(self):
         self.draft_key = None
         self.items = library.entries(self.root)
@@ -182,17 +196,23 @@ class Studio(Actions, Owner):
     def find(self):
         self.sidebar.find()
 
+    def load(self, name):
+        """A change to the recording steps may have replaced the single entry."""
+        self.docs = {path: doc for path, doc in self.docs.items() if doc.dirty or doc.pending}
+        self.doc = self.last_graph = None
+        self.trail.clear()
+        self.open_processor(name)
+
     def open_processor(self, name):
         try:
             doc = studio.from_processor(self.root, name)
         except (OSError, ValueError) as exc:
-            self.create_processor()
-            self.creator.existing_name = name
-            self.creator.existing.setText(f"View steps in {name}")
-            self.creator.existing.setAccessibleName(self.creator.existing.text())
-            self.creator.existing.show()
-            self.creator.existing.setToolTip(str(exc))
+            self.step_name.setText(name)
+            self.step_info.setText(f"{exc}\n\nOpen individual files on the left or edit the recording steps.")
+            self.book.setCurrentWidget(self.steps)
+            self.sidebar.create.show()
             self.sidebar.reveal(self.root / name)
+            self.initial = self.existing
             return
         self.visit(doc)
 
@@ -380,7 +400,7 @@ class Studio(Actions, Owner):
                 self.read_positions(doc)
         return self.docs[path]
 
-    def display_selection(self, preferred=None):
+    def display_selection(self, preferred=None, *, follow_binding=True):
         """Point the same editor at the entry, a node or one of its prompt files."""
         d = self.doc
         primary = d
@@ -410,6 +430,8 @@ class Studio(Actions, Owner):
         if self.source.doc is not current or self.source.code.text() != current.source:
             self.source.show_doc(current)
         self.source.files(paths, current.path)
+        if follow_binding and current is d and d.graph and not self.drawing_error and d.focus:
+            self.source.show_binding(d.focus[0] if isinstance(d.focus, tuple) else d.focus)
         if self.sidebar.path() != current.path:
             self.sidebar.reveal(current.path)
         self.status()
@@ -454,7 +476,7 @@ class Studio(Actions, Owner):
                 finally:
                     self.opening = was_opening
                 if not was_opening:
-                    self.display_selection(d.path)
+                    self.display_selection(d.path, follow_binding=False)
         self.status()
 
     def flush(self, then):
@@ -544,7 +566,7 @@ class Studio(Actions, Owner):
         QTimer.singleShot(0, self.canvas, self.canvas.fit)
 
     def test_file(self):
-        if self.creating() or self.test.isHidden():
+        if not self.editing() or self.test.isHidden():
             return
         self.test.setChecked(True)
         self.toggle()

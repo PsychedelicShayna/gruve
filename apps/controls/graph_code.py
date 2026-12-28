@@ -102,6 +102,16 @@ class Source(QWidget):
         finally:
             self.opening = False
 
+    def show_binding(self, name):
+        """A graph binding is one top-level assignment, even if its call spans lines."""
+        doc = self.doc
+        for line, content in enumerate(doc.source.splitlines()):
+            if content.partition("=")[0].rstrip() == name:
+                doc.cursor = cursor = (line, 0)
+                self.code.go_to(*cursor)
+                self.code.read(lambda _: self.reveal(doc, cursor))
+                break
+
     def edited(self):
         if self.opening or not self.doc or self.doc.readonly:
             return

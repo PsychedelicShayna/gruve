@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox
 
 from ...post import library, studio, syntax
 from ...post.diagram import Wire
-from ...post.files import checked
+from ...post.files import checked, describe
 from ...shape.filters import source_files
 from . import graph_reference
 from .theme import GOLD
@@ -63,13 +63,9 @@ class Actions:
         elif action == "new-here":
             self.create_processor(folder=data)
         elif action == "attach":
-            if not self.doc:
-                self.create_processor(use=data)
-                return
-            if not self.doc.graph:
-                if not self.last_graph or self.last_graph.readonly:
-                    self.create_processor(use=data)
-                    return
+            if not self.last_graph or self.last_graph.readonly or self.last_graph.path == data:
+                raise ValueError("Choose a graph to add this file to.")
+            if self.doc is not self.last_graph:
                 self.visit(self.last_graph)
             self.attach(data)
         elif action == "uses":
@@ -83,7 +79,7 @@ class Actions:
 
     def browse(self, path):
         """A click follows the current graph. Open file and Enter open a separate document."""
-        if self.doc and not self.creating():
+        if self.editing():
             if path in self.source_paths:
                 if self.mode == "graph":
                     self.layout_mode("split")
@@ -102,6 +98,8 @@ class Actions:
                         self.display_selection(path)
                         return
         self.open_path(path)
+        if self.doc and self.doc.graph and self.doc.path == path:
+            self.display_selection(path)
 
     def open_path(self, path):
         path = Path(os.path.abspath(path))
@@ -286,8 +284,9 @@ class Actions:
         self.shell.notify("Created " + name)
 
     def save(self):
-        if self.creating():
-            self.creator.submit()
+        if not self.editing():
+            if self.creating():
+                self.creator.submit()
             return
         def write():
             doc = self.doc
@@ -302,7 +301,7 @@ class Actions:
         self.flush(write)
 
     def save_as(self):
-        if not self.creating():
+        if self.editing():
             self.flush(lambda: self.write_copy(self.doc))
 
     def copy_example(self):
@@ -407,7 +406,10 @@ class Actions:
         menu = QMenu(self)
         menu.addAction("Save a copy of " + self.doc.path.name + "…").triggered.connect(self.save_as)
         menu.addAction("Reload " + self.source.doc.path.name).triggered.connect(self.reload_file)
-        menu.addAction("New post-processor…").triggered.connect(lambda: self.file_action("new", "graph"))
+        if self.doc.owner and not self.doc.path.name.endswith(".post.py"):
+            steps = menu.addAction("Edit recording steps…")
+            steps.setEnabled(not self.related_draft)
+            steps.triggered.connect(lambda: self.edit_named(self.doc.owner))
         self.popup(menu, self.file_menu)
 
     def reload_file(self):
@@ -449,7 +451,7 @@ class Actions:
             self.file_action(operation, data)
 
     def definition(self):
-        if self.creating():
+        if not self.editing():
             return
         if self.doc.graph and self.canvas.hasFocus():
             self.diagram_action("open", self.canvas.selected_key())
@@ -605,6 +607,17 @@ class Actions:
         if positions:
             self.canvas.ensureVisible(self.canvas.blocks[key])
 
+    def is_node(self, entry):
+        if entry.kind not in ("Python", "Post-processor"):
+            return False
+        if doc := self.docs.get(entry.path):
+            return studio.callable_source(doc.source)
+        try:
+            describe(entry.path, entry.stamp)
+        except (OSError, ValueError, RecursionError):
+            return False
+        return True
+
     def populate_nodes(self, menu, origin=None, point=None):
         for label, kind in (("New Python function…", "function"), ("New model function…", "model")):
             menu.addAction(label).triggered.connect(
@@ -616,7 +629,7 @@ class Actions:
         menu.addSeparator()
         for entry in self.items:
             path = entry.path
-            if path == self.doc.path or entry.kind not in ("Python", "Post-processor"):
+            if path == self.doc.path or not self.is_node(entry):
                 continue
             title = str(path.relative_to(self.root))
             menu.addAction(title).triggered.connect(
