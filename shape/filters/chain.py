@@ -154,7 +154,7 @@ class _Resolver:
         self.compiled = {}
         self.sources = {}
 
-    def expand(self, path, stages=None, ancestors=()):
+    def expand(self, path, stages=None, ancestors=(), *, files=None):
         if path in ancestors:
             raise ValueError(f'Circular filter reference: {path.name}')
         if len(ancestors) >= _MAX_DEPTH:
@@ -164,7 +164,8 @@ class _Resolver:
             if len(ancestors) + depth > _MAX_DEPTH:
                 raise ValueError('Filter nesting exceeds 32 levels')
             return result, depth
-        files = _files(path)
+        if files is None:
+            files = _files(path)
         if stages is None:
             stages = _read(path)
         _validate(stages)

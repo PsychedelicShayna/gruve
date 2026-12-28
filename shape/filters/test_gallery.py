@@ -1,0 +1,244 @@
+"""Folder ownership, reversible file operations and executable consent through the same API."""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from . import chain, gallery, source_files
+from .presets import EXAMPLES
+from ...service.pipeline import Home
+
+
+CODE = '#!/usr/bin/python3 -PS\nimport sys\nprint(sys.stdin.read().upper())\n'
+STEP = dict(type='file', name='10-cleanup.py')
+LUNA = dict(type='luna', mode='preview', context=False, repairs=True)
+
+
+def edit(name, source, original=None):
+    return dict(name=name, source=source, original=original)
+
+
+def link(name):
+    return dict(type='preset', name=name)
+
+
+class LibraryTests(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Home(Path(temp.name))
+        self.home.ensure()
+        self.folder = self.home.presets / 'cleanup-luna'
+        self.script = self.folder / STEP['name']
+        self.prompt = self.folder / 'system-prompt.md'
+
+    def doc(self, name='cleanup-luna'):
+        return gallery.document(self.home, name)
+
+    def save(self, doc, stages=None, changes=(), **kwargs):
+        return gallery.save(self.home, doc['name'], doc['stamp'], stages, list(changes),
+                            references=doc['references'], **kwargs)
+
+    def test_missing_prompt_can_be_created_with_the_rest_of_the_document(self):
+        self.prompt.unlink()
+        doc = self.doc()
+        self.assertIn('system-prompt.md', doc['problems'][0])
+        self.assertEqual(doc['entries'][0]['prompt'], 'system-prompt.md')
+        fixed = self.save(doc, changes=[edit('system-prompt.md', 'new instructions')])
+        self.assertEqual(fixed['problems'], [''])
+
+    def test_folder_owns_script_and_prompt_without_a_name_heuristic(self):
+        rows = {r['name']:r for r in gallery.catalog(self.home)}
+        self.assertNotIn('vim-jev', rows)
+        self.assertNotIn('vim-luna', rows)
+        for name, provider in [('cleanup-luna', 'openai'), ('cleanup-haiku', 'anthropic')]:
+            doc = self.doc(name)
+            self.assertEqual(doc['entries'][0]['name'], STEP['name'])
+            self.assertEqual(doc['entries'][0]['model']['provider'], provider)
+            self.assertEqual([e['kind'] for e in doc['entries']], ['python','prompt'])
+            self.assertEqual(gallery.read(self.home, name, 'system-prompt.md')['kind'], 'prompt')
+        for filename in ['../cleanup-haiku/10-cleanup.py', '.chain.json', 'keys/openai.b64', 'missing']:
+            with self.subTest(filename=filename), self.assertRaises(ValueError):
+                gallery.read(self.home, 'cleanup-luna', filename)
+
+    def test_legacy_folder_gets_an_explicit_order_before_an_unused_script_is_added(self):
+        doc = self.doc()
+        self.assertTrue(doc['legacy'])
+        doc = self.save(doc, changes=[edit('01-first.py', CODE)])
+        self.assertFalse(doc['legacy'])
+        self.assertEqual(doc['stages'], [STEP])
+        self.assertTrue(os.access(self.folder/'01-first.py', os.X_OK))
+        self.home.select_preset(doc['name'])
+        self.assertEqual(self.home.resolve().stages, (self.script,))
+
+    def test_invalid_change_leaves_all_other_edits_unsaved(self):
+        contents = self.script.read_text(), self.prompt.read_text()
+        changes = [edit('system-prompt.md', 'changed', contents[1]),
+                   edit('10-cleanup.py', CODE + 'def invalid(:', contents[0])]
+        with self.assertRaises(SyntaxError):
+            self.save(self.doc(), [], changes)
+        self.assertEqual((self.script.read_text(), self.prompt.read_text()), contents)
+        self.assertFalse(chain.has_manifest(self.folder))
+
+    def test_competing_edits_and_waiting_to_save(self):
+        original = self.prompt.read_text()
+        doc = self.doc()
+        proposed = [edit('system-prompt.md', 'new', original)]
+        with chain.scripts_in_use(self.home):
+            with self.assertRaises(gallery.Busy):
+                self.save(doc, changes=proposed)
+            doc = self.save(doc, [STEP, dict(type='trim')])
+        self.assertEqual(self.prompt.read_text(), original)
+        self.prompt.write_text('elsewhere')
+        with self.assertRaises(gallery.Changed):
+            self.save(doc, changes=proposed)
+        self.assertEqual(self.prompt.read_text(), 'elsewhere')
+        self.assertEqual(len(self.doc()['stages']), 2)
+
+    def test_a_single_save_installs_text_and_order_or_neither(self):
+        old = self.prompt.read_text()
+        doc = self.doc()
+        proposed = [edit('system-prompt.md', 'new', old), edit('last.py', CODE)]
+        stages = [dict(type='file', name='last.py'), STEP]
+        real = gallery.Library.document
+
+        def fail_after_publication(library, name):
+            if (self.folder/'last.py').exists():
+                raise OSError('simulated read failure')
+            return real(library, name)
+
+        with patch.object(gallery.Library, 'document', fail_after_publication), self.assertRaises(OSError):
+            self.save(doc, stages, proposed)
+        self.assertFalse((self.folder/'last.py').exists())
+        self.assertEqual(self.prompt.read_text(), old)
+        self.assertFalse(chain.has_manifest(self.folder))
+        saved = self.save(self.doc(), stages, proposed)
+        self.assertEqual(saved['stages'], stages)
+        self.assertEqual(self.prompt.read_text(), 'new')
+        self.assertFalse(os.access(self.prompt, os.X_OK))
+
+    def test_deleting_a_file_that_would_still_run_is_rejected(self):
+        remove = edit('10-cleanup.py', None, self.script.read_text())
+        with self.assertRaisesRegex(ValueError, 'Missing or disabled'):
+            self.save(self.doc(), changes=[remove])
+        self.assertTrue(self.script.exists())
+        doc = self.save(self.doc(), [], [remove])
+        self.assertEqual(doc['stages'], [])
+        self.assertFalse(self.script.exists())
+
+    def test_linked_pipeline_has_its_own_save_and_all_callers_stay_valid(self):
+        parent = gallery.create(self.home, 'parent')
+        self.save(parent, [link('cleanup-luna'), dict(type='trim')])
+        self.home.select_preset('parent')
+        doc = self.doc()
+        self.assertEqual(doc['used_by'], ['parent'])
+        self.assertTrue(doc['active'])
+        self.assertFalse(doc['selected'])
+        with self.assertRaisesRegex(ValueError, 'Would break'):
+            self.save(doc, [LUNA, STEP], allow_luna=True)
+        with self.assertRaisesRegex(ValueError, 'used by'):
+            gallery.trash(self.home, doc['name'], doc['stamp'])
+        self.assertEqual(self.home.resolve().stages[0], self.script)
+
+    def test_unrelated_changes_do_not_stale_a_folder_but_new_links_need_review(self):
+        parent = gallery.create(self.home, 'parent')
+        self.save(self.doc(), [STEP, dict(type='trim')])
+        with self.assertRaises(gallery.Changed):
+            self.save(parent, [link('cleanup-luna')])
+        self.save(parent, [dict(type='upper')])
+        self.save(self.doc('parent'), [link('cleanup-luna')])
+        parent = self.doc('parent')
+        self.prompt.write_text('changes a dependency')
+        with self.assertRaises(gallery.Changed):
+            self.save(parent, [])
+
+    def test_active_consent_is_explicit_and_web_cannot_authorize_it(self):
+        self.home.select_preset('cleanup-luna')
+        doc = self.doc()
+        for flags in ({}, {'native': False, 'allow_luna': True}):
+            with self.assertRaises(gallery.NativeOnly):
+                self.save(doc, [LUNA, STEP], **flags)
+        self.assertIsNone(self.home.resolve().luna)
+        self.save(doc, [LUNA, STEP], allow_luna=True)
+        self.assertEqual(self.home.resolve().luna.mode, 'preview')
+        doc = self.doc()
+        with self.assertRaises(gallery.NativeOnly):
+            self.save(doc, [], native=False)
+        self.assertEqual(self.home.resolve().luna.mode, 'preview')
+
+    def test_broken_reference_can_be_repaired_and_does_not_hide_other_items(self):
+        name = 'missing'
+        doc = gallery.create(self.home, name)
+        self.save(self.doc(), [link(name)])
+        (self.home.presets/name/'.chain.json').unlink()
+        (self.home.presets/name).rmdir()
+        broken = self.doc()
+        self.assertTrue(broken['error'])
+        self.assertIn(name, broken['problems'][0])
+        self.assertFalse(self.doc('cleanup-haiku')['error'])
+        self.assertFalse(self.save(broken, [STEP])['error'])
+
+    def test_shared_copy_and_prompt_travel_together_and_trash_never_overwrites(self):
+        source = CODE + "from pathlib import Path\nprompt = Path(__file__).with_suffix('.md')\n"
+        doc = gallery.create_script(self.home, 'first.py', source)
+        doc = self.save(doc, changes=[edit('first.md', 'first')])
+        copied = gallery.duplicate(self.home, doc['name'], doc['stamp'], 'second.py')
+        self.assertEqual(gallery.read(self.home, 'second.py', 'second.md')['source'], 'first')
+        renamed = gallery.rename(self.home, copied['name'], copied['stamp'], 'third.py')
+        self.assertFalse((self.home.presets/'second.md').exists())
+        saved = gallery.trash(self.home, renamed['name'], renamed['stamp'])
+        self.assertFalse((self.home.presets/'third.py').exists())
+        self.assertFalse((self.home.presets/'third.md').exists())
+        occupied = self.home.presets/'third.md'
+        occupied.write_text('do not replace')
+        with self.assertRaises(ValueError):
+            gallery.restore(self.home, saved['id'])
+        self.assertEqual(occupied.read_text(), 'do not replace')
+        occupied.unlink()
+        restored = gallery.restore(self.home, saved['id'])
+        self.assertEqual(restored['name'], 'third.py')
+        self.assertEqual(occupied.read_text(), 'first')
+
+    def test_retire_only_stock_command_folders_and_restore_them_unchanged(self):
+        actions = EXAMPLES.parents[1]/'vim/examples'
+        for name in ['vim-jev', 'vim-luna']:
+            path = self.home.presets/name
+            path.mkdir()
+            action = path/'90-vim.action'
+            data = (actions/name/action.name).read_bytes()
+            action.write_bytes(data)
+            action.chmod(0o700)
+            doc = self.doc(name)
+            saved = gallery.trash(self.home, name, doc['stamp'])
+            self.assertFalse(path.exists())
+            self.assertTrue(gallery.restore(self.home, saved['id'])['action'])
+            self.assertEqual(action.read_bytes(), data)
+
+    def test_unrelated_markdown_is_not_part_of_a_standalone_script(self):
+        gallery.create_script(self.home, 'other.py', CODE)
+        neighbor = self.home.presets/'other.md'
+        neighbor.write_text('separate document')
+        doc = self.doc('other.py')
+        with self.assertRaises(ValueError):
+            gallery.read(self.home, 'other.py', neighbor.name)
+        gallery.trash(self.home, 'other.py', doc['stamp'])
+        self.assertEqual(neighbor.read_text(), 'separate document')
+
+    def test_hard_links_and_non_python_files_do_not_become_editable(self):
+        other = self.home.root / 'outside'
+        other.write_text(CODE)
+        other.chmod(0o700)
+        (self.folder/'unknown.py').hardlink_to(other)
+        with self.assertRaises(ValueError):
+            gallery.read(self.home, 'cleanup-luna', 'unknown.py')
+        with self.assertRaises(ValueError):
+            gallery.duplicate(self.home, 'cleanup-luna', self.doc()['stamp'], 'copy')
+
+    def test_recognize_interpreters_without_running_anything(self):
+        for line in ('#!/usr/bin/env python3', '#!/usr/bin/python3 -PS', '#!/usr/bin/env -S python3 -u'):
+            self.assertTrue(source_files.python_header(line), line)
+        for line in ('#!/usr/bin/env bash', '#!/bin/sh # python', '#!/usr/bin/python3 -c',
+                     '#!/usr/bin/env no-python', '#!/bin/echo python3', '#!python3'):
+            self.assertFalse(source_files.python_header(line), line)
+        self.assertIsNone(source_files.model_info('raise RuntimeError("do not execute")'))

@@ -70,12 +70,28 @@ def check_python(name, source):
     compile(source, name, 'exec', dont_inherit=True)
 
 
+def paired_prompt(source):
+    """Only associate a neighbor if this script addresses its same-stem prompt."""
+    try:
+        tree = ast.parse(source)
+        return any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                   and node.func.attr == 'with_suffix'
+                   and ast.unparse(node) == "Path(__file__).with_suffix('.md')" for node in ast.walk(tree))
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+
+
 def companion(path):
     """Only a named, non-executable Markdown companion belongs to a shared script."""
     if not python_script(path):
         return None
     prompt = path.with_suffix('.md')
     if prompt == path or prompt.is_symlink() or not prompt.is_file() or executable(prompt):
+        return None
+    try:
+        if not paired_prompt(read(path)):
+            return None
+    except (OSError, ValueError):
         return None
     siblings = [p for p in path.parent.iterdir() if not p.name.startswith('.')
                 and p != path and p.with_suffix('.md') == prompt and python_script(p)]
@@ -112,9 +128,10 @@ def model_info(source):
     imports = []
     while body and isinstance(body[0], (ast.Import, ast.ImportFrom)):
         imports.append(ast.unparse(body.pop(0)))
-    if ('from gruve.shape.filters.cleanup import clean, instructions, run' not in imports
-            or set(imports) - {'from gruve.shape.filters.cleanup import clean, instructions, run',
-                               'from pathlib import Path', 'import os'}):
+    local = 'from gruve.shape.filters.cleanup import clean, instructions, run'
+    shared = 'from gruve.shape.filters.cleanup import clean, run'
+    if (not set(imports).intersection((local, shared))
+            or set(imports) - {local, shared, 'from pathlib import Path', 'import os'}):
         return None
     if len(body) != 2 or not isinstance(body[0], ast.FunctionDef) or body[0].name != 'transform':
         return None
@@ -131,6 +148,9 @@ def model_info(source):
     prompt = args.pop('prompt', None)
     if prompt is None or ast.unparse(prompt) not in (
             'instructions(__file__)', "Path(__file__).with_suffix('.md').read_text(encoding='utf-8')"):
+        return None
+    if (ast.unparse(prompt) == 'instructions(__file__)' and local not in imports
+            or ast.unparse(prompt).startswith('Path(') and 'from pathlib import Path' not in imports):
         return None
     if set(args) - {'provider', 'model', 'tier', 'effort', 'thinking'}:
         return None
