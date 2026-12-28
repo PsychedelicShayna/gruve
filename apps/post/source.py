@@ -206,6 +206,7 @@ class Source(QPlainTextEdit):
     edited = Signal()
     undo_wanted = Signal()
     redo_wanted = Signal()
+    line_chosen = Signal(int)   # The line the user put the cursor on, by hand.
 
     def __init__(self, names=lambda: ()):
         super().__init__()
@@ -213,6 +214,7 @@ class Source(QPlainTextEdit):
         self.asset_names = lambda: []  # Gives the files asset("…") could read where the text is.
         self.own_undo = True          # False: undo is asked of the window, which also undoes canvas changes.
         self.problem_lines = {}       # Line number -> what is wrong there.
+        self.node_lines = []          # (first, last) lines that belong to the node selected on the canvas.
         self.setFont(theme.mono(13))
         self.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(' ') * 4)
@@ -223,6 +225,7 @@ class Source(QPlainTextEdit):
         self.blockCountChanged.connect(self._fit_gutter)
         self.updateRequest.connect(self._scroll_gutter)
         self.cursorPositionChanged.connect(self._mark_lines)
+        self.cursorPositionChanged.connect(self._cursor_moved)
         self.textChanged.connect(self._text_changed)
         self.completer = QCompleter(self)
         self.completer.setWidget(self)
@@ -270,11 +273,30 @@ class Source(QPlainTextEdit):
         self._quiet = False
         self._mark_lines()
 
-    def go_to(self, line):
+    def go_to(self, line, column=0):
+        """Put the cursor on a line without that counting as the user choosing it."""
         block = self.document().findBlockByNumber(max(0, line - 1))
         cursor = QTextCursor(block)
+        cursor.setPosition(block.position() + min(column, max(0, block.length() - 1)))
+        was, self._quiet = self._quiet, True
         self.setTextCursor(cursor)
         self.centerCursor()
+        self._quiet = was
+
+    def show_lines(self, first, last):
+        """Bring a run of lines into view, without moving the cursor."""
+        bar = self.verticalScrollBar()
+        if first - 1 < bar.value() or last > bar.value() + bar.pageStep() - 1:
+            bar.setValue(max(0, first - 3))
+
+    def mark_node(self, ranges):
+        """Tint the lines of the node that is selected on the canvas: where it is placed, and its code."""
+        self.node_lines = list(ranges)
+        self._mark_lines()
+
+    def _cursor_moved(self):
+        if not self._quiet and self.hasFocus():
+            self.line_chosen.emit(self.textCursor().blockNumber() + 1)
 
     def show_problems(self, lines):
         self.problem_lines = dict(lines)
@@ -330,6 +352,15 @@ class Source(QPlainTextEdit):
 
     def _mark_lines(self):
         marks = []
+        for first, last in self.node_lines:
+            for number in range(first, last + 1):
+                block = self.document().findBlockByNumber(number - 1)
+                if block.isValid():
+                    tint = QTextEdit.ExtraSelection()
+                    tint.format.setBackground(QColor('#182b2c'))
+                    tint.format.setProperty(QTextFormat.FullWidthSelection, True)
+                    tint.cursor = QTextCursor(block)
+                    marks.append(tint)
         if not self.isReadOnly():
             here = QTextEdit.ExtraSelection()
             here.format.setBackground(QColor('#161c26'))

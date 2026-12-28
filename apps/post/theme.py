@@ -66,6 +66,15 @@ def mono(px=13, weight=400):
     return made
 
 
+def submenu(menu, title):
+    """A menu inside a menu. It is given its parent here: one made by addMenu(title) alone is deleted
+    as soon as Python lets go of it, and its entry goes with it."""
+    from PySide6.QtWidgets import QMenu
+    inner = QMenu(title, menu)
+    menu.addMenu(inner)
+    return inner
+
+
 def place_on_screen(widget, x, y):
     """Move a popup to a point, as near as the edges of its screen allow."""
     widget.adjustSize()

@@ -337,13 +337,16 @@ class EdgeItem(QGraphicsPathItem):
 
 def auto_layout(specs, layout):
     """A position for every node: the one it has, or a column by how far it is from `heard`."""
-    places = {'heard': layout.get('heard', (40, 150))}
-    depth, rows = {'heard': 0}, {}
+    left, top = layout.get('heard', (40, 150))
+    places = {'heard': (left, top)}
+    depth, columns = {'heard': 0}, {}
     for spec in specs:
         depth[spec.name] = 1 + max((depth.get(source, 0) for source, _ in spec.inputs), default=0)
-        row = rows.get(depth[spec.name], 0)
-        rows[depth[spec.name]] = row + 1
-        places[spec.name] = layout.get(spec.name, (40 + depth[spec.name] * 240, 60 + row * 110))
+        columns.setdefault(depth[spec.name], []).append(spec.name)
+    for spec in specs:   # A row of nodes lies on one line with `heard`, and a column is centred on it.
+        column = columns[depth[spec.name]]
+        row = column.index(spec.name) - (len(column) - 1) / 2
+        places[spec.name] = layout.get(spec.name, (left - 50 + depth[spec.name] * 240, round(top - 10 + row * 110)))
     return places
 
 
@@ -356,6 +359,8 @@ class Canvas(QGraphicsView):
     open_wanted = Signal(str)
     gate_wanted = Signal(str, object)    # name, and where on the screen to show the choice
     menu_wanted = Signal(object, object)  # what was clicked, and where on the screen
+    insert_wanted = Signal(object)       # the key of an edge to put a new node into
+    rename_wanted = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -372,7 +377,8 @@ class Canvas(QGraphicsView):
         self.nodes, self.edges = {}, []
         self.phase, self.hint = 0.0, ''
         self.stale = False   # The source has a mistake: what is drawn is the last graph that could be read.
-        self.foot = 'Drag from a dot to wire   ·   A adds a node   ·   Delete removes   ·   double-click opens   ·   Ctrl+wheel zooms'
+        self.foot = ('Right-click for everything   ·   drag from a dot to wire   ·   A adds after a node or into an edge'
+                     '   ·   Delete removes   ·   F2 renames')
         self.hot_node = self.hot_pin = self.wiring = self.wiring_target = None
         self._drag_from = None
         self._pulse = QTimer(self)
@@ -654,10 +660,13 @@ class Canvas(QGraphicsView):
         if self.stale:
             return
         node = self._node_at(event.position().toPoint())
+        edge = next((item for item in self.items(event.position().toPoint()) if isinstance(item, EdgeItem)), None)
         if node is not None:
             if not node.is_heard:
                 self.open_wanted.emit(node.name)
-        elif not self.items(event.position().toPoint()):
+        elif edge is not None:
+            self.insert_wanted.emit(edge.key)
+        else:
             self.add_wanted.emit(self.mapToScene(event.position().toPoint()), None, None)
 
     def contextMenuEvent(self, event):
@@ -692,7 +701,12 @@ class Canvas(QGraphicsView):
         if key in (Qt.Key_Delete, Qt.Key_Backspace) and (nodes or edges):
             self.remove_wanted.emit(nodes, edges)
         elif key in (Qt.Key_A, Qt.Key_Tab) and not event.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
-            self.add_after_selection()
+            if len(edges) == 1 and not nodes:
+                self.insert_wanted.emit(edges[0])
+            else:
+                self.add_after_selection()
+        elif key == Qt.Key_F2 and len(nodes) == 1 and nodes[0] != 'heard':
+            self.rename_wanted.emit(nodes[0])
         elif key in (Qt.Key_Return, Qt.Key_Enter) and len(nodes) == 1 and nodes[0] != 'heard':
             self.open_wanted.emit(nodes[0])
         elif key == Qt.Key_Escape:
@@ -718,3 +732,25 @@ class Canvas(QGraphicsView):
 
     def add_after_selection(self):
         self.add_wanted.emit(*self.place_after_selection())
+
+    def room_in(self, key):
+        """Where a node put into the edge `key` goes, under the name '', and where the nodes behind it
+        move to so that it has room: {name: (x, y)}."""
+        edge = next(edge for edge in self.edges if edge.key == key)
+        source, target = edge.source, edge.target
+        left = source.pos().x() + source.width
+        gap = target.pos().x() - target.badge - left
+        places = {}
+        if 0 <= gap < 290:   # A card and some air on both sides.
+            shift = math.ceil((290 - gap) / GRID) * GRID
+            behind, todo = set(), [target]
+            while todo:
+                item = todo.pop()
+                if item.name not in behind:
+                    behind.add(item.name)
+                    todo += [other.target for other in self.edges if other.source is item]
+            places = {name: (self.nodes[name].pos().x() + shift, self.nodes[name].pos().y()) for name in behind}
+        middle = (source.pos().y() + source.height / 2 + target.pos().y() + target.height / 2) / 2
+        x = left + 50 if gap >= 0 else (source.pos().x() + target.pos().x()) / 2
+        places[''] = (round(x / GRID) * GRID, round((middle - 28) / GRID) * GRID)
+        return places

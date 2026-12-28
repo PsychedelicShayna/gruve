@@ -1,7 +1,8 @@
 """The list that opens where a node is to be added: every name in reach, found by typing.
 
 What is typed does not have to be one of the names. Anything that is a node in Python can be
-placed, such as `replace("teh", "the")` or `lambda envelope: envelope`.
+placed, such as `replace("teh", "the")` or `lambda envelope: envelope`. A name that nothing has yet
+becomes a new function in the file, for the user to write.
 """
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor
@@ -12,6 +13,7 @@ from ...shape.post.wiring import Node
 from . import theme
 
 _ORDER = [name for _, _, names in prelude.GROUPS for name in names]
+WRITE = '\0write'   # The row that makes a new function.
 
 
 def placeable(names):
@@ -23,9 +25,10 @@ def placeable(names):
 
 
 class Palette(QFrame):
-    chosen = Signal(str)
+    chosen = Signal(str)        # A node as it is to be written.
+    write_wanted = Signal(str)  # The name of a function to write, or '' to be asked for one.
 
-    def __init__(self, names, parent=None, fed_by=None):
+    def __init__(self, names, parent=None, title='Add a node'):
         super().__init__(parent, Qt.Popup)
         self.setObjectName('palette')
         self.setStyleSheet(f'QFrame#palette {{ background:{theme.RAISED}; border:1px solid #4b5b70; border-radius:10px; }}')
@@ -40,7 +43,7 @@ class Palette(QFrame):
         self.list.setFixedSize(440, 300)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.itemClicked.connect(lambda item: self._choose(item.data(Qt.UserRole)))
-        title = QLabel(f'Add a node fed by {fed_by}' if fed_by else 'Add a node')
+        title = QLabel(title)
         title.setObjectName('muted')
         title.setFont(theme.font(12))
         layout = QVBoxLayout(self)
@@ -63,6 +66,12 @@ class Palette(QFrame):
             item.setData(Qt.UserRole, name)
             item.setForeground(QColor(theme.KINDS.get(node.kind, theme.KINDS['python'])[0]))
             item.setToolTip(f'{node.signature}\n\n{node.__doc__ or ""}')
+            self.list.addItem(item)
+        new = self.find.text().strip()
+        if not new or (new.isidentifier() and not any(name == new for name, _ in self.nodes)):
+            item = QListWidgetItem(f'+ New Python node {new}'.rstrip() + '    a function of your own, written in this file')
+            item.setData(Qt.UserRole, WRITE)
+            item.setForeground(QColor(theme.INK))
             self.list.addItem(item)
         if self.list.count():
             self.list.setCurrentRow(0)
@@ -88,5 +97,9 @@ class Palette(QFrame):
             self._choose(typed)
 
     def _choose(self, text):
+        typed = self.find.text().strip()
         self.close()
-        self.chosen.emit(text)
+        if text == WRITE:
+            self.write_wanted.emit(typed if typed.isidentifier() else '')
+        else:
+            self.chosen.emit(text)
