@@ -98,3 +98,46 @@ class ChoicesTest(TestCase):
         self.assertFalse(run.reason(new))
         run.delivering = True
         self.assertTrue(run.reason(new))
+
+    def test_review_through_a_linked_settings_folder_matches_the_actual_take(self):
+        link = self.home.root/'alias'
+        link.symlink_to(self.home.root)
+        alias = Home(link)
+        choice = choices.review(alias, 'clean', 'type')
+        selected = choices.apply(self.home, choices.command(alias, choice))
+        self.assertEqual(selected.plan_revision, alias.resolve().plan_revision)
+        self.assertEqual(selected.stages, self.home.resolve().stages)
+
+    def test_only_the_same_active_preview_keeps_its_window_on_later_changes(self):
+        for name in ('clean', 'other'):
+            (self.home.presets/name).mkdir(exist_ok=True)
+            doc = chain.load(self.home, name)
+            chain.save(self.home, name, doc['revision'], [
+                dict(type='luna', mode='preview', repairs=False, context=False)])
+        initial = self.change('clean', allow_luna=True, separate_preview=True)
+        execution = Execution(choices.apply(self.home, initial))
+        execution.start_live()
+        choice = choices.review(self.home, 'clean', 'ctrl-shift-v')
+        self.assertTrue(choice['separate_preview'])
+        self.assertFalse(choices.review(self.home, 'other')['separate_preview'])
+        change = choices.command(self.home, choice, allow_luna=True)
+        updated = choices.apply(self.home, change)
+        self.assertFalse(execution.reason(updated))
+        self.assertTrue(self.home.resolve().separate_preview)
+        self.home.select_preset('clean')  # Approval is tied to the old link.
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            choices.apply(self.home, change)
+        self.assertFalse(choices.review(self.home, 'clean')['separate_preview'])
+
+    def test_both_standalone_prompt_locations_and_link_targets_affect_the_plan(self):
+        script(self.home.presets/'solo', 'print("word")')
+        self.home.select_preset("solo")
+        plan = self.home.resolve()
+        prompt = self.home.presets/'system-prompt.md'
+        prompt.write_text('v1')
+        self.assertNotEqual(plan.plan_revision, self.home.resolve().plan_revision)
+        prompt.rename(self.home.root/'prompt')
+        prompt.symlink_to(self.home.root/'prompt')
+        plan = self.home.resolve()
+        (self.home.root/'prompt').write_text('external edit')
+        self.assertNotEqual(plan.plan_revision, self.home.resolve().plan_revision)

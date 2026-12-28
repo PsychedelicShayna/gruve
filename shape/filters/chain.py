@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .source_files import python_script
+from .source_files import identity, python_script
 from .stages import Luna, Transform, legacy_stages
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
@@ -237,8 +237,7 @@ def check_unreferenced(home, name, *, skip_malformed=False):
 
 
 def _identity(path):
-    info = path.lstat()
-    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return identity(path.lstat())
 
 
 def _revision(sources):

@@ -58,7 +58,10 @@ class Editors:
         if (plan.luna.context and target and prior and prior.target == target and prior.plan == plan
                 and asyncio.get_running_loop().time() < prior.expires):
             context = prior.text
-        self.foreground = Editor(ident, plan, target, context, show, streaming)
+        # Existing selections with hidden words must remain silent. Authorizing
+        # Preview in Studio can give the editor its own transient window.
+        visible = show or (plan.luna.mode == "preview" and plan.separate_preview)
+        self.foreground = Editor(ident, plan, target, context, visible, streaming)
         return self.foreground
 
     async def close(self):

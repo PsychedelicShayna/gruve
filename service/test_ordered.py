@@ -160,6 +160,51 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["delivery"], "changed")
         self.assertIsNone((await self.call("status"))["recording_plan"])
 
+    async def test_queue_and_saved_versions_are_independent_with_or_without_history(self):
+        from ..shape.filters import gallery
+        for enabled in (True, False):
+            self.history.set_enabled(self.home, enabled)
+            first, second, third = (f"{name}-{enabled}" for name in ("long", "short", "following"))
+            for name in ("terra", "haiku"):
+                path = self.home.presets/name/"10-cleanup.py"
+                script(path, """from pathlib import Path
+text = sys.stdin.read()
+instructions = Path(__file__).with_name("system-prompt.md").read_text()
+print(instructions, text, end="")
+""")
+                path.with_name("system-prompt.md").write_text(name)
+            self.home.select_preset("terra")
+            await self.record(first)
+            self.assertEqual((await self.change("haiku", None))["applied"], "next")
+            doc = gallery.document(self.home, "haiku")
+            change = [dict(name="system-prompt.md", source="edited", original="haiku")]
+            def save():
+                return gallery.save(self.home, "haiku", doc["stamp"], None, change, native=True)
+            with self.assertRaises(gallery.Busy):
+                await asyncio.to_thread(save)
+            self.ready(second)
+            await self.record(second)
+            await self.until(lambda: any("earlier dictation" in row["pipeline"]
+                                         for row in self.controller.state["queue"]))
+            status = await self.call("status")
+            self.assertNotIn(second, json.dumps(status))
+            a, b = status["queue"]
+            self.assertEqual((a["preset"], b["preset"]), ("terra", "haiku"))
+            self.assertEqual(b["plan_revision"], choices.review(self.home, "haiku")["plan_revision"])
+            with self.assertRaises(gallery.Busy):
+                await asyncio.to_thread(save)
+            self.ready(first)
+            await self.delivered()
+            await asyncio.to_thread(save)
+            self.ready(third)
+            next_row = (await self.begin(third))["recording_plan"]
+            self.assertNotEqual(b["plan_revision"], next_row["plan_revision"])
+            await self.call("toggle")
+            await self.delivered()
+            self.assertEqual(self.file.read_text().splitlines()[-3:],
+                             [f"capture terra {first}", f"capture haiku {second}", f"capture edited {third}"])
+            self.assertEqual(len(self.history.recent()), 3)
+
     async def test_explicit_next_and_late_consent_cannot_retarget_new_take(self):
         for name in ("A", "B"):
             script(self.home.presets/name, f"print('{name}', sys.stdin.read(), end='')")
@@ -224,6 +269,7 @@ print("once", sys.stdin.read(), end="")''')
 
     async def test_failure_and_raw_delivery_have_distinct_outcomes(self):
         script(self.home.presets/'cleanup'/'10-cleanup.py', 'sys.exit(2)')
+        script(self.home.presets/'cleanup'/'20-next.py', 'print("never run")')
         self.home.select_preset('cleanup')
         self.ready("mine")
         await self.record("mine")
@@ -231,6 +277,7 @@ print("once", sys.stdin.read(), end="")''')
         row = self.history.recent()[0]
         self.assertEqual((row['status'], row['raw_fallback']), ('Delivered', True))
         self.assertEqual(row['trace'][0]['outcome'], 'failed')
+        self.assertEqual(row['trace'][1]['outcome'], 'skipped')
         self.assertEqual(row['text'], 'mine')
         self.assertNotIn('mine', json.dumps(row['trace']))
 
@@ -391,6 +438,49 @@ print("old", sys.stdin.read(), end="")''')
                 await self.call("start")
         self.assertIsNone(self.home.preset())
         self.assertEqual(self.file.read_text(), "capture lock\n")
+
+    async def test_replaced_filter_cannot_receive_text_under_the_old_provider_label(self):
+        self.home.select_preset('cleanup-haiku')
+        self.ready('original')
+        row = (await self.begin('original'))['recording_plan']
+        self.assertEqual(row['step_info'][0]['provider'], 'anthropic')
+        flag = self.root/'called'
+        script(self.home.presets/'cleanup-haiku'/'10-cleanup.py', f"open({str(flag)!r}, 'w').close()")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertFalse(flag.exists())
+        self.assertEqual(self.file.read_text(), "capture original\n")
+        result = self.history.recent()[0]
+        self.assertTrue(result['raw_fallback'])
+        self.assertIn("changed", result['trace'][0]['reason'])
+
+    async def test_preserving_this_takes_delivery_cannot_adopt_a_replacement(self):
+        self.ready("mine")
+        row = (await self.begin("mine"))["recording_plan"]
+        self.home.activate_input("changed")
+        script(self.home.inputs/"capture", f"open({str(self.file)!r}, 'w').close()")
+        script(self.home.presets/"later", 'sys.stdout.write("later")')
+        result = await self.change("later", row, keep_delivery=True)
+        self.assertEqual(result["applied"], "next")
+        self.assertIn("changed", result["reason"])
+        self.assertEqual(result["next_pipeline"]["delivery"], "changed")
+        self.assertIsNone(result["recording_plan"]["preset"])
+        await self.call("toggle")
+        await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]['status'], "Not delivered")
+        await self.record("mine")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "changed later\n")
+
+    async def test_replaced_input_method_holds_delivery(self):
+        self.ready("mine")
+        await self.begin("mine")
+        script(self.home.inputs/"capture", f"open({str(self.file)!r}, 'w').close()")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]['status'], "Not delivered")
 
     async def test_reviewed_replacement_prompt_cannot_rewrite_a_running_step(self):
         folder = self.home.presets/"cleanup"
@@ -644,6 +734,60 @@ raise SystemExit(7)
         self.assertEqual(self.controller.editors.previous.text, "A blue kite.")
         self.assertIsNone(take.editor)
         self.assertTrue(api.closed)
+
+    async def test_preview_with_hidden_words_only_runs_after_explicit_reapproval(self):
+        from ..shape.luna.test_session import Model
+        self.enterContext(patch("gruve.service.edit_panel.Panel.show"))
+        api = Model()
+        self.enterContext(patch("gruve.shape.luna.session.OpenAI", return_value=api))
+        self.luna(mode="preview")
+        self.assertFalse((self.home.root/"show-words").exists())
+        self.assertFalse(self.home.resolve().separate_preview)
+        word = "A red kite. Luna fix red."
+        self.ready(word)
+        await self.call("engine", name="segments-soniox")
+        first = (await self.begin(word))["recording_plan"]
+        self.assertFalse(first['separate_preview'])
+        self.assertIsNone(self.controller.pending_takes[0].editor.panel)
+        self.assertIn("separate Preview", choices.review(self.home, "editor")["consent"])
+        with self.assertRaisesRegex(RuntimeError, "Confirm"):
+            await self.change("editor", first, separate_preview=True)
+        result = await self.change("editor", first, separate_preview=True, allow_luna=True)
+        self.assertEqual(result["applied"], "next")
+        self.assertTrue(result["next_pipeline"]["separate_preview"])
+        await self.call("toggle")
+        await self.delivered()
+        self.assertFalse(api.writes or api.reads)
+        self.assertTrue(self.home.resolve().separate_preview)
+        self.assertFalse((self.home.root/"show-words").exists())
+        next_take = (await self.begin(word))["recording_plan"]
+        self.assertEqual(next_take['luna_timing'], 'While speaking')
+        self.assertTrue(next_take['separate_preview'])
+        self.assertIsNotNone(self.controller.pending_takes[0].editor.panel)
+        await self.until(lambda: api.writes)
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), f"capture {word}\ncapture {word}\n")
+        self.home.select_preset('editor')
+        self.assertFalse(self.home.resolve().separate_preview)
+
+    async def test_end_only_stream_can_still_change_luna_before_the_first_words(self):
+        from ..shape.luna.test_session import Model
+        self.enterContext(patch("gruve.shape.luna.session.OpenAI", return_value=Model()))
+        self.luna()
+        self.home.select_preset("none")
+        engine = "streaming/openai/whisper-1"
+        self.controller.config["engines"][engine] = self.controller.config["engines"]["soniox"]
+        await self.call("engine", name=engine)
+        word = "A red kite. Luna fix red."
+        self.ready(word)
+        row = (await self.begin(word))["recording_plan"]
+        self.assertEqual(row["luna_timing"], "After stop")
+        receipt = await self.change("editor", row, allow_luna=True)
+        self.assertEqual(receipt["applied"], "current")
+        await self.call("toggle")
+        await self.delivered()
+        self.assertEqual(self.file.read_text(), "capture A blue kite.\n")
 
     async def test_preview_writer_cannot_delay_delivery_or_survive_the_next_take(self):
         from ..shape.luna.test_session import Model

@@ -4,12 +4,15 @@ A failing or empty text stage falls back to the raw transcript. A terminal
 action owns delivery instead; its pipeline never falls back to pasting.
 """
 from dataclasses import dataclass, field
+import hashlib
+import stat
 from time import monotonic
 from pathlib import Path
 
 from ..core.process import run
 from ..deliver.input_methods import INPUT_TIMEOUT, InputMethods
-from ..shape.filters import chain
+from ..shape.filters import chain, inspection, source_files
+from ..shape.filters.inspection import label
 from ..shape.filters.presets import Presets
 from ..shape.filters.stages import Luna, Transform
 
@@ -19,7 +22,11 @@ ACTION_TIMEOUT = 210  # A decision can dispatch a separate 180 s code request.
 
 def stamp(path):
     try:
-        return chain._identity(path)
+        info = path.lstat()
+        identity = source_files.identity(info)
+        if stat.S_ISLNK(info.st_mode):
+            return identity, source_files.identity(path.stat())
+        return identity
     except FileNotFoundError:
         return None
 
@@ -27,9 +34,11 @@ def stamp(path):
 def stage_identity(stage):
     if not isinstance(stage, Path):
         return None
-    prompt = (stage.with_suffix('.md') if stage.parent.name == 'presets'
-              else stage.with_name('system-prompt.md'))
-    return stamp(stage), stamp(prompt)
+    # A standalone adapter can use either instructions(__file__) or its
+    # own same-stem file. Track both, including for legacy aliases.
+    prompt = stage.with_name('system-prompt.md')
+    alternate = stage.with_suffix('.md')
+    return stamp(stage), stamp(prompt), stamp(alternate) if alternate != prompt else None
 
 
 @dataclass(frozen=True)
@@ -38,10 +47,20 @@ class Pipeline:
     stages: tuple[Path | Transform | Luna, ...]
     input_method: Path
     method: str | None = None
+    separate_preview: bool = False
     identities: tuple = field(init=False)
+    step_info: tuple = field(init=False, compare=False, repr=False)
+    plan_revision: str = field(init=False, compare=False, repr=False)
+    delivery_identity: tuple | None = field(init=False)
 
     def __post_init__(self):
-        object.__setattr__(self, 'identities', tuple(map(stage_identity, self.stages)))
+        ids = tuple(map(stage_identity, self.stages))
+        object.__setattr__(self, 'identities', ids)
+        object.__setattr__(self, 'step_info', tuple(inspection.describe(s, info[0] if info else None)
+                                                   for s, info in zip(self.stages, ids)))
+        object.__setattr__(self, 'delivery_identity', stamp(self.input_method))
+        version = repr((self.preset, self.stages, ids, self.method, self.input_method, self.delivery_identity))
+        object.__setattr__(self, 'plan_revision', hashlib.sha256(version.encode()).hexdigest())
 
     @property
     def delivery_name(self):
@@ -75,17 +94,15 @@ class Home(Presets, InputMethods):
     def resolve(self):
         self.ensure()
         with chain.lock(self, timeout=.5, follow_root=True, shared=True):
-            plan = Pipeline(self.preset(), self.stages(), self.resolve_input(), self.input_method())
-            if plan.luna:
-                self.check_luna(plan.preset, plan.luna)
-            return plan
+            name, stages = self.preset(), self.stages()
+            separate_preview = False
+            if stages and isinstance(stages[0], Luna):
+                separate_preview = self.check_luna(name, stages[0])
+            return Pipeline(name, stages, self.resolve_input(), self.input_method(), separate_preview)
 
 
-def label(stage):
-    """Identify the owning folder without publishing arguments or absolute paths."""
-    if isinstance(stage, Path) and stage.parent.name != 'presets':
-        return f'{stage.parent.name}/{stage.name}'
-    return stage.name
+class ScriptChanged(RuntimeError):
+    """A selected program or its instructions were replaced during a recording."""
 
 
 class Execution:
@@ -114,7 +131,8 @@ class Execution:
             return 'This listener has already processed speech.'
         if self.plan.action != candidate.action:
             return 'Changing between a command and pasted text requires a new recording.'
-        if self.live_started and self.plan.luna != candidate.luna:
+        if self.live_started and (self.plan.luna != candidate.luna
+                                  or self.plan.separate_preview != candidate.separate_preview):
             return 'The live editing phase has already started.'
         for i, old in enumerate(self.plan.stages[:self.begun]):
             if i >= len(candidate.stages) or candidate.stages[i] != old:
@@ -129,10 +147,16 @@ class Execution:
         return dict(started_preset=self.original.preset, preset=self.plan.preset,
                     delivery=self.plan.delivery_name,
                     editing=self.plan.luna.mode if self.plan.luna else 'off',
+                    plan_revision=self.plan.plan_revision, step_info=self.plan.step_info,
                     trace=list(self.trace), raw_fallback=self.raw_fallback)
 
     def record(self, stage, started, outcome):
-        self.trace.append(dict(name=label(stage), ms=round((monotonic() - started) * 1000), outcome=outcome))
+        item = dict(name=label(stage), ms=round((monotonic() - started) * 1000), outcome=outcome)
+        if outcome == 'empty':
+            item['reason'] = 'No text returned'
+        elif outcome == 'failed':
+            item['reason'] = 'Editing did not finish' if isinstance(stage, Luna) else 'Step failed'
+        self.trace.append(item)
 
 
 async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, edited=None, execution=None):
@@ -155,7 +179,8 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             if stage.suffix != '.action':
                 continue
             execution.delivering = True
-        execution.claimed[index] = stage_identity(stage)
+        expected = execution.plan.identities[index]
+        execution.claimed[index] = expected
         index += 1
         execution.begun = index
         began = monotonic()
@@ -176,10 +201,16 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             if isinstance(stage, Transform):
                 output = stage.apply(processed)
             else:
+                # External editors do not share Studio's recording lock. Never
+                # intentionally pass speech to a replacement selected mid-take.
+                if stage_identity(stage) != expected:
+                    raise ScriptChanged('The script or prompt changed after selection')
                 timeout = ACTION_TIMEOUT if stage.suffix == '.action' else STAGE_TIMEOUT
                 output = await run([str(stage)], processed, timeout, cwd=stage.parent, private=True)
         except Exception as exc:
             execution.record(stage, began, 'failed')
+            if isinstance(exc, ScriptChanged):
+                execution.trace[-1]['reason'] = str(exc)
             if action:
                 raise
             warning = f'{stage.name} failed ({exc or type(exc).__name__}); delivered raw transcript'
@@ -197,6 +228,8 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             warning = f'{stage.name} produced no text; delivered raw transcript'
         processed = text
         execution.raw_fallback = True
+        for rest in execution.plan.stages[index:]:
+            execution.trace.append(dict(name=label(rest), ms=0, outcome='skipped', reason='Using original words'))
         break
     execution.ready = True
     if before_delivery:
@@ -204,6 +237,8 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
     execution.delivering = True
     method = execution.plan.input_method
     await publish(pipeline='delivering')
+    if stamp(method) != execution.plan.delivery_identity:
+        raise RuntimeError('The delivery method changed after selection. Recover the unsent result.')
     if send:
         await send(method, processed)
     else:

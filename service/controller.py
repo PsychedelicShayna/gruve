@@ -31,6 +31,48 @@ LIVE_ACTION_WAIT = 1
 END_LIMIT, FLUSH_LIMIT = 10, 30
 
 
+def status_line(payload):
+    """Keep large queues readable by the 64 KiB bar. Status still has full details."""
+    line = (json.dumps(payload) + '\n').encode()
+    if len(line) < 64 * 1024:
+        return line
+    state = payload.get('result', payload)
+    if not isinstance(state, dict) or 'recording_plan' not in state:
+        return line
+
+    def summary(row):
+        if not row:
+            return row
+        result = row.copy()
+        result.pop('step_info', None)
+        result['step_count'] = len(result.pop('steps', ()))
+        result['details_omitted'] = True
+        if result.get('next_phrase'):
+            result['next_phrase'] = summary(result['next_phrase'])
+        return result
+
+    small = dict(state, recording_plan=summary(state['recording_plan']),
+                 queue=[summary(row) for row in state.get('queue', ())])
+
+    def encode(value):
+        response = value if state is payload else dict(payload, result=value)
+        return (json.dumps(response) + '\n').encode()
+
+    line = encode(small)
+    if len(line) < 64 * 1024:
+        return line
+    # An engine's usage report can itself exceed the reader's buffer.
+    small.pop('usage', None)
+    line = encode(small)
+    if len(line) < 64 * 1024:
+        return line
+    essentials = {key: value[:384] if isinstance(value, str) else value
+                  for key, value in state.items() if key in ('state', 'engine', 'pipeline', 'error',
+                                                            'connected', 'queue_start', 'queue_select')
+                  and (isinstance(value, (str, bool)) or value is None)}
+    return encode(dict(essentials, details_omitted=True))
+
+
 class SpeechMissing(RuntimeError):
     """An engine may still send speech of a recording that is over."""
 
@@ -125,7 +167,9 @@ class Controller:
 
     async def publish(self, **changes):
         self.state.update(changes)
-        data = (json.dumps(self.state) + '\n').encode()
+        if not self.subscribers:
+            return
+        data = status_line(self.state)
         for queue in tuple(self.subscribers):
             if queue.full():
                 queue.get_nowait()
@@ -1097,7 +1141,7 @@ class Controller:
             if request.get('command') == 'subscribe':
                 subscription = asyncio.Queue(maxsize=8)
                 self.subscribers.add(subscription)
-                subscription.put_nowait((json.dumps(self.snapshot())+'\n').encode())
+                subscription.put_nowait(status_line(self.snapshot()))
                 disconnected = asyncio.create_task(reader.read(1))
                 while True:
                     update = asyncio.create_task(subscription.get())
@@ -1115,7 +1159,10 @@ class Controller:
                     if request.get('command') in ('start', 'stop', 'toggle', 'shutdown') and not busy_rejection and not self.capture_active:
                         await self.publish(state='error', error=str(exc))
                     response = {'ok': False, 'error': str(exc)}
-                writer.write((json.dumps(response)+'\n').encode())
+                if request.get('command') in ('start', 'stop', 'toggle', 'engine-cycle'):
+                    writer.write(status_line(response))
+                else:
+                    writer.write((json.dumps(response)+'\n').encode())
                 await writer.drain()
         except (ConnectionError, asyncio.TimeoutError, ValueError):
             pass

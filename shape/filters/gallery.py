@@ -12,7 +12,7 @@ from contextlib import contextmanager, ExitStack, nullcontext, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
-from . import chain, library, source_files
+from . import chain, inspection, library, source_files
 from .stages import Luna
 from ...core import files
 from ...core.files import executable
@@ -51,11 +51,9 @@ def _entries(path):
         entry = source_files.entry(item, prompt=prompt)
         if entry['kind'] == 'python' and entry['editable']:
             try:
-                source = source_files.read(item)
-                entry['model'] = source_files.model_info(source)
+                entry['model'], prompt_name = inspection.adapter(item, chain._identity(item))
                 if entry['model']:
-                    expected = (item.with_suffix('.md') if source_files.paired_prompt(source)
-                                else item.with_name('system-prompt.md'))
+                    expected = item.with_name(prompt_name)
                     entry['prompt'] = expected.name
                     if expected.is_symlink() or not expected.is_file() or executable(expected):
                         entry['problem'] = f'Missing or invalid prompt · {expected.name}'
@@ -148,7 +146,7 @@ class Library:
     def _scan(self, name):
         row = dict(name=name, kind='pipeline', folder=False, files=[], stages=[], error='',
                    action=False, editing='off', needs_approval=False, legacy=False,
-                   repairable=False, models=[])
+                   repairable=False, models=[], step_info=[], separate_preview=False)
         try:
             path = library.preset_path(self.home, name, allow_links=True)
             row['folder'] = path.is_dir()
@@ -164,11 +162,13 @@ class Library:
             self.graph[name] = [s['name'] for s in stages if s['type'] == 'preset']
             row['repairable'] = True
             resolved, _ = self.resolver.expand(path)
+            row['step_info'] = [inspection.describe(s, chain._identity(s) if isinstance(s, Path) else None)
+                                for s in resolved]
             row['action'] = bool(resolved and resolved[-1].suffix == '.action')
             if resolved and isinstance(resolved[0], Luna):
                 row['editing'] = resolved[0].mode
                 try:
-                    self.home.check_luna(name, resolved[0])
+                    row['separate_preview'] = self.home.check_luna(name, resolved[0])
                 except ValueError:
                     row['needs_approval'] = True
         except (OSError, ValueError, RecursionError) as exc:
@@ -426,7 +426,8 @@ def _check_prompts(doc, prepared):
             raise ValueError(f'{filename} needs {prompt.name}. Add its prompt before saving.')
 
 
-def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_action=False, references=None):
+def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_action=False, references=None,
+         separate_preview=False):
     """Commit one document. Capture legacy order before adding a file to a folder."""
     with chain.lock(home, shared=True):
         view = Library(home)
@@ -491,8 +492,9 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
                 if approval:
                     # Last fallible step. A failed read above rolls the files back
                     # without disturbing the original selection's approval.
-                    home.approve_luna(name, approval)
+                    home.approve_luna(name, approval, separate_preview=separate_preview is True)
                     result['needs_approval'] = False
+                    result['separate_preview'] = separate_preview is True
                 return result
 
 

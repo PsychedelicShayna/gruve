@@ -1,0 +1,49 @@
+"""Status-safe descriptions of the steps a recording actually uses."""
+from copy import deepcopy
+from functools import lru_cache
+from pathlib import Path
+
+from . import source_files
+from .stages import Luna
+
+
+def label(stage):
+    """Identify the owner without publishing arguments or absolute paths."""
+    if isinstance(stage, Path) and stage.parent.name != 'presets':
+        return f'{stage.parent.name}/{stage.name}'
+    return stage.name
+
+
+@lru_cache(maxsize=256)
+def _adapter(path, identity):
+    # Cache only supported settings and the expected filename. A changed
+    # file must never be remembered under another file's identity.
+    if identity and source_files.python_script(path):
+        source = source_files.read(path, expected=identity)
+        info = source_files.model_info(source)
+        if info:
+            prompt = path.with_suffix('.md').name if source_files.paired_prompt(source) else 'system-prompt.md'
+            return info, prompt
+    return None, None
+
+
+def adapter(path, identity):
+    info, prompt = _adapter(path, identity)
+    return deepcopy(info), prompt
+
+
+def describe(stage, identity):
+    name = label(stage)
+    if isinstance(stage, Luna):
+        return dict(name=name, kind='luna', provider='openai', model='gpt-6-luna')
+    if not isinstance(stage, Path):
+        return dict(name=name, kind='builtin')
+    if stage.suffix == '.action':
+        return dict(name=name, kind='command')
+    try:
+        info, _ = _adapter(stage, identity)
+    except (OSError, TypeError, ValueError, RecursionError):
+        info = None
+    if info:
+        return dict(name=name, kind='provider', provider=info['provider'], model=info['model'])
+    return dict(name=name, kind='custom')

@@ -16,7 +16,7 @@ from .editing import Editors
 from .history import Recovery
 from .pipeline import Execution, deliver
 from ..core.control import peer
-from ..core.engines import RECOGNITION, SEGMENTED, STREAMING
+from ..core.engines import RECOGNITION, STREAMING
 from ..core.menu_window import current as controls_window
 from ..core.process import run
 from ..deliver.guarded import Destination, focus
@@ -233,7 +233,7 @@ class Take(Controller):
         streaming = bool(route and route.mode == STREAMING)
         self.editor = self.parent.editors.begin(ident, self.selected_pipeline, self.target,
                                                 (self.home.root / "show-words").exists(), streaming=streaming)
-        if route and route.mode in (SEGMENTED, STREAMING):
+        if route and route.words_during_capture:
             self.execution.start_live()
             if self.editor:
                 return {"draft": True}
@@ -347,6 +347,7 @@ class OrderedController(Controller):
     def row(take):
         progress = take.execution
         return dict(id=take.recording, started=take.started, engine=take.state["engine"],
+                    luna_timing=choices.timing(take.state["engine"]),
                     state=take.state["state"], pipeline=take.state["pipeline"],
                     can_hold=isinstance(take, Take) and take.holdable(), history_only=getattr(take, 'history_only', False),
                     started_preset=progress.original.preset if progress else None,
@@ -485,15 +486,20 @@ class OrderedController(Controller):
             # cursor before the first await, including delivery and live edits.
             owner = self.foreground()
             expected = request.get("current")
-            if owner and request.get("keep_delivery"):
-                plan = replace(plan, input_method=owner.selected_pipeline.input_method,
-                               method=owner.selected_pipeline.method)
+            changed = False
+            if owner and expected and request.get("keep_delivery"):
+                original = owner.selected_pipeline
+                plan = replace(plan, input_method=original.input_method, method=original.method)
+                changed = (plan.delivery_identity != original.delivery_identity
+                           or plan.identities != saved.identities)
             by_phrase = (owner is self and self.listener is not None and self.listener.segments is None
                          and not self.listener.stopping and self.capture_active)
             if not expected:
                 reason = "For the next recording."
             elif not owner or expected != dict(id=owner.recording, started=owner.started):
                 reason = "That recording is no longer in front."
+            elif changed:
+                reason = "A delivery program or pipeline file changed after selection."
             elif owner is self and owner.selected_pipeline.luna != plan.luna:
                 reason = "This listener cannot change Luna while recording."
             elif by_phrase and owner.selected_pipeline.action == plan.action:

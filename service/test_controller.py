@@ -1456,6 +1456,27 @@ class ProcessExitTest(unittest.IsolatedAsyncioTestCase):
             temp.cleanup()
 
 
+class StatusSizeTests(unittest.TestCase):
+    def test_full_queue_does_not_disconnect_the_bar_or_mutate_the_recording(self):
+        steps = ['folder/' + 't' * 240] * 128
+        info = [dict(name=s, kind='provider', provider='anthropic', model='claude-haiku-5-5') for s in steps]
+        row = dict(preset='cleanup', id=123, step_info=info, steps=steps, plan_revision='v1')
+        state = dict(state='recording', recording_plan=dict(row, next_phrase=row), queue=[row] * 8)
+        for wrapped in (state, dict(ok=True, result=state)):
+            line = controller_module.status_line(wrapped)
+            self.assertLess(len(line), 65536)
+            got = json.loads(line)
+            short = got.get('result', got)
+            self.assertEqual(short['recording_plan']['next_phrase']['step_count'], 128)
+            self.assertEqual(short['queue'][0]['preset'], 'cleanup')
+            self.assertTrue(short['queue'][0]['details_omitted'])
+            self.assertEqual(len(row['step_info']), 128)
+        for extra in (dict(usage={'detail': 'u' * 65536}), dict(error='x' * 65536)):
+            line = controller_module.status_line(dict(state, **extra))
+            self.assertLess(len(line), 65536)
+            self.assertEqual(json.loads(line)['state'], 'recording')
+        ordinary = dict(state='idle', queue=[], recording_plan=None)
+        self.assertEqual(json.loads(controller_module.status_line(ordinary)), ordinary)
 
 
 if __name__ == '__main__':
