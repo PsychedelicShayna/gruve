@@ -139,6 +139,18 @@ class Running(InAFolder):
         self.assertEqual(self.run_it('main.py').returncode, 0)
         self.assertEqual((self.home / 'log/notes.md').read_text(), 'hello\n')
 
+    def test_only_the_result_is_written(self):
+        (self.home / 'words/names.py').write_text(NAMES.replace(
+            'return said', 'import os; print("noise"); os.system("echo more"); return said'))
+        result = self.run_it('main.py')
+        self.assertEqual((result.stdout, sorted(result.stderr.split())), ('hello', ['more', 'noise']))
+
+    def test_a_rehearsal_runs_no_program(self):
+        (self.home / 'main.py').write_text(MAIN.replace('fix(said)', "command(said, run='tee side.txt')"))
+        result = self.run_it('main.py', '--rehearse')
+        self.assertEqual((result.stdout, result.stderr), ('hello', 'not asked: tee side.txt\n'))
+        self.assertFalse((self.home / 'side.txt').exists())
+
     def test_only_a_failure_is_an_error(self):
         (self.home / 'main.py').write_text(MAIN.replace('fix(said)', 'only_if(said, "never")'))
         result = self.run_it('main.py')

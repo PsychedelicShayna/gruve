@@ -44,6 +44,13 @@ def explain(problem, path):
     return f'{type(problem).__name__}: {problem}'
 
 
+def open_result():
+    """A way out for the result alone. Whatever else is printed, also by a program that a node starts, is no result."""
+    out = open(os.dup(1), 'w', encoding='utf-8')
+    os.dup2(2, 1)
+    return out
+
+
 def go(path, name, said, home, world, tell=None):
     def stop(*_):
         world.stop()
@@ -55,11 +62,8 @@ def go(path, name, said, home, world, tell=None):
     return running.run(find_node(loading.load(path, home), name, path), said, world=world, tell=tell)
 
 
-def follow(path, name, home):
+def follow(path, name, home, out):
     """Run it for the canvas, which wants to know everything that happens."""
-    # Whatever a node prints goes to stderr, so it cannot be taken for an event.
-    out, sys.stdout = sys.stdout, sys.stderr
-
     def tell(event):
         print(json.dumps(event, ensure_ascii=False, default=str), file=out, flush=True)
 
@@ -72,7 +76,14 @@ def follow(path, name, home):
         tell({'is': 'broken', 'at': '', 'text': explain(problem, path)})
     else:
         tell({'is': 'over', 'at': '', 'words': outcome.words, 'problem': outcome.problem})
-    out.flush()
+
+
+def rehearse(event):
+    """Say what would have been done outside."""
+    if event['is'] == 'act' and event['act'] != 'paste':
+        print(f'would {event["act"]}: {event["text"]}', file=sys.stderr)
+    elif event['is'] == 'made' and (facts := event.get('facts', {})).get('not_asked'):
+        print(f'not asked: {facts.get("program") or facts.get("model")}', file=sys.stderr)
 
 
 def find_place(file, given, usual):
@@ -94,30 +105,28 @@ def main(arguments=None, home=None):
     parser = argparse.ArgumentParser(prog='gruve-post-processors run', description=__doc__.partition('\n')[0])
     parser.add_argument('file', help='A file in your folder, or file:node for one node in it')
     parser.add_argument('--home', type=Path, help='The folder that the paths in it begin at')
-    parser.add_argument('--rehearse', action='store_true', help='Do nothing outside, and ask no model. Only say what')
+    parser.add_argument('--rehearse', action='store_true',
+                        help='Do nothing outside, and ask no model or program. Only say what')
     parser.add_argument('--events', action='store_true', help=argparse.SUPPRESS)
     options = parser.parse_args(arguments)
     file, _, name = options.file.partition(':')
     path, home = find_place(file, options.home, home)
-    code = 0
+    out, code, is_real = open_result(), 0, not options.rehearse
     if options.events:
-        follow(path, name, home)
+        follow(path, name, home, out)
     else:
         try:
-            outcome = go(path, name, sys.stdin.read(), home, World(home, does=not options.rehearse,
-                                                                   asks=not options.rehearse))
+            outcome = go(path, name, sys.stdin.read(), home, World(home, does=is_real, asks=is_real),
+                         None if is_real else rehearse)
         except Exception as problem:
             print(explain(problem, path), file=sys.stderr)
             return 1
         for at, reason in outcome.failures:
             print(f'{at or path.name}: {reason}', file=sys.stderr)
-        for kind, text in outcome.acts if options.rehearse else ():
-            if kind != 'paste':
-                print(f'would {kind}: {text}', file=sys.stderr)
-        sys.stdout.write(outcome.words + '\n' * (sys.stdout.isatty() and bool(outcome.words)))
+        out.write(outcome.words + '\n' * (out.isatty() and bool(outcome.words)))
         code = 1 if outcome.problem else 0
-    sys.stdout.flush()
-    sys.stderr.flush()
+    for stream in out, sys.stdout, sys.stderr:
+        stream.flush()
     os._exit(code)  # Do not wait for what nobody wants any more, such as a request that hangs.
 
 

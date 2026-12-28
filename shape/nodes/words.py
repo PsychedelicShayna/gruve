@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .running import attempt, find_world, node, Ticket
+from .running import attempt, find_world, node, note, Ticket
 
 FILLERS = re.compile(r'\b(?:u+m+|u+h+|erm+|you know|I mean|basically|like,)\s*,?\s*', re.I)
 TWICE = re.compile(r"\b([\w']+)((?:[ ,]+\1\b)+)", re.I)
@@ -72,4 +72,6 @@ def command(said: str, run: str = 'sort'):
     nothing goes on, and if it fails, this node fails with what it complained about.
     """
     ticket = attempt.get().ticket if attempt.get() else Ticket()
-    return find_world().command(run, str(said), ticket) or None
+    made, facts = find_world().command(run, str(said), ticket)
+    note(program=run, **facts)
+    return made or None

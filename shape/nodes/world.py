@@ -14,7 +14,8 @@ class World:
     """What a run may do outside.
 
     Without `does`, acts are only reported, and whoever started the run decides about each. Without
-    `asks`, no model hears anything: words pass by a model unchanged, and a decision is its first option.
+    `asks`, no model and no other program hears anything: words pass by them unchanged, and a decision
+    is its first option.
     """
 
     def __init__(self, home: Path | str = '.', *, does: bool = True, asks: bool = True):
@@ -55,6 +56,8 @@ class World:
 
     def command(self, line, text, ticket):
         """Give text to a program and get what it prints. It ends when nobody wants the answer any more."""
+        if not self.asks:
+            return text, {'not_asked': True}
         process = remember(subprocess.Popen(
             ['/bin/sh', '-c', line], cwd=self.home, text=True, start_new_session=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
@@ -71,7 +74,7 @@ class World:
         if process.returncode:
             reason = problem.strip().splitlines()
             raise RuntimeError(reason[-1] if reason else f'`{line}` ended with {process.returncode}')
-        return said.removesuffix('\n')
+        return said.removesuffix('\n'), {}
 
     def ask(self, model, rules, text, ticket):
         """The same request that the cleanup presets make, with the keys that GRUVE keeps."""

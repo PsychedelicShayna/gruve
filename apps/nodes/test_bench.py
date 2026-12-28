@@ -53,11 +53,28 @@ class BenchTests(WindowCase):
         self.canvas.document.replace(ASKING)
         self.run_it('um hello')
         self.assertEqual(self.bench.last['words'], 'um hello')
-        self.assertIn('No model was asked', self.shown)
+        self.assertIn('No model or program was asked', self.shown)
         self.assertEqual(self.canvas.pieces['tidy'].state.facts['not_asked'], True)
+
+    def test_no_program_is_run_unless_it_is_wanted(self):
+        self.canvas.document.replace(SOURCE.replace('unstumble(said)', "command(said, run='tee side.txt | rev')"))
+        self.run_it('abc')
+        self.assertEqual((self.bench.last['words'], (self.home / 'side.txt').exists()), ('abc', False))
+        self.find_button('Ask them').click()
+        wait(lambda: not self.bench.is_running, 20, 'the run')
+        self.assertEqual((self.bench.last['words'], (self.home / 'side.txt').exists()), ('cba', True))
+
+    def test_a_text_that_is_not_saved_counts(self):
+        self.canvas.document.replace(SOURCE.replace(
+            '@node', "@node\ndef add(said, rules: str | Text = Text('prompts/short.md')):\n"
+            "    return f'{said} {rules}'\n\n\n@node").replace('unstumble(said)', 'add(said)'))
+        self.window.find_document(self.home / 'prompts/short.md').replace('Not saved.')
+        self.run_it('um')
+        self.assertEqual(self.bench.last['words'], 'um Not saved.')
 
     def test_it_can_be_stopped(self):
         self.canvas.document.replace(SLOW)
+        self.bench.asks.setChecked(True)
         self.bench.start()
         wait(lambda: self.canvas.states.get('tidy') and self.canvas.states['tidy'].phase == 'running', 20)
         wait(lambda: self.canvas.pieces['tidy'].state.took > .2, what='counting the seconds')

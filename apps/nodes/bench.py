@@ -1,8 +1,8 @@
 """Where a post-processor is run on words of yours, and where you use what came of them.
 
 It runs in a process of its own, so nothing that a node does can stop the window. What is on screen is
-what runs, saved or not. The nodes run as they are. Only what would leave, such as a line for a file or
-a voice, waits here with a button of its own.
+what runs, saved or not. The Python of a node runs as it is. What would leave, such as a line for a file
+or a voice, waits here with a button of its own, and models and programs are only asked if you say so.
 """
 import json
 import os
@@ -87,9 +87,10 @@ class Bench(QWidget):
         self.go = QPushButton('Run', objectName='go')
         self.go.setToolTip('Ctrl+Enter')
         self.go.clicked.connect(self.toggle)
-        self.asks = QCheckBox('Ask models')
-        self.asks.setToolTip('Send your words to the models in the graph, with the keys that GRUVE keeps.\n'
-                             'Without it they pass by a model unchanged, and a decision is its first option')
+        self.asks = QCheckBox('Ask models and programs')
+        self.asks.setToolTip('Send your words to the models in the graph, with the keys that GRUVE keeps, and run the '
+                             'programs of its command nodes.\nWithout it they pass by both unchanged, and a decision '
+                             'is its first option')
         row.addWidget(self.go)
         row.addWidget(self.asks)
         row.addStretch(1)
@@ -240,7 +241,7 @@ class Bench(QWidget):
             ask = QPushButton('Ask them')
             ask.setToolTip(self.asks.toolTip())
             ask.clicked.connect(lambda: (self.asks.setChecked(True), self.start()))
-            box.addWidget(Entry('No model was asked, so the words passed by them unchanged', '', look.GOLD, [ask]))
+            box.addWidget(Entry('No model or program was asked, so the words passed by', '', look.GOLD, [ask]))
         if not box.count():
             box.addWidget(Entry(
                 '' if self.is_running else 'Nothing came of these words' if self.last else 'Ctrl+Enter runs it. What '

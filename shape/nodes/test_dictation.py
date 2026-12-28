@@ -15,6 +15,7 @@ MINE = '''from gruve import *
 
 @node
 def loud(said):
+    print('noise')
     if said == 'fail':
         raise ValueError('not this')
     return said.upper() if said != 'nothing' else None
