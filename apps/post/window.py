@@ -1,39 +1,46 @@
-"""The post-processor editor: folders, the canvas, the source and a place to try it, in one window.
+"""The post-processor editor: the files, the graph beside its source, and a place to try it.
 
-    folders │ canvas          │ what is selected
-    names   │                 │ source
-            │ try             │
+    files │ graph           │ source
+          │                 │
+          │ try             │ the code of the selected node, if it is written elsewhere
 
-The canvas and the source show the same file. A change on the canvas is written into the source at
-once, and what is typed in the source is drawn on the canvas as soon as it can be read.
+The graph and the source show the same file. A change on the canvas is written into the source at
+once, and what is typed in the source is drawn on the canvas as soon as it can be read. Selecting a
+node marks where it is placed and where its code is, and putting the cursor on a line of the source
+selects the node. Nothing is written to disk until Save.
 """
+from dataclasses import fields
 import inspect
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QPushButton, QScrollArea, QSplitter,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
+from PySide6.QtGui import QCursor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, QPushButton, QSplitter, QVBoxLayout,
+                               QWidget)
 
 from ...shape.post import prelude
-from ...shape.post.folders import GRAPH_FILE, Inside
-from ...shape.post.wiring import GATES
+from ...shape.post.folders import Inside, function_lines
+from ...shape.post.wiring import GATES, Node
 from . import theme
 from .canvas import Canvas
 from .document import Document, Refused
 from .files import Files
-from .inspector import Inspector
-from .library import Library
-from .palette import Palette
-from .source import Source
+from .palette import Palette, placeable
+from .source import ModelForm, Source, find_call, write_call
 from .trying import Trying
+from .using import Using
+
+LIBRARY = Path(prelude.__file__).resolve()
+MENU_GROUPS = ('Text', 'Models', 'Decisions', 'Doing something')
+EMPTY = 'No post-processor is open.\nMake one here, or choose New for an example to start from.'
+BROKEN = 'The source has a mistake, marked on its line.\nThe graph waits until it can be read again.'
 
 
 class Buffer:
-    """A file open in the editor that is not the graph on the canvas: nodes, a prompt, the library."""
+    """A file open in the editor that is not the graph on the canvas: nodes for many graphs, a prompt."""
 
-    def __init__(self, path, read_only=False):
-        self.path, self.read_only = path, read_only
+    def __init__(self, path):
+        self.path = path
         self.saved = self.text = path.read_text(encoding='utf-8')
 
     @property
@@ -41,8 +48,6 @@ class Buffer:
         return self.text != self.saved
 
     def save(self):
-        if self.read_only:
-            raise Refused('This file comes with GRUVE and cannot be changed here.')
         self.path.write_text(self.text, encoding='utf-8')
         self.saved = self.text
 
@@ -60,6 +65,22 @@ def defined_at(value):
         return Path(inspect.getsourcefile(target)), first + below
     except (TypeError, OSError):
         return None
+
+
+def asks_model(node):
+    """The Model a node asks if it is given none, or None if it asks no model."""
+    try:
+        default = inspect.signature(node.fn).parameters['model'].default
+    except (KeyError, TypeError, ValueError):
+        return None
+    return default if isinstance(default, prelude.Model) else None
+
+
+def test_answers(node):
+    """The answers a decision node can be told to give in a test, or None if it is not one."""
+    if node.kind != 'decide' or node.name not in ('judge', 'score'):
+        return None
+    return list(node.outputs) if node.name == 'judge' else [1.0, 0.75, 0.5, 0.25, 0.0]
 
 
 def _caption(text):
@@ -90,17 +111,18 @@ class Window(QWidget):
         super().__init__()
         self.home = home
         self.documents, self.buffers = {}, {}
-        self.document = None      # The graph on the canvas.
-        self.buffer = None        # The other file in the editor, if it does not show the graph.
-        self.view = 'graph'       # What the editor shows: graph, file or compiled.
-        self.came_from = []       # The graphs that were entered to get here.
+        self.document = None      # The post-processor on the canvas.
+        self.buffer = None        # The other file in the editor, if it does not show the one on the canvas.
+        self.view = 'graph'       # What the editor shows: graph or file.
+        self.came_from = []       # The post-processors that were entered to get here.
         self.takes = {}           # Graph file -> its last run.
         self.runs = {}            # Graph file -> what the Try list showed for that run.
+        self.peeked = None        # What the strip under the source shows: (name, file, line, whether it is the library).
         self._drawn = None        # The graph file the canvas shows.
         self.said = []            # Everything the window told the user, newest last.
         self._editor_key = None
         self._running = None
-        self.palette = None
+        self.finder = self.menu = self.form = self.using = None
         self.setWindowTitle('GRUVE  ·  Post-processors')
         self.resize(1680, 1020)
         self._build()
@@ -110,37 +132,26 @@ class Window(QWidget):
     # Building.
 
     def _build(self):
-        home = self.home
-        self.files = Files(home)
-        self.library = Library()
+        self.files = Files(self.home)
         self.canvas = Canvas()
         self.trying = Trying()
-        self.inspector = Inspector()
         self.source = Source(self._names)
         self.source.asset_names = self._asset_names
+        self.peek = Source(self._names)
 
         # The bar.
         self.back = QPushButton('‹  Back')
         self.back.setObjectName('quiet')
-        self.back.setToolTip('Back to the graph this one is placed in  (Alt+Left)')
+        self.back.setToolTip('Back to the post-processor this one is placed in  (Alt+Left)')
         self.crumb = QLabel()
         self.crumb.setTextFormat(Qt.RichText)
         self.crumb.setFont(theme.font(15))
         self.state = QLabel()
-        self.state.setObjectName('muted')
         self.state.setFont(theme.font(12))
-        self.copy = QPushButton('Duplicate to edit')
-        self.copy.setToolTip('Copy this example into your folder, where it can be changed.')
-        self.in_use = QPushButton('Use for dictation')
-        self.in_use.setObjectName('inuse')
-        self.in_use.setCheckable(True)
-        self.in_use.setToolTip('Writes the name of this post-processor into the file in-use of your folder.\n'
-                               'This build keeps its own folder: the GRUVE you dictate with is not changed.')
-        self.undo_button = QPushButton('Undo')
-        self.redo_button = QPushButton('Redo')
+        self.use_button = QPushButton('Use…')
+        self.use_button.setToolTip('The command that runs this post-processor, and the way into GRUVE dictation.')
         self.save_button = QPushButton('Save')
-        for button in (self.undo_button, self.redo_button):
-            button.setObjectName('quiet')
+        self.save_button.setToolTip('Write every change to disk  (Ctrl+S).\nThe saved file is what dictation and the command run.')
         bar = QWidget()
         bar.setObjectName('bar')
         bar.setFixedHeight(50)
@@ -150,42 +161,34 @@ class Window(QWidget):
         row.addWidget(self.back)
         row.addWidget(self.crumb)
         row.addStretch(1)
-        for part in (self.state, self.copy, self.in_use, self.undo_button, self.redo_button, self.save_button):
+        for part in (self.state, self.use_button, self.save_button):
             row.addWidget(part)
 
-        # The left side: the folders, and the names in reach.
+        # The left side: the folder as it is on disk.
         self.new_button = QPushButton('New')
         self.new_button.setObjectName('quiet')
         new = QMenu(self.new_button)
-        new.addAction('Post-processor…', lambda: self.files.new('graph'))
-        new.addAction('File of nodes…', lambda: self.files.new('node'))
-        new.addAction('Text file…', lambda: self.files.new('text'))
-        new.addAction('Folder…', lambda: self.files.new('folder'))
+        self.files.add_new(new)
         self.new_button.setMenu(new)
-        folders = QWidget()
-        folders.setObjectName('side')
-        top = QVBoxLayout(folders)
-        top.setContentsMargins(10, 8, 8, 6)
-        top.setSpacing(4)
+        where = QLabel(str(self.home.root).replace(str(Path.home()), '~', 1))
+        where.setObjectName('muted')
+        where.setFont(theme.mono(11))
+        where.setToolTip(f'{self.home.root}\nThe tree shows this folder and nothing else.')
+        where.setMinimumWidth(40)
+        left = QWidget()
+        left.setObjectName('side')
+        side = QVBoxLayout(left)
+        side.setContentsMargins(10, 8, 8, 8)
+        side.setSpacing(5)
         head = QHBoxLayout()
-        head.addWidget(_caption('FOLDERS'))
+        head.addWidget(_caption('FILES'))
         head.addStretch(1)
         head.addWidget(self.new_button)
-        top.addLayout(head)
-        top.addWidget(self.files, 1)
-        names = QWidget()
-        names.setObjectName('side')
-        below = QVBoxLayout(names)
-        below.setContentsMargins(10, 8, 8, 8)
-        below.setSpacing(6)
-        below.addWidget(_caption('NAMES IN REACH'))
-        below.addWidget(self.library, 1)
-        left = QSplitter(Qt.Vertical)
-        left.addWidget(folders)
-        left.addWidget(names)
-        left.setSizes([380, 560])
+        side.addLayout(head)
+        side.addWidget(self.files, 1)
+        side.addWidget(where)
 
-        # The middle: the canvas, and trying it.
+        # The middle: the graph, and trying it.
         self.problem = _Banner('problem', self._go_to_problem)
         self.notice = _Banner('notice', lambda: None)
         self.notice.setCursor(Qt.ArrowCursor)
@@ -203,7 +206,9 @@ class Window(QWidget):
         center = QSplitter(Qt.Vertical)
         center.addWidget(middle)
         center.addWidget(self.trying)
-        center.setSizes([620, 350])
+        center.setSizes([610, 360])
+        self.start = QPushButton('New post-processor', self.canvas)
+        self.start.setObjectName('primary')
         self.toast = QLabel(self.canvas)
         self.toast.setFont(theme.font(13))
         self.toast.setWordWrap(True)
@@ -212,16 +217,12 @@ class Window(QWidget):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self.toast.hide)
 
-        # The right side: what is selected, and the source.
+        # The right side: the source, and under it the code of the selected node if it is written elsewhere.
         self.file_label = QLabel()
         self.file_label.setTextFormat(Qt.RichText)
         self.file_label.setFont(theme.mono(12))
         self.to_graph = QPushButton()
         self.to_graph.setObjectName('quiet')
-        self.one_file = QPushButton('As one file')
-        self.one_file.setObjectName('quiet')
-        self.one_file.setToolTip('The whole post-processor compiled into one Python file: the files of its nodes one after\n'
-                                 'the other, and every graph as one function that returns its tuple.')
         editor = QWidget()
         editor.setObjectName('right')
         under = QVBoxLayout(editor)
@@ -231,26 +232,35 @@ class Window(QWidget):
         head.setContentsMargins(14, 6, 8, 6)
         head.addWidget(self.file_label, 1)
         head.addWidget(self.to_graph)
-        head.addWidget(self.one_file)
         under.addLayout(head)
         under.addWidget(self.source, 1)
-        selected = QScrollArea()
-        selected.setObjectName('right')
-        selected.setWidget(self.inspector)
-        selected.setWidgetResizable(True)
-        selected.setFrameShape(QFrame.NoFrame)
-        selected.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        selected.setStyleSheet(f'QScrollArea#right {{ background:{theme.PANEL}; }}')
-        right = QSplitter(Qt.Vertical)
-        right.addWidget(selected)
-        right.addWidget(editor)
-        right.setSizes([400, 550])
-        right.setCollapsible(0, False)
+        self.peek_label = QLabel()
+        self.peek_label.setTextFormat(Qt.RichText)
+        self.peek_label.setFont(theme.mono(12))
+        self.peek_action = QPushButton()
+        self.peek_action.setObjectName('quiet')
+        self.peek_panel = QWidget()
+        self.peek_panel.setObjectName('right')
+        below = QVBoxLayout(self.peek_panel)
+        below.setContentsMargins(0, 0, 0, 0)
+        below.setSpacing(0)
+        head = QHBoxLayout()
+        head.setContentsMargins(14, 6, 8, 6)
+        head.addWidget(self.peek_label, 1)
+        head.addWidget(self.peek_action)
+        below.addLayout(head)
+        below.addWidget(self.peek, 1)
+        self.right = QSplitter(Qt.Vertical)
+        self.right.addWidget(editor)
+        self.right.addWidget(self.peek_panel)
+        self.right.setSizes([640, 330])
+        self.right.setCollapsible(0, False)
+        self.peek_panel.hide()
 
         across = QSplitter(Qt.Horizontal)
-        for part in (left, center, right):
+        for part in (left, center, self.right):
             across.addWidget(part)
-        across.setSizes([240, 920, 520])
+        across.setSizes([230, 830, 620])
         across.setStretchFactor(1, 1)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -265,28 +275,19 @@ class Window(QWidget):
         self.files.opened.connect(self.open)
         self.files.changed.connect(self._files_changed)
         self.files.refused.connect(self.say)
-        self.library.place_wanted.connect(self._place_from_library)
-        self.library.definition_wanted.connect(lambda name, value: self._show_where(defined_at(value), name))
+        self.files.use_wanted.connect(self.use)
         canvas = self.canvas
-        canvas.selected.connect(lambda _: self._show_selection())
+        canvas.selected.connect(self._selected_on_canvas)
         canvas.moved.connect(self._moved)
         canvas.connect_wanted.connect(lambda source, output, target: self._do(
             lambda: self.document.connect(source, output, target)))
         canvas.add_wanted.connect(self._add_wanted)
+        canvas.insert_wanted.connect(self._insert_wanted)
         canvas.remove_wanted.connect(self._remove)
-        canvas.open_wanted.connect(self.show_definition)
+        canvas.open_wanted.connect(self.go_to_code)
+        canvas.rename_wanted.connect(self._ask_name)
         canvas.gate_wanted.connect(self._gate_menu)
         canvas.menu_wanted.connect(self._canvas_menu)
-        inspector = self.inspector
-        inspector.rename_wanted.connect(self._rename)
-        inspector.text_wanted.connect(lambda name, text: self._do(lambda: self.document.set_node_text(name, text))
-                                      or self._show_selection())
-        inspector.gate_wanted.connect(lambda name, gate: self._do(lambda: self.document.set_gate(name, gate))
-                                      or self._show_selection())
-        inspector.result_wanted.connect(lambda name: self._do(lambda: self.document.set_result(name)))
-        inspector.remove_wanted.connect(self._remove)
-        inspector.definition_wanted.connect(self.show_definition)
-        inspector.answer_chosen.connect(self._answer)
         self.trying.picked.connect(self.canvas.select_node)
         self.trying.started.connect(self._run_started)
         self.trying.event.connect(self._run_event)
@@ -295,15 +296,14 @@ class Window(QWidget):
         self.source.save_wanted.connect(self.save)
         self.source.undo_wanted.connect(self.undo)
         self.source.redo_wanted.connect(self.redo)
+        self.source.line_chosen.connect(self._line_chosen)
         self._typing.timeout.connect(self._apply_typing)
         self.back.clicked.connect(self.go_back)
-        self.copy.clicked.connect(self._duplicate)
-        self.in_use.clicked.connect(self._use)
-        self.undo_button.clicked.connect(self.undo)
-        self.redo_button.clicked.connect(self.redo)
+        self.use_button.clicked.connect(lambda: self.use())
         self.save_button.clicked.connect(self.save)
         self.to_graph.clicked.connect(self._to_graph)
-        self.one_file.clicked.connect(self.show_compiled)
+        self.peek_action.clicked.connect(self._peek_acted)
+        self.start.clicked.connect(lambda: self.files.new('graph'))
         for keys, action in (('F5', self.trying.toggle), ('Ctrl+Return', self.trying.toggle), ('Ctrl+S', self.save),
                              (QKeySequence.Undo, self.undo), (QKeySequence.Redo, self.redo),
                              ('Alt+Left', self.go_back), ('Ctrl+N', lambda: self.files.new('graph'))):
@@ -312,11 +312,10 @@ class Window(QWidget):
     # Opening.
 
     def open(self, path, line=None):
-        """Show a file or folder: a graph on the canvas, anything else in the editor."""
+        """Show a file: a post-processor on the canvas and in the editor, anything else in the editor."""
         path = Path(path)
-        graph = self.home.graph_file(path)
-        if graph is not None:
-            self.open_graph(graph)
+        if self.home.is_graph(path) or path in self.documents:
+            self.open_graph(path)
             if line:
                 self.source.go_to(line)
         elif path.is_file():
@@ -334,7 +333,7 @@ class Window(QWidget):
         self.view, self.buffer = 'graph', None
         self.canvas.scene().clearSelection()
         self._refresh(keep_view=False)
-        if self.home.graph_file(self.files.current() or self.home.root) != path:
+        if self.files.current() != path:
             self.files.select(path)
         if path in self.takes and not self.document.problems:
             self.canvas.show_take(self.takes[path])
@@ -345,19 +344,17 @@ class Window(QWidget):
         path = Path(path)
         if path not in self.buffers:
             try:
-                locked = self.home.read_only(path)
-            except ValueError:
-                locked = True   # Not in the folders: a file of GRUVE itself, such as the prelude.
-            try:
-                self.buffers[path] = Buffer(path, locked)
+                self.buffers[path] = Buffer(path)
             except (OSError, ValueError) as error:
                 return self.say(f'{path.name} cannot be shown as text: {error}')
         self.buffer, self.view = self.buffers[path], 'file'
         self._show_editor(line)
         self._show_bar()
+        if self.files.current() != path:
+            self.files.select(path)
 
-    def show_definition(self, name):
-        """Go to where a placed node is written. A graph inside is opened on the canvas."""
+    def go_to_code(self, name):
+        """Go where the code of a placed node can be changed. A post-processor inside is opened on the canvas."""
         placed = self.document.placed(name) if self.document else None
         if placed is None:
             return
@@ -372,41 +369,39 @@ class Window(QWidget):
                 self.runs[node.path] = self.trying.kept_from(
                     step.inside[-1], f'What {node.name} did inside the last run of {self.home.name_of(outer)}')
             self.came_from.append(outer)
-            self.open_graph(node.path, entered=True)
-            return
-        self._show_where(defined_at(node), node.name)
-
-    def _show_where(self, where, name):
-        if where is None:
-            return self.say(f'{name} is not written in a file that can be shown.')
-        path, line = where
-        if self.document is not None and path == self.document.path:
-            self._to_graph()
-            self.source.go_to(line)
-        else:
-            self.open_file(path, line)
+            return self.open_graph(node.path, entered=True)
+        own = self.document.lines_of(node.name)
+        self._to_graph()
+        if own:
+            self.source.go_to(own[1], 4)
+        elif placed.where:
+            self.source.go_to(placed.where.line, placed.where.column)
+        self.source.setFocus()
 
     def go_back(self):
         if self.came_from:
+            inner = self.document.path if self.document is not None else None
             self.open_graph(self.came_from.pop(), entered=True)
+            self.takes.pop(inner, None)   # What it did inside belongs to the run of the one around it.
+            self.runs.pop(inner, None)
 
     def _to_graph(self):
+        if self.view == 'graph':
+            return
         self._flush_typing()
         self.view, self.buffer = 'graph', None
         self._show_editor()
         self._show_bar()
+        self._show_selection()
 
-    def show_compiled(self):
-        if self.document is None:
+    def use(self, path=None):
+        """Show how the post-processor is run outside the editor."""
+        path = Path(path) if path else self.document.path if self.document is not None else None
+        if path is None:
             return
-        if self.document.unsaved:
-            return self.say('Save first. One file is made from what is on disk.')
-        try:
-            self.compiled = self.home.compile(self.document.path)
-        except (ValueError, OSError) as error:
-            return self.say(str(error), 'problem')
-        self.view, self.buffer = 'compiled', None
-        self._show_editor()
+        document = self.documents.get(path)
+        self.using = Using(self.home, path, bool(document and document.unsaved), self)
+        self.using.open()
 
     # Showing.
 
@@ -419,19 +414,7 @@ class Window(QWidget):
 
     def _asset_names(self):
         path = self._editor_path()
-        try:
-            base = self.home.base(path) if path else None
-        except ValueError:
-            base = None
-        found = []
-        if base is not None:
-            folder = path.parent.resolve()
-            for place in [folder, *folder.parents]:
-                found += sorted(entry.name for entry in place.iterdir()
-                                if entry.is_file() and entry.suffix in ('.md', '.txt'))
-                if place == base:
-                    break
-        return list(dict.fromkeys(found))
+        return self.home.assets(path.parent) if path is not None else []
 
     def _editor_path(self):
         if self.view == 'file' and self.buffer is not None:
@@ -448,80 +431,159 @@ class Window(QWidget):
             self.canvas.show_graph(document if not broken else None, keep_view and path == self._drawn)
             self._drawn = path
         self.canvas.set_stale(broken)
-        self.canvas.hint = ('Choose a post-processor in the folders,\nor make a new one with New.' if document is None
-                            else 'The source has a mistake, marked on its line.\nThe canvas waits until it can be read again.'
-                            if broken else '')
+        self.canvas.hint = EMPTY if document is None else BROKEN if broken else ''
+        self.start.setVisible(document is None)
+        self._place_start()
         self.canvas.viewport().update()
         has_graph = not broken and document is not None
         self.trying.set_graph(document.graph if has_graph else None, document.order() if has_graph else self.trying.order)
-        self.library.show_names(self._names())
         self._show_editor()
         self._show_problems()
         self._show_bar()
         self._show_selection()
 
+    def _place_start(self):
+        self.start.adjustSize()
+        self.start.move((self.canvas.width() - self.start.width()) // 2, self.canvas.height() // 2 + 44)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place_start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._place_start)
+
+    def _selected_on_canvas(self, chosen):
+        if chosen is not None and self.view != 'graph':
+            self._to_graph()   # The graph is being looked at: its source belongs beside it again.
+        self._show_selection()
+
     def _show_selection(self):
+        """Mark the selected node in the source: where it is placed and where its code is. Code that is
+        written elsewhere is shown under the source."""
         document = self.document
-        if document is None:
-            return self.inspector.show_graph(None)
-        if document.problems or document.graph is None:
-            return self.inspector.show_broken(document)
-        take = self.takes.get(document.path)
+        ranges, peeked = [], None
         nodes, edges = self.canvas.selection()
-        if len(nodes) == 1 and not edges:
-            self.inspector.show_node(document, nodes[0], take, self.trying.answers)
-        elif len(edges) == 1 and not nodes:
-            self.inspector.show_edge(document, edges[0], take)
+        if (document is not None and document.graph is not None and not document.problems
+                and len(nodes) == 1 and not edges and nodes[0] != 'heard'):
+            placed = document.placed(nodes[0])
+            if placed is not None:
+                if placed.where is not None and placed.where.file == str(document.path):
+                    ranges.append((placed.where.line, placed.where.end_line))
+                own = document.lines_of(placed.node.name)
+                if own:
+                    ranges.append(own)
+                else:
+                    peeked = self._code_elsewhere(placed.node)
+        if self.view == 'graph':
+            self.source.mark_node(ranges)
+            if ranges and not self.source.hasFocus():
+                self.source.show_lines(*ranges[-1])
         else:
-            self.inspector.show_graph(document, take)
+            self.source.mark_node([])
+        self._show_peek(peeked)
+
+    def _code_elsewhere(self, node):
+        """(name, file, line, code) of a node whose code is not in the open file, or None."""
+        where = defined_at(node)
+        if where is None or (self.document is not None and where[0] == self.document.path):
+            return None
+        path, line = where
+        try:
+            text = path.read_text(encoding='utf-8')
+        except (OSError, ValueError):
+            return None
+        if isinstance(node, Inside):
+            return node.name, path, 1, text.rstrip('\n')
+        found = function_lines(text, node.name)
+        if found is None:
+            return None
+        return node.name, path, found[0], '\n'.join(text.split('\n')[found[0] - 1:found[1]])
+
+    def _show_peek(self, peeked):
+        self.peek_panel.setVisible(peeked is not None)
+        if peeked is None:
+            self.peeked = None
+            return
+        name, path, line, code = peeked
+        library = path == LIBRARY
+        inside = self.home.is_graph(path)
+        self.peeked = (name, path, line, library)
+        place = 'the library that comes with GRUVE' if library else self.home.shown(path)
+        self.peek_label.setText(f'<b>{name}</b>  <span style="color:{theme.MUTED}">'
+                                f'{"is the post-processor" if inside else "is written in"} {place}</span>')
+        self.peek_action.setText('Change a copy' if library else f'Open {path.name}')
+        self.peek_action.setVisible(not library or not self.document.missing_for(code))
+        self.peek_action.setToolTip('Write this code into the file above, where you can change it.\n'
+                                    'It keeps its name, so this graph uses your copy from then on.' if library
+                                    else 'Go inside it' if inside else 'Show this file in the editor, to change it there.')
+        self.peek.show_text(code, read_only=True)
+        self.peek.verticalScrollBar().setValue(0)
+
+    def _peek_acted(self):
+        if self.peeked is None:
+            return
+        name, path, line, library = self.peeked
+        if library:
+            return self.adopt(name)
+        nodes, _ = self.canvas.selection()
+        if self.home.is_graph(path) and nodes:
+            return self.go_to_code(nodes[0])
+        self.open_file(path, line)
+
+    def adopt(self, name):
+        """Copy the code of a library node into the open file, and go to it."""
+        peeked = self._code_elsewhere(self._names().get(name))
+        if peeked is None or not self._do(lambda: self.document.adopt(name, peeked[3])):
+            return
+        self.source.go_to(self.document.lines_of(name)[0])
+        self.say(f'{name} is now written in {self.document.path.name}. Change it as you like.')
+
+    def _line_chosen(self, line):
+        """The cursor was put on a line of the source: select the node that is placed or written there."""
+        document = self.document
+        if self.view != 'graph' or document is None or document.graph is None or document.problems:
+            return
+        found = next((placed.name for placed in document.graph.placed if placed.where is not None
+                      and placed.where.file == str(document.path) and placed.where.line <= line <= placed.where.end_line), None)
+        if found is None:
+            inside = next((name for name, (first, last) in document.functions.items() if first <= line <= last), None)
+            found = next((placed.name for placed in document.graph.placed if placed.node.name == inside), None)
+        if found is not None and self.canvas.selection() != ([found], []):
+            self.canvas.select_node(found)
 
     def _show_editor(self, line=None):
         source, document = self.source, self.document
         if self.view == 'file' and self.buffer is not None:
-            key, text, locked = ('file', self.buffer.path), self.buffer.text, self.buffer.read_only
-        elif self.view == 'compiled':
-            key, text, locked = ('compiled', document.path), self.compiled, True
+            key, text = ('file', self.buffer.path), self.buffer.text
         elif document is not None:
             self.view = 'graph'
-            key, text, locked = ('graph', document.path), document.text, document.read_only
+            key, text = ('graph', document.path), document.text
         else:
-            key, text, locked = None, '', True
+            key, text = None, ''
         source.own_undo = key is None or key[0] != 'graph'
         if key != self._editor_key:
-            source.show_text(text, locked, line)
+            source.mark_node([])
+            source.show_text(text, key is None, line)
             self._editor_key = key
         else:
             source.set_text_keeping_place(text)
-            source.setReadOnly(locked)
             if line:
                 source.go_to(line)
-        shown = key[1] if key and key[0] != 'compiled' else None
         problems = document.problems if document is not None else []
         source.show_problems({problem.line: problem.message for problem in problems
-                              if problem.line and shown is not None and Path(problem.path) == shown})
+                              if problem.line and key is not None and Path(problem.path) == key[1]})
         self._show_file_label()
 
     def _show_file_label(self):
-        document, muted = self.document, theme.MUTED
-        if self.view == 'file' and self.buffer is not None:
-            try:
-                name = self.home.shown(self.buffer.path)
-            except ValueError:
-                name = f'gruve/{self.buffer.path.parent.name}/{self.buffer.path.name}'
-            mark = ('  <span style="color:%s">read only</span>' % theme.FAINT if self.buffer.read_only
-                    else '  <span style="color:%s">● not saved</span>' % theme.GOLD if self.buffer.unsaved else '')
-        elif self.view == 'compiled':
-            name, mark = f'{document.graph.name}.py', f'  <span style="color:{theme.FAINT}">compiled, read only</span>'
-        elif document is not None:
-            name = self.home.shown(document.path)
-            mark = ('  <span style="color:%s">read only</span>' % theme.FAINT if document.read_only
-                    else '  <span style="color:%s">● not saved</span>' % theme.GOLD if document.unsaved else '')
-        else:
-            name, mark = '', ''
-        self.file_label.setText(f'<span style="color:{muted}">{name}</span>{mark}')
+        document = self.document
+        held = self.buffer if self.view == 'file' and self.buffer is not None else document
+        name = self.home.shown(held.path) if held is not None else ''
+        mark = f'  <span style="color:{theme.GOLD}">● not saved</span>' if held is not None and held.unsaved else ''
+        self.file_label.setText(f'<span style="color:{theme.MUTED}">{name}</span>{mark}')
         self.to_graph.setVisible(document is not None and self.view != 'graph')
         self.to_graph.setText(f'‹  {document.path.name}' if document is not None else '')
-        self.one_file.setVisible(document is not None and self.view == 'graph' and document.graph is not None)
 
     def _show_problems(self):
         document = self.document
@@ -531,41 +593,34 @@ class Window(QWidget):
             more = f'    and {len(problems) - 1} more' if len(problems) > 1 else ''
             self.problem.setText(f'{problems[0]}{more}')
             self.problem.setToolTip('\n'.join(map(str, problems)) + '\n\nClick to go there.')
-        why = document.loaded.cannot_rewrite if document is not None and not document.read_only else ''
+        why = document.loaded.cannot_rewrite if document is not None else ''
         self.notice.setVisible(bool(why) and not problems)
         self.notice.setText(why)
+
+    def unsaved(self):
+        """Every open file with changes that are not on disk."""
+        return [held for held in (*self.documents.values(), *self.buffers.values()) if held.unsaved]
 
     def _show_bar(self):
         document = self.document
         self.back.setVisible(bool(self.came_from))
+        waiting = self.unsaved()
         if document is None:
             self.crumb.setText(f'<span style="color:{theme.MUTED}">Post-processors</span>')
-            self.state.setText('')
-            for button in (self.copy, self.in_use, self.undo_button, self.redo_button, self.save_button):
-                button.setVisible(False)
-            return
-        *folders, last = self.home.shown(document.path).split('/')
-        if last == GRAPH_FILE and folders:
-            *folders, name = folders
-            last = f'{name}</b> <span style="color:{theme.FAINT}">/ {GRAPH_FILE}</span><b>'
-        between = f' <span style="color:{theme.FAINT}">/</span> '
-        lead = ''.join(f'<span style="color:{theme.MUTED}">{part}</span>{between}' for part in folders)
-        entered = ''.join(f'<span style="color:{theme.FAINT}">{self.home.name_of(path)}  ›  </span>' for path in self.came_from)
-        self.crumb.setText(f'{entered}{lead}<b>{last}</b>')
-        locked = document.read_only
-        used = not locked and self.home.in_use == document.path
-        waiting = document.unsaved or (self.buffer is not None and self.buffer.unsaved)
-        self.state.setText('An example. It cannot be changed.' if locked else
-                           'Typed changes are not saved yet' if waiting else 'Saved')
-        self.copy.setVisible(locked)
-        self.in_use.setVisible(not locked)
-        self.in_use.setChecked(used)
-        self.in_use.setText('In use for dictation' if used else 'Use for dictation')
-        for button in (self.undo_button, self.redo_button, self.save_button):
-            button.setVisible(not locked)
-        self.undo_button.setEnabled(bool(document.past))
-        self.redo_button.setEnabled(bool(document.future))
-        self.save_button.setEnabled(waiting)
+        else:
+            *folders, last = self.home.shown(document.path).split('/')
+            between = f' <span style="color:{theme.FAINT}">/</span> '
+            lead = ''.join(f'<span style="color:{theme.MUTED}">{part}</span>{between}' for part in folders)
+            entered = ''.join(f'<span style="color:{theme.FAINT}">{self.home.name_of(path)}  ›  </span>'
+                              for path in self.came_from)
+            self.crumb.setText(f'{entered}{lead}<b>{last}</b>')
+        shown = document is not None or self.buffer is not None
+        self.state.setVisible(shown)
+        self.state.setText(', '.join(held.path.name for held in waiting) + '  not saved' if waiting else 'Saved')
+        self.state.setStyleSheet(f'color:{theme.GOLD if waiting else theme.MUTED};')
+        self.use_button.setVisible(document is not None)
+        self.save_button.setVisible(shown)
+        self.save_button.setEnabled(bool(waiting))
         self.save_button.setObjectName('primary' if waiting else '')
         self.save_button.style().unpolish(self.save_button)
         self.save_button.style().polish(self.save_button)
@@ -609,7 +664,7 @@ class Window(QWidget):
 
     def _apply_typing(self):
         document = self.document
-        if self.view != 'graph' or document is None or document.read_only:
+        if self.view != 'graph' or document is None:
             return
         text = self.source.toPlainText()
         if text != document.text:
@@ -623,20 +678,21 @@ class Window(QWidget):
             self._apply_typing()
 
     def save(self):
+        """Write every change to disk."""
         self._flush_typing()
+        waiting = self.unsaved()
         try:
-            if self.view == 'file' and self.buffer is not None:
-                self.buffer.save()
-                self.home.forget()
-                if self.document is not None:   # What was saved may be a node or a prompt the graph uses.
-                    self.document.refresh()
-                    self._forget_run(self.document.path)
-            elif self.document is not None:
-                self.document.save()
-            else:
-                return
-        except (Refused, OSError) as error:
+            for held in waiting:
+                held.save()
+        except OSError as error:
             return self.say(str(error), 'problem')
+        if not waiting:
+            return
+        self.home.forget()
+        if self.document is not None:   # What was saved may be a node or a prompt the graph uses.
+            self.document.refresh()
+            if any(held is not self.document for held in waiting):
+                self._forget_run(self.document.path)
         self.files.refresh()
         self._refresh()
 
@@ -648,10 +704,9 @@ class Window(QWidget):
 
     def _step(self, step):
         self._flush_typing()
-        if self.document is not None and not self.document.read_only and step(self.document):
+        if self.document is not None and step(self.document):
             self._forget_run(self.document.path)
-            if self.view != 'graph':
-                self._to_graph()
+            self._to_graph()
             self._refresh()
 
     # Changes from the canvas.
@@ -667,8 +722,7 @@ class Window(QWidget):
             self.say(str(error))
             return False
         self._forget_run(self.document.path)
-        if self.view == 'compiled':
-            self.view = 'graph'
+        self._to_graph()
         self._refresh()
         return True
 
@@ -690,31 +744,77 @@ class Window(QWidget):
         self._show_editor()
         self._show_bar()
 
+    def _on_screen(self, where):
+        return self.canvas.viewport().mapToGlobal(self.canvas.mapFromScene(where))
+
+    def _after(self, where, source=None, output=None):
+        """A way to place a node at `where`, fed by `source`: what a menu or the list calls with its text."""
+        return lambda text, above=(): self.add(text, where, source, output, above)
+
+    def _into(self, key):
+        return lambda text, above=(): self.insert(text, key, above)
+
     def _add_wanted(self, where, source, output):
+        fed = (source + (f'.{output}' if output else '')) if source else None
+        self._ask_node(self._after(where, source, output), f'Add a node fed by {fed}' if fed else 'Add a node',
+                       self._on_screen(where) - QPoint(0, 20))
+
+    def _insert_wanted(self, key):
+        source, output, target = key
+        middle = self.canvas.room_in(key)['']
+        self._ask_node(self._into(key), f'Put a node between {source} and {target}',
+                       self._on_screen(QPointF(*middle)))
+
+    def _ask_node(self, place, title, spot=None):
+        """Open the list of every node that can be placed. `place` gets what is chosen."""
         if not self._may_change():
             return
-        fed = (source + (f'.{output}' if output else '')) if source else None
-        self.palette = Palette(self._names(), self, fed)
-        self.palette.chosen.connect(lambda text: self.add(text, where, source, output))
-        spot = self.canvas.viewport().mapToGlobal(self.canvas.mapFromScene(where))
-        theme.place_on_screen(self.palette, spot.x(), spot.y() - 20)
-        self.palette.show()
-        self.palette.find.setFocus()
+        spot = spot if spot is not None else QCursor.pos()
+        self.finder = Palette(self._names(), self, title)
+        self.finder.chosen.connect(lambda text: place(text))
+        self.finder.write_wanted.connect(lambda name: self.write_function(place, name))
+        theme.place_on_screen(self.finder, spot.x(), spot.y())
+        self.finder.show()
+        self.finder.find.setFocus()
 
-    def add(self, text, where, source=None, output=None):
+    def add(self, text, where, source=None, output=None, above=()):
         """Place a node written as `text` with its left side at the scene point `where`."""
         made = []
         place = (round(where.x() / 10) * 10, round(where.y() / 10) * 10 - 30)
-        if self._do(lambda: made.append(self.document.add(text, place, source, output))):
-            self.canvas.select_node(made[0])
-            self.canvas.setFocus()
-            return made[0]
-        return None
+        return self._placed(made, lambda: made.append(self.document.add(text, place, source, output, above)))
 
-    def _place_from_library(self, name):
+    def insert(self, text, key, above=()):
+        """Place a node written as `text` into the edge `key`, moving what is behind it to make room."""
+        made = []
+        places = self.canvas.room_in(key)
+        return self._placed(made, lambda: made.append(self.document.insert(text, *key, places, above)))
+
+    def _placed(self, made, change):
+        if not self._may_change() or not self._do(change):
+            return None
+        self.canvas.select_node(made[0])
+        self.canvas.setFocus()
+        return made[0]
+
+    def write_function(self, place, name=''):
+        """Write a new function into the file and place it as a node, with the cursor in its body."""
         if not self._may_change():
-            return
-        self.add(name, *self.canvas.place_after_selection())   # Wired from what is selected, like pressing A there.
+            return None
+        if not name:
+            name, ok = QInputDialog.getText(self, 'New Python node', 'The name of your function:', text='my_node')
+            if not ok or not name.strip():
+                return None
+        name = name.strip()
+        try:
+            stub = self.document.function_stub(name)
+        except Refused as error:
+            self.say(str(error))
+            return None
+        made = place(name, stub)
+        if made:
+            self.source.go_to(self.document.lines_of(name)[1], 4)
+            self.source.setFocus()
+        return made
 
     def _remove(self, nodes, edges):
         def change():
@@ -728,18 +828,41 @@ class Window(QWidget):
     def _rename(self, old, new):
         if self._do(lambda: self.document.rename(old, new)):
             self.canvas.select_node(new)
-        else:
-            self._show_selection()
 
     def _ask_name(self, name):
         new, ok = QInputDialog.getText(self, 'Rename', 'The name what this node gives is bound to:', text=name)
         if ok and new.strip():
             self._rename(name, new.strip())
 
-    def _gate_menu(self, name, where):
+    def choose_model(self, name, where=None):
+        """Open the form of the Model a node asks. Choosing in it writes the node again."""
         if not self._may_change():
             return
-        menu = QMenu(self)
+        text = self.document.spec(name).text
+        if 'Model(' not in text:
+            default = asks_model(self.document.placed(name).node)
+            if default is None:
+                return self.say(f'{name} asks no model.')
+            written = write_call(type(default), {part.name: getattr(default, part.name) for part in fields(default)})
+            text = (f'{text[:-1]}{"" if text[:-1].endswith("(") else ", "}model={written})' if text.endswith(')')
+                    else f'{text}(model={written})')
+        found = find_call(text, text.find('Model(') + 1)
+        if found is None:
+            return self.say('The Model of this node is written in a way the form cannot read. Change it in the source.')
+        span = [found[0], found[1]]
+
+        def chose(written):
+            nonlocal text
+            text = text[:span[0]] + written + text[span[1]:]
+            span[1] = span[0] + len(written)
+            self._do(lambda: self.document.set_node_text(name, text))
+        self.form = ModelForm(found[2], found[3], self)
+        self.form.chosen.connect(chose)
+        where = where if where is not None else QCursor.pos()
+        theme.place_on_screen(self.form, where.x(), where.y() + 12)
+        self.form.show()
+
+    def _gates_into(self, menu, name):
         menu.setFont(theme.mono(12))
         chosen = self.document.spec(name).gate
         for gate, about in GATES.items():
@@ -747,38 +870,81 @@ class Window(QWidget):
             action.setCheckable(True)
             action.setChecked(gate == chosen)
             action.triggered.connect(lambda _=False, g=gate: self._do(lambda: self.document.set_gate(name, g)))
-        menu.popup(where)
-        self.menu = menu
+
+    def _gate_menu(self, name, where):
+        if not self._may_change():
+            return
+        self.menu = QMenu(self)
+        self._gates_into(self.menu, name)
+        self.menu.popup(where)
+
+    def _add_into(self, menu, place, title):
+        """The ways to add a node, as entries of `menu`: found by typing, picked by kind, or written new."""
+        names = self._names()
+        mine = [name for name, node in placeable(names) if getattr(prelude, name, None) is not node]
+        menu.addAction('Find a node, or type one…', lambda: self._ask_node(place, title))
+        for heading, members in (('Yours', mine), *((group, found) for group, _, found in prelude.GROUPS
+                                                    if group in MENU_GROUPS)):
+            nodes = [name for name in members if isinstance(names.get(name), Node)]
+            if nodes:
+                sub = theme.submenu(menu, heading)
+                for name in nodes:
+                    about = ' '.join((names[name].__doc__ or '').split('\n\n')[0].split())
+                    sub.addAction(f'{name}    {about[:60]}{"…" if len(about) > 60 else ""}',
+                                  lambda n=name: place(n))
+        menu.addAction('New Python node…', lambda: self.write_function(place))
 
     def _canvas_menu(self, what, where):
-        if self.document is None or self.document.graph is None:
+        document = self.document
+        if document is None or document.graph is None:
             return
         menu = QMenu(self)
         kind, key = what
         if kind == 'node' and key != 'heard':
-            placed = self.document.placed(key)
-            inside = placed is not None and placed.node.kind == 'graph'
-            menu.addAction('Open the graph' if inside else 'Go to its definition', lambda: self.show_definition(key))
-            menu.addAction('Add a node after it…', self.canvas.add_after_selection)
+            placed = document.placed(key)
+            node = placed.node
+            if node.kind == 'graph':
+                menu.addAction('Go inside', lambda: self.go_to_code(key))
+            self._add_into(theme.submenu(menu, 'Add after it'), self._after(*self.canvas.place_after_selection()),
+                           f'Add a node fed by {key}')
             menu.addSeparator()
             menu.addAction('Rename…', lambda: self._ask_name(key))
-            give = menu.addAction('Give this as the result of the graph', lambda: self._do(lambda: self.document.set_result(key)))
-            give.setEnabled(self.document.result != key)
-            gates = menu.addMenu('When envelopes arrive')
-            gates.setFont(theme.mono(12))
-            for gate, about in GATES.items():
-                action = gates.addAction(f'{gate:<7} {about}')
-                action.setCheckable(True)
-                action.setChecked(gate == self.document.spec(key).gate)
-                action.triggered.connect(lambda _=False, g=gate: self._do(lambda: self.document.set_gate(key, g)))
+            if asks_model(node) is not None:
+                menu.addAction('Choose the model…', lambda: self.choose_model(key, where))
+            if len(document.spec(key).inputs) > 1 or document.spec(key).gate != 'each':
+                self._gates_into(theme.submenu(menu, 'When envelopes arrive'), key)
+            answers = test_answers(node)
+            if answers:
+                told = theme.submenu(menu, 'In a test, answer')
+                for answer in (None, *answers):
+                    action = told.addAction('what the stand-in picks' if answer is None else str(answer))
+                    action.setCheckable(True)
+                    action.setChecked(self.trying.answers.get(key) == answer)
+                    action.triggered.connect(lambda _=False, a=answer: self._answer(key, a))
+            give = menu.addAction('The graph gives this', lambda: self._do(lambda: document.set_result(key)))
+            give.setCheckable(True)
+            give.setChecked(document.result == key)
+            elsewhere = self._code_elsewhere(node) if not document.lines_of(node.name) else None
+            if elsewhere is not None and elsewhere[1] == LIBRARY:
+                if not document.missing_for(elsewhere[3]):
+                    menu.addAction('Change a copy of its code', lambda: self.adopt(node.name))
+            elif elsewhere is not None and node.kind != 'graph':
+                menu.addAction(f'Open {elsewhere[1].name}', lambda: self.open_file(elsewhere[1], elsewhere[2]))
             menu.addSeparator()
             menu.addAction('Delete', lambda: self._remove([key], []))
         elif kind == 'node':
-            menu.addAction('Add a node fed by heard…', self.canvas.add_after_selection)
+            self._add_into(menu, self._after(*self.canvas.place_after_selection()), 'Add a node fed by heard')
         elif kind == 'edge':
+            source, _, target = key
+            self._add_into(theme.submenu(menu, 'Put a node here'), self._into(key),
+                           f'Put a node between {source} and {target}')
+            if len(document.spec(target).inputs) > 1:
+                self._gates_into(theme.submenu(menu, f'When envelopes arrive at {target}'), target)
+            menu.addSeparator()
             menu.addAction('Delete this edge', lambda: self._remove([], [key]))
         else:
-            menu.addAction('Add a node here…', lambda: self._add_wanted(key, None, None))
+            self._add_into(menu, self._after(key), 'Add a node')
+            menu.addSeparator()
             menu.addAction('Show the whole graph', self.canvas.center_on_graph)
         menu.popup(where if isinstance(where, QPoint) else where.toPoint())
         self.menu = menu
@@ -811,11 +977,9 @@ class Window(QWidget):
         if self._running is not None:
             self.takes[self._running] = take
             self.runs[self._running] = self.trying.kept()
-        if self.document is not None and self.document.path == self._running:
-            self._show_selection()
         self._running = None
 
-    # The folders.
+    # The folder.
 
     def _files_changed(self, show):
         self.home.forget()
@@ -832,28 +996,18 @@ class Window(QWidget):
         if self.document is not None:
             self.document.refresh()
         self._refresh()
-        if show is not None:
+        if show is not None and Path(show).is_file():
             self.open(show)
 
-    def _duplicate(self):
-        if self.document is None:
-            return
-        path = self.document.path
-        try:
-            made = self.home.duplicate(path.parent if path.name == GRAPH_FILE else path)
-        except OSError as error:
-            return self.say(str(error), 'problem')
-        self._files_changed(made)
-        self.say(f'{self.home.shown(made)} is yours now. Change it as you like.')
-
-    def _use(self):
-        document = self.document
-        if document is None or document.read_only:
-            return
-        self.home.use(None if self.home.in_use == document.path else document.path)
-        self.files.refresh()
-        self._show_bar()
-
     def closeEvent(self, event):
+        waiting = self.unsaved()
+        if waiting:
+            names = ', '.join(held.path.name for held in waiting)
+            answer = QMessageBox.question(self, 'Not saved', f'{names}: there are changes that are not saved.',
+                                          QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+            if answer == QMessageBox.Cancel:
+                return event.ignore()
+            if answer == QMessageBox.Save:
+                self.save()
         self.trying.runner.stop()
         super().closeEvent(event)
