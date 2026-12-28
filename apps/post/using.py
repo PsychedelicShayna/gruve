@@ -1,0 +1,126 @@
+"""Putting a post-processor to use: the command that runs it, and the way into GRUVE dictation.
+
+Both use the file as it is saved. Nothing of the GRUVE that is installed is changed: for dictation
+two small files are written into a folder the user names, and deleting them undoes it.
+"""
+from pathlib import Path
+import shlex
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+
+from ...shape.post.daily import Unusable, bridge_paths, write_bridge
+from . import theme
+
+LAUNCHER = Path(__file__).resolve().parent / 'gruve-post'
+REMEMBERED = '.gruve-folder'   # In the home: the folder that was written to last.
+
+
+def command_for(home, path):
+    """The command line that runs the post-processor on standard input."""
+    words = [str(LAUNCHER), 'run', str(path)]
+    if Path(path).parent.resolve() != home.root:
+        words += ['--home', str(home.root)]
+    return ' '.join(map(shlex.quote, words))
+
+
+class Using(QDialog):
+    def __init__(self, home, path, unsaved=False, parent=None):
+        super().__init__(parent)
+        self.home, self.path = home, Path(path)
+        name = self.path.stem
+        self.setWindowTitle(f'Use {name}')
+        self.setMinimumWidth(760)
+
+        def heading(text):
+            label = QLabel(text)
+            label.setFont(theme.font(14, 600))
+            return label
+
+        def words(text):
+            label = QLabel(text)
+            label.setObjectName('muted')
+            label.setFont(theme.font(13))
+            label.setWordWrap(True)
+            return label
+
+        self.command = QLineEdit(f"printf '%s' 'some text' | {command_for(home, self.path)}")
+        self.command.setFont(theme.mono(12))
+        self.command.setReadOnly(True)
+        self.command.setCursorPosition(0)
+        self.folder = QLineEdit(self._remembered())
+        self.folder.setFont(theme.mono(12))
+        self.folder.setPlaceholderText('The folder GRUVE keeps its post-processors in, usually ~/.config/gruve/presets')
+        browse = QPushButton('Browse…')
+        browse.clicked.connect(self._browse)
+        self.write = QPushButton(f'Write {bridge_paths(self.path, ".")[0].name} there')
+        self.write.setObjectName('primary')
+        self.write.clicked.connect(self.write_files)
+        self.folder.returnPressed.connect(self.write_files)
+        self.told = QLabel()
+        self.told.setFont(theme.font(13))
+        self.told.setWordWrap(True)
+        self.told.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        close = QPushButton('Close')
+        close.clicked.connect(self.accept)
+        close.setAutoDefault(False)
+        self.write.setAutoDefault(False)
+        browse.setAutoDefault(False)
+
+        row = QHBoxLayout()
+        row.addWidget(self.folder, 1)
+        row.addWidget(browse)
+        last = QHBoxLayout()
+        last.addWidget(self.write)
+        last.addStretch(1)
+        last.addWidget(close)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(8)
+        if unsaved:
+            warning = QLabel(f'{self.path.name} has changes that are not saved. What runs is the saved file.')
+            warning.setObjectName('notice')
+            warning.setFont(theme.font(13))
+            layout.addWidget(warning)
+        layout.addWidget(heading('As a command'))
+        layout.addWidget(words('Text goes in on standard input, and what the post-processor pastes comes out. '
+                               'Add --test for the stand-in models, or --trace to see what every node gave.'))
+        layout.addWidget(self.command)
+        layout.addSpacing(12)
+        layout.addWidget(heading('In GRUVE dictation'))
+        layout.addWidget(words(f'Two small files are written into the folder you name. GRUVE then offers “{name}” among its '
+                               f'post-processors. Each dictation runs {self.path.name} as it is saved here, GRUVE pastes '
+                               'what it pastes, and models are asked by GRUVE with its own keys. '
+                               'Nothing else of GRUVE is touched. Delete the two files to undo it.'))
+        layout.addLayout(row)
+        layout.addWidget(self.told)
+        layout.addSpacing(6)
+        layout.addLayout(last)
+
+    def _remembered(self):
+        try:
+            return (self.home.root / REMEMBERED).read_text(encoding='utf-8').strip()
+        except OSError:
+            return ''
+
+    def _browse(self):
+        chosen = QFileDialog.getExistingDirectory(self, 'The folder GRUVE keeps its post-processors in',
+                                                  self.folder.text() or str(Path.home()))
+        if chosen:
+            self.folder.setText(chosen)
+
+    def write_files(self):
+        folder = self.folder.text().strip()
+        if not folder:
+            return self._tell('Name the folder first.', theme.GOLD)
+        try:
+            graph, node = write_bridge(self.path, folder, self.home.root)
+        except (Unusable, OSError) as error:
+            return self._tell(str(error), theme.RED)
+        (self.home.root / REMEMBERED).write_text(folder + '\n', encoding='utf-8')
+        self._tell(f'Wrote {graph.name} and {node.name} into {graph.parent}. '
+                   f'Choose “{self.path.stem}” as the post-processor in GRUVE.', theme.MINT)
+
+    def _tell(self, text, shade):
+        self.told.setStyleSheet(f'color:{shade};')
+        self.told.setText(text)
