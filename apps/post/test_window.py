@@ -167,6 +167,35 @@ class CanvasAndSourceTests(WindowCase):
         self.assertNotIn('loud', self.text())
         self.assertNotIn('loud', canvas.nodes)
 
+    def test_the_menus_offer_what_can_be_done_and_do_it(self):
+        window = self.window
+
+        def choose(menu, wanted):
+            action = next(action for action in menu.actions() if action.text().startswith(wanted))
+            action.trigger()
+            menu.close()
+
+        window._gate_menu('ready', QPoint(200, 200))            # A click on the gold badge.
+        self.assertEqual([action.text().split()[0] for action in window.menu.actions()],
+                         ['each', 'queue', 'first', 'race', 'prefer', 'gather'])
+        self.assertEqual([action.text().split()[0] for action in window.menu.actions() if action.isChecked()], ['prefer'])
+        choose(window.menu, 'first')
+        self.assertIn('ready   := first(cleaned, words) | no_trailing_space', self.text())
+
+        window._canvas_menu(('node', 'ready'), QPoint(200, 200))
+        choose(window.menu, 'Give this as the result')
+        self.assertEqual(window.document.result, 'ready')
+        self.assertEqual(self.text().split('\n')[11:13], ['    ready,', ')'])   # The last element is what a graph gives.
+        window._canvas_menu(('edge', ('words', None, 'ready')), QPoint(200, 200))
+        choose(window.menu, 'Delete this edge')
+        self.assertIn('ready   := cleaned | no_trailing_space', self.text())
+
+        mine = [action.text() for action in window.files.menu_for(self.mine.parent).actions() if action.text()]
+        self.assertEqual(mine[-4:], ['Use for dictation', 'Duplicate', 'Rename…', 'Delete'])
+        theirs = [action.text() for action in window.files.menu_for(EXAMPLES / 'fastest').actions() if action.text()]
+        self.assertEqual(theirs[-1], 'Duplicate into post')
+        self.assertNotIn('Delete', theirs)
+
     def test_what_is_typed_in_the_source_is_drawn_on_the_canvas(self):
         window = self.window
         typed = self.text().replace('    pasted  := ready | paste,', '    loud    := ready | upper,\n    pasted  := loud | paste,')
