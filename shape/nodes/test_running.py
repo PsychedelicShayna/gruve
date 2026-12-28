@@ -1,7 +1,6 @@
 """What runs, what stops, and what never starts."""
 import functools
 import http.client
-import os
 import socket
 import tempfile
 import threading
@@ -10,6 +9,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from ...core.process import birth
 from . import Envelope, Out, around, ask, choose, compose, node, note, pause, paste, copy, append
 from . import command, each, every, first, prefer, queue, within, join, show, split, trim, swap, unstumble, Model
 from .running import LetGo, run as run_node
@@ -359,14 +359,12 @@ class Programs(unittest.TestCase):
 
     def test_a_program_that_nobody_waits_for_is_ended(self):
         began = time.monotonic()
-        outcome = self.run_line('echo $$ > number; sleep 30 & wait', 'x', either)
+        outcome = self.run_line('sleep 30 & echo $! > number; wait', 'x', either)
         self.assertEqual(outcome.value, 'own x')
         self.assertLess(time.monotonic() - began, 5)
         number = int((self.home / 'number').read_text())
         for _ in range(100):
-            try:
-                os.killpg(number, 0)
-            except ProcessLookupError:
+            if birth(number) is None:
                 break
             time.sleep(.02)
         else:

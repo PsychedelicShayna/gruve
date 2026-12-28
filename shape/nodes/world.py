@@ -1,10 +1,13 @@
 """Where nodes reach outside: files, the clipboard, the loudspeakers, other programs, and models."""
 from __future__ import annotations
 
+from contextlib import suppress
 import os
 from pathlib import Path
 import signal
 import subprocess
+
+from ...core.process import remember
 
 
 class World:
@@ -52,9 +55,9 @@ class World:
 
     def command(self, line, text, ticket):
         """Give text to a program and get what it prints. It ends when nobody wants the answer any more."""
-        process = subprocess.Popen(['/bin/sh', '-c', line], cwd=self.home, text=True, start_new_session=True,
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
+        process = remember(subprocess.Popen(
+            ['/bin/sh', '-c', line], cwd=self.home, text=True, start_new_session=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
         self.programs.add(process)
         ticket.closers.append(lambda: end(process))
         try:
@@ -94,7 +97,8 @@ class World:
 def end(process):
     """Stop a program, and whatever it started."""
     if process.poll() is None:
-        os.killpg(process.pid, signal.SIGKILL)
+        with suppress(ProcessLookupError):  # It ended by itself just now.
+            process.started.send_group(signal.SIGKILL)
 
 
 def hang_up(connection):

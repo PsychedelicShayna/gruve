@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 
+from ...core.process import birth
 from . import loading, running
 from .shelf import LIBRARY, CannotDo, Shelf
 from .world import World
@@ -166,7 +167,7 @@ class Running(InAFolder):
 
     def test_ending_it_ends_the_programs_it_started(self):
         (self.home / 'main.py').write_text(MAIN.replace(
-            'fix(said)', 'command(said, run="echo $$ > number; sleep 30 & wait")'))
+            'fix(said)', 'command(said, run="sleep 30 & echo $! > number; wait")'))
         process = subprocess.Popen(
             [sys.executable, '-m', 'gruve.shape.nodes.run', 'main.py', '--home', self.home], stdin=subprocess.PIPE)
         self.addCleanup(process.wait)
@@ -178,9 +179,12 @@ class Running(InAFolder):
             time.sleep(.02)
         process.terminate()
         self.assertEqual(process.wait(5), 143)
-        time.sleep(.05)
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(int(number.read_text()), 0)
+        for _ in range(100):  # The program is gone too, and whoever inherited it has noticed.
+            if birth(int(number.read_text())) is None:
+                break
+            time.sleep(.02)
+        else:
+            self.fail('it is still running')
 
 
 if __name__ == '__main__':
