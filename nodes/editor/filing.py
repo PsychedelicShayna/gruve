@@ -75,6 +75,15 @@ class Filing:
         self.ask(TITLES[kind] + (f" in {folder}" if folder else ""), text, field="Name", value=value, check=find_path,
                  buttons=[("Create", make, "primary"), ("Cancel", None, "")])
 
+    def add_example(self, example):
+        """Copy an example into the folder, and put words on the bench to try it with."""
+        path = self.try_to(self.folder.add_example, example)
+        if path:
+            self.window.reread()
+            self.window.open_file(path)
+            self.window.bench.words.setPlainText(example.words)
+            self.window.say(f"Created {path}. Press Run to see what it does.")
+
     def create_function(self, path):
         """Write a new function at the end of a file, and go there."""
         def check(typed):

@@ -11,6 +11,7 @@ from gruve.apps.editor.drive import wait
 from gruve.nodes.editor import menus
 from gruve.nodes.editor.tree import Row
 from gruve.nodes.editor.uimap import UiMap
+from gruve.nodes.folder import find_examples
 
 NOTES = '''\
 from gruve.nodes import *
@@ -95,6 +96,18 @@ class Files(FilesCase):
         self.choose(menus.make_tree_menu(self.window, Row("folder", "shared")), "New functions file…")
         self.answer("more")
         self.assertTrue((self.home / "shared/more.py").is_file())
+
+    def test_an_example_is_ready_to_run(self):
+        for menu in (menus.make_new_menu(self.window), menus.make_tree_menu(self.window, None)):
+            with self.subTest(menu.actions()[0].text()):
+                self.choose(menu, "Examples", "Names spelled right")
+        self.assertEqual((self.wiring.file, self.wiring.problem), ("names_spelled_right_2.py", None))
+        self.assertTrue((self.home / "names.txt").is_file())
+        self.push("Run")
+        wait(lambda: self.window.trying.done, what="the run")
+        self.settle()
+        self.assertEqual(self.window.bench.rows[-1],
+                         ("would paste", "I opened GRUVE in Neovim and looked at the JSON"))
 
     def test_a_change_from_outside_is_taken_over_unless_there_are_changes_here(self):
         self.write("notes.py", NOTES.replace("log.md", "other.md"))

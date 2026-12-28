@@ -3,6 +3,7 @@
 Paths are texts from the root of the folder, such as `shared/text.py`. Text that the editor has not saved
 yet is in `drafts` and counts instead of the file wherever something is read.
 """
+import ast
 import builtins
 from collections import namedtuple
 from functools import lru_cache
@@ -20,6 +21,7 @@ from . import library, links, reader
 from .writer import CannotEdit, is_name, make_post_processor
 
 LIBRARY_FILE = Path(library.__file__).resolve()
+EXAMPLES = Path(__file__).with_name("examples")
 TRASH = ".trash"
 # Something in the folder. `kind` is 'folder', 'post-processor', 'python', 'text' or 'other'. `items` are what
 # is in a folder, and `functions` those of a Python file. `problem` says why it cannot be read.
@@ -28,6 +30,8 @@ Entry = namedtuple("Entry", "path kind items functions problem", defaults=((), (
 Found = namedtuple("Found", "path function")
 # Something deleted: when, and where it was.
 Deleted = namedtuple("Deleted", "place path when")
+# A post-processor to begin from: what it does, words to try, and its file.
+Example = namedtuple("Example", "title doc words place")
 TEXTS = {".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv", ""}
 
 
@@ -109,6 +113,16 @@ def is_known_to_python(name):
         return importlib.util.find_spec(name) is not None
     except (ImportError, ValueError):
         return True
+
+
+def find_examples():
+    """The examples, as their own files describe them."""
+    found = []
+    for place in sorted(EXAMPLES.glob("*.py")):
+        doc, _, words = (ast.get_docstring(reader.read(read_text(place)).tree) or "").partition("Try: ")
+        title = place.stem.replace("_", " ").capitalize()
+        found.append(Example(title, " ".join(doc.split()), words.strip(), place))
+    return found
 
 
 # The folder --------------------------------------------------------------------------------
@@ -289,6 +303,14 @@ class Folder:
 
     def create_post_processor(self, path):
         return self.create(path, make_post_processor())
+
+    def add_example(self, example):
+        """Copy an example here, with the texts that it reads unless there are some with these names. Gives its path."""
+        text = read_text(example.place)
+        for path in links.find_paths(reader.read(text)):
+            if (EXAMPLES / path).is_file() and not os.path.lexists(self.place(path)):
+                self.create(path, read_text(EXAMPLES / path))
+        return self.create(self.make_free_path("", example.place.stem, ".py"), text)
 
     def create_folder(self, path):
         self.check_free(path)

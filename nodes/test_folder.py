@@ -2,7 +2,7 @@
 from pathlib import Path
 import unittest
 
-from gruve.nodes.folder import LIBRARY_FILE, Folder
+from gruve.nodes.folder import LIBRARY_FILE, Folder, find_examples
 from gruve.nodes.testing import FolderCase
 from gruve.nodes.writer import CannotEdit
 
@@ -159,6 +159,39 @@ class Changes(Case):
         self.assertTrue(link.is_symlink())
         self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (b"2\r\n", 0o640))
         self.assertEqual(sorted(path.name for path in Path(self.home / "real").iterdir()), ["notes.py"])
+
+
+class Examples(FolderCase):
+    def test_each_example_does_what_it_says(self):
+        folder, pasted, effects = Folder(self.home), {}, {}
+        for example in find_examples():
+            path = folder.add_example(example)
+            self.assertIsNone(folder.describe(path).problem)
+            run = self.run_file(path, words=example.words)
+            self.assertNotEqual(run.done["state"], "failed", run.done)
+            pasted[example.title] = run.pasted
+            effects[example.title] = [(one["name"], one["value"].partition("  ")[2], one["others"])
+                                      for one in run.effects if one["name"] != "paste"]
+        self.assertEqual(pasted, {
+            "Dictate a list": "- Oat milk\n- Two lemons\n- Bread",
+            "Names spelled right": "I opened GRUVE in Neovim and looked at the JSON", "Notes to a file": None})
+        self.assertCountEqual(effects["Notes to a file"], [("append", "buy oat milk", ["notes.md"]),
+                                                           ("notify", "buy oat milk", ["Noted"])])
+        self.assertEqual(self.run_file("dictate_a_list.py", "um hello there").pasted, "Hello there")
+        self.assertEqual(self.run_file("dictate_a_list.py", "List: milk, next, bread.").pasted, "- Milk\n- Bread")
+        self.assertEqual(self.run_file("notes_to_a_file.py", "hello there").pasted, "hello there")
+        self.write("names.txt", "neo vim = Neovim\n\nneo")
+        self.assertEqual(self.run_file("names_spelled_right.py", "neo vim").pasted, "neo vim")
+        (self.home / "names.txt").unlink()
+        self.assertEqual(self.run_file("names_spelled_right.py", "neo vim").pasted, "neo vim")
+
+    def test_an_example_replaces_nothing(self):
+        self.write("names.txt", "mine")
+        folder = Folder(self.home)
+        example = next(one for one in find_examples() if one.title == "Names spelled right")
+        self.assertEqual([folder.add_example(example), folder.add_example(example)],
+                         ["names_spelled_right.py", "names_spelled_right_2.py"])
+        self.assertEqual((self.home / "names.txt").read_text(), "mine")
 
 
 if __name__ == "__main__":

@@ -173,6 +173,12 @@ def _find_paths(call):
             yield one
 
 
+def find_paths(module):
+    """The files that prompt() and append() name in a file."""
+    return [constant.value for node in ast.walk(module.tree) if isinstance(node, ast.Call)
+            for constant in _find_paths(node)]
+
+
 def find_imports(module, path):
     """The files of the folder that a file may import. Whether they exist is another question."""
     for node in ast.walk(module.tree):

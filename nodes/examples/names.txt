@@ -1,0 +1,4 @@
+grove, groove = GRUVE
+neo vim = Neovim
+jason = JSON
+pie side, pi side = PySide

@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QMenu
 
-from gruve.nodes.folder import LIBRARY_FILE
+from gruve.nodes.folder import LIBRARY_FILE, find_examples
 
 from .canvas import Spot
 from .look import font
@@ -30,12 +30,14 @@ class Menu(QMenu):
         return action
 
     def add_list(self, title, rows, *, tip=""):
-        """A menu inside of this one, from (title, what to do). Without rows it cannot be opened."""
+        """A menu inside of this one, from (title, what to do) and maybe a tip. Without rows it cannot be opened."""
         inner = self.addMenu(title)
         inner.setToolTipsVisible(True)
         inner.setFont(font(13))
-        for said, work in rows:
-            inner.addAction(said.replace("&", "&&")).triggered.connect(lambda _=False, work=work: work())
+        for said, work, *more in rows:
+            action = inner.addAction(said.replace("&", "&&"))
+            action.triggered.connect(lambda _=False, work=work: work())
+            action.setToolTip("".join(more))
         inner.setEnabled(bool(rows))
         inner.menuAction().setEnabled(bool(rows))
         if tip:
@@ -54,9 +56,16 @@ def add_new_rows(menu, window, folder=""):
     menu.add("New folder…", lambda: filing.create("folder", folder))
 
 
+def add_examples(menu, window):
+    menu.add_list("Examples", [(one.title, lambda one=one: window.filing.add_example(one), one.doc)
+                               for one in find_examples()], tip="Copy one into your folder, to try it and to change it")
+
+
 def make_new_menu(window):
     menu = Menu(window)
     add_new_rows(menu, window)
+    menu.addSeparator()
+    add_examples(menu, window)
     return menu
 
 
@@ -72,6 +81,7 @@ def make_tree_menu(window, row):
         add_new_rows(menu, window, row.path if row else "")
         menu.addSeparator()
         if row is None:
+            add_examples(menu, window)
             menu.add_list("Restore deleted", [(filing.describe_deleted(one), lambda one=one: filing.restore(one))
                                               for one in window.folder.find_deleted()])
             return menu
