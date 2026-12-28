@@ -15,4 +15,4 @@ into a file, and is also said back. Nothing is pasted unless the envelope takes 
     spoken := reply | speak,
 )
 
-# layout: heard=40,190 kind=250,150 prose=560,40 order=560,190 note=560,330 kept=860,270 reply=860,400 spoken=1120,400
+# layout: heard=40,190 kind=230,150 prose=520,50 order=520,180 note=520,320 kept=780,260 reply=780,390 spoken=1010,390

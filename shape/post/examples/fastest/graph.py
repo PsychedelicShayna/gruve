@@ -14,4 +14,4 @@ the words as they were heard.
     final := prefer(quick, words) | paste,
 )
 
-# layout: heard=40,190 words=250,174 haiku=490,40 luna=490,174 grok=490,308 quick=850,174 final=1130,174
+# layout: heard=40,190 words=230,174 haiku=420,50 luna=420,174 grok=420,298 quick=730,174 final=960,174
