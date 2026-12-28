@@ -155,7 +155,7 @@ class Sidebar(QFrame):
         column.addWidget(self.tree, 1)
         self.create = Button("+ New post-processor", lambda: self.action.emit("new", "graph"), "primary",
                              name="New post-processor")
-        self.create.setToolTip("Create a runnable Python file and its graph   Ctrl+N")
+        self.create.setToolTip("Create a runnable Python file and its graph   Ctrl+Shift+N")
         self.examples = Button("Examples", self.examples_menu, "link")
         column.addLayout(line(self.new, None, self.examples))
         column.addWidget(self.create)

@@ -29,7 +29,7 @@ class Studio(Actions, Owner):
     title = "Studio   /   Post-processors"
     width_hint = 1570
     height_hint = 986
-    hint = "Ctrl N   New post-processor       Ctrl S   Save       Ctrl ↵   Run       F12   Definition"
+    hint = "Ctrl Shift N   New post-processor       Ctrl S   Save       Ctrl ↵   Run       F12   Definition"
 
     def __init__(self, shell, name=None, *, new=False):
         super().__init__(shell)
@@ -160,7 +160,8 @@ class Studio(Actions, Owner):
         self.vertical.splitterMoved.connect(self.canvas.fit)
         self.workspace.splitterMoved.connect(self.canvas.fit)
         for key, callback in (("Ctrl+S", self.save), ("Ctrl+Return", self.test_file), ("F5", self.test_file),
-                              ("Ctrl+N", lambda: self.file_action("new", "graph")),
+                              # Ctrl+N is Vim completion in the editor. Keep it elsewhere.
+                              ("Ctrl+Shift+N", self.new_processor), ("Ctrl+N", self.new_processor),
                               ("F12", self.definition), ("Ctrl+Shift+S", self.save_as),
                               ("Ctrl+Z", self.undo_edit), ("Ctrl+Shift+Z", lambda: self.undo_edit(True))):
             shortcut = QShortcut(QKeySequence(key), self.page if "Z" in key else self)
@@ -171,6 +172,12 @@ class Studio(Actions, Owner):
             self.create_processor()
         else:
             self.open_processor(name or self.active)
+
+    def new_processor(self):
+        if self.creating():
+            self.creator.name.setFocus()
+        else:
+            self.file_action("new", "graph")
 
     def creating(self):
         return self.book.currentWidget() is self.creator

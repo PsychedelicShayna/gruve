@@ -493,6 +493,26 @@ class Workspace(unittest.TestCase):
         self.assertTrue(p.bench.go.isEnabled())
         self.assertIn("Journal", p.canvas.blocks)
 
+    def test_new_shortcut_from_prompt_keeps_the_open_file_intact(self):
+        p = self.page
+        p.source.tabs.setCurrentIndex(1)
+        self.settle()
+        prompt = p.source.doc
+        self.assertEqual(prompt.path.name, "system-prompt.md")
+        surface = p.source.code.surface
+        surface.setFocus()
+        QTest.keyClick(surface, Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
+        self.settle()
+        self.assertTrue(p.creating())
+        self.assertTrue(p.creator.name.hasFocus())
+        p.creator.name.setText("Meeting notes")
+        QTest.keyClick(p.creator.name, Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
+        self.settle()
+        self.assertEqual(p.creator.name.text(), "Meeting notes")
+        p.creator.cancel.click()
+        self.assertIs(p.source.doc, prompt)
+        self.assertEqual(p.source.code.text(), prompt.original)
+
     def test_creator_names_files_without_leaving_fragments_or_resetting_the_previous_file(self):
         p = self.page
         before = p.doc
