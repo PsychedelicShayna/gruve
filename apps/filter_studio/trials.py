@@ -95,7 +95,7 @@ def _transform(step, text):
     return _check_text(step.apply(text))
 
 
-def _run(step, scripts, text, cancelled):
+def _run(step, scripts, text, cancelled, deadline):
     if isinstance(step, Luna):
         return 'luna', text, 'Needs OpenAI, skipped offline'
     if isinstance(step, Transform):
@@ -107,7 +107,8 @@ def _run(step, scripts, text, cancelled):
         return 'provider', text, f'Needs {_SERVICES[script.provider]}, skipped offline'
     if script.source is None:
         return 'custom', text, 'Only Python scripts can run offline'
-    result = nodes.preview(script.source, text, cancelled, filename=step.name, companions=script.companions)
+    result = nodes.preview(script.source, text, cancelled, filename=step.name,
+                           companions=script.companions, deadline=deadline)
     if result['exit']:
         reason = result['stderr'].strip()[-1024:] or f"Script exited with code {result['exit']}"
         raise ValueError(reason)
@@ -134,7 +135,7 @@ def offline(home, name, stamp, stages, changes, sample, cancelled=None, *, refer
             try:
                 if start >= deadline:
                     raise ValueError('This trial took too long')
-                kind, output, reason = _run(step, scripts, text, cancelled)
+                kind, output, reason = _run(step, scripts, text, cancelled, deadline)
                 if not reason and not output.strip():
                     raise ValueError('No text returned')
                 remaining -= len(output.encode())

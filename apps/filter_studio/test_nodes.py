@@ -172,6 +172,12 @@ filter_text(lambda sample: sample + text + Path('notes.txt').read_text())
             self.assertEqual(result['output'], 'example')
             launch.assert_not_called()
 
+    def test_bad_bytes_and_the_trial_deadline_match_real_delivery_constraints(self):
+        with self.assertRaisesRegex(ValueError, 'invalid UTF-8'):
+            nodes.preview(r"import sys; sys.stdout.buffer.write(b'\xff')", '', None)
+        with self.assertRaisesRegex(ValueError, 'trial took too long'):
+            nodes.preview("import time; time.sleep(2)", '', None, deadline=time.monotonic() + .1)
+
     def test_unsaved_sample_does_not_change_active_delivery(self):
         result = self.save('clean.py', nodes.STARTER.replace('return text', 'return text.upper()'))
         chain.save(self.home, 'demo', result['doc']['revision'], [result['stage'], {'type': 'suffix', 'text': '!'}])

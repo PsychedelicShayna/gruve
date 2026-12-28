@@ -124,9 +124,11 @@ def request(home, selected, action, body, *, invalidated=None, recover=False):
         return {'stage': stage, 'doc': latest, 'changed': changed}
 
 
-def _sample_io(child, sample, cancelled):
+def _sample_io(child, sample, cancelled, trial_deadline):
     """Drain both pipes while writing so neither a noisy child nor a large sample can block Stop."""
     deadline = time.monotonic() + 10
+    if trial_deadline is not None:
+        deadline = min(deadline, trial_deadline)
     pending = memoryview(sample.encode())
     out, err = bytearray(), bytearray()
     with selectors.DefaultSelector() as pipes:
@@ -139,7 +141,8 @@ def _sample_io(child, sample, cancelled):
             if cancelled is not None and cancelled.is_set():
                 raise ValueError('Sample stopped')
             if time.monotonic() >= deadline:
-                raise ValueError('Sample timed out after 10 seconds')
+                raise ValueError('This trial took too long' if deadline == trial_deadline
+                                 else 'Sample timed out after 10 seconds')
             for key, _ in pipes.select(0.05):
                 if key.fileobj is child.stdin:
                     try:
@@ -160,7 +163,7 @@ def _sample_io(child, sample, cancelled):
     return out, err
 
 
-def preview(source, sample, cancelled, *, filename='node.py', companions=None):
+def preview(source, sample, cancelled, *, filename='node.py', companions=None, deadline=None):
     """Native and web Studio use the same isolated sample runner."""
     if info := source_files.model_info(source):
         return dict(output=sample, stderr=f"Needs {info['provider']}, skipped offline", exit=0, skipped=True)
@@ -169,10 +172,10 @@ def preview(source, sample, cancelled, *, filename='node.py', companions=None):
     body = function_body(source)
     if body is not None:
         source = body + _TAIL
-    return _try(source, sample, filename=filename, companions=companions, cancelled=cancelled)
+    return _try(source, sample, filename=filename, companions=companions, cancelled=cancelled, deadline=deadline)
 
 
-def _try(source, sample, *, filename='node.py', companions=None, cancelled=None):
+def _try(source, sample, *, filename='node.py', companions=None, cancelled=None, deadline=None):
     gallery._validate_filename(filename, limit=255)
     if filename == 'gruve' or filename.endswith('.action'):
         raise ValueError('Choose a text step to try')
@@ -218,9 +221,13 @@ def _try(source, sample, *, filename='node.py', companions=None, cancelled=None)
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             remember(child)
             try:
-                out, err = _sample_io(child, sample, cancelled)
+                out, err = _sample_io(child, sample, cancelled, deadline)
             finally:
                 if child.returncode is None:
                     with suppress(ProcessLookupError):
                         child.started.send_group(signal.SIGKILL)
-        return {'output': out.decode(errors='replace'), 'stderr': err.decode(errors='replace'), 'exit': child.returncode}
+        try:
+            output = out.decode()
+        except UnicodeDecodeError:
+            raise ValueError('The script returned invalid UTF-8 text') from None
+        return {'output': output, 'stderr': err.decode(errors='replace'), 'exit': child.returncode}
