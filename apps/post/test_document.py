@@ -107,6 +107,20 @@ class DocumentTest(unittest.TestCase):
         self.assertEqual(self.lines(), ['heard,'])
         self.assertIsNone(self.doc.result)
 
+    def test_nothing_is_changed_while_the_source_has_a_mistake(self):
+        """Only the nodes before the mistake are read then. Writing those back would lose the rest."""
+        broken = self.doc.text.replace('| paste', '| pastee')
+        self.doc.set_text(broken)
+        self.assertTrue(self.doc.problems)
+        for change in (lambda: self.doc.add('upper', (0, 0), 'words'), lambda: self.doc.remove(['words']),
+                       lambda: self.doc.set_gate('words', 'queue'), lambda: self.doc.rename('words', 'other')):
+            with self.assertRaisesRegex(Refused, 'Put the source right first'):
+                change()
+        self.assertEqual(self.doc.text, broken)
+        self.doc.move({'words': (300, 300)})   # A place is only a comment, so that is still kept.
+        self.assertIn('pastee', self.doc.text)
+        self.assertIn('words=300,300', self.doc.text)
+
     def test_a_gate_goes_when_one_edge_is_left(self):
         other = self.doc.add('upper', (300, 300), 'heard')
         self.doc.connect(other, None, 'done')

@@ -129,17 +129,17 @@ class Document:
         """Write the nodes back into the text. Saved at once if nothing typed was waiting to be saved."""
         if self.loaded.graph is None:
             raise Refused('Fix the source first: ' + (str(self.problems[0]) if self.problems else 'it has no graph'))
+        if self.problems:   # Only a part of the graph may have been read: writing it back would lose the rest.
+            raise Refused(f'Put the source right first: {self.problems[0]}')
         if self.loaded.cannot_rewrite:
             raise Refused(self.loaded.cannot_rewrite)
         try:
             text = rewrite(self.loaded, specs, result, layout if layout is not None else self.layout)
         except ValueError as error:
             raise Refused(str(error)) from None
-        before = {str(problem) for problem in self.problems}
         loaded = self.home.load(self.path, text)
-        new = [problem for problem in loaded.problems if str(problem) not in before]
-        if new:
-            raise Refused(new[0].message)
+        if loaded.problems:
+            raise Refused(loaded.problems[0].message)
         was_saved = not self.unsaved
         self.past.append(self.text)
         self.future.clear()

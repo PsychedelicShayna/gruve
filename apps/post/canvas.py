@@ -371,6 +371,8 @@ class Canvas(QGraphicsView):
         self.setStyleSheet('border:0;')
         self.nodes, self.edges = {}, []
         self.phase, self.hint = 0.0, ''
+        self.stale = False   # The source has a mistake: what is drawn is the last graph that could be read.
+        self.foot = 'Drag from a dot to wire   ·   A adds a node   ·   Delete removes   ·   double-click opens   ·   Ctrl+wheel zooms'
         self.hot_node = self.hot_pin = self.wiring = self.wiring_target = None
         self._drag_from = None
         self._pulse = QTimer(self)
@@ -449,14 +451,27 @@ class Canvas(QGraphicsView):
                 painter.drawRect(QRectF(x - 1, y - 1, 2, 2))
 
     def drawForeground(self, painter, rect):
-        if not self.hint:
-            return
         painter.save()
         painter.resetTransform()
-        painter.setPen(theme.color(theme.MUTED))
-        painter.setFont(theme.font(15))
-        painter.drawText(self.viewport().rect().adjusted(40, 40, -40, -40), Qt.AlignCenter | Qt.TextWordWrap, self.hint)
+        area = self.viewport().rect()
+        if self.stale:
+            painter.fillRect(area, theme.color(theme.GROUND, 185))
+        if self.hint:
+            painter.setPen(theme.color(theme.MUTED))
+            painter.setFont(theme.font(15))
+            painter.drawText(area.adjusted(40, 40, -40, -40), Qt.AlignCenter | Qt.TextWordWrap, self.hint)
+        elif self.nodes and not self.stale:
+            painter.setPen(theme.color('#4c596d'))
+            painter.setFont(theme.font(12))
+            painter.drawText(area.adjusted(14, 0, -14, -9), Qt.AlignLeft | Qt.AlignBottom, self.foot)
         painter.restore()
+
+    def set_stale(self, stale):
+        if stale != self.stale:
+            self.stale = stale
+            if stale:
+                self.scene().clearSelection()
+            self.viewport().update()
 
     # Selection.
 
@@ -572,6 +587,8 @@ class Canvas(QGraphicsView):
         return None
 
     def mousePressEvent(self, event):
+        if self.stale:
+            return
         if event.button() == Qt.MiddleButton:
             self.setDragMode(QGraphicsView.ScrollHandDrag)
             fake = type(event)(event.type(), event.position(), event.globalPosition(), Qt.LeftButton,
@@ -634,6 +651,8 @@ class Canvas(QGraphicsView):
                 self.moved.emit(moved)
 
     def mouseDoubleClickEvent(self, event):
+        if self.stale:
+            return
         node = self._node_at(event.position().toPoint())
         if node is not None:
             if not node.is_heard:
@@ -642,6 +661,8 @@ class Canvas(QGraphicsView):
             self.add_wanted.emit(self.mapToScene(event.position().toPoint()), None, None)
 
     def contextMenuEvent(self, event):
+        if self.stale:
+            return
         node = self._node_at(event.pos())
         edge = next((item for item in self.items(event.pos()) if isinstance(item, EdgeItem)), None)
         if node is not None:
@@ -664,6 +685,8 @@ class Canvas(QGraphicsView):
             super().wheelEvent(event)
 
     def keyPressEvent(self, event):
+        if self.stale:
+            return super().keyPressEvent(event)
         nodes, edges = self.selection()
         key = event.key()
         if key in (Qt.Key_Delete, Qt.Key_Backspace) and (nodes or edges):

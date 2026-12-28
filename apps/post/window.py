@@ -433,12 +433,20 @@ class Window(QWidget):
 
     def _refresh(self, keep_view=True):
         document = self.document
-        has_graph = document is not None and document.graph is not None
-        self.canvas.hint = ('' if has_graph else 'The source cannot be read as a graph yet.\nThe line that is wrong is marked in the source.'
-                            if document is not None else 'Choose a post-processor in the folders,\nor make a new one with New.')
-        self.canvas.show_graph(document if has_graph else None, keep_view)
-        runnable = document.graph if has_graph and not document.problems else None
-        self.trying.set_graph(runnable, document.order() if has_graph else [])
+        path = document.path if document is not None else None
+        broken = document is not None and (bool(document.problems) or document.graph is None)
+        if not broken or path != self._drawn:
+            # A source with a mistake gives no graph, or half of one. The canvas then keeps the last
+            # graph that could be read, behind a veil, so a slip while typing does not empty it.
+            self.canvas.show_graph(document if not broken else None, keep_view and path == self._drawn)
+            self._drawn = path
+        self.canvas.set_stale(broken)
+        self.canvas.hint = ('Choose a post-processor in the folders,\nor make a new one with New.' if document is None
+                            else 'The source has a mistake, marked on its line.\nThe canvas waits until it can be read again.'
+                            if broken else '')
+        self.canvas.viewport().update()
+        has_graph = not broken and document is not None
+        self.trying.set_graph(document.graph if has_graph else None, document.order() if has_graph else self.trying.order)
         self.library.show_names(self._names())
         self._show_editor()
         self._show_problems()
@@ -447,8 +455,10 @@ class Window(QWidget):
 
     def _show_selection(self):
         document = self.document
-        if document is None or document.graph is None:
+        if document is None:
             return self.inspector.show_graph(None)
+        if document.problems or document.graph is None:
+            return self.inspector.show_broken(document)
         take = self.takes.get(document.path)
         nodes, edges = self.canvas.selection()
         if len(nodes) == 1 and not edges:
@@ -657,12 +667,13 @@ class Window(QWidget):
 
     def _may_change(self):
         document = self.document
-        if document is None or document.graph is None:
+        if document is None:
             return False
-        if document.loaded.cannot_rewrite:
-            self.say(document.loaded.cannot_rewrite)
-            return False
-        return True
+        why = (f'Put the source right first: {document.problems[0]}' if document.problems or document.graph is None
+               else document.loaded.cannot_rewrite)
+        if why:
+            self.say(why)
+        return not why
 
     def _moved(self, places):
         if self.document is None:

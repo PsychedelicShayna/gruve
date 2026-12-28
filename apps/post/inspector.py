@@ -155,6 +155,28 @@ class Inspector(QWidget):
     def _parts(self, *shown):
         for part in (self.written, self.gates, self.answer_row, self.value, self.actions):
             part.setVisible(part in shown)
+        self._fit()
+
+    def _fit(self):
+        """Give every text that wraps the height it needs, so a small pane scrolls and does not squeeze it."""
+        room = max(160, self.width() - 28)
+        for label in (self.about, self.gate_about, self.value):
+            label.setMinimumHeight(0)   # A label never reports less than its minimum, so that goes first.
+            label.setFixedHeight(max(0, label.heightForWidth(room)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def show_broken(self, document):
+        self.node = self.edge = None
+        self.title.setText('GRAPH')
+        self.about.setText(
+            f'<div style="font-size:16px;font-weight:600">{html.escape(document.graph.name if document.graph else document.path.stem)}</div>'
+            f'<div style="color:{theme.RED};margin-top:6px">{html.escape(str(document.problems[0]))}</div>'
+            f'<div style="color:{theme.MUTED};margin-top:6px">The source cannot be read as it is. The canvas waits, and '
+            'nothing on it can be changed until the source is put right. What is on disk is still the last text you saved.</div>')
+        self._parts()
 
     def show_graph(self, document, take=None):
         self.node = self.edge = None

@@ -149,10 +149,16 @@ class CanvasAndSourceTests(WindowCase):
         self.assertEqual(list(window.source.problem_lines), [good.split('\n').index('    words   := heard | tidy,') + 1])
         self.assertFalse(window.trying.go.isEnabled())
         self.assertEqual(self.on_disk(), good)
+        self.assertTrue(window.canvas.stale)                   # The last graph that could be read stays, behind a veil.
+        self.assertEqual(list(window.canvas.nodes), ['heard', 'words', 'cleaned', 'ready', 'pasted'])
+        self.assertIsNone(window.add('upper', QPointF(0, 0)))  # And nothing on it can be changed, which would lose lines.
+        self.assertIn('Put the source right first', window.said[-1])
+        self.assertIn('tidyy', window.source.toPlainText())
         window.source.setPlainText(good)
         window._flush_typing()
         self.assertTrue(window.problem.isHidden())
         self.assertTrue(window.trying.go.isEnabled())
+        self.assertFalse(window.canvas.stale)
         self.assertEqual(list(window.canvas.nodes), ['heard', 'words', 'cleaned', 'ready', 'pasted'])
 
     def test_rename_delete_undo_and_redo(self):
