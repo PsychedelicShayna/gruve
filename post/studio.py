@@ -160,8 +160,11 @@ def open_file(root, path, *, readonly=False):
 def direct_file(root, name):
     """An older selection can name a directory. Never give that directory a fictitious source."""
     file = checked(root, root / name)
-    if file.is_file() and file.name.endswith(".post.py"):
-        return file
+    if entry := stages.post_entry(file):
+        from ..shape.filters import chain
+        if chain.has_manifest(file):
+            raise ValueError("A Python post-processor cannot also have a step manifest.")
+        return checked(root, entry)
     steps = stages.preset_stages(file)
     if len(steps) != 1 or not isinstance(steps[0], Path):
         raise ValueError("This selection has several steps or no single entry file.")
@@ -227,6 +230,60 @@ def related(root, doc, opened, *, testing=False):
                 continue
             todo.extend(linked_paths(item, testing=drafts))
     return result
+
+
+def race_files():
+    """A writable example. Both requests, the shared policy and the wiring are visible."""
+    entry = syntax.HEADER + """said = source()
+luna = node("luna.py", said)
+haiku = node("haiku.py", said)
+deliver = paste(luna, haiku, when="race")
+process = graph()
+""" + syntax.FOOTER
+
+    def candidate(settings):
+        return f'''from gruve.post import Model, ask, prompt
+
+async def process(v):
+    model = {settings}
+    text = await ask(model, v.text, instructions=prompt("clean.md"))
+    return v.with_text(text).with_data(editor=model.name)
+'''
+
+    return {
+        "main.post.py": entry,
+        "luna.py": candidate('Model("openai", "gpt-6-luna", tier="priority")'),
+        "haiku.py": candidate('Model("anthropic", "claude-haiku-5-5")'),
+        "clean.md": ("Clean up this dictated text. Fix punctuation and clear recognition errors. "
+                     "Preserve the speaker’s meaning and tone. Return only the edited text.\n"),
+    }
+
+
+def make_folder(home, name, *, source=STARTER, race=False):
+    """Publish an entire new folder at once. Only its main.post.py is executable."""
+    import tempfile
+    from ..shape.filters import chain
+    from ..shape.filters.library import rename
+    from .files import validate_edits
+    if race:
+        sources = race_files()
+    else:
+        base = syntax.read(initial())
+        diagram, _ = insert(base.diagram, "edit.py", "said")
+        sources = {"main.post.py": base.write(diagram), "edit.py": source}
+    root = home.presets
+    with chain.lock(home, timeout=.5):
+        folder = library.destination(root, root, name)
+        with tempfile.TemporaryDirectory(dir=root, prefix=".studio-") as temp:
+            scratch = Path(temp)/"files"
+            scratch.mkdir(mode=0o700)
+            for filename, content in sources.items():
+                path = scratch/filename
+                path.write_text(content, encoding="utf-8")
+                path.chmod(0o700 if filename == "main.post.py" else 0o600)
+            validate_edits(scratch, scratch/"main.post.py", {})
+            rename(scratch, folder)
+    return from_processor(root, folder.name)
 
 
 def make_processor(home, name, *, use=None, folder=None, source=STARTER):

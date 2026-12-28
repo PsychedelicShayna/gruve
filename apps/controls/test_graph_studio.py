@@ -580,6 +580,23 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         self.assertIs(p.source.doc, prompt)
         self.assertEqual(p.source.code.text(), prompt.original)
 
+    def test_race_starter_opens_two_real_functions_and_one_shared_prompt(self):
+        p = self.page
+        p.sidebar.create.click()
+        p.creator.start.setCurrentIndex(p.creator.start.findData("race"))
+        self.assertEqual(p.creator.entry.text(), "First clean reply/main.post.py")
+        self.assertIn("Anthropic", p.creator.description.text())
+        p.creator.create.click()
+        self.settle()
+        self.assertEqual(p.doc.path, self.files/"First clean reply"/"main.post.py")
+        self.assertEqual(p.canvas.diagram.names["deliver"].when, "race")
+        self.assertEqual(p.source.doc.path.name, "luna.py")
+        self.assertIn(p.doc.path.parent/"clean.md", p.source_paths)
+        p.browse(p.doc.path.parent/"haiku.py")
+        self.assertEqual(p.source.doc.path.name, "haiku.py")
+        self.assertIn(p.doc.path.parent/"clean.md", p.source_paths)
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+
     def test_creator_names_files_without_leaving_fragments_or_resetting_the_previous_file(self):
         p = self.page
         before = p.doc

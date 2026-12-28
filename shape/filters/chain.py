@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .source_files import identity, python_script
-from .stages import Luna, Transform, legacy_stages
+from .stages import Luna, Transform, legacy_stages, post_entry
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
 
@@ -107,6 +107,8 @@ def _validate(stages):
 def _read(path):
     sidecar = manifest(path)
     if not has_manifest(path):
+        if entry := post_entry(path):
+            return [{'type': 'file', 'name': entry.name}]
         return [{'type': 'file', 'name': p.name} for p in legacy_stages(path)]
     if sidecar.is_symlink() or not sidecar.is_file():
         raise ValueError(f'Expected a regular chain manifest for {path.name!r}')
@@ -157,12 +159,12 @@ class _Resolver:
         self.sources = {}
 
     def expand(self, path, stages=None, ancestors=(), *, files=None):
-        if path.name.endswith(".post.py") and path.is_file():
+        if entry := post_entry(path):
             from ...post.files import program
             if ancestors or stages is not None or has_manifest(path):
                 raise ValueError("Use node() in a graph to call another Python post-processor.")
             self.sources[path] = _read(path), _files(path)
-            self.compiled[path] = (program(path.parent, path),), 1
+            self.compiled[path] = (program(path.parent, entry),), 1
             return self.compiled[path]
         if path in ancestors:
             raise ValueError(f'Circular filter reference: {path.name}')
@@ -300,7 +302,7 @@ def load(home, name):
     stages, files = resolver.sources[path]
     presets = []
     for candidate, resolved in _available(home, name, resolver):
-        if candidate.name.endswith(".post.py"):
+        if resolved and resolved[0].suffix == ".post.py":
             continue
         if resolved and isinstance(resolved[0], Luna):
             continue

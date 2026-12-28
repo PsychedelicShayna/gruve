@@ -15,7 +15,7 @@ VIOLET = "#c5abff"
 GRID = "#273343"
 SURFACE = "#111822"
 W, H = 178, 86
-DX, DY = 224, 138
+DX, DY = 224, 120
 MIME = "application/x-gruve-function"
 COLORS = {"source": MINT, "node": SKY, "paste": GOLD}
 

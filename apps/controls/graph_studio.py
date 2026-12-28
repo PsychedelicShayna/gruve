@@ -134,7 +134,7 @@ class Studio(Actions, Owner):
         self.workspace.addWidget(self.page)
         self.source = Source(self)
         self.workspace.addWidget(self.source)
-        self.workspace.setSizes([189, 281])
+        self.workspace.setSizes([225, 245])
         self.bench = Bench(self)
         self.vertical.addWidget(self.bench)
         self.vertical.setSizes([525, 153])
@@ -346,7 +346,7 @@ class Studio(Actions, Owner):
         orientation = Qt.Horizontal if across else Qt.Vertical
         if self.workspace.orientation() != orientation:
             self.workspace.setOrientation(orientation)
-            self.workspace.setSizes([515, 615] if across else [189, 281])
+            self.workspace.setSizes([515, 615] if across else [225, 245])
 
     def shown(self):
         super().shown()
