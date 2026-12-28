@@ -86,6 +86,23 @@ def _store(provider: str, raw: bytes) -> None:
             raise
 
 
+def set_key(provider: str, value: str) -> None:
+    """Store a direct key from native entry without putting its value in an error."""
+    if not isinstance(provider, str) or provider not in _PROVIDERS:
+        raise ValueError("Choose a supported API provider")
+    if not isinstance(value, str):
+        raise ValueError("Enter a single API key")
+    try:
+        raw = value.encode("ascii")
+        _token(raw)
+    except ValueError:
+        raise ValueError("Enter a single API key without spaces or line breaks") from None
+    try:
+        _store(provider, raw)
+    except OSError:
+        raise ValueError("Could not save the key. Check the private keys folder.") from None
+
+
 def _direct_key(provider: str) -> bytes:
     """Read a private value from a terminal or a pipe, never from argv."""
     if sys.stdin.isatty():

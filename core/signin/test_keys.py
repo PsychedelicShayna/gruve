@@ -39,6 +39,21 @@ class KeyTests(unittest.TestCase):
             self.assertEqual(stderr.getvalue(), "")
         return stderr.getvalue()
 
+    def test_private_entry_is_direct_and_errors_never_echo_input(self):
+        keys.set_key("anthropic", "synthetic-original")
+        for provider, value in (("../bad", "synthetic-store"), ("anthropic", "synthetic-line\n"),
+                                ("anthropic", "synthetic-★")):
+            with self.assertRaises(ValueError) as caught:
+                keys.set_key(provider, value)
+            self.assertNotIn("synthetic", str(caught.exception))
+        with patch.object(keys, "_store", side_effect=OSError("synthetic-message")):
+            with self.assertRaises(ValueError) as caught:
+                keys.set_key("anthropic", "synthetic-rotate")
+            self.assertNotIn("synthetic", str(caught.exception))
+        self.assertEqual(keys.availability()["anthropic"], "stored")
+        self.assertEqual(keys.load_key("anthropic"), "synthetic-original")
+        self.run_token.assert_not_called()
+
     def test_import_private_files_and_rotate_independently(self):
         for provider in ("assemblyai", "soniox", "elevenlabs", "openai", "openrouter"):
             self.invoke(provider=provider)
