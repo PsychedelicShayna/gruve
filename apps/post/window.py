@@ -714,15 +714,7 @@ class Window(QWidget):
     def _place_from_library(self, name):
         if not self._may_change():
             return
-        nodes, _ = self.canvas.selection()
-        if len(nodes) == 1:   # Wire it from what is selected, like pressing A there.
-            self.canvas.add_wanted.disconnect(self._add_wanted)
-            self.canvas.add_wanted.connect(once := lambda where, source, output: self.add(name, where, source, output))
-            self.canvas.add_after_selection()
-            self.canvas.add_wanted.disconnect(once)
-            self.canvas.add_wanted.connect(self._add_wanted)
-        else:
-            self.add(name, self.canvas.mapToScene(self.canvas.viewport().rect().center()))
+        self.add(name, *self.canvas.place_after_selection())   # Wired from what is selected, like pressing A there.
 
     def _remove(self, nodes, edges):
         def change():

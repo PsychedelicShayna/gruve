@@ -702,15 +702,19 @@ class Canvas(QGraphicsView):
         else:
             super().keyPressEvent(event)
 
-    def add_after_selection(self):
-        """Ask for a new node to the right of the selected one and wired from it, or in the middle."""
+    def place_after_selection(self):
+        """Where a new node would go, and what would feed it: to the right of the selected node and
+        wired from it, or in the middle of the view with nothing leading in."""
         nodes, _ = self.selection()
-        if len(nodes) == 1:
-            item = self.nodes[nodes[0]]
-            below = max((other.pos().y() + other.height + 50 for other in self.nodes.values()
-                         if abs(other.pos().x() - (item.pos().x() + item.width + 60)) < 120
-                         and abs(other.pos().y() - item.pos().y()) < 400), default=item.pos().y())
-            output = item.outputs[0] if len(item.outputs) > 1 else None
-            self.add_wanted.emit(QPointF(item.pos().x() + item.width + 60, below), item.name, output)
-        else:
-            self.add_wanted.emit(self.mapToScene(self.viewport().rect().center()), None, None)
+        if len(nodes) != 1:
+            return self.mapToScene(self.viewport().rect().center()), None, None
+        item = self.nodes[nodes[0]]
+        left = item.pos().x() + item.width + 60
+        below = max((other.pos().y() + other.height + 50 for other in self.nodes.values()
+                     if abs(other.pos().x() - left) < 120 and abs(other.pos().y() - item.pos().y()) < 400),
+                    default=item.pos().y())
+        output = item.outputs[0] if len(item.outputs) > 1 else None
+        return QPointF(left, below + 30), item.name, output
+
+    def add_after_selection(self):
+        self.add_wanted.emit(*self.place_after_selection())

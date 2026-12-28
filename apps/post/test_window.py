@@ -8,7 +8,7 @@ from unittest.mock import patch
 try:
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QLabel
 except ImportError:
     raise unittest.SkipTest("Qt is optional")
 
@@ -126,6 +126,47 @@ class CanvasAndSourceTests(WindowCase):
         QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, end, 10)
         self.assertIn('each(words, cleaned) | upper', self.text())
 
+    def test_a_node_is_dragged_and_its_place_is_kept_in_the_file(self):
+        canvas = self.window.canvas
+        canvas.center_on_graph()
+        QTest.qWait(20)
+        item = canvas.nodes['pasted']
+        was = item.pos()
+        start = canvas.mapFromScene(item.mapToScene(QPointF(40, 12)))
+        view = canvas.viewport()
+        QTest.mousePress(view, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseMove(view, start + QPoint(30, 40), 10)
+        QTest.mouseMove(view, start + QPoint(60, 80), 10)
+        QTest.mouseRelease(view, Qt.LeftButton, Qt.NoModifier, start + QPoint(60, 80), 10)
+        now = canvas.nodes['pasted'].pos()
+        self.assertGreater(now.x(), was.x() + 20)
+        self.assertGreater(now.y(), was.y() + 20)
+        self.assertEqual((now.x() % 10, now.y() % 10), (0, 0))   # It snaps to the grid.
+        self.assertIn(f'pasted={int(now.x())},{int(now.y())}', self.on_disk())
+        self.window.open(EXAMPLES / 'plain.py')
+        self.window.open(self.mine)
+        self.assertEqual(self.window.canvas.nodes['pasted'].pos(), now)
+
+    def test_keys_and_a_double_click_on_the_canvas(self):
+        window, canvas = self.window, self.window.canvas
+        canvas.center_on_graph()
+        QTest.qWait(20)
+        empty = canvas.mapFromScene(QPointF(500, 330))
+        QTest.mouseDClick(canvas.viewport(), Qt.LeftButton, Qt.NoModifier, empty)
+        self.assertFalse(window.palette.isHidden())
+        window.palette.find.setText('upp')
+        window.palette.accept_typed()
+        self.assertIn('loud    := unwired | upper,', self.text())   # Placed, and not wired to anything yet.
+        self.assertEqual(self.window.document.layout['loud'], (500, 300))
+        canvas.select_node('words')
+        QTest.keyClick(canvas, Qt.Key_A)
+        self.assertIn('fed by words', window.palette.findChild(QLabel).text())
+        window.palette.close()
+        canvas.select_node('loud')
+        QTest.keyClick(canvas, Qt.Key_Delete)
+        self.assertNotIn('loud', self.text())
+        self.assertNotIn('loud', canvas.nodes)
+
     def test_what_is_typed_in_the_source_is_drawn_on_the_canvas(self):
         window = self.window
         typed = self.text().replace('    pasted  := ready | paste,', '    loud    := ready | upper,\n    pasted  := loud | paste,')
@@ -208,6 +249,26 @@ class TryingTests(WindowCase):
         edge.setSelected(True)
         self.assertEqual(window.inspector.title.text(), 'EDGE')
         self.assertIn('It carried', window.inspector.value.text())
+
+    def test_a_run_can_be_stopped(self):
+        window, trying = self.window, self.window.trying
+        window.open(EXAMPLES / 'fastest')
+        trying.pace.setCurrentIndex(0)       # As slow as the real models: the first answers after half a second.
+        done = []
+        trying.done.connect(done.append)
+        trying.start()
+        QTest.qWait(120)
+        self.assertEqual(trying.go.text(), 'Stop')
+        self.assertEqual(window.canvas.nodes['luna'].state, 'running')
+        trying.toggle()
+        until = time.monotonic() + 5
+        while not done and time.monotonic() < until:
+            QTest.qWait(10)
+        self.assertTrue(done, 'the run did not stop')
+        self.assertEqual(done[0].steps['luna'].state, 'cancelled')
+        self.assertEqual(done[0].steps['final'].state, 'skipped')
+        self.assertLess(done[0].seconds, 0.5)
+        self.assertEqual(trying.go.text(), 'Run  F5')
 
     def test_a_decision_can_be_told_what_to_answer_and_a_graph_inside_can_be_entered(self):
         window = self.window
