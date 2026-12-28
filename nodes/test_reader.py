@@ -72,6 +72,10 @@ class Graphs(unittest.TestCase):
         graph = reader.read(text).graphs["process"]
         self.assertEqual(text[slice(*graph.nodes["paste"].span)], "paste(a)")
 
+    def test_a_call_that_is_returned_is_a_node_even_without_a_wire(self):
+        self.assertEqual(list(read_body("return paste()").nodes), ["heard", "paste", "return"])
+        self.assertEqual(list(read_body("paste(tidy())").nodes), ["heard", "paste"])
+
     def test_a_docstring_and_pass_are_no_nodes(self):
         self.assertEqual(list(read_body('"""Words."""', "pass").nodes), ["heard"])
 
@@ -149,6 +153,14 @@ def process(heard): return paste(heard)
         self.assertEqual((send.doc, send.line), ("Send it.", 7))
         self.assertTrue(self.TEXT[send.start:send.end].startswith("@effect\ndef send"))
         self.assertEqual([one.name for one in module.functions["Voice"].parameters], ["name", "pitch"])
+
+    def test_a_function_that_always_returns_a_tuple_names_its_parts(self):
+        module = reader.read("def a(x):\n    if x:\n        return urgent, None\n    return urgent, rest\n"
+                             "def b(x):\n    if x: return None\n    return x, None\n"
+                             "def c(x):\n    if x: return x\n    return x, x\n"
+                             "def d(x):\n    def inner(): return 1\n    return x, x\n")
+        self.assertEqual({name: one.outputs for name, one in module.functions.items()},
+                         {"a": ("urgent", "rest"), "b": ("x", "b_2"), "c": (), "d": ("x", "d_2")})
 
     def test_imports_say_where_a_name_comes_from(self):
         module = reader.read(self.TEXT)

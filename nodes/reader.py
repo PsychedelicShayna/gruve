@@ -11,16 +11,17 @@ import re
 # One parameter. `kind` is 'plain', 'positional', 'rest' for *these, 'named', or 'others' for **these.
 Parameter = namedtuple("Parameter", "name kind default annotation")
 # A top-level function or class. `kind` is 'function', 'graph', 'effect' or 'class'. Lines count from 1.
-Function = namedtuple("Function", "name kind parameters doc line end_line start end")
+# `outputs` names the parts if every return gives a tuple of the same length.
+Function = namedtuple("Function", "name kind parameters doc line end_line start end outputs")
 # Where a name of the file comes from. `name` is None for `import module`.
 Import = namedtuple("Import", "module name line start end")
 # What one input of a node gets. `node` and `slot` say from where, or `node` is None for a setting.
 # `kind` is 'at' (key: which argument), 'named' (key: its keyword), 'spread', 'spread named',
 # 'choice' (key: which operand of an `or` or a list) or 'mention' (key: the name in an expression).
-# `spans` are the places in the text: one, or each mention of the same wire.
-Argument = namedtuple("Argument", "kind key node slot text spans code")
-# One line of a graph. `kind` is 'bind', 'bare' or 'return'.
-Statement = namedtuple("Statement", "kind names node start end line end_line")
+# `spans` are the places in the text: one, or each mention of the same wire. `outer` also has the keyword or star.
+Argument = namedtuple("Argument", "kind key node slot text spans outer code")
+# One line of a graph. `kind` is 'bind', 'bare' or 'return', and `targets` are the places of its names.
+Statement = namedtuple("Statement", "kind names node start end line end_line targets")
 
 REST = {"rest", "others"}
 
@@ -81,9 +82,9 @@ class Node:
 class Graph:
     """The body of one graph: its nodes in the order in which Python would reach them."""
 
-    def __init__(self, function, nodes, statements, indent, body_start):
+    def __init__(self, function, nodes, statements, parts):
         self.function, self.nodes, self.statements = function, nodes, statements
-        self.indent, self.body_start = indent, body_start
+        self.parts = parts  # The places of everything in the body, also of a docstring and `pass`.
         self.users = {}  # (node, slot) to every (node, index of its argument) that takes from there.
         for node in nodes.values():
             for index, argument in enumerate(node.arguments):
@@ -183,16 +184,38 @@ def _read_class_parameters(node, lines):
                  for part in node.body if isinstance(part, ast.AnnAssign) and isinstance(part.target, ast.Name))
 
 
+def _read_outputs(node, lines):
+    """A name for each part that a function returns, or () if it returns one thing."""
+    waiting, returned = [*node.body], []
+    while waiting:
+        part = waiting.pop()
+        if isinstance(part, ast.Return) and part.value and not (
+                isinstance(part.value, ast.Constant) and part.value.value is None):
+            returned.append(part.value)
+        elif not isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            waiting.extend(ast.iter_child_nodes(part))
+    if not returned or not all(isinstance(one, ast.Tuple) and len(one.elts) == len(returned[0].elts) > 1
+                               for one in returned):
+        return ()
+    names = []
+    for number, pieces in enumerate(zip(*(one.elts for one in returned)), 1):
+        said = [piece.id for piece in pieces if isinstance(piece, ast.Name) and piece.id not in names]
+        names.append(said[0] if said and len(set(said)) == 1 else f"{node.name}_{number}")
+    return tuple(names)
+
+
 def _describe(node, lines):
     marks = {lines.cut(mark).rpartition(".")[2] for mark in node.decorator_list}
+    outputs = ()
     if isinstance(node, ast.ClassDef):
         kind, parameters = "class", _read_class_parameters(node, lines)
     else:
+        outputs = _read_outputs(node, lines)
         kind = next((kind for kind in ("graph", "effect") if kind in marks), "function")
         parameters = read_parameters(node.args, lines)
     first = min([node.lineno, *(mark.lineno for mark in node.decorator_list)])
     return Function(node.name, kind, parameters, ast.get_docstring(node) or "", node.lineno, node.end_lineno,
-                    lines.at(first, 0), lines.at(node.end_lineno, node.end_col_offset))
+                    lines.at(first, 0), lines.at(node.end_lineno, node.end_col_offset), outputs)
 
 
 # Graphs ------------------------------------------------------------------------------------
@@ -249,15 +272,15 @@ class _Body:
                 self.refuse(name, f"`{name.id}` is a function and a wire here. Give the wire another name."
                             if makes else f"`{name.id}` is used before it is made.")
 
-    def take(self, expression, kind, key, *, spans=None):
+    def take(self, expression, kind, key, outer=None, *, is_node=False):
         """One input: a wire, a node of its own, or a setting that mentions no wire."""
         node, slot = None, None
         if isinstance(expression, ast.Name) and expression.id in self.scope:
             node, slot = self.scope[expression.id]
-        elif self.mentions(expression):
+        elif is_node or self.mentions(expression):
             node = self.read(expression)
-        return Argument(kind, key, node, slot, squeeze(self.lines.cut(expression)),
-                        spans or (self.lines.span(expression),), None if node else expression)
+        return Argument(kind, key, node, slot, squeeze(self.lines.cut(expression)), (self.lines.span(expression),),
+                        self.lines.span(outer or expression), None if node else expression)
 
     def read(self, expression, names=(), unpacks=False):
         """Make the node of an expression, after those that are nested in it."""
@@ -270,9 +293,9 @@ class _Body:
             parts = [self.take(part, "choice", index) for index, part in enumerate(expression.elts)]
             return self.add(expression, "list", text, parts, **shape)
         if isinstance(expression, ast.Call) and not self.mentions(expression.func):
-            arguments = [self.take(part.value, "spread", index) if isinstance(part, ast.Starred)
+            arguments = [self.take(part.value, "spread", index, part) if isinstance(part, ast.Starred)
                          else self.take(part, "at", index) for index, part in enumerate(expression.args)]
-            arguments += [self.take(part.value, "named" if part.arg else "spread named", part.arg or "**")
+            arguments += [self.take(part.value, "named" if part.arg else "spread named", part.arg or "**", part)
                           for part in expression.keywords]
             title = squeeze(self.lines.cut(expression.func))
             return self.add(expression, "call", title, arguments, code=expression.func, **shape)
@@ -291,7 +314,8 @@ class _Body:
         for name, node, slot, expression in found:
             wires.setdefault(name, (node, slot, []))[2].append(expression)
         return [Argument("mention", name, node, slot, squeeze(self.lines.cut(places[0])),
-                         tuple(map(self.lines.span, places)), None) for name, (node, slot, places) in wires.items()]
+                         tuple(map(self.lines.span, places)), self.lines.span(places[0]), None)
+                for name, (node, slot, places) in wires.items()]
 
     def lift(self, expression, found, lazy, *, top=False):
         """Copy an expression, with a name in place of each node that is nested in it.
@@ -369,13 +393,14 @@ class _Body:
                 self.scope[name] = node, slot if unpacks else None
 
     def read_statement(self, part):
-        names, unpacks, kind, value = (), False, "bare", None
+        names, unpacks, kind, value, targets = (), False, "bare", None, ()
         if isinstance(part, ast.Assign):
             if len(part.targets) > 1:
                 self.refuse(part, "bind one name at a time.")
             (names, unpacks), kind, value = self.read_targets(part.targets[0]), "bind", part.value
+            targets = part.targets[0].elts if unpacks else part.targets
         elif isinstance(part, ast.AnnAssign) and part.value and isinstance(part.target, ast.Name):
-            names, kind, value = (part.target.id,), "bind", part.value
+            names, kind, value, targets = (part.target.id,), "bind", part.value, [part.target]
         elif isinstance(part, ast.Expr):
             value = part.value
         elif isinstance(part, ast.Return):
@@ -401,12 +426,14 @@ class _Body:
                 node = self.read(value, names, unpacks)
         self.bind(names, unpacks, node)
         start, end = self.lines.span(part)
-        self.statements.append(Statement(kind, names, node, start, end, part.lineno, part.end_lineno))
+        self.statements.append(Statement(kind, names, node, start, end, part.lineno, part.end_lineno,
+                                         tuple(map(self.lines.span, targets))))
 
     def read_return(self, part, value):
         several = isinstance(value, ast.Tuple)
         pieces = value.elts if several else [value]
-        arguments = [self.take(piece, "choice", index) for index, piece in enumerate(pieces)]
+        arguments = [self.take(piece, "choice", index, is_node=isinstance(piece, ast.Call))
+                     for index, piece in enumerate(pieces)]
         return self.add(part, "return", "return", arguments, unpacks=several)
 
     def build(self):
@@ -418,10 +445,7 @@ class _Body:
                 self.refuse(part, "nothing after the return would run.")
             if not isinstance(part, ast.Pass):
                 self.read_statement(part)
-        first = self.node.body[0]
-        indent = self.lines.text[self.lines.starts[first.lineno - 1]:self.lines.span(first)[0]]
-        return Graph(self.function, self.nodes, self.statements,
-                     indent if not indent.strip() else "", self.lines.span(first)[0])
+        return Graph(self.function, self.nodes, self.statements, [self.lines.span(part) for part in self.node.body])
 
 
 # Files -------------------------------------------------------------------------------------
