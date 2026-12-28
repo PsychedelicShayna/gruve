@@ -105,6 +105,16 @@ class ScriptChanged(RuntimeError):
     """A selected program or its instructions were replaced during a recording."""
 
 
+async def run_stage(stage, text, expected):
+    """Run a single saved step with the same file checks for dictation and History."""
+    if isinstance(stage, Transform):
+        return stage.apply(text)
+    if stage_identity(stage) != expected:
+        raise ScriptChanged('The script or prompt changed after selection')
+    timeout = ACTION_TIMEOUT if stage.suffix == '.action' else STAGE_TIMEOUT
+    return await run([str(stage)], text, timeout, cwd=stage.parent, private=True)
+
+
 class Execution:
     """The still-changeable suffix of one take. Mutated only on the service loop.
 
@@ -198,15 +208,7 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             continue
         await publish(pipeline=f'processing {stage.name}')
         try:
-            if isinstance(stage, Transform):
-                output = stage.apply(processed)
-            else:
-                # External editors do not share Studio's recording lock. Never
-                # intentionally pass speech to a replacement selected mid-take.
-                if stage_identity(stage) != expected:
-                    raise ScriptChanged('The script or prompt changed after selection')
-                timeout = ACTION_TIMEOUT if stage.suffix == '.action' else STAGE_TIMEOUT
-                output = await run([str(stage)], processed, timeout, cwd=stage.parent, private=True)
+            output = await run_stage(stage, processed, expected)
         except Exception as exc:
             execution.record(stage, began, 'failed')
             if isinstance(exc, ScriptChanged):
