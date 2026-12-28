@@ -6,28 +6,22 @@ yet is in `drafts` and counts instead of the file wherever something is read.
 import ast
 import builtins
 from collections import namedtuple
-from functools import lru_cache
-import importlib
-import importlib.util
 import os
 from pathlib import Path
 import re
 import shutil
-import sys
 import tempfile
 import time
 
-from . import library, links, reader
+from . import links, reader
+from .outside import LIBRARY_FILE, Found, find_in_python, is_known_to_python, library_names, read_library
 from .writer import CannotEdit, is_name, make_post_processor
 
-LIBRARY_FILE = Path(library.__file__).resolve()
 EXAMPLES = Path(__file__).with_name("examples")
 TRASH = ".trash"
 # Something in the folder. `kind` is 'folder', 'post-processor', 'python', 'text' or 'other'. `items` are what
 # is in a folder, and `functions` those of a Python file. `problem` says why it cannot be read.
 Entry = namedtuple("Entry", "path kind items functions problem", defaults=((), (), None))
-# A function that a node calls. `path` is a text for a file of the folder and a Path for any other, or None.
-Found = namedtuple("Found", "path function")
 # Something deleted: when, and where it was.
 Deleted = namedtuple("Deleted", "place path when")
 # A post-processor to begin from: what it does, words to try, and its file.
@@ -61,60 +55,6 @@ def _umask():
 def read_text(path):
     with open(path, encoding="utf-8", newline="") as file:
         return file.read()
-
-
-# Functions that are not in the folder ---------------------------------------------------------
-
-
-@lru_cache
-def read_library():
-    return reader.read(read_text(LIBRARY_FILE))
-
-
-@lru_cache(maxsize=None)
-def find_in_python(dotted):
-    """A function of Python's own library or of an installed module, such as `textwrap.dedent`."""
-    if "." not in dotted or hasattr(builtins, dotted.partition(".")[0]):
-        value = builtins
-        for name in dotted.split("."):
-            value = getattr(value, name, None)
-        return Found(None, _inspect(dotted, value)) if callable(value) else None
-    module, _, name = dotted.rpartition(".")
-    try:
-        spec = importlib.util.find_spec(module)
-        if spec and spec.origin and spec.origin.endswith(".py"):
-            function = reader.read(read_text(spec.origin)).functions.get(name)
-            if function:
-                return Found(Path(spec.origin), function)
-        if module.partition(".")[0] in sys.stdlib_module_names:
-            value = getattr(importlib.import_module(module), name, None)
-            return Found(None, _inspect(name, value)) if callable(value) else None
-    except (ImportError, ValueError, OSError, reader.Refused):
-        pass
-    return None
-
-
-def _inspect(name, value):
-    import inspect
-    kinds = "positional", "plain", "rest", "named", "others"
-    try:
-        parameters = tuple(
-            reader.Parameter(one.name, kinds[one.kind], None if one.default is one.empty else repr(one.default), "")
-            for one in inspect.signature(value).parameters.values())
-    except (TypeError, ValueError):
-        parameters = (reader.Parameter("value", "plain", None, ""),)
-    return reader.Function(name, "function", parameters, inspect.getdoc(value) or "", 0, 0, 0, 0, ())
-
-
-@lru_cache(maxsize=None)
-def is_known_to_python(name):
-    """Whether `import name` already means something without our folder."""
-    if name in sys.stdlib_module_names or name == "gruve":
-        return True
-    try:
-        return importlib.util.find_spec(name) is not None
-    except (ImportError, ValueError):
-        return True
 
 
 def find_examples():
@@ -426,8 +366,3 @@ class Folder:
             (base / place).rmdir()
         base.rmdir()
         return path
-
-
-def library_names():
-    from . import __all__ as names
-    return set(names)
