@@ -128,7 +128,7 @@ class Dictating(QObject):
                            f"could not be asked to: {why}.", is_bad=True)
             else:
                 window.say(f"GRUVE dictates through {path} now. What you save here counts from the next dictation on.")
-        window.save(begin)
+        window.save(then=begin)
 
     def ask_name(self, path, refusal):
         """GRUVE has something else with this name."""

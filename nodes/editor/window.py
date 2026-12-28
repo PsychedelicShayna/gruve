@@ -145,6 +145,7 @@ class Window(QMainWindow):
         source.keep_wanted.connect(self.keep_ours)
         buffers.changed.connect(self.note_change)
         buffers.saved.connect(lambda _: self.soon.start())
+        buffers.save_wanted.connect(lambda path: self.save([path]))
         buffers.disk_changed.connect(self.note_conflict)
         buffers.folder_changed.connect(self.soon.start)
         buffers.refused.connect(lambda text: self.say(text, is_bad=True))
@@ -362,7 +363,7 @@ class Window(QMainWindow):
             self.say(f"{path} cannot be shown: {error}.", is_bad=True)
             return
         title = path if isinstance(path, str) else "The library, gruve.nodes" if path == LIBRARY_FILE else path.name
-        self.source.show_buffer(buffer, title, "" if isinstance(path, str) else "only to read")
+        self.source.show_buffer(buffer, title)
         self.source.go_to(line, last, column, focuses=focuses)
         self.show_warning()
         self.buffers.tidy({path, self.wiring.file})
@@ -602,13 +603,8 @@ class Window(QMainWindow):
             self.wiring.refresh()
         else:
             self.show_graph()
-        self.show_note()
+        self.source.show_note()
         self.counting.start()
-
-    def show_note(self):
-        buffer = self.source.buffer
-        if buffer and buffer.is_ours:
-            self.source.note.setText("not saved" if buffer.is_changed else "")
 
     def note_conflict(self, path):
         buffer = self.buffers.open_ones[path]
@@ -634,20 +630,20 @@ class Window(QMainWindow):
         self.buffers.keep(path)
         self.show_warning()
 
-    def save(self, then=None):
-        """Write every file that has changes. `then(ok)` comes after the last one."""
-        changed = self.buffers.find_changed()
+    def save(self, paths=None, then=None):
+        """Write every file that has changes, or these. `then(ok)` comes after the last one."""
+        wanted = [path for path in paths or self.buffers.find_changed() if isinstance(path, str)]
 
         def finish(is_good):
-            for path in changed:
+            for path in wanted:
                 self.conflicts.pop(path, None)
             self.show_warning()
             self.reread()
             if is_good:
-                self.say_saved(changed)
+                self.say_saved(wanted)
             if then:
                 then(is_good)
-        self.buffers.save(done=finish)
+        self.buffers.save(wanted, finish)
 
     def say_saved(self, paths):
         """Say what was saved, and which of it cannot run like that."""

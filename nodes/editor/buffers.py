@@ -53,6 +53,7 @@ class Buffer:
 class Buffers(QObject):
     changed = Signal(object)          # The text of a file, by its path.
     saved = Signal(object)
+    save_wanted = Signal(object)      # :w in the editor of a file.
     disk_changed = Signal(object)     # A file with changes of ours is another one on the disk now, or gone.
     folder_changed = Signal()         # Something came, went or changed on the disk.
     closed = Signal(object)           # The editor of a file goes away now.
@@ -96,7 +97,7 @@ class Buffers(QObject):
             editor.font_size_changed.connect(self._note_font_size)
             editor.changed.connect(lambda: self._note(buffer))
             editor.modified_changed.connect(lambda _: self._note(buffer))
-            editor.save_requested.connect(lambda: self.save([buffer.path]))
+            editor.save_requested.connect(lambda: self.save_wanted.emit(buffer.path))
             editor.close_requested.connect(lambda is_forced: self._leave(buffer, is_forced))
             self.watch()
         self.open_ones[path] = buffer

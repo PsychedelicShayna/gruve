@@ -109,6 +109,17 @@ class Files(FilesCase):
         self.assertEqual(self.window.bench.rows[-1],
                          ("would paste", "I opened GRUVE in Neovim and looked at the JSON"))
 
+    def test_w_in_the_source_saves_that_file_and_says_so(self):
+        self.window.show_source("shared/text.py", 2)
+        self.settle()
+        self.type("A  # done<Esc>")
+        self.wiring.move({"tidied": (0, 90)})
+        self.settle()
+        self.type(":w<CR>")
+        wait(lambda: self.window.drawing.said == "Saved shared/text.py.", what="saving")
+        self.assertIn("# done", self.read_saved("shared/text.py"))
+        self.assertEqual(self.window.buffers.find_changed(), ["notes.py"])
+
     def test_a_change_from_outside_is_taken_over_unless_there_are_changes_here(self):
         self.write("notes.py", NOTES.replace("log.md", "other.md"))
         self.window.buffers.look()

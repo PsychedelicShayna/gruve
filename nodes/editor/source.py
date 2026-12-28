@@ -67,18 +67,25 @@ class SourcePane(QWidget):
     def editor(self):
         return self.buffer.editor if self.buffer else None
 
-    def show_buffer(self, buffer, title, note=""):
+    def show_buffer(self, buffer, title):
         """Show an open file. Its editor is put here for good."""
         self.title.setText(title)
         self.title.setToolTip(str(buffer.place))
-        self.note.setText(note)
-        if buffer is self.buffer:
-            return
+        is_new = buffer is not self.buffer
         self.buffer = buffer
+        self.show_note()
+        if not is_new:
+            return
         if self.stack.indexOf(buffer.editor) < 0:
             self.stack.addWidget(buffer.editor)
             buffer.editor.cursor_moved.connect(lambda row, _: self._follow(buffer, row))
         self.stack.setCurrentWidget(buffer.editor)
+
+    def show_note(self):
+        """What there is to know about the file, next to its name."""
+        if self.buffer:
+            is_changed = self.buffer.is_ours and self.buffer.is_changed
+            self.note.setText("not saved" if is_changed else "" if self.buffer.is_ours else "only to read")
 
     def forget(self, path):
         """This file is being closed."""
