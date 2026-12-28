@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ...core.paths import python_path
 from ...core.process import remember
-from ...shape.filters import chain, library
+from ...shape.filters import chain, library, source_files
 
 FUNCTION = 'def transform(text: str) -> str:\n    return text\n'
 _HEAD = '#!/usr/bin/env python3\n# GRUVE text filter\n'
@@ -55,7 +55,7 @@ def _name(name):
 
 def scripts(doc):
     for item in doc['files']:
-        if item['name'].endswith('.py'):
+        if item.get('script'):
             yield {'type': 'file', 'name': item['name']}
     for item in doc['presets']:
         name = item['name']
@@ -66,7 +66,7 @@ def scripts(doc):
 def _path(home, selected, doc, stage):
     if stage not in scripts(doc):
         raise ValueError('Choose an existing Python node')
-    name = _name(stage['name'])
+    name = stage['name']  # Already checked against the current resolved list.
     if stage['type'] == 'preset':
         return library.preset_path(home, name)
     path = library.preset_path(home, selected)
@@ -74,13 +74,12 @@ def _path(home, selected, doc, stage):
 
 
 def _read(path):
-    with open(path, encoding='utf-8', opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as stream:
-        return stream.read()
+    return source_files.read(path)
 
 
 def request(home, selected, action, body, *, invalidated=None, recover=False):
     if action == 'try':
-        return _try(body['source'], body['sample'])
+        return preview(body['source'], body['sample'], None)
     with chain.lock(home):
         try:
             doc = chain.load(home, selected)
@@ -99,9 +98,7 @@ def request(home, selected, action, body, *, invalidated=None, recover=False):
         if stage is not None and changed:
             raise ValueError('Filters changed on disk. Clone to save your edits under a new name.')
         source = body['source']
-        if not source.startswith('#!') or 'python' not in source.partition('\n')[0]:
-            raise ValueError('Start the script with #!/usr/bin/env python3')
-        compile(source, 'node.py', 'exec')
+        source_files.check_python('node.py', source)
         if stage is None:
             path = library.new_path(home, _name(body['name']))
             stage = {'type': 'preset', 'name': path.name}
@@ -166,7 +163,7 @@ def _sample_io(child, sample, cancelled):
 
 
 def preview(source, sample, cancelled):
-    """The desktop editor only offers the isolated sample runner."""
+    """Native and web Studio use the same isolated sample runner."""
     # runpy needs no shebang. Omit only the generated comment lines so source
     # locations in the traceback match the function editor's line numbers.
     body = function_body(source)

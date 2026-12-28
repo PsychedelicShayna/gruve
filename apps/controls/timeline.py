@@ -289,7 +289,7 @@ class Timeline(Page):
                                    color=MUTED if when == "off" else GOLD, tip=detail(step)))
                 continue
             action = draft.action(step)
-            kind = "Command" if action else "Python" if title(step).endswith(".py") else (
+            kind = "Command" if action else "Python" if step in nodes.scripts(draft.doc) else (
                 "Pipeline" if step["type"] == "preset" else "Script" if step["type"] == "file" else "Text")
             lanes.append(Track(index, title(step), kind, "Final action" if action else "Process text",
                                when=processing, color=GOLD if action else VIOLET, tip=detail(step)))

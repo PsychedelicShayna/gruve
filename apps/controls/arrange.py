@@ -30,7 +30,7 @@ def detail(stage):
         history = "Recent context · 60 s" if stage["context"] else "Current recording only"
         return f"OpenAI · {options} · {history}"
     if kind == "file":
-        return "Python script" if stage["name"].endswith(".py") else "Executable"
+        return "Executable"
     if kind == "preset":
         return "Linked pipeline"
     if kind == "replace":
@@ -80,6 +80,7 @@ class Draft:
                 stage = {"type": kind, "name": row["name"]}
                 action = row["action"]
                 item = ("Final action · handles delivery" if action else
+                        "Python script" if kind == "file" and row.get("script") else
                         "Shared Python script" if row.get("script") else detail(stage))
                 yield Entry(stage, group, item, action)
         for kind, (_, description, fields) in TOOLS.items():

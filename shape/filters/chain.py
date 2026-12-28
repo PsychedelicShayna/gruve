@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from .source_files import python_script
 from .stages import Luna, Transform, legacy_stages
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
@@ -276,11 +277,12 @@ def load(home, name):
         if resolved and isinstance(resolved[0], Luna):
             continue
         presets.append({'name': candidate.name, 'action': bool(resolved and resolved[-1].suffix == '.action')})
-        if candidate.suffix == '.py' and candidate.is_file() and not has_manifest(candidate):
+        if python_script(candidate) and not has_manifest(candidate):
             presets[-1]['script'] = True
     return {'name': name, 'active': _in_use(home, path), 'input': home.input_method() or DEFAULT_INPUT,
             'revision': _revision(resolver.sources), 'stages': stages, 'presets': presets,
-            'files': [{'name': n, 'action': p.suffix == '.action'} for n, p in files.items()]}
+            'files': [{'name': n, 'action': p.suffix == '.action',
+                       **({'script': True} if python_script(p) else {})} for n, p in files.items()]}
 
 
 def save(home, name, revision, stages):

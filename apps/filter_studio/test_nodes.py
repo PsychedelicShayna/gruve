@@ -76,6 +76,31 @@ class NodeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 author.reference(self.home, path)
 
+    def test_python_requires_a_real_interpreter_not_a_filename(self):
+        paths = [self.home.presets / "demo", self.home.presets]
+        for index, folder in enumerate(paths):
+            for name, script in [('script', nodes.STARTER), ('file.py', '#!/bin/sh\ncat\n'),
+                                 ('fake.py', '#!/bin/echo python\n'), ('z-action.action', nodes.STARTER)]:
+                path = folder / f'{index}-{name}'
+                path.write_text(script)
+                path.chmod(0o700)
+        result = nodes.request(self.home, 'demo', 'list', {})
+        for index, kind in enumerate(('file', 'preset')):
+            stage = dict(type=kind, name=f"{index}-script")
+            self.assertIn(stage, result['nodes'])
+            self.assertEqual(nodes.request(self.home, 'demo', 'open', dict(stage=stage))['source'], nodes.STARTER)
+            for wrong in ('file.py', 'fake.py', 'z-action.action'):
+                with self.assertRaises(ValueError):
+                    nodes.request(self.home, 'demo', 'open', dict(stage=dict(type=kind, name=f'{index}-{wrong}')))
+        with self.assertRaisesRegex(ValueError, 'interpreter'):
+            self.save('impostor.py', '#!/bin/echo python\n')
+
+    def test_web_sample_uses_the_same_isolation_as_the_desktop(self):
+        with patch.object(nodes, 'preview', return_value={'output': 'ok'}) as preview:
+            result = nodes.request(self.home, 'demo', 'try', dict(source=nodes.STARTER, sample='hi'))
+        self.assertEqual(result['output'], 'ok')
+        preview.assert_called_once_with(nodes.STARTER, 'hi', None)
+
     def test_a_stale_draft_can_only_be_saved_as_a_new_copy(self):
         saved = self.save('saved.py')
         original = self.home.presets / 'saved.py'
