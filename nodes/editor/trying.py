@@ -1,0 +1,115 @@
+"""Try words on the graph: run them, and show what became of them on the canvas and on the bench."""
+from PySide6.QtCore import QObject, QTimer
+
+from gruve.nodes.writer import find_pins_start
+
+from .bench import make_rows
+from .runner import Runner
+
+REDRAW = 40  # Milliseconds between two pictures of a run.
+
+
+def find_code(text):
+    """A text without the places of its nodes, which do not matter for a run."""
+    return text[:find_pins_start(text)].rstrip()
+
+
+class Trying(QObject):
+    def __init__(self, folder, buffers, wiring, bench, memory, say):
+        super().__init__(bench)
+        self.folder, self.buffers, self.wiring, self.bench, self.memory = folder, buffers, wiring, bench, memory
+        self.say = say
+        self.file = None  # Whose words are on the bench.
+        self.runner = Runner(self)
+        self.runner.heard.connect(self.hear)
+        self.runner.ended.connect(lambda: bench.show_running(False))
+        self.redraw = QTimer(self, singleShot=True, interval=REDRAW)
+        self.redraw.timeout.connect(self.show)
+        bench.run_wanted.connect(self.run)
+        bench.stop_wanted.connect(self.stop)
+        self.clear()
+
+    def clear(self):
+        """Forget the last run."""
+        self.runner.stop()
+        self.events, self.effects, self.printed, self.done = {}, [], [], None
+        self.texts = {}  # What the open files said when the run began.
+        self.is_stale, self.note = False, ""
+
+    # The words ----------------------------------------------------------------------------
+
+    def take_words(self):
+        """Show the words that were tried with this file last. Without any, the ones from before stay."""
+        file = self.wiring.trail[0].file if self.wiring.trail else None
+        if file and file != self.file:
+            self.keep_words()
+            self.file = file
+            if file in self.memory.words:
+                self.bench.words.setPlainText(self.memory.words[file])
+            self.clear()
+
+    def keep_words(self):
+        if self.file:
+            self.memory.words[self.file] = self.bench.words.toPlainText()
+
+    def follow_moves(self, move):
+        self.file = self.file and (move(self.file) or self.file)
+
+    # Running ------------------------------------------------------------------------------
+
+    def run(self):
+        """Try the words with every text as it is on the screen, saved or not."""
+        if self.wiring.graph:
+            self.buffers.settle(self._start)
+        else:
+            self.say("Open a post-processor first. Then these words can go through it.", is_bad=True)
+
+    def _start(self):
+        root = self.wiring.trail[0]
+        self.clear()
+        self.keep_words()
+        self.texts = {path: find_code(buffer.text) for path, buffer in self.buffers.open_ones.items()}
+        self.note = "Running…"
+        self.runner.start({"home": str(self.folder.home), "file": root.file, "function": root.graph,
+                           "words": self.bench.words.toPlainText(), "drafts": dict(self.folder.drafts)})
+        self.bench.show_running(True)
+        self.show()
+
+    def stop(self):
+        if self.runner.is_running:
+            self.runner.stop()
+            self.note = "Stopped."
+            for id, event in self.events.items():
+                if event["state"] == "running":
+                    self.events[id] = {**event, "state": "cancelled"}
+            self.show()
+
+    def hear(self, event):
+        kind = event["event"]
+        if kind == "node":
+            self.events[event["node"]] = event
+        elif kind == "done":
+            self.done = event
+            self.note = f"Failed after {event['ms']} ms." if event["state"] == "failed" \
+                else f"Took {event['ms']} ms. Nothing was really pasted or written."
+        else:
+            (self.effects if kind == "effect" else self.printed).append(event)
+        if not self.redraw.isActive():
+            self.redraw.start()
+
+    # Showing ------------------------------------------------------------------------------
+
+    def check(self):
+        """Find out whether the results still belong to the texts as they are now."""
+        if self.events or self.done:
+            self.is_stale = any(find_code(buffer.text) != self.texts.get(path, find_code(buffer.disk))
+                                for path, buffer in self.buffers.open_ones.items() if buffer.is_ours)
+
+    def show(self):
+        wiring = self.wiring
+        wiring.show_results(self.events, is_stale=self.is_stale)
+        rows = make_rows(wiring.graph, wiring.prefix, self.events, self.effects, self.printed, self.done) \
+            if wiring.graph else []
+        note = "These results are from before the last change." if self.is_stale and rows else self.note
+        self.bench.show_rows(rows, note, is_stale=self.is_stale)
+        self.bench.mark(wiring.canvas.selection[-1] if wiring.canvas.selection else None)

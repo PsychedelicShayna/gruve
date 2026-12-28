@@ -1,0 +1,208 @@
+"""Files, runs, and leaving: what the window does around the graph."""
+import unittest
+
+from .testing import WindowCase  # This skips all tests where there is no Qt.
+
+from PySide6.QtWidgets import QPlainTextEdit
+
+from gruve.apps.editor.drive import wait
+from gruve.nodes.editor import menus
+from gruve.nodes.editor.tree import Row
+
+NOTES = '''\
+from gruve.nodes import *
+from shared.text import tidy
+
+
+@graph
+def polish(text):
+    append(text, "log.md")
+    return text
+
+
+@graph
+def process(heard):
+    tidied = tidy(heard)
+    polished = polish(tidied)
+    return paste(polished)
+'''
+
+
+class FilesCase(WindowCase):
+    def setUp(self):
+        super().setUp()
+        self.write("notes.py", NOTES)
+        self.write("shared/text.py", "def tidy(text):\n    return text.strip()\n")
+        self.start("notes.py")
+        self.filing = self.window.filing
+
+    def read_saved(self, path):
+        return (self.home / path).read_text(encoding="utf-8")
+
+
+class Files(FilesCase):
+    def test_a_file_that_moves_takes_its_users_with_it_saved_or_not(self):
+        self.type("gg/tidied = <CR>ohello = heard.upper()<Esc>")
+        self.filing.rename(Row("file", "shared/text.py"))
+        self.answer("words/clean")
+        self.assertIn("from words.clean import tidy", self.read())
+        self.assertIn("hello = heard.upper()", self.read())
+        self.assertIn("from words.clean import tidy", self.read_saved("notes.py"))
+        self.assertNotIn("hello", self.read_saved("notes.py"))
+        self.assertEqual(self.window.buffers.find_changed(), ["notes.py"])
+        self.assertEqual(self.window.conflicts, {})
+        self.assertEqual(self.canvas.looks["tidied"].kind, "function")
+
+    def test_the_open_file_can_be_renamed_itself(self):
+        self.window.bench.words.setPlainText("some words")
+        self.filing.rename(Row("file", "notes.py"))
+        self.answer("ideas")
+        self.assertEqual((self.wiring.file, self.window.source.buffer.path), ("ideas.py", "ideas.py"))
+        self.assertEqual(self.window.bench.words.toPlainText(), "some words")
+        self.type("Go# more<Esc>")
+        self.window.save()
+        self.settle()
+        self.assertTrue(self.read_saved("ideas.py").endswith("# more\n"))
+        self.assertFalse((self.home / "notes.py").exists())
+
+    def test_a_function_gets_another_name_in_every_file(self):
+        self.filing.rename(Row("function", "shared/text.py", "tidy"))
+        self.answer("clean")
+        self.assertEqual(self.read("shared/text.py"), "def clean(text):\n    return text.strip()\n")
+        self.assertIn("from shared.text import clean", self.read())
+        self.assertIn("tidied = clean(heard)", self.read_body())
+        self.assertCountEqual(self.window.buffers.find_changed(), ["notes.py", "shared/text.py"])
+
+    def test_something_deleted_can_come_back(self):
+        self.filing.delete(Row("file", "shared/text.py"))
+        self.assertIn("notes.py, line 2: from shared.text import tidy", self.read_label("Details"))
+        self.push("Delete")
+        self.assertFalse((self.home / "shared/text.py").exists())
+        self.assertEqual(self.canvas.looks["tidied"].kind, "unknown")
+        self.choose(menus.make_tree_menu(self.window, None), "Restore deleted",
+                    self.filing.describe_deleted(self.window.folder.find_deleted()[0]))
+        self.assertEqual(self.read_saved("shared/text.py"), "def tidy(text):\n    return text.strip()\n")
+        self.assertEqual(self.canvas.looks["tidied"].kind, "function")
+
+    def test_the_menu_of_a_file_makes_new_things_in_it(self):
+        self.choose(menus.make_tree_menu(self.window, Row("file", "shared/text.py")), "New graph…")
+        self.answer("both")
+        self.assertIn("@graph\ndef both(text):\n    return text\n", self.read("shared/text.py"))
+        self.assertEqual((self.wiring.file, self.wiring.name), ("shared/text.py", "both"))
+        self.choose(menus.make_tree_menu(self.window, Row("folder", "shared")), "New functions file…")
+        self.answer("more")
+        self.assertTrue((self.home / "shared/more.py").is_file())
+
+    def test_a_change_from_outside_is_taken_over_unless_there_are_changes_here(self):
+        self.write("notes.py", NOTES.replace("log.md", "other.md"))
+        self.window.buffers.look()
+        self.settle()
+        self.assertIn("other.md", self.window.source.editor.text())
+        self.type("gg/log\\|other<CR>ciwmine<Esc>")
+        self.write("notes.py", NOTES.replace("log.md", "theirs.md"))
+        self.window.buffers.look()
+        self.settle()
+        self.assertIn("mine.md", self.read())
+        self.assertIn("changed outside", self.read_label("File warning"))
+        self.push("Keep mine")
+        self.window.save()
+        self.settle()
+        self.assertIn("mine.md", self.read_saved("notes.py"))
+
+
+class Runs(FilesCase):
+    def try_words(self, words):
+        self.window.bench.words.setPlainText(words)
+        self.window.trying.run()
+        wait(lambda: self.window.trying.done, what="the run")
+        self.settle()
+        return dict(self.window.bench.rows)
+
+    def test_a_run_uses_what_is_on_the_screen_and_only_names_effects(self):
+        self.window.show_source("shared/text.py", 2)
+        self.settle()
+        self.type("cctext = text.strip()<CR>return text.upper()<Esc>")
+        rows = self.try_words("  hello ")
+        self.assertEqual(rows["tidied"], "HELLO")
+        self.assertEqual((rows["would append"], rows["would paste"]), ("HELLO → log.md", "HELLO"))
+        self.assertFalse((self.home / "log.md").exists())
+        self.assertNotIn("upper", self.read_saved("shared/text.py"))
+        self.assertEqual(self.canvas.results["tidied"].text, "HELLO")
+
+    def test_the_graph_inside_shows_its_own_part_of_the_run(self):
+        self.try_words("hello")
+        self.window.open_node("polished")
+        self.settle()
+        self.assertEqual({id: result.text for id, result in self.canvas.results.items()},
+                         {"text": "hello", "append": "hello", "return": "hello"})
+        self.assertIn(("would paste", "hello"), self.window.bench.rows)
+
+    def test_results_say_when_they_are_from_before_a_change(self):
+        self.try_words("hello")
+        self.wiring.move({"tidied": (100, 100)})  # That changes nothing about the run.
+        self.settle()
+        self.assertFalse(self.canvas.is_stale)
+        self.canvas.choose(["tidied"])
+        self.window.wiring.delete(["tidied"])
+        self.settle()
+        self.assertTrue(self.canvas.is_stale)
+        self.assertIn("before the last change", self.read_label("Result note"))
+        self.window.undo()
+        self.settle()
+        self.assertFalse(self.canvas.is_stale)
+
+    def test_a_failure_leads_to_its_line(self):
+        self.window.show_source("shared/text.py", 2)
+        self.settle()
+        self.type("ccreturn text.stripe()<Esc>")
+        rows = self.try_words("hello")
+        self.assertEqual(rows["failed"],
+                         "shared/text.py, line 2: AttributeError: 'Value' object has no attribute 'stripe'")
+        self.canvas.choose(["paste"])
+        self.settle()
+        self.window.bench.place_chosen.emit("shared/text.py", 2)
+        self.settle()
+        self.assertEqual(self.window.source.buffer.path, "shared/text.py")
+        self.assertEqual(self.canvas.selection, ["tidied"])
+
+    def test_a_run_can_be_stopped(self):
+        self.window.show_source("shared/text.py", 2)
+        self.settle()
+        self.type("cc__import__('time').sleep(60)<Esc>")
+        self.window.bench.words.setPlainText("hello")
+        self.push("Run")
+        wait(lambda: "tidied" in self.window.trying.events, what="the node")
+        self.assertEqual(self.find_widget("Run").text(), "Stop")
+        self.push("Run")
+        self.assertEqual(self.read_label("Result note"), "Stopped.")
+        self.assertEqual(self.canvas.results["tidied"].state, "cancelled")
+        self.assertEqual(self.find_widget("Run").text(), "Run")
+
+
+class Leaving(FilesCase):
+    def test_changes_are_not_lost_without_a_question(self):
+        self.type("Go# more<Esc>")
+        self.window.close()
+        self.assertTrue(self.window.isVisible())
+        self.push("Cancel")
+        self.assertTrue(self.window.isVisible())
+        self.window.close()
+        self.find_widget("Save").click()
+        wait(lambda: not self.window.isVisible(), what="closing")
+        self.assertTrue(self.read_saved("notes.py").endswith("# more\n"))
+
+    def test_the_window_comes_back_as_it_was(self):
+        self.window.open_file("shared/text.py", "tidy")
+        self.window.open_file("notes.py", "polish")
+        self.window.bench.words.setPlainText("some words")
+        self.settle()
+        self.window.close()
+        place = self.private / "state/gruve-nodes/state.json"
+        self.assertEqual(place.stat().st_mode & 0o777, 0o600)
+        self.start()
+        self.assertEqual((self.wiring.file, self.wiring.name), ("notes.py", "polish"))
+        self.assertEqual(self.find_widget("Words to try", QPlainTextEdit).toPlainText(), "some words")
+
+
+if __name__ == "__main__":
+    unittest.main()

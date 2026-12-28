@@ -1,0 +1,133 @@
+"""The source and the canvas show the same text, and follow each other."""
+import unittest
+
+from .testing import WindowCase, press  # This skips all tests where there is no Qt.
+
+from PySide6.QtWidgets import QLineEdit
+
+NOTES = '''\
+from gruve.nodes import *
+from shared.text import tidy
+
+
+def shout(text, times=1):
+    return text.upper() + "!" * times
+
+
+@graph
+def polish(text):
+    loud = shout(text, times=2)
+    return loud
+
+
+@graph
+def process(heard):
+    made = polish(tidy(heard))
+    return paste(made)
+'''
+
+
+class Begin(WindowCase):
+    def test_an_empty_folder_offers_one_thing_to_do(self):
+        self.start()
+        self.assertEqual(self.read_label("Welcome"), "Begin with a post-processor")
+        self.push("New post-processor")
+        self.answer()
+        self.assertEqual((self.home / "notes.py").read_text(encoding="utf-8"),
+                         "from gruve.nodes import *\n\n\n@graph\ndef process(heard):\n    return paste(heard)\n")
+        self.assertEqual([*self.canvas.graph.nodes], ["heard", "paste", "return"])
+        self.assertEqual(self.window.buffers.find_changed(), [])
+
+    def test_a_name_that_python_has_already_is_refused_while_it_is_typed(self):
+        self.start()
+        self.push("New post-processor")
+        self.find_widget("Name", QLineEdit).setText("json")
+        self.assertIn("Python already has a module `json`", self.read_label("Problem with the name"))
+        self.assertFalse(self.find_widget("Create").isEnabled())
+
+
+class Both(WindowCase):
+    def setUp(self):
+        super().setUp()
+        self.write("notes.py", NOTES)
+        self.write("shared/text.py", "def tidy(text):\n    return text.strip()\n")
+        self.start("notes.py")
+
+    def find_line(self):
+        return self.window.source.call.text()
+
+    def test_a_selected_node_shows_its_function_wherever_that_is(self):
+        self.canvas.choose(["tidy"])
+        self.settle()
+        self.assertEqual(self.window.source.buffer.path, "shared/text.py")
+        self.assertEqual(self.find_line(), "made = polish(tidy(heard))")
+        self.canvas.choose(["paste"])
+        self.settle()
+        self.assertEqual(self.window.source.title.text(), "The library, gruve.nodes")
+        self.assertTrue(self.window.source.editor.read_only)
+        self.assertEqual(self.find_line(), "return paste(made)")
+
+    def test_the_cursor_in_the_source_selects_the_node(self):
+        self.type("gg/made = <CR>")
+        self.assertEqual(self.canvas.selection, ["made"])
+        self.type("gg/def shout<CR>")
+        self.assertEqual((self.wiring.name, self.canvas.selection), ("process", []))
+
+    def test_the_cursor_in_another_graph_enters_it_and_comes_back(self):
+        self.type("gg/loud = <CR>")
+        self.assertEqual([stop.graph for stop in self.wiring.trail], ["process", "polish"])
+        self.assertEqual(self.canvas.selection, ["loud"])
+        self.type("/made = <CR>")
+        self.assertEqual([stop.graph for stop in self.wiring.trail], ["process"])
+
+    def test_a_text_that_cannot_be_drawn_keeps_the_last_graph(self):
+        nodes = [*self.canvas.graph.nodes]
+        self.type("gg/return paste<CR>O    if made:<Esc>")
+        self.assertEqual(self.wiring.problem.line, self.line_of("return paste"))
+        self.assertTrue(self.canvas.is_old)
+        self.assertEqual([*self.canvas.graph.nodes], nodes)
+        self.window.wiring.delete(["made"])  # Not while nobody knows what the text means.
+        self.settle()
+        self.assertIn("Line ", self.window.drawing.said)
+        self.type("u")
+        self.assertIsNone(self.wiring.problem)
+        self.assertFalse(self.canvas.is_old)
+
+    def test_the_line_above_the_source_rewrites_the_node(self):
+        self.canvas.choose(["made"])
+        self.settle()
+        call = self.window.source.call
+        call.setText("made = polish(heard")
+        call.editingFinished.emit()
+        self.settle()
+        self.assertEqual((call.property("look"), self.read_body()[0]), ("bad", "made = polish(tidy(heard))"))
+        press(call, "<Esc>")
+        self.assertEqual(self.find_line(), "made = polish(tidy(heard))")
+        call.setText("made = polish(heard)")
+        call.editingFinished.emit()
+        self.settle()
+        self.assertEqual(self.read_body()[0], "made = polish(heard)")
+
+    def test_a_graph_opens_with_a_double_click_and_is_left_by_its_name(self):
+        self.window.open_node("made")
+        self.settle()
+        self.assertEqual((self.wiring.name, self.wiring.prefix), ("polish", "made/"))
+        self.push("Graph process")
+        self.assertEqual(self.wiring.name, "process")
+
+    def test_typing_and_the_canvas_share_one_undo(self):
+        before = self.read()
+        self.type("gg/upper<CR>ciwlower<Esc>")
+        self.canvas.choose(["made"])
+        self.window.wiring.edit(lambda sketch: sketch.rename("made", None, "done"))
+        self.settle()
+        self.window.undo()
+        self.settle()
+        self.assertEqual(self.read(), before.replace("upper", "lower"))
+        self.window.undo()
+        self.settle()
+        self.assertEqual(self.read(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
