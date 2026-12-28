@@ -2,11 +2,11 @@
 from pathlib import Path
 import tomllib
 
-from .paths import DICTATION, config_home
+from .paths import settings_folder
 
 
 def config_path() -> Path:
-    return config_home() / DICTATION / 'config.toml'
+    return settings_folder() / 'config.toml'
 
 
 def load_config(path):

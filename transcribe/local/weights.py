@@ -12,7 +12,7 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
-from ...core.paths import DICTATION, data_home
+from ...core.paths import data_folder
 
 
 _SHERPA_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
@@ -34,7 +34,7 @@ MODEL_KEYS = tuple(_SOURCES)
 
 
 def model_root() -> Path:
-    return data_home() / DICTATION / "models"
+    return data_folder() / "models"
 
 
 def filenames(key: str) -> tuple[str, ...]:

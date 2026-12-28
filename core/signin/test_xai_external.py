@@ -26,7 +26,7 @@ class ExternalBearerTests(unittest.TestCase):
         self.addCleanup(self.environment.stop)
 
     def configure(self, text):
-        config = Path(self.temp.name) / "bnuuy-stt/config.toml"
+        config = Path(self.temp.name) / "gruve/config.toml"
         config.parent.mkdir()
         config.write_text(text)
 

@@ -4,7 +4,7 @@ You speak or type an order, and an assistant answers with short sounds. This ser
 
 ## Try it
 
-It needs PipeWire, `clang` and `libdbus` to build, and NeoPi as `npi-nightly`. It is off until you set it up, and you choose the model. In `~/.config/bnuuy-stt/config.toml`:
+It needs PipeWire, `clang` and `libdbus` to build, and NeoPi as `npi-nightly`. It is off until you set it up, and you choose the model. In `~/.config/gruve/config.toml`:
 
 ```toml
 [converse]

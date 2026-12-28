@@ -15,7 +15,12 @@ def prepare_settings(config):
     path = config / "gruve/converse/codex.toml"
     if path.exists():
         return
-    regular = config / "bnuuy-stt/config.toml"
+    old = config / "bnuuy-stt"
+    current = config / "gruve"
+    use_old = old.is_dir() and (not current.is_dir() or not old.samefile(current))
+    if use_old and (old / "config.toml").exists() and (current / "config.toml").exists():
+        raise SystemExit("Two GRUVE settings files found. Run gruve migrate to check for conflicts.")
+    regular = (old if use_old and (old / "config.toml").exists() else current) / "config.toml"
     settings = {}
     if regular.is_file():
         settings = tomllib.loads(regular.read_text()).get("converse", {})

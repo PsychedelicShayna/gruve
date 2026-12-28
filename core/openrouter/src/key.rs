@@ -12,8 +12,13 @@ use std::{env, fmt};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rustix::fs::{CWD, Mode, OFlags, openat};
 
-/// The folder's name is from before GRUVE. An installed GRUVE finds its sign-ins under it.
-const FOLDER: &str = "bnuuy-stt/keys";
+#[path = "../../config_folder.rs"]
+mod config_folder;
+
+fn key_folder(home: &Path) -> Result<PathBuf, KeyUnavailable> {
+    let settings = config_folder::settings(home).map_err(|_| KeyUnavailable)?;
+    Ok(settings.join("keys"))
+}
 
 const PERMISSION_BITS: u32 = 0o7777;
 
@@ -72,7 +77,7 @@ impl Key {
 
     /// The key that the person has stored for OpenRouter.
     pub fn load() -> Result<Self, KeyUnavailable> {
-        let folder = find_config_home().ok_or(KeyUnavailable)?.join(FOLDER);
+        let folder = key_folder(&find_config_home().ok_or(KeyUnavailable)?)?;
         Self::load_from(&folder)
     }
 
@@ -123,6 +128,33 @@ mod tests {
 
     fn encode_twice(key: &str) -> Vec<u8> {
         STANDARD.encode(STANDARD.encode(key)).into_bytes()
+    }
+
+    #[test]
+    fn the_complete_store_moves_as_one() {
+        let root = make_private_folder();
+        let old = root.path().join("bnuuy-stt");
+        let new = root.path().join("gruve");
+        assert_eq!(key_folder(root.path()).unwrap(), new.join("keys"));
+        let custom = root.path().join("dotfiles");
+        fs::create_dir(&custom).unwrap();
+        symlink(&custom, &old).unwrap();
+        assert_eq!(key_folder(root.path()).unwrap(), old.join("keys"));
+        fs::remove_file(&old).unwrap();
+        fs::create_dir(&old).unwrap();
+        assert_eq!(key_folder(root.path()).unwrap(), old.join("keys"));
+        fs::rename(&old, &new).unwrap();
+        symlink(&new, &old).unwrap();
+        assert_eq!(key_folder(root.path()).unwrap(), new.join("keys"));
+    }
+
+    #[test]
+    fn two_key_stores_are_never_resolved_by_preference() {
+        let root = make_private_folder();
+        for name in ["bnuuy-stt", "gruve"] {
+            fs::create_dir_all(root.path().join(name).join("keys")).unwrap();
+        }
+        assert_eq!(key_folder(root.path()), Err(KeyUnavailable));
     }
 
     #[test]

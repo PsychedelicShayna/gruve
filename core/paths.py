@@ -1,13 +1,15 @@
 """Where files live on disk.
 
-The first two folder names are from before GRUVE. They stay for now, because an installed GRUVE finds
-its settings, sign-ins and sockets under them, and so do the status bar and the local voices.
+The socket names remain stable for already running bars, sounds and voice services.
+Persistent files use GRUVE. A pre-migration installation keeps using its entire old
+root until an explicit move, even when other GRUVE applications have created folders.
 """
 import os
 from pathlib import Path
 
 PACKAGE = str(Path(__file__).resolve().parent / "python")
-DICTATION = "bnuuy-stt"
+DICTATION = "bnuuy-stt"  # Runtime protocol and historical folder name.
+GRUVE = "gruve"
 SPEECH = "bnuuy-voice"
 LISTENER = "gruve/listener"
 # Temporary: what an installation from before GRUVE has on disk. Used only while the folder above has no models:
@@ -47,6 +49,47 @@ def data_home() -> Path:
 
 def state_home() -> Path:
     return _home("XDG_STATE_HOME", ".local/state")
+
+
+_SETTINGS = ("keys", "presets", "config.toml", "active-preset", "input-methods")
+_DATA = ("auth.json", "models", "silero-v6.2.onnx")
+_STATE = ("selection.json", "dictations.json", "recordings", "last-transcript.txt")
+
+
+def _populated(folder, markers):
+    return any(os.path.lexists(folder / name) for name in markers)
+
+
+def _dictation(home: Path, markers, destination: str = GRUVE) -> Path:
+    old, new = home / DICTATION, home / destination
+    # A link to a user's own settings repo is not a migration. The two
+    # names must actually refer to the same folder. An empty lock directory
+    # left behind by an older program must not hide newer sign-ins.
+    if not old.is_dir() or (new.is_dir() and old.samefile(new)):
+        return new
+    if _populated(new, markers):
+        if _populated(old, markers):
+            raise ValueError(f"Dictation files in both {old} and {new}. Run gruve migrate to check for conflicts.")
+        return new
+    return old
+
+
+def check_installation():
+    settings_folder()
+    data_folder()
+    state_folder()
+
+
+def settings_folder() -> Path:
+    return _dictation(config_home(), _SETTINGS)
+
+
+def data_folder() -> Path:
+    return _dictation(data_home(), _DATA)
+
+
+def state_folder() -> Path:
+    return _dictation(state_home(), _STATE, "gruve/dictation")
 
 
 def cache_home() -> Path:

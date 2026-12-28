@@ -9,9 +9,9 @@ import stat
 import subprocess
 import sys
 
-from ..paths import DICTATION, command_line, config_home
+from ..paths import command_line, settings_folder
 
-_PROVIDERS = ("assemblyai", "soniox", "elevenlabs", "openai", "openrouter", "neoproxy")
+_PROVIDERS = ("assemblyai", "soniox", "elevenlabs", "openai", "openrouter", "neoproxy", "anthropic", "fish")
 _COMMAND = command_line("gruve.core.signin.keys")
 
 
@@ -27,7 +27,7 @@ def _token(raw: bytes) -> str:
 
 @contextlib.contextmanager
 def _directory(*, create: bool):
-    path = config_home() / DICTATION / "keys"
+    path = settings_folder() / "keys"
     if create:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -80,35 +80,53 @@ def _store(provider: str, raw: bytes) -> None:
                 stream.flush()
                 os.fsync(fd)
             os.replace(name, f"{provider}.b64", src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
         except BaseException:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(name, dir_fd=directory)
             raise
 
 
-def _proxy_key() -> bytes:
-    """Import the key granted for dictation without putting it in argv."""
+def _direct_key(provider: str) -> bytes:
+    """Read a private value from a terminal or a pipe, never from argv."""
     if sys.stdin.isatty():
         import getpass
         import warnings
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
             try:
-                return getpass.getpass("NeoProxy key: ").encode("ascii")
+                return getpass.getpass(f"{provider} API key: ").encode("ascii")
             except getpass.GetPassWarning:
                 raise ValueError from None
     return sys.stdin.buffer.read().removesuffix(b"\n").removesuffix(b"\r")
 
 
+def availability() -> dict[str, str]:
+    """Report only the result of the normal reader. Never return a key or its metadata."""
+    result = {}
+    for provider in _PROVIDERS:
+        try:
+            load_key(provider)
+        except RuntimeError:
+            path = settings_folder() / "keys" / f"{provider}.b64"
+            result[provider] = "unavailable" if os.path.lexists(path) else "not set"
+        else:
+            result[provider] = "stored"
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    direct = args[:1] == ["--direct"]
+    if direct:
+        args = args[1:]
     if len(args) != 1 or args[0] not in _PROVIDERS:
-        print(f"Usage: {_COMMAND} {{{','.join(_PROVIDERS)}}}", file=sys.stderr)
+        print(f"Usage: {_COMMAND} [--direct] {{{','.join(_PROVIDERS)}}}", file=sys.stderr)
         return 2
     provider = args[0]
     try:
-        if provider == "neoproxy":
-            raw = _proxy_key()
+        if direct or provider in ("neoproxy", "anthropic", "fish"):
+            raw = _direct_key(provider)
         else:
             result = subprocess.run(
                 ["npi-nightly", "token", provider], stdin=subprocess.DEVNULL,

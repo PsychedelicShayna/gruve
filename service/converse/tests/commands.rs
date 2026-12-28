@@ -19,7 +19,7 @@ struct Home {
 impl Home {
     fn new() -> Home {
         let folder = tempfile::tempdir().unwrap();
-        for name in ["config/bnuuy-stt", "run"] {
+        for name in ["config/gruve", "run"] {
             fs::create_dir_all(folder.path().join(name)).unwrap();
         }
         Home { folder }
@@ -27,7 +27,7 @@ impl Home {
 
     fn with_settings() -> Home {
         let home = Home::new();
-        let path = home.folder.path().join("config/bnuuy-stt/config.toml");
+        let path = home.folder.path().join("config/gruve/config.toml");
         fs::write(path, SETTINGS).unwrap();
         home
     }
@@ -113,6 +113,20 @@ fn nothing_runs_until_it_is_set_up() {
 
     let why = home.complaint(&["status"]);
     assert!(why.contains("Conversations are off."), "{why}");
+}
+
+#[test]
+fn a_settings_conflict_never_disables_stop() {
+    let home = Home::with_settings();
+    let service = home.switch_on();
+    let other = home.folder.path().join("config/bnuuy-stt");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("config.toml"), SETTINGS).unwrap();
+    home.read(&["status"]);
+    home.read(&["stop"]);
+    home.read(&["off"]);
+    service.wait();
+    assert!(home.complaint(&["on"]).contains("two dictation settings"));
 }
 
 #[test]

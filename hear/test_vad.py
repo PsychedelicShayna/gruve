@@ -266,7 +266,7 @@ class SpeechScanTests(unittest.TestCase):
 
     def test_preflight_verifies_model_before_caching_warmed_cpu_session(self):
         root = self.audio.parent
-        model = root / "bnuuy-stt/silero-v6.2.onnx"
+        model = root / "gruve/silero-v6.2.onnx"
         model.parent.mkdir()
         ort = Mock()
         vad.load_session.cache_clear()

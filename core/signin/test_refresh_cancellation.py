@@ -75,7 +75,7 @@ class RefreshCancellationTests(unittest.TestCase):
                             process.wait(timeout=3)
                     server_thread.join(timeout=5)
                     # Do not delete the fixture store while its surviving helper saves.
-                    guard = Path(directory) / "bnuuy-stt/refresh-worker.lock"
+                    guard = Path(directory) / "gruve/refresh-worker.lock"
                     if guard.exists():
                         fd = os.open(guard, os.O_RDWR)
                         try:

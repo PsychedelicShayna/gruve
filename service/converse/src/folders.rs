@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
-/// GRUVE's settings are still in the folder that dictation had before it became part of GRUVE.
-const SETTINGS: &str = "bnuuy-stt/config.toml";
-/// So is the socket of the dictation service, below the runtime folder.
+#[path = "../../../core/config_folder.rs"]
+mod config_folder;
+
+/// Keep the control socket stable for already-running listeners.
 const DICTATION: &str = "bnuuy-stt/control.sock";
 /// Below the runtime folder, with one folder per start.
 const UNDECIDED: &str = "converse";
@@ -26,8 +27,8 @@ pub struct Start {
 
 #[derive(Clone, Debug)]
 pub struct Folders {
-    /// The settings file of GRUVE.
-    pub settings: PathBuf,
+    /// Only a named profile or a test overrides the regular settings.
+    settings: Option<PathBuf>,
     /// On disk.
     state: PathBuf,
     /// In memory, and private to the person.
@@ -58,12 +59,22 @@ impl Folders {
     pub fn find() -> anyhow::Result<Folders> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
         Ok(Folders {
-            settings: find_folder("XDG_CONFIG_HOME", ".config")?.join(SETTINGS),
+            settings: None,
             state: find_folder("XDG_STATE_HOME", ".local/state")?.join("gruve/converse"),
             runtime: Path::new(&runtime).join("gruve"),
             lock: Path::new(&runtime).join("gruve/converse.lock"),
             dictation: Path::new(&runtime).join(DICTATION),
         })
+    }
+
+    /// Resolve the default only on startup. A conflict must not interfere
+    /// with stopping a running service or using an independent profile.
+    pub fn settings(&self) -> anyhow::Result<PathBuf> {
+        if let Some(path) = &self.settings {
+            return Ok(path.clone());
+        }
+        let config = find_folder("XDG_CONFIG_HOME", ".config")?;
+        Ok(config_folder::settings(&config)?.join("config.toml"))
     }
 
     /// A separate control endpoint, configuration and conversation history. The
@@ -76,9 +87,11 @@ impl Folders {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
             "profile must be 1 to 24 letters, digits, underscores or hyphens"
         );
-        self.settings = find_folder("XDG_CONFIG_HOME", ".config")?
-            .join("gruve/converse")
-            .join(format!("{name}.toml"));
+        self.settings = Some(
+            find_folder("XDG_CONFIG_HOME", ".config")?
+                .join("gruve/converse")
+                .join(format!("{name}.toml")),
+        );
         self.runtime = self.runtime.join("profiles").join(name);
         self.state = self.state.join("profiles").join(name);
         Ok(self)
@@ -191,7 +204,7 @@ impl Folders {
     /// Everything below one temporary folder.
     pub fn below(folder: &Path) -> Folders {
         let folders = Folders {
-            settings: folder.join("config.toml"),
+            settings: Some(folder.join("config.toml")),
             state: folder.join("state"),
             runtime: folder.join("run"),
             lock: folder.join("run/converse.lock"),

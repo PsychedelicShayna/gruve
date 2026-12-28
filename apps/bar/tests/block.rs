@@ -1491,7 +1491,7 @@ fn a12_print_paths_and_isolation() {
         lines,
         vec![
             format!("/tmp/bnuuy-stt-{uid}/bnuuy-stt"),
-            format!("{}/.config/bnuuy-stt", home.display()),
+            format!("{}/.config/gruve", home.display()),
         ],
         "unset XDG print-paths:\n{out}"
     );
@@ -1514,7 +1514,7 @@ fn a12_print_paths_and_isolation() {
         lines,
         vec![
             format!("{}/bnuuy-stt", xdg_runtime.display()),
-            format!("{}/bnuuy-stt", xdg_config.display()),
+            format!("{}/gruve", xdg_config.display()),
         ],
         "set XDG print-paths:\n{out}"
     );
