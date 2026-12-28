@@ -1,112 +1,111 @@
-"""Where a post-processor is tried: words go in, and what became of them is listed.
+"""Where a post-processor is run on words of yours, and where you use what came of them.
 
 It runs in a process of its own, so nothing that a node does can stop the window. What is on screen is
-what runs, saved or not.
+what runs, saved or not. The nodes run as they are. Only what would leave, such as a line for a file or
+a voice, waits here with a button of its own.
 """
 import json
 import os
 from pathlib import Path
 import sys
+import threading
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton, QToolButton,
-                               QTextBrowser, QVBoxLayout, QWidget)
-from html import escape
+from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, Signal
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+                               QScrollArea, QVBoxLayout, QWidget)
 
+from ...shape.nodes.world import World
 from . import look
 
 PACKAGE = Path(__file__).resolve().parents[2] / 'core/python'
-SAMPLES = {
-    'A short remark': 'um so the the build is green again',
-    'A longer thought': 'so um I was thinking that that we should move the jason parser out of the hot path because '
-    'uh right now every request parses the whole thing twice and and nobody notices until the cash is cold '
-    'which is you know exactly when it hurts the most',
-    'A note to self': 'note to self buy more coffee before the the guests come',
-    'Several ideas': 'first we fix the login page. then um we look at the logs again\nafter that the release notes\n'
-    'and finally we we tell everyone',
-}
+
+
+def name_act(kind, details):
+    """What the button for an act says."""
+    return {
+        'append': f'Add to {details.get("file")}',
+        'copy': 'Copy',
+        'speak': 'Speak it',
+        'show': 'Show it',
+    }.get(kind, kind.capitalize())
+
+
+class Entry(QFrame):
+    """One thing that came of the words: what it is, the text, and what can be done with it."""
+
+    def __init__(self, title, text, tone=look.MUTED, button=None, size=14):
+        super().__init__()
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(2)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        name = QLabel(title)
+        name.setStyleSheet(f'color: {tone}; font-size: 13px')
+        head.addWidget(name)
+        if button:
+            head.addWidget(button)
+        head.addStretch(1)
+        box.addLayout(head)
+        if text:
+            words = QLabel(text, wordWrap=True, textFormat=Qt.PlainText)
+            words.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            words.setFont(look.sans(size))
+            words.setStyleSheet(f'font-size: {size}px')
+            box.addWidget(words)
 
 
 class Bench(QWidget):
     began = Signal(str)       # The words that go in.
     happened = Signal(dict)
     ended = Signal(dict)      # The last event, or {} if it was stopped.
-    real_wanted = Signal()
+    done = Signal(str)        # Where the node stands whose act was carried out.
+    answered = Signal(object, str)  # From another thread: the button of an act, and what went wrong.
 
     def __init__(self, parent=None):
         super().__init__(parent, objectName='bench')
-        self.process, self.rest, self.lines, self.last = None, b'', [], {}
-        self.is_real = False
+        self.process, self.rest, self.last = None, b'', {}
+        self.acts, self.problems, self.has_unasked, self.detail = [], [], False, None
+        self.command, self.home = None, Path()
         box = QHBoxLayout(self)
         box.setContentsMargins(14, 10, 14, 12)
-        box.setSpacing(16)
+        box.setSpacing(20)
         left = QVBoxLayout()
         left.setSpacing(6)
-        head = QHBoxLayout()
         title = QLabel('What you say')
         title.setFont(look.sans(14, 600))
-        samples = QToolButton(text='Samples ▾', objectName='quiet', popupMode=QToolButton.InstantPopup)
-        menu = QMenu(samples)
-        for name, words in SAMPLES.items():
-            menu.addAction(name, lambda words=words: self.say(words))
-        samples.setMenu(menu)
-        head.addWidget(title, 1)
-        head.addWidget(samples)
-        left.addLayout(head)
+        left.addWidget(title)
         self.words = QPlainTextEdit(objectName='say')
-        self.words.setPlainText(SAMPLES['A longer thought'])
         self.words.setAccessibleName('What you say')
-        self.words.setPlaceholderText('Write what you would say')
+        self.words.setPlaceholderText('Write or paste some words here, as you would dictate them')
         self.words.setTabChangesFocus(True)
         self.words.installEventFilter(self)
         left.addWidget(self.words, 1)
         row = QHBoxLayout()
-        self.go = QPushButton('Rehearse', objectName='go')
-        self.go.setToolTip(
-            'Try it. Nothing is pasted, written or sent, and stand-ins answer for the models.  Ctrl+Enter'
-        )
+        row.setSpacing(12)
+        self.go = QPushButton('Run', objectName='go')
+        self.go.setToolTip('Ctrl+Enter')
         self.go.clicked.connect(self.toggle)
-        self.live = QPushButton('After each change', checkable=True)
-        self.live.setToolTip('Rehearse again whenever something was changed')
-        self.real = QPushButton('For real…', objectName='quiet')
-        self.real.setToolTip('Do it: paste, write and ask models. You see first what that will be')
-        self.real.clicked.connect(self.real_wanted)
-        for button in self.go, self.live, self.real:
-            row.addWidget(button)
+        self.asks = QCheckBox('Ask models')
+        self.asks.setToolTip('Send your words to the models in the graph, with the keys that GRUVE keeps.\n'
+                             'Without it they pass by a model unchanged, and a decision is its first option')
+        row.addWidget(self.go)
+        row.addWidget(self.asks)
         row.addStretch(1)
         left.addLayout(row)
-        box.addLayout(left, 5)
+        box.addLayout(left, 4)
         right = QVBoxLayout()
         right.setSpacing(6)
-        head = QHBoxLayout()
-        self.title = QLabel('What becomes of it')
+        self.title = QLabel('What comes of it')
         self.title.setFont(look.sans(14, 600))
-        self.copy = QToolButton(text='Copy', objectName='quiet')
-        self.copy.setToolTip('Copy the text that came out')
-        self.copy.clicked.connect(self._copy)
-        head.addWidget(self.title, 1)
-        head.addWidget(self.copy)
-        right.addLayout(head)
-        self.result = QTextBrowser()
-        self.result.setAccessibleName('What becomes of it')
-        self.result.setOpenLinks(False)
-        right.addWidget(self.result, 1)
+        right.addWidget(self.title)
+        self.area = QScrollArea(widgetResizable=True)
+        self.area.setAccessibleName('What comes of it')
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right.addWidget(self.area, 1)
         box.addLayout(right, 6)
-        self.again = QTimer(self, singleShot=True, interval=350)
-        self.command = None
+        self.answered.connect(self._finish_act)
         self.show_nothing()
-
-    def show_nothing(self):
-        self.lines, self.last, self.texts = [], {}, []
-        self.copy.hide()
-        self.title.setText('What becomes of it')
-        self.result.setHtml(
-            f'<p style="color:{look.FAINT}">Ctrl+Enter rehearses it. Nothing is pasted, written or sent.</p>'
-        )
-
-    def say(self, words):
-        self.words.setPlainText(words)
-        self.words.setFocus()
 
     @property
     def is_running(self):
@@ -115,13 +114,20 @@ class Bench(QWidget):
     def toggle(self):
         self.stop() if self.is_running else self.start()
 
-    def start(self, for_real=False):
-        """`command` gives the file, the node, the folder, the drafts and what nodes pretend."""
+    # Running ------------------------------------------------------------------------------------
+
+    def show_nothing(self):
+        self.acts, self.problems, self.last, self.has_unasked, self.detail = [], [], {}, False, None
+        self._show()
+
+    def start(self):
+        """`command` gives the file, the node, the folder, and what is not saved yet."""
         self.stop()
         asked = self.command() if self.command else None
         if not asked:
             return
-        self.is_real, self.lines, self.texts, self.last, self.rest = for_real, [], [], {}, b''
+        self.show_nothing()
+        self.home, self.rest = asked['home'], b''
         process = QProcess(self)
         environment = QProcessEnvironment.systemEnvironment()
         environment.insert(
@@ -132,12 +138,11 @@ class Bench(QWidget):
         process.setWorkingDirectory(str(asked['home']))
         process.readyReadStandardOutput.connect(lambda: self._read(process))
         process.finished.connect(lambda *_: self._finish(process))
-        process.start(sys.executable, ['-m', 'gruve.shape.nodes.run', f'{asked["path"]}:{asked["name"]}', '--home',
-                                       str(asked['home']), '--events', *(['--for-real'] if for_real else [])])
+        process.start(sys.executable, ['-m', 'gruve.shape.nodes.run', f'{asked["path"]}:{asked["name"]}',
+                                       '--home', str(asked['home']), '--events'])
         said = self.words.toPlainText()
-        process.write(
-            (json.dumps({'said': said, 'pretend': asked['pretend'], 'drafts': asked['drafts']}) + '\n').encode()
-        )
+        process.write((json.dumps(
+            {'said': said, 'asks': self.asks.isChecked(), 'drafts': asked['drafts']}) + '\n').encode())
         process.closeWriteChannel()
         self.process = process
         self.go.setText('Stop')
@@ -148,9 +153,11 @@ class Bench(QWidget):
         if self.process:
             process, self.process = self.process, None
             process.blockSignals(True)
-            process.kill()
-            process.finished.connect(process.deleteLater)
-            process.waitForFinished(500)
+            process.terminate()
+            if not process.waitForFinished(1000):
+                process.kill()
+                process.waitForFinished(500)
+            process.deleteLater()
             self._end({})
 
     def _read(self, process):
@@ -165,22 +172,15 @@ class Bench(QWidget):
     def _take(self, event):
         what = event['is']
         if what == 'act':
-            details = (
-                f'to {event["file"]}' if event.get('file') else f'with {event["keys"]}' if event.get('keys') else ''
-            )
-            verb = event['act'] if self.is_real else f'would {event["act"]}'
-            self.lines.append((look.MINT, f'{verb} {details}'.strip(), event['text'], event['t']))
-            self.texts.append(event['text'])
+            self.acts.append(event)
         elif what in ('failed', 'broken'):
-            self.lines.append((look.RED, event['at'] or 'It cannot run', event['text'], event.get('t', 0)))
+            self.problems.append((event['at'] or 'It cannot run', event['text']))
         elif what == 'unwired':
-            self.lines.append((look.GOLD, event['at'], event['text'], event.get('t', 0)))
+            self.problems.append((event['at'], f'waits for a wire at {event["text"]}'))
+        elif what == 'made' and event.get('facts', {}).get('not_asked'):
+            self.has_unasked = True
         if what in ('over', 'broken'):
             self.last = event
-            for pin, values in event.get('values', {}).items():
-                for value in values:
-                    self.lines.append((look.SKY, f'comes out {pin}'.strip(), value, None))
-                    self.texts.append(value)
         self.happened.emit(event)
 
     def _finish(self, process):
@@ -190,33 +190,94 @@ class Bench(QWidget):
         self.process = None
         if not self.last:
             said = bytes(process.readAllStandardError()).decode(errors='replace').strip().splitlines()
-            self.lines.append((look.RED, 'It ended by itself', said[-1] if said else 'It did not say why', None))
+            self.problems.append(('It ended by itself', said[-1] if said else 'It did not say why'))
         process.deleteLater()
         self._end(self.last)
         return None
 
     def _end(self, last):
-        self.go.setText('Rehearse')
-        if last.get('lost'):
-            self.lines.append((look.GOLD, 'The words went nowhere', 'GRUVE keeps them in the history then.', None))
+        self.go.setText('Run')
         self._show()
         self.ended.emit(last)
 
-    def _show(self):
-        self.title.setText(('Doing it…' if self.is_real else 'Rehearsing…') if self.is_running else 'What became of it')
-        self.copy.setVisible(bool(self.texts))
-        rows = []
-        for tone, what, text, at in self.lines:
-            time = f' <span style="color:{look.FAINT}">after {at:.1f} s</span>' if at is not None and at >= .05 else ''
-            rows.append(f'<p style="margin:0 0 9px 0"><span style="color:{tone}">{escape(what)}</span>{time}<br>'
-                        f'{escape(text).replace(chr(10), "<br>")}</p>')
-        if not rows:
-            rows.append(f'<p style="color:{look.FAINT}">{"…" if self.is_running else "Nothing."}</p>')
-        self.result.setHtml(''.join(rows))
-        self.result.verticalScrollBar().setValue(self.result.verticalScrollBar().maximum())
+    # What came of it ----------------------------------------------------------------------------
 
-    def _copy(self):
-        QApplication.clipboard().setText('\n'.join(self.texts[-1:]))
+    def show_detail(self, detail):
+        """More about one node: (title, text, {option: how well it fits}), or None."""
+        if detail != self.detail:
+            self.detail = detail
+            self._show()
+
+    def _show(self):
+        self.title.setText('Running…' if self.is_running else 'What came of it' if self.last else 'What comes of it')
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(0, 0, 8, 0)
+        box.setSpacing(12)
+        if self.detail:
+            title, text, scores = self.detail
+            box.addWidget(Entry(title, text, look.SKY))
+            if scores:
+                best = max(scores.values())
+                for name, value in scores.items():
+                    line = QLabel(f'{"▇" * max(1, round(14 * value))}  {name}  {value:.2f}')
+                    line.setStyleSheet(f'color: {look.MINT if value == best else look.MUTED}; font-size: 12px')
+                    box.addWidget(line)
+        if self.last.get('words'):
+            copy = QPushButton('Copy')
+            copy.clicked.connect(lambda: (QApplication.clipboard().setText(self.last['words']), copy.setText('Copied')))
+            box.addWidget(Entry('For your window', self.last['words'], look.MINT, copy, 16))
+        for event in self.acts:
+            if event['act'] != 'paste':
+                box.addWidget(self._show_act(event))
+        for at, text in self.problems:
+            box.addWidget(Entry(at, text, look.RED))
+        if self.has_unasked:
+            ask = QPushButton('Ask them')
+            ask.setToolTip(self.asks.toolTip())
+            ask.clicked.connect(lambda: (self.asks.setChecked(True), self.start()))
+            box.addWidget(Entry('No model was asked, so the words passed by them unchanged', '', look.GOLD, ask))
+        if not box.count():
+            box.addWidget(Entry(
+                '' if self.is_running else 'Nothing came of these words' if self.last else 'Ctrl+Enter runs it. What '
+                'would leave the graph, such as a line for a file, waits here for your click.', '', look.FAINT))
+        box.addStretch(1)
+        self.area.setWidget(page)
+
+    def _show_act(self, event):
+        name = name_act(event['act'], event['details'])
+        button = QPushButton(event.get('done') or name, enabled=not event.get('done'))
+        button.clicked.connect(lambda: self.carry_out(event, button))
+        return Entry('Waits for you', event['text'], look.MINT, button)
+
+    def carry_out(self, event, button):
+        """Do what a node would do. Some of it takes long, such as speaking, so it gets a thread."""
+        if event['act'] == 'copy':
+            QApplication.clipboard().setText(event['text'])
+            return self._finish_act((event, button), '')
+        button.setEnabled(False)
+
+        def work():
+            try:
+                World(self.home).act(event['act'], event['text'], **event['details'])
+            except Exception as problem:
+                self.answered.emit((event, button), str(problem) or type(problem).__name__)
+            else:
+                self.answered.emit((event, button), '')
+
+        threading.Thread(target=work, daemon=True).start()
+        return None
+
+    def _finish_act(self, of, problem):
+        event, _ = of
+        if event not in self.acts:
+            return  # Another run began in the meantime.
+        if problem:
+            self.problems.append((name_act(event['act'], event['details']), problem))
+        else:
+            event['done'] = 'Done'
+            self.done.emit(event['at'])
+        self._show()
 
     def eventFilter(self, watched, event):
         if event.type() == event.Type.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter) and (

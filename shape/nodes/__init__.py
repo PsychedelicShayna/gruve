@@ -2,7 +2,7 @@
 from functools import partial, reduce
 from itertools import accumulate, chain, islice, takewhile
 
-from .acts import append, copy, paste, show, speak, type_out
+from .acts import append, copy, paste, show, speak
 from .envelope import Envelope, Out
 from .models import Model, Text, ask, choose, matches, pick, weigh
 from .rules import each, every, first, prefer, queue, within
@@ -20,7 +20,7 @@ __all__ = [
     'ask', 'pick', 'choose', 'matches', 'weigh',
     'first', 'prefer', 'every', 'queue', 'each', 'within',
     'trim', 'replace', 'swap', 'unstumble', 'around', 'join', 'split', 'only_if',
-    'paste', 'type_out', 'copy', 'append', 'speak', 'show',
+    'paste', 'copy', 'append', 'speak', 'show',
     'pause', 'note', 'act', 'rule',
     'compose', 'partial', 'reduce', 'accumulate', 'chain', 'islice', 'takewhile',
 ]

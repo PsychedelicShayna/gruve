@@ -25,7 +25,6 @@ def second_opinion(said):
         size := length(said),
         tidied := unstumble(size.short),
         chosen := two_drafts(size.long),
-        paste(first(tidied, chosen)),
-        # both drafts would be lost without this
         append(chosen, file='what-was-chosen.md'),
+        first(tidied, chosen),
     )[-1]

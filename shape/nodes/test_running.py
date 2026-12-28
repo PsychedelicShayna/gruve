@@ -9,10 +9,10 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from . import Envelope, Out, ask, compose, node, note, pause, paste, copy, append
-from . import each, every, first, prefer, queue, within, join, split, trim, swap, unstumble, Model
+from . import Envelope, Out, around, ask, choose, compose, node, note, pause, paste, copy, append
+from . import each, every, first, prefer, queue, within, join, show, split, trim, swap, unstumble, Model
 from .running import LetGo, run as run_node
-from .world import ForReal, Rehearsal
+from .world import World
 
 started, stopped, together = [], [], []
 lock = threading.Lock()
@@ -22,7 +22,7 @@ def run(function, *args, **options):
     for record in started, stopped, together:
         record.clear()
     events = []
-    outcome = run_node(function, *args, world=Rehearsal(haste=0), tell=events.append, **options)
+    outcome = run_node(function, *args, world=World(does=False, asks=False), tell=events.append, **options)
     outcome.states = {
         event['at']: event['is'] for event in events if event['is'] not in ('act', 'took', 'gave', 'made', 'running')
     }
@@ -185,6 +185,46 @@ def last_is_out(said):
     return (a := trim(said), Out(kept=a, raw=said))[-1]
 
 
+@node(out=('low', 'high'))
+def way(said):
+    return choose(said, 'Which way?', low='This one', high='That one')
+
+
+@node
+def chosen(said):
+    return (w := way(said), a := around(w.low, before='low '), b := around(w.high, before='high '), first(a, b))[-1]
+
+
+@node
+def noted(said):
+    return append(said)
+
+
+@node
+def half_silent(said):
+    return (a := silent(said), append(said), a)[-1]
+
+
+@node
+def kept_but_broken(said):
+    return (a := broken(said), append(said), trim(a))[-1]
+
+
+@node
+def deep(said):
+    return (a := kept_but_broken(said), trim(a))[-1]
+
+
+@node
+def unwired(said):
+    return (a := pair(said), trim(a))[-1]
+
+
+@node
+def noted_anyway(said):
+    return (a := broken(said), append(prefer(a, said)))[-1]
+
+
 class Running(unittest.TestCase):
     def test_a_node_is_still_a_function(self):
         self.assertEqual(trim('  a  '), 'a')
@@ -212,7 +252,7 @@ class Running(unittest.TestCase):
     def test_words_survive_a_failure(self):
         outcome = run(safety, 'mine')
         self.assertEqual(outcome.acts, [('paste', 'mine')])
-        self.assertIn("AttributeError: 'str' object has no attribute 'nonsense' (line", outcome.failures[0][1])
+        self.assertIn("AttributeError: 'str' object has no attribute 'nonsense'", outcome.failures[0][1])
 
     def test_what_nobody_needs_never_starts(self):
         outcome = run(lazy, 'x')
@@ -250,22 +290,52 @@ class Running(unittest.TestCase):
         outcome = run(last_is_out, ' x ')
         self.assertEqual({pin: items[0].value for pin, items in outcome.values.items()}, {'kept': 'x', 'raw': ' x '})
 
-    def test_pretending(self):
-        outcome = run(lazy, 'x', pretend={'a': {'text': 'made up', 'seconds': 0}})
-        self.assertEqual(outcome.value, 'made up')
+    def test_words_pass_by_a_model_that_is_not_asked(self):
+        self.assertEqual(run(ask, 'um so I I think').value, 'um so I I think')
+        outcome = run(chosen, 'any words')
+        self.assertEqual((outcome.value, outcome.states['a']), ('low any words', 'done'))
 
-    def test_stand_ins_answer_for_models(self):
-        self.assertEqual(run(ask, 'um so I I think').value, 'So I think.')
+    def test_words_without_stumbles(self):
         self.assertEqual(unstumble('um hello hello there'), 'Hello there.')
+
+    def test_the_words_for_the_window_are_what_was_pasted_and_what_came_out(self):
+        self.assertEqual(run(paired, 'a\nb').words, 'a+a\nb\nb+a\nb')
+        self.assertEqual(run(lazy, 'x').words, 'fast x')
+        self.assertEqual(run(ways, 'x').words, 'x1')
+
+
+class Losing(unittest.TestCase):
+    """Whoever started a run has to know whether to keep the words."""
+
+    def test_nothing_was_meant_to_come_out(self):
+        for function in silent, noted, half_silent:
+            outcome = run(function, 'x')
+            self.assertEqual((outcome.words, outcome.problem), ('', ''), function)
+
+    def test_a_failure_on_the_way_to_the_end(self):
+        for function in broken, kept_but_broken, deep:
+            outcome = run(function, 'x')
+            self.assertEqual(outcome.words, '')
+            self.assertIn("no attribute 'nonsense'", outcome.problem, function)
+        self.assertIn('waits for a wire', run(unwired, 'x').problem)
+
+    def test_a_failure_that_was_dealt_with(self):
+        self.assertEqual(run(safety, 'mine').problem, '')
+        self.assertEqual(run(noted_anyway, 'mine').problem, '')
 
 
 class Leaving(unittest.TestCase):
-    def test_a_rehearsal_writes_nothing_and_the_real_thing_does(self):
+    def test_an_act_happens_only_where_it_may(self):
         with tempfile.TemporaryDirectory() as home:
-            run_node(append, 'x', world=Rehearsal(), file='notes.md')
-            self.assertEqual(list(Path(home).iterdir()), [])
-            run_node(append, 'x', world=ForReal(Path(home)), file='notes.md')
+            outcome = run_node(append, 'x', world=World(home, does=False), file='notes.md')
+            self.assertEqual((outcome.acts, list(Path(home).iterdir())), ([('append', 'x')], []))
+            run_node(append, 'x', world=World(home), file='notes.md')
             self.assertEqual((Path(home) / 'notes.md').read_text(), 'x\n')
+
+    def test_an_act_that_fails_was_not_done(self):
+        with patch('gruve.shape.nodes.world.subprocess.run', side_effect=OSError('no such program')):
+            outcome = run_node(show, 'x', world=World())
+        self.assertEqual((outcome.acts, outcome.problem), ([], 'no such program'))
 
     def test_losing_a_race_ends_a_real_request(self):
         """A server here stands in for a model that never answers. Its connection has to close at once."""
@@ -305,7 +375,7 @@ class Leaving(unittest.TestCase):
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         with tempfile.TemporaryDirectory() as home, patch('gruve.shape.filters.cleanup.clean', clean):
-            outcome = run_node(race, 'words', world=ForReal(Path(home)))
+            outcome = run_node(race, 'words', world=World(home))
         thread.join(5)
         self.assertEqual(outcome.value, 'own words')
         self.assertLess(heard['closed'] - heard['asked'], 3)

@@ -19,14 +19,12 @@ class CommandTests(unittest.TestCase):
                               input='um so jason works', capture_output=True, text=True, timeout=30)
 
     def test_the_first_run_finds_something_to_run(self):
-        for arguments in ['everyday.py'], []:
-            result = self.run_command(*arguments)
-            self.assertIn('would paste: So JSON works.', result.stderr)
-            self.assertEqual(result.returncode, 0)
+        result = self.run_command('everyday.py', '--rehearse')
+        self.assertEqual((result.stdout, result.returncode), ('um so JSON works', 0))
 
     def test_another_folder_leaves_the_usual_one_alone(self):
-        result = self.run_command('everyday.py', '--home', str(self.home / 'other'))
-        self.assertIn('would paste: So JSON works.', result.stderr)
+        result = self.run_command('everyday.py', '--rehearse', '--home', str(self.home / 'other'))
+        self.assertEqual(result.stdout, 'um so JSON works')
         self.assertEqual([path.name for path in self.home.iterdir()], ['other'])
 
 

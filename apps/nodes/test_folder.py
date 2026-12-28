@@ -14,8 +14,8 @@ class FolderTests(WindowCase):
         self.window.move_file(self.home / 'words/names.py', self.home / 'corrections.py')
         self.assertIn('from mine.corrections import fix', (self.home / 'main.py').read_text())
         self.assertIn('from mine.corrections import fix', self.text)
-        self.rehearse('jason works')
-        self.assertEqual(self.bench.texts, ['JSON works'])
+        self.run_it('jason works')
+        self.assertEqual(self.bench.last['words'], 'JSON works')
 
     def test_nothing_moves_under_unsaved_changes(self):
         self.canvas.document.replace(self.source + '\n# more\n')
@@ -51,8 +51,8 @@ class FolderTests(WindowCase):
         self.canvas.pick({'fix'})
         self.press(Qt.Key_Delete)
         self.assertEqual(self.text, NAMES)
-        self.rehearse('jason')
-        self.assertEqual(self.bench.texts, ['JSON'])
+        self.run_it('jason')
+        self.assertEqual(self.bench.last['words'], 'JSON')
 
     def test_a_double_click_on_code_goes_to_its_code(self):
         self.click(self.at('tidy'), twice=True)

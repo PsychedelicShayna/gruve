@@ -20,6 +20,7 @@ import functools
 import inspect
 import itertools
 import linecache
+from pathlib import Path
 import sys
 import threading
 import time
@@ -292,6 +293,8 @@ class Task:
         threads = []
         try:
             if self.missing:
+                self.run.failures.append((self.path, f'waits for a wire at {", ".join(self.missing)}'))
+                self.failure = self.run.failures[-1][1]
                 return self.end('unwired', text=', '.join(self.missing))
             if self.node.face.is_rule:
                 attempt.get().relay()
@@ -395,13 +398,7 @@ class Attempt:
             task.runs += 1
         task.say('running', run=task.runs)
         try:
-            pretend = self.run.pretend.get(task.path)
-            if pretend is not None:
-                self.ticket.wait(float(pretend.get('seconds') or 0))
-                self.facts['pretended'] = True
-                pin = pretend.get('out') or next(iter(task.lines), '')
-                self.settle(Out(**{pin: pretend.get('text')}) if pin else pretend.get('text'))
-            elif task.node.face.is_drawn:
+            if task.node.face.is_drawn:
                 self.draw(given)
             else:
                 values = {name: envelope if name in task.node.wants_envelope else envelope.value
@@ -499,10 +496,10 @@ class Sheet:
 class Run:
     """Everything that belongs to one time that words went through."""
 
-    def __init__(self, world, tell=None, pretend=None):
+    def __init__(self, world, tell=None):
         self.changed = threading.Condition(threading.RLock())
         self.numbers = itertools.count()
-        self.world, self.tell, self.pretend = world, tell, pretend or {}
+        self.world, self.tell = world, tell
         self.failures, self.acts = [], []
         self.began = time.monotonic()
 
@@ -514,10 +511,10 @@ class Run:
     def act(self, kind, text, **details):
         """Do something in the world: the only way that words leave."""
         task = attempt.get().task if attempt.get() else None
+        self.world.act(kind, text, **details)
         with self.changed:
             self.acts.append((kind, text))
-        self.say(task.path if task else '', 'act', act=kind, text=text, **details)
-        self.world.act(kind, text, **details)
+        self.say(task.path if task else '', 'act', act=kind, text=text, details=details)
 
 
 @dataclass
@@ -525,15 +522,28 @@ class Outcome:
     values: dict = field(default_factory=dict)    # What came out, as {output: [envelope, ...]}.
     acts: list = field(default_factory=list)      # What was done, as [(kind, text), ...].
     failures: list = field(default_factory=list)  # What went wrong, as [(node, reason), ...].
+    cause: str = ''  # What went wrong on the way to the end, if nothing came out because of it.
 
     @property
     def value(self):
         return next((envelopes[0].value for envelopes in self.values.values() if envelopes), None)
 
     @property
-    def is_lost(self):
-        """Whether the words went nowhere at all."""
-        return not self.acts and not any(self.values.values())
+    def words(self):
+        """What goes into the window, in one text: what was pasted on the way, and what came out at the end."""
+        texts = [text for kind, text in self.acts if kind == 'paste']
+        for envelopes in self.values.values():
+            for envelope in envelopes:
+                value = envelope.value
+                texts += map(str, value) if isinstance(value, tuple) else [str(value)]
+        return '\n'.join(texts)
+
+    @property
+    def problem(self):
+        """Why the words got nowhere, or '' if they did, or if the graph means nothing to come of them."""
+        if self.words:
+            return ''
+        return self.cause or (self.failures[0][1] if self.failures and not self.acts else '')
 
 
 class Node:
@@ -597,8 +607,8 @@ class Node:
             running = attempt.get()
             world = running.run.world if running else None
             outcome = run(self, *args, world=world, **options)
-            if outcome.failures and outcome.is_lost:
-                raise RuntimeError('; '.join(reason for _, reason in outcome.failures))
+            if outcome.problem:
+                raise RuntimeError(outcome.problem)
             return outcome.value if self.face.outputs in ((), ('',)) else Out(
                 **{pin: envelopes[0].value for pin, envelopes in outcome.values.items() if envelopes})
         bound = inspect.signature(self.function).bind(*args, **options)
@@ -644,12 +654,9 @@ def rule(function=None, *, at_once: bool = False) -> Any:
     return make(function) if function else make
 
 
-def run(node, *args, world=None, tell=None, pretend=None, **settings) -> Outcome:
+def run(node, *args, world=None, tell=None, **settings) -> Outcome:
     """Run a node on values, with everything that hangs on it, and wait until all of it has ended."""
-    if world is None:
-        from .world import Rehearsal
-        world = Rehearsal()
-    this = Run(world, tell, pretend)
+    this = Run(world or find_world(), tell)
     outer = Sheet(this, '', node)
     outer.node = replace_drawing(node)
     token = building.set(None)
@@ -663,7 +670,20 @@ def run(node, *args, world=None, tell=None, pretend=None, **settings) -> Outcome
     task.start()
     outer.wait()
     values = {pin: [envelope for _, envelope in tap.line.arrivals] for pin, tap in taps.items()}
-    return Outcome(values, this.acts, this.failures)
+    cause = next(filter(None, map(find_cause, taps.values())), '') if not any(values.values()) else ''
+    return Outcome(values, this.acts, this.failures, cause)
+
+
+def find_cause(tap) -> str:
+    """What went wrong on the way to here, if nothing came because of it."""
+    task = tap.line.task
+    if tap.line.arrivals or not task:
+        return ''
+    if task.failure:
+        return f'{task.path}: {task.failure}'.lstrip(': ')
+    if task.runs and not task.node.face.is_rule and not task.node.face.is_drawn:
+        return ''  # It decided to pass nothing on.
+    return next(filter(None, map(find_cause, (*task.relays, *task.taps()))), '')
 
 
 class replace_drawing:
@@ -680,9 +700,9 @@ def preview(value, most=4000):
 
 def explain(problem, node):
     """What went wrong, with the line of the person's own code where it did."""
-    rows, trace = [], problem.__traceback__
+    rows, trace, file = [], problem.__traceback__, node.function.__code__.co_filename
     while trace:
-        if trace.tb_frame.f_code.co_filename == node.function.__code__.co_filename:
+        if trace.tb_frame.f_code.co_filename == file and Path(file).parent != Path(__file__).parent:
             rows.append(trace.tb_lineno)
         trace = trace.tb_next
     said = str(problem) or type(problem).__name__
@@ -706,13 +726,14 @@ def note(**facts: Any) -> None:
 
 
 def find_world():
+    """Where this run may reach. Trying a node in plain Python does nothing outside, and asks nobody."""
     if attempt.get():
         return attempt.get().run.world
-    from .world import Rehearsal
-    return Rehearsal()
+    from .world import World
+    return World(does=False, asks=False)
 
 
 def act(kind: str, text: str, **details: Any) -> None:
-    """Do something with words outside of GRUVE. Rehearsals only show it."""
+    """Do something with words outside of the graph. While you try it out, it waits for your click."""
     running = attempt.get()
     running.run.act(kind, text, **details) if running else find_world().act(kind, text, **details)

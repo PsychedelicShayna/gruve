@@ -97,13 +97,14 @@ class CanvasTests(WindowCase):
         self.assertEqual(self.text, SOURCE)
 
     def test_wires_and_values_need_no_mouse(self):
+        self.canvas.document.replace(SOURCE.replace('paste', 'append'))
         self.canvas.pick({'said'})
         self.press(Qt.Key_W)
-        QTest.keyClicks(self.canvas.card.search, 'paste')
+        QTest.keyClicks(self.canvas.card.search, 'append')
         self.press(Qt.Key_Return, on=self.canvas.card.search)
-        self.assertIn('paste(first(tidy, said)),', self.body)
+        self.assertIn('append(first(tidy, said)),', self.body)
         self.press(Qt.Key_Escape, on=self.canvas.card)
-        paste = next(part.id for part in self.canvas.drawing.parts if part.calls == 'paste')
+        paste = next(part.id for part in self.canvas.drawing.parts if part.calls == 'append')
         self.canvas.pick({paste})
         self.press(Qt.Key_M)
         self.assertIsInstance(self.canvas.card, RuleCard)
@@ -111,9 +112,9 @@ class CanvasTests(WindowCase):
         self.canvas.pick({paste})
         self.press(Qt.Key_V)
         self.assertIsInstance(self.canvas.card, ValueCard)
-        self.canvas.card.field.setPlainText('ctrl+v')
+        self.canvas.card.field.setPlainText('log.md')
         self.press(Qt.Key_Return, on=self.canvas.card.field)
-        self.assertIn("paste(prefer(tidy, said), keys='ctrl+v'),", self.body)
+        self.assertIn("append(prefer(tidy, said), file='log.md'),", self.body)
 
     def test_a_wire_is_not_offered_where_it_would_lead_back_into_itself(self):
         self.canvas.add(self.window.shelf.library['trim'], (900, 200), after=End('tidy'))
@@ -135,13 +136,13 @@ class CanvasTests(WindowCase):
         self.assertEqual(self.body, ['paste(said),'])
 
     def test_a_value_is_changed_where_it_stands(self):
-        paste = next(part.id for part in self.canvas.drawing.parts if part.calls == 'paste')
-        self.canvas.open_value(paste, 'keys')
+        self.canvas.document.replace(SOURCE.replace('paste', 'append'))
+        self.canvas.open_value(next(part.id for part in self.canvas.drawing.parts if part.calls == 'append'), 'file')
         card = self.canvas.card
         self.assertIsInstance(card, ValueCard)
-        card.field.setPlainText('ctrl+v')
+        card.field.setPlainText('log.md')
         self.press(Qt.Key_Return, on=card.field)
-        self.assertIn("paste(tidy, keys='ctrl+v'),", self.body)
+        self.assertIn("append(tidy, file='log.md'),", self.body)
 
     def test_nodes_become_one_that_opens_and_closes(self):
         self.canvas.pick({'said'})

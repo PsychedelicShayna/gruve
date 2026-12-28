@@ -9,7 +9,7 @@ import unittest
 
 from . import loading, running
 from .shelf import LIBRARY, CannotDo, Shelf
-from .world import Rehearsal
+from .world import World
 
 NAMES = '''from gruve import *
 
@@ -113,9 +113,9 @@ class Shelves(InAFolder):
             outcome = running.run(
                 getattr(module, list(faces)[-1]),
                 'One thing. And another, which is longer than that.',
-                world=Rehearsal(haste=0),
+                world=World(does=False, asks=False),
             )
-            self.assertEqual((outcome.failures, outcome.is_lost), ([], False), path.name)
+            self.assertEqual((outcome.failures, bool(outcome.acts or outcome.words)), ([], True), path.name)
         self.assertGreaterEqual(drawn, 6)
 
 
@@ -124,46 +124,44 @@ class Running(InAFolder):
         return subprocess.run([sys.executable, '-m', 'gruve.shape.nodes.run', *arguments, '--home', self.home],
                               input=said, capture_output=True, text=True, timeout=30, env=os.environ)
 
-    def test_a_rehearsal_says_what_would_happen(self):
+    def test_it_is_a_filter(self):
+        self.assertEqual(self.run_it('words/names.py:fix').stdout, 'hello')
         result = self.run_it('main.py')
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', 'would paste: hello\n'))
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, 'hello', ''))
 
-    def test_the_one_in_use_runs_if_none_is_named(self):
-        self.assertEqual(self.run_it().returncode, 2)
-        self.shelf.remember('state', {'in_use': 'main.py'})
-        self.assertEqual(self.run_it().stderr, 'would paste: hello\n')
+    def test_it_does_what_it_says_unless_it_only_rehearses(self):
+        (self.home / 'main.py').write_text(MAIN.replace('paste(fixed)', 'append(fixed, file="log/notes.md")'))
+        result = self.run_it('main.py', '--rehearse')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', 'would append: hello\n'))
+        self.assertFalse((self.home / 'log').exists())
+        self.assertEqual(self.run_it('main.py').returncode, 0)
+        self.assertEqual((self.home / 'log/notes.md').read_text(), 'hello\n')
 
-    def test_words_that_went_nowhere_are_an_error(self):
+    def test_only_a_failure_is_an_error(self):
         (self.home / 'main.py').write_text(MAIN.replace('fix(said)', 'only_if(said, "never")'))
-        self.assertEqual(self.run_it('main.py').returncode, 1)
+        result = self.run_it('main.py')
+        self.assertEqual((result.returncode, result.stdout), (0, ''))
+        (self.home / 'words/names.py').write_text(NAMES.replace('return said', 'return said.nothing()'))
+        (self.home / 'main.py').write_text(MAIN)
+        result = self.run_it('main.py')
+        self.assertEqual((result.returncode, result.stdout), (1, ''))
+        self.assertIn("no attribute 'nothing' (line 7)", result.stderr)
         (self.home / 'main.py').write_text(MAIN + 'oh no')
         result = self.run_it('main.py')
         self.assertEqual((result.returncode, result.stderr), (1, 'invalid syntax (main.py, line 9)\n'))
 
-    def test_what_comes_out_is_written_out(self):
-        self.assertEqual(self.run_it('words/names.py:fix').stdout, 'hello')
-
-    def test_for_real(self):
-        (self.home / 'main.py').write_text(MAIN.replace('paste(fixed)', 'append(fixed, file="log/notes.md")'))
-        self.assertEqual(self.run_it('main.py', '--for-real').returncode, 0)
-        self.assertEqual((self.home / 'log/notes.md').read_text(), 'hello\n')
-
-    def test_what_is_not_saved_yet_can_be_rehearsed(self):
-        drafts = {str(self.home / 'words/names.py'): NAMES.replace('return said', 'return f"new {said}"'),
-                  str(self.home / 'main.py'): MAIN.replace('paste(fixed)', 'trimmed := trim(fixed), paste(trimmed)')}
+    def test_the_canvas_gets_events_and_acts_wait(self):
+        (self.home / 'words/names.py').write_text(NAMES.replace('return said', 'print("noise"); return said'))
+        drafts = {str(self.home / 'main.py'): MAIN.replace(
+            'paste(fixed)', 'trimmed := trim(fixed), append(trimmed, "log.md"), trimmed')}
         result = self.run_it('main.py', '--events', said=json.dumps({'said': 'hello', 'drafts': drafts}) + '\n')
         events = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual([event['text'] for event in events if event['is'] == 'act'], ['new hello'])
-        self.assertIn('trimmed', [event['at'] for event in events])
-        self.assertEqual((self.home / 'main.py').read_text(), MAIN)
-
-    def test_events(self):
-        (self.home / 'words/names.py').write_text(NAMES.replace('return said', 'print("noise"); return said'))
-        result = self.run_it('main.py', '--events', said=json.dumps({'said': 'hello'}) + '\n')
-        events = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual([event['text'] for event in events if event['is'] == 'act'], ['hello'])
-        self.assertEqual((events[-1]['is'], events[-1]['lost']), ('over', False))
+        self.assertEqual([(event['at'], event['text'], event['details']) for event in events if event['is'] == 'act'],
+                         [('append', 'hello', {'file': 'log.md'})])
+        self.assertFalse((self.home / 'log.md').exists())
+        self.assertEqual(events[-1], {'is': 'over', 'at': '', 'words': 'hello', 'problem': ''})
         self.assertIn('noise', result.stderr)
+        self.assertEqual((self.home / 'main.py').read_text(), MAIN)
 
 
 if __name__ == '__main__':

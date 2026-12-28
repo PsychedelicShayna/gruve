@@ -1,11 +1,12 @@
-"""Runs a post-processor: the words come in on stdin, and the graph decides what happens to them.
+"""Runs a post-processor: the words come in on stdin, and what the graph makes of them goes to stdout.
 
     echo "um so hello" | gruve-post-processors run everyday.py
-    echo "um so hello" | gruve-post-processors run --for-real
 
-Without --for-real it is a rehearsal: nothing is pasted, sent or written, and what would have
-happened is listed on stderr. What the graph gives back is written to stdout. The exit code is 1 if
-the words went nowhere, so whoever started it still knows to keep them.
+It does what it says: it adds to files, speaks, and asks models. Only the window is left to you: what
+the graph pastes is what is written to stdout. If it means nothing to come out, nothing is written.
+If something went wrong and nothing came out because of it, the exit code is 1.
+
+With --rehearse nothing is added, spoken or asked. What would have happened is listed on stderr.
 
 `--events` is for the canvas: one JSON object on stdin, and one for each thing that happens on stdout.
 """
@@ -17,8 +18,8 @@ import os
 from pathlib import Path
 import sys
 
-from . import loading, running, world
-from .shelf import Shelf
+from . import loading, running
+from .world import World
 
 
 def find_node(module, name, path):
@@ -41,75 +42,62 @@ def explain(problem, path):
     return f'{type(problem).__name__}: {problem}'
 
 
-def go(path, name, said, home, for_real, tell=None, pretend=None, haste=1.0):
-    where = world.ForReal(home) if for_real else world.Rehearsal(haste)
-    node = find_node(loading.load(path, home), name, path)
-    return running.run(node, said, world=where, tell=tell, pretend=pretend)
+def go(path, name, said, home, world, tell=None):
+    return running.run(find_node(loading.load(path, home), name, path), said, world=world, tell=tell)
+
+
+def follow(path, name, home):
+    """Run it for the canvas, which wants to know everything that happens."""
+    # Whatever a node prints goes to stderr, so it cannot be taken for an event.
+    out, sys.stdout = sys.stdout, sys.stderr
+
+    def tell(event):
+        print(json.dumps(event, ensure_ascii=False, default=str), file=out, flush=True)
+
+    asked = json.loads(sys.stdin.readline())
+    running.texts.update(asked.get('drafts') or {})
+    try:
+        world = World(home, does=False, asks=bool(asked.get('asks')))
+        outcome = go(path, name, asked['said'], home, world, tell)
+    except Exception as problem:
+        tell({'is': 'broken', 'at': '', 'text': explain(problem, path)})
+    else:
+        tell({'is': 'over', 'at': '', 'words': outcome.words, 'problem': outcome.problem})
+    out.flush()
 
 
 def main(arguments=None, home=None, prepare=None):
-    """`prepare` fills a folder that is not there yet."""
     parser = argparse.ArgumentParser(prog='gruve-post-processors run', description=__doc__.partition('\n')[0])
-    parser.add_argument('file', nargs='?', help='A file in your folder, or file:node for one node in it. '
-                        'Without it, the one that is marked “In use” in the window')
+    parser.add_argument('file', help='A file in your folder, or file:node for one node in it')
     parser.add_argument('--home', type=Path, default=home, help='Your folder of post-processors')
-    parser.add_argument('--for-real', action='store_true', help='Paste, write and ask models')
+    parser.add_argument('--rehearse', action='store_true', help='Do nothing outside, and ask no model. Only say what')
     parser.add_argument('--events', action='store_true', help=argparse.SUPPRESS)
     options = parser.parse_args(arguments)
     if prepare and options.home:
         prepare(options.home)
-    chosen = options.file or options.home and Shelf(options.home).recall('state').get('in_use')
-    if not chosen:
-        parser.error('say which file to run, or mark one as “In use” in the window')
-    file, _, name = chosen.partition(':')
+    file, _, name = options.file.partition(':')
     path = Path(file) if Path(file).is_absolute() or not options.home else options.home / file
     home = Path(os.path.abspath(options.home or path.parent))
-
+    code = 0
     if options.events:
-        # Whatever a node prints goes to stderr, so it cannot be taken for an event.
-        out, sys.stdout = sys.stdout, sys.stderr
-
-        def tell(event):
-            print(json.dumps(event, ensure_ascii=False, default=str), file=out, flush=True)
-
-        asked = json.loads(sys.stdin.readline())
-        running.texts.update(asked.get('drafts') or {})
+        follow(path, name, home)
+    else:
         try:
-            outcome = go(
-                path, name, asked['said'], home, options.for_real, tell, asked.get('pretend'), asked.get('haste', 1)
-            )
+            outcome = go(path, name, sys.stdin.read(), home, World(home, does=not options.rehearse,
+                                                                   asks=not options.rehearse))
         except Exception as problem:
-            tell({'is': 'broken', 'at': '', 'text': explain(problem, path)})
-        else:
-            tell(
-                {
-                    'is': 'over',
-                    'at': '',
-                    'lost': outcome.is_lost,
-                    'failures': outcome.failures,
-                    'values': {
-                        pin: [running.preview(item.value) for item in items] for pin, items in outcome.values.items()
-                    },
-                }
-            )
-        out.flush()
-        os._exit(0)  # Do not wait for what nobody wants any more, such as a request that hangs.
-
-    try:
-        outcome = go(path, name, sys.stdin.read(), home, options.for_real)
-    except Exception as problem:
-        print(explain(problem, path), file=sys.stderr)
-        return 1
-    for at, reason in outcome.failures:
-        print(f'{at or path.name}: {reason}', file=sys.stderr)
-    if not options.for_real:
-        for kind, text in outcome.acts:
-            print(f'would {kind}: {text}', file=sys.stderr)
-    for envelopes in outcome.values.values():
-        for envelope in envelopes:
-            sys.stdout.write(str(envelope.value))
+            print(explain(problem, path), file=sys.stderr)
+            return 1
+        for at, reason in outcome.failures:
+            print(f'{at or path.name}: {reason}', file=sys.stderr)
+        for kind, text in outcome.acts if options.rehearse else ():
+            if kind != 'paste':
+                print(f'would {kind}: {text}', file=sys.stderr)
+        sys.stdout.write(outcome.words + '\n' * (sys.stdout.isatty() and bool(outcome.words)))
+        code = 1 if outcome.problem else 0
     sys.stdout.flush()
-    os._exit(1 if outcome.is_lost else 0)
+    sys.stderr.flush()
+    os._exit(code)  # Do not wait for what nobody wants any more, such as a request that hangs.
 
 
 if __name__ == '__main__':

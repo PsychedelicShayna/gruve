@@ -5,6 +5,9 @@ import re
 
 from .running import node
 
+FILLERS = re.compile(r'\b(?:u+m+|u+h+|erm+|you know|I mean|basically|like,)\s*,?\s*', re.I)
+TWICE = re.compile(r"\b([\w']+)((?:[ ,]+\1\b)+)", re.I)
+
 
 @node(makes='trimmed')
 def trim(said: str):
@@ -30,8 +33,11 @@ def swap(said: str, words: str = 'cash: cache, jason: JSON'):
 @node(makes='without_stumbles')
 def unstumble(said: str):
     """Leave out um, uh, and words that were said twice in a row."""
-    from .world import tidy
-    return tidy(said)
+    said = TWICE.sub(r'\1', FILLERS.sub('', said)).strip(' ,\n')
+    said = re.sub(r'\s+', ' ', said)
+    said = re.sub(r'(^|[.!?]\s+)(\w)', lambda found: found[1] + found[2].upper(), said)
+    said = re.sub(r'\bi\b', 'I', said)
+    return said if not said or said[-1] in '.!?…' else f'{said}.'
 
 
 @node(makes='framed')

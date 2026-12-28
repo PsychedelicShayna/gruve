@@ -1,19 +1,17 @@
-"""What finally happens to the words. A graph can end in none of these, in one, or in several."""
+"""What happens to the words outside of a graph. What leads to its end needs none of these: it comes out."""
 from __future__ import annotations
 
 from .running import act, node
 
 
 @node
-def paste(said: str, keys: str = 'ctrl+shift+v') -> None:
-    """Paste the words into the window in front. Use ctrl+v for windows that are not terminals."""
-    act('paste', str(said), keys=keys)
+def paste(said: str) -> None:
+    """Send the words where the graph's own result goes: into the window that you dictate to.
 
-
-@node
-def type_out(said: str) -> None:
-    """Type the words letter by letter, for windows that do not take a paste."""
-    act('type', str(said))
+    For words that should go there from the middle of a graph, or from inside a node. GRUVE pastes
+    them the way it is set to.
+    """
+    act('paste', str(said))
 
 
 @node

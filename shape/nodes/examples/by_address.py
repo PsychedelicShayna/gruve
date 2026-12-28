@@ -15,11 +15,11 @@ def to_whom(said: str):
 
 @node
 def by_address(said):
-    """“Note to self …” goes in a file, “read back …” is spoken, and anything else is pasted."""
+    """“Note to self …” goes in a file, “read back …” is spoken too, and the rest goes into your window."""
     return (
         way := to_whom(said),
         append(way.note, file='notes.md'),
-        # what is read back also lands on the page
         speak(way.aloud),
-        paste(first(way.page, way.aloud)),
+        # what is read back also lands in your window
+        first(way.page, way.aloud),
     )[-1]

@@ -1,59 +1,63 @@
-"""Rehearsals and real runs, started from the window."""
+"""Running from the window: what it shows, what it waits with, and what it does on a click."""
 import time
 import unittest
 
 from .testing import NAMES, SOURCE, WindowCase  # First, because it skips these tests where there is no Qt.
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
-from ...shape.nodes.shelf import LIBRARY
 from ..editor.drive import wait
-from .window import find_effects
+
+LOGGED = SOURCE.replace('paste(tidy)', "append(tidy, file='log.md'),\n        tidy")
+ASKING = SOURCE.replace('unstumble(said)', "ask(said, 'Be brief.')")
+SLOW = SOURCE.replace('unstumble(said)', "slow(said)").replace(
+    '@node', '@node\ndef slow(said):\n    pause(50)\n    return said\n\n\n@node', 1)
 
 
 class BenchTests(WindowCase):
-    def test_a_rehearsal_shows_what_every_node_did(self):
-        self.rehearse('um so so it works')
-        self.assertEqual(self.bench.texts, ['So it works.'])
+    @property
+    def shown(self):
+        return ' '.join(label.text() for label in self.bench.area.widget().findChildren(QLabel))
+
+    def find_button(self, text):
+        return next(button for button in self.bench.area.widget().findChildren(QPushButton) if button.text() == text)
+
+    def test_a_run_shows_what_every_node_did(self):
+        self.run_it('um so so it works')
+        self.assertIn('So it works.', self.shown)
         paste = next(part.id for part in self.canvas.drawing.parts if part.calls == 'paste')
         self.assertEqual(self.canvas.pieces['tidy'].state.text, 'So it works.')
         self.assertEqual(self.canvas.pieces[paste].state.act, 'paste')
-        self.assertFalse(self.canvas.pieces[paste].state.is_real)
         self.assertEqual({wire.phase for wire in self.canvas.wires}, {'carried'})
+        self.find_button('Copy').click()
+        self.assertEqual(QApplication.clipboard().text(), 'So it works.')
 
-    def test_it_runs_what_is_on_screen_without_saving(self):
-        self.canvas.document.replace(SOURCE.replace('paste(tidy)', "append(tidy, file='log.md')"))
-        self.rehearse()
-        self.assertIn('would append to log.md', self.bench.result.toPlainText())
-        self.assertEqual((self.home / 'main.py').read_text(), SOURCE)
+    def test_what_would_leave_waits_for_a_click(self):
+        self.canvas.document.replace(LOGGED)
+        self.run_it('um hello')
         self.assertFalse((self.home / 'log.md').exists())
-
-    def test_for_real_it_happens(self):
-        self.canvas.document.replace(SOURCE.replace('paste(tidy)', "append(tidy, file='log.md')"))
-        self.bench.words.setPlainText('um hello')
-        self.bench.start(for_real=True)
-        wait(lambda: not self.bench.is_running, 20)
+        self.find_button('Add to log.md').click()
+        wait(lambda: any(event.get('done') for event in self.bench.acts), 10, 'adding it')
         self.assertEqual((self.home / 'log.md').read_text(), 'Hello.\n')
+        self.assertFalse(self.find_button('Done').isEnabled())
+        self.assertTrue(self.canvas.states['append'].is_done)
+        self.assertEqual((self.home / 'main.py').read_text(), SOURCE)  # It ran without having been saved.
 
-    def test_what_would_leave_is_listed_before_it_does(self):
-        path = LIBRARY / 'examples/second_opinion.py'
-        self.assertEqual(find_effects(self.window.shelf, path, 'second_opinion'), [
-            'Your words are sent to gpt-6-luna', 'Your words are sent to claude-sonnet-5-6',
-            'Text is pasted into the window in front', 'Text is added to what-was-chosen.md'])
+    def test_what_cannot_be_done_says_why(self):
+        self.canvas.document.replace(LOGGED)
+        self.run_it('um hello')
+        (self.home / 'log.md').mkdir()
+        self.find_button('Add to log.md').click()
+        wait(lambda: 'Is a directory' in self.shown, 10, 'the reason')
 
-    def test_a_pretended_answer_is_used_and_kept(self):
-        self.canvas.pick({'tidy'})
-        about = self.window.about
-        about.answer.setText('pretended words')
-        about.seconds.setValue(0)
-        about.is_pretending.setChecked(True)
-        self.rehearse()
-        self.assertEqual(self.bench.texts, ['pretended words'])
-        self.assertEqual(
-            self.window.shelf.recall('pretend'), {'main.py:main': {'tidy': {'seconds': 0, 'text': 'pretended words'}}}
-        )
+    def test_no_model_is_asked_unless_it_is_wanted(self):
+        self.canvas.document.replace(ASKING)
+        self.run_it('um hello')
+        self.assertEqual(self.bench.last['words'], 'um hello')
+        self.assertIn('No model was asked', self.shown)
+        self.assertEqual(self.canvas.pieces['tidy'].state.facts['not_asked'], True)
 
     def test_it_can_be_stopped(self):
-        self.canvas.pick({'tidy'})
-        self.window._keep_pretend('tidy', {'seconds': 50})
+        self.canvas.document.replace(SLOW)
         self.bench.start()
         wait(lambda: self.canvas.states.get('tidy') and self.canvas.states['tidy'].phase == 'running', 20)
         wait(lambda: self.canvas.pieces['tidy'].state.took > .2, what='counting the seconds')
@@ -66,8 +70,8 @@ class BenchTests(WindowCase):
     def test_an_error_in_a_node_is_shown_on_it(self):
         self.window.open(self.home / 'words/names.py')
         self.canvas.document.replace(NAMES.replace('said.replace("jason", "JSON")', 'said.nothing()'))
-        self.rehearse()
-        self.assertIn("no attribute 'nothing'", self.bench.result.toPlainText())
+        self.run_it()
+        self.assertIn("no attribute 'nothing'", self.shown)
         self.assertEqual(self.canvas.pieces['fix'].state.phase, 'failed')
 
 

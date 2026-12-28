@@ -3,7 +3,6 @@
 It holds the files that are open and passes on what happens in one part to the others. The canvas and
 the code show one document, so there is nothing to bring in step.
 """
-import ast
 from pathlib import Path
 from typing import NamedTuple
 
@@ -18,7 +17,7 @@ from . import look
 from .about import About
 from .bench import Bench
 from .canvas import Canvas
-from .cards import AddCard, Card, ModelCard, NameCard, read_model
+from .cards import AddCard, Card, ModelCard, NameCard
 from .document import Document
 from .folder import Folder, find_main
 from .source import Source
@@ -60,7 +59,7 @@ KEYS = (
     (
         'Try',
         (
-            ('Ctrl+Enter', 'Rehearse. Nothing leaves this computer'),
+            ('Ctrl+Enter', 'Run it on what you say. What would leave waits for your click'),
             ('Ctrl+S', 'Save'),
             ('F12 in the code', 'Open what is at the cursor, or choose its model'),
             ('F6', 'Next part of the window'),
@@ -94,50 +93,6 @@ class Orb(QWidget):
         look.draw_orb(painter, QPointF(20, 17), 17, self.turn)
 
 
-def find_effects(shelf, path, name, seen=None):
-    """What can happen outside if this runs for real, as sentences. It looks into every node that it can read."""
-    seen = set() if seen is None else seen
-    if (path, name) in seen:
-        return []
-    seen.add((path, name))
-    try:
-        drawing, known = shelf.draw(path, name), shelf.names(path)
-    except SyntaxError:
-        return []
-    if not drawing:
-        return [f'Your own code runs: {name}'] if not path.is_relative_to(LIBRARY) else []
-    found = []
-    for part in drawing.parts:
-        owner = known.get(part.calls)
-        if not owner:
-            continue
-        values = {setting.name: setting.value for setting in owner.face.settings}
-        values |= {socket.name: socket.value for socket in part.sockets if socket.value}
-        if owner.is_library:
-            details = (
-                f' to {ast.literal_eval(values["file"])}'
-                if part.calls == 'append' and values.get('file', '')[:1] in '\'"'
-                else ''
-            )
-            if not owner.face.outputs:
-                found.append(
-                    {
-                        'paste': 'Text is pasted into the window in front',
-                        'type_out': 'Text is typed into the window in front',
-                        'copy': 'The clipboard is replaced',
-                        'append': f'Text is added{details}',
-                        'speak': 'Text is read out loud',
-                        'show': 'A notification is shown',
-                    }.get(owner.face.name, owner.face.name)
-                )
-            for value in values.values():
-                if model := read_model(value) if value.startswith('Model(') else None:
-                    found.append(f'Your words are sent to {model["name"]}')
-        if not owner.is_library or owner.face.is_drawn:
-            found += find_effects(shelf, owner.path, owner.face.name, seen)
-    return list(dict.fromkeys(found))
-
-
 class Window(QWidget):
     def __init__(self, shelf):
         super().__init__(objectName='window')
@@ -154,7 +109,6 @@ class Window(QWidget):
         self.card = None
         self._lay_out()
         self._connect()
-        self.pretend = shelf.recall('pretend')
         self.state = shelf.recall('state')
         self.message = QLabel(self)
         self.message.hide()
@@ -162,6 +116,7 @@ class Window(QWidget):
         self.message_end.timeout.connect(self.message.hide)
         if words := self.state.get('said'):
             self.bench.words.setPlainText(words)
+        self.bench.asks.setChecked(self.state.get('asks', False))
         self.folder.in_use = self.state.get('in_use', '')
         self.folder.refresh()
         QTimer.singleShot(0, self.services.prepare)
@@ -251,14 +206,11 @@ class Window(QWidget):
         source.back_wanted.connect(self.show_source)
         about.open_wanted.connect(self.open_known)
         about.file_wanted.connect(self.open)
-        about.pretended.connect(self._keep_pretend)
         bench.began.connect(self._begin_run)
         bench.happened.connect(self._follow_run)
         bench.ended.connect(self._end_run)
-        bench.real_wanted.connect(self.ask_for_real)
-        bench.live.toggled.connect(lambda is_on: is_on and bench.start())
-        bench.again.timeout.connect(bench.start)
-        bench.words.textChanged.connect(self._run_again)
+        bench.done.connect(self.canvas.mark_done)
+        bench.asks.toggled.connect(lambda asks: self._remember(asks=asks))
         self.undo.clicked.connect(lambda: self.canvas.document.undo())
         self.redo.clicked.connect(lambda: self.canvas.document.undo(1))
         self.save.clicked.connect(self.save_now)
@@ -266,8 +218,8 @@ class Window(QWidget):
         self.help.clicked.connect(self.show_keys)
         for keys, action in (
             ('Ctrl+S', self.save_now),
-            ('Ctrl+Return', self.rehearse),
-            ('Ctrl+Enter', self.rehearse),
+            ('Ctrl+Return', self.run),
+            ('Ctrl+Enter', self.run),
             ('F1', self.show_keys),
             ('Ctrl+P', self.find_anything),
             ('F6', self._next_part),
@@ -347,13 +299,11 @@ class Window(QWidget):
     def _show_level(self, is_new_run=True):
         level = self.levels[-1]
         document = self.find_document(level.path)
-        self.canvas.pretend = self.pretend.get(self._find_root(), {})
         self.canvas.open(document, level.name, tuple(item.part for item in self.levels[1:]))
         if is_new_run and len(self.levels) == 1:
             self.canvas.forget_run()
             self.bench.stop()
             self.bench.show_nothing()
-            self._run_again()
         self.show_source()
         self._go_to_node(level.name)
         self.folder.mark(level.path, level.name)
@@ -439,6 +389,11 @@ class Window(QWidget):
         self.use.setText('In use' if is_used else 'Use this')
         self.setWindowTitle(f'{"• " if unsaved else ""}{self._find_place(root)} – Post-processors')
 
+    def _remember(self, **facts):
+        """Keep something about how the window is used, for the next time."""
+        self.state |= facts
+        self.shelf.remember('state', self.state)
+
     def _use_this(self):
         self.state['in_use'] = str(self.levels[0].path.relative_to(self.shelf.home)) if self.use.isChecked() else ''
         self.shelf.remember('state', self.state)
@@ -453,7 +408,6 @@ class Window(QWidget):
             if document is not self.canvas.document:
                 self.canvas.refresh()  # The face of a node that stands here may be another one now.
             self._show_buttons()
-            self._run_again()
         self.folder.soon.start()
 
     def _find_part_path(self, id):
@@ -470,8 +424,7 @@ class Window(QWidget):
             state = self.canvas.states.get(self._find_part_path('').rstrip('/')) if self.canvas.states else None
             return self.about.show_node(self.shelf, known.get(level.name), state=state)
         at = self._find_part_path(part.id)
-        self.about.show_node(self.shelf, known.get(part.calls), at, self.canvas.states.get(at),
-                             self.pretend.get(self._find_root(), {}).get(at), part)
+        self.about.show_node(self.shelf, known.get(part.calls), at, self.canvas.states.get(at), part)
         if not self.source.editor.surface.hasFocus():
             self.show_source()
             self.source.go_to(max(0, part.row - 1), 8)
@@ -496,9 +449,6 @@ class Window(QWidget):
 
     # Trying -------------------------------------------------------------------------------------
 
-    def _find_root(self):
-        return f'{self.find_document(self.levels[0].path).key}:{self.levels[0].name}' if self.levels else ''
-
     def _find_command(self):
         if not self.levels:
             return None
@@ -508,29 +458,13 @@ class Window(QWidget):
             'path': root.path,
             'name': root.name,
             'home': self.shelf.home,
-            'pretend': self.pretend.get(self._find_root(), {}),
             'drafts': {str(path): text for path, text in self.shelf.drafts.items()},
         }
-
-    def _keep_pretend(self, at, value):
-        known = self.pretend.setdefault(self._find_root(), {})
-        known.pop(at, None)
-        if value:
-            known[at] = value
-        self.shelf.remember('pretend', {key: value for key, value in self.pretend.items() if value})
-        self.canvas.pretend = known
-        self.canvas._show_states()
-        self._run_again()
-
-    def _run_again(self):
-        if self.bench.live.isChecked() and self.levels:
-            self.bench.again.start()
 
     def _begin_run(self, said):
         self.canvas.forget_run(said)
         self.orb.timer.start()
-        self.state['said'] = said
-        self.shelf.remember('state', self.state)
+        self._remember(said=said)
 
     def _follow_run(self, event):
         self.canvas.follow(event)
@@ -540,46 +474,12 @@ class Window(QWidget):
         self.orb.timer.stop()
         self._follow_pick(self.canvas.selection)
 
-    def ask_for_real(self):
-        root = self.levels[0]
-        effects = find_effects(self.shelf, root.path, root.name)
-        card = Card(self, 380)
-        card.add_title(f'Run {root.name} for real?')
-        for effect in effects or ['Nothing outside of this window happens']:
-            line = QLabel(f'•  {effect}', wordWrap=True)
-            line.setStyleSheet(f'color: {look.MUTED}')
-            card.box.addWidget(line)
-        needs_window = any('window in front' in effect for effect in effects)
-        go = QPushButton('Run it', objectName='go')
-        if needs_window:
-            hint = QLabel(
-                'It begins after three seconds, so you can click into the window that should get the text.',
-                wordWrap=True,
-            )
-            card.box.addWidget(hint)
-
-        def start():
-            card.close_card()
-            self._count_down(3) if needs_window else self.bench.start(for_real=True)
-
-        go.clicked.connect(start)
-        card.box.addWidget(go)
-        self._show_card(card, self.bench.real.mapToGlobal(QPoint(0, -60 - 24 * len(effects) - 60 * needs_window)))
-        go.setFocus()
-
-    def _count_down(self, seconds):
-        if seconds:
-            self.say(f'It begins in {seconds}…')
-            QTimer.singleShot(1000, lambda: self._count_down(seconds - 1))
-        else:
-            self.bench.start(for_real=True)
-
     # Files --------------------------------------------------------------------------------------
 
     def save_now(self):
         self.source.settle(self.save_all)
 
-    def rehearse(self):
+    def run(self):
         self.source.settle(self.bench.start)
 
     def save_all(self):
@@ -679,7 +579,6 @@ class Window(QWidget):
         if used == before or used.startswith(f'{before}/'):
             self.state['in_use'] = self.folder.in_use = after + used.removeprefix(before)
             self.shelf.remember('state', self.state)
-        self.pretend = self.shelf.recall('pretend')
         self._reopen(lambda path: new / path.relative_to(old) if path.is_relative_to(old) else path)
         self.say(
             f'Moved to {after}'

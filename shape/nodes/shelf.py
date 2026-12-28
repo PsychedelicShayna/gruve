@@ -341,15 +341,14 @@ class Shelf:
         half.replace(path)
 
     def _move_positions(self, before: str, after: str):
-        for name in 'positions', 'pretend':
-            known = self.recall(name)
-            moved = {
-                (
-                    after + key.removeprefix(before)
-                    if key == before or key.startswith((f'{before}:', f'{before}/'))
-                    else key
-                ): value
-                for key, value in known.items()
-            }
-            if moved != known:
-                self.remember(name, moved)
+        known = self.recall('positions')
+        moved = {
+            (
+                after + key.removeprefix(before)
+                if key == before or key.startswith((f'{before}:', f'{before}/'))
+                else key
+            ): value
+            for key, value in known.items()
+        }
+        if moved != known:
+            self.remember('positions', moved)

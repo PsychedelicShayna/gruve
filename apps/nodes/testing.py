@@ -99,9 +99,9 @@ class WindowCase(QtCase):
         """A point of the canvas with nothing near it."""
         return QPoint(60, 60)
 
-    def rehearse(self, said='um so jason works'):
+    def run_it(self, said='um so jason works'):
         self.bench.words.setPlainText(said)
         self.bench.start()
-        wait(lambda: not self.bench.is_running, 20, 'the rehearsal')
+        wait(lambda: not self.bench.is_running, 20, 'the run')
 
 

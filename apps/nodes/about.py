@@ -2,16 +2,7 @@
 from html import escape
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (
-    QCheckBox,
-    QDoubleSpinBox,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QTextBrowser,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
 
 from . import look
 from .pieces import ENDED
@@ -57,11 +48,10 @@ def write_doc(doc):
 class About(QWidget):
     open_wanted = Signal(object)          # A Known, to go to where it is written.
     file_wanted = Signal(object)
-    pretended = Signal(str, object)       # The path of a part, and {text, seconds} or None.
 
     def __init__(self, parent=None):
         super().__init__(parent, objectName='side')
-        self.known, self.at, self.is_setting = None, '', False
+        self.known, self.at = None, ''
         box = QVBoxLayout(self)
         box.setContentsMargins(14, 10, 14, 10)
         box.setSpacing(8)
@@ -70,43 +60,14 @@ class About(QWidget):
         self.page.setAccessibleName('About this node')
         self.page.anchorClicked.connect(self._follow)
         box.addWidget(self.page, 1)
-        self.pretend = QWidget()
-        rows = QVBoxLayout(self.pretend)
-        rows.setContentsMargins(0, 0, 0, 0)
-        line = QHBoxLayout()
-        self.is_pretending = QCheckBox('In a rehearsal, pretend it answers')
-        self.is_pretending.setToolTip('Try what happens with a certain answer, or when it takes long')
-        self.seconds = QDoubleSpinBox(minimum=0, maximum=60, singleStep=.5, decimals=1, suffix=' s', value=1)
-        self.seconds.setAccessibleName('How long it pretends to take')
-        line.addWidget(self.is_pretending, 1)
-        line.addWidget(QLabel('after'))
-        line.addWidget(self.seconds)
-        rows.addLayout(line)
-        self.answer = QLineEdit(placeholderText='Its own answer, only later')
-        self.answer.setAccessibleName('The answer that it pretends to give')
-        rows.addWidget(self.answer)
-        box.addWidget(self.pretend)
-        self.is_pretending.toggled.connect(self._tell)
-        self.seconds.valueChanged.connect(self._tell)
-        self.answer.textChanged.connect(self._tell)
         self.links = {}
-
-    def _tell(self, *_):
-        self.answer.setEnabled(self.is_pretending.isChecked())  # It stays there, so nothing moves under the pointer.
-        self.seconds.setEnabled(self.is_pretending.isChecked())
-        if self.is_setting:
-            return
-        value = {'seconds': self.seconds.value()} if self.is_pretending.isChecked() else None
-        if value and self.answer.text():
-            value['text'] = self.answer.text()
-        self.pretended.emit(self.at, value)
 
     def _follow(self, link):
         target = self.links.get(link.toString())
         if target:
             self.open_wanted.emit(target) if hasattr(target, 'face') else self.file_wanted.emit(target)
 
-    def show_node(self, shelf, known, at='', state=None, pretend=None, part=None):
+    def show_node(self, shelf, known, at='', state=None, part=None):
         """`at` is where it stands in the run, if it stands on the canvas."""
         self.known, self.at, self.links = known, at, {}
         page = []
@@ -150,16 +111,6 @@ class About(QWidget):
                     page.append(f'<br>Used in {names}')
             page.append('</p>')
         self.page.setHtml(''.join(page))
-        self.is_setting = True
-        has_output = bool(
-            at and known and known.kind == 'node' and shelf.true_face(known).outputs and not known.face.is_rule
-        )
-        self.pretend.setVisible(has_output)
-        self.is_pretending.setChecked(bool(pretend))
-        self.seconds.setValue((pretend or {}).get('seconds', 1))
-        self.answer.setText((pretend or {}).get('text', ''))
-        self._tell()
-        self.is_setting = False
 
     @staticmethod
     def _write_state(state):
@@ -167,7 +118,7 @@ class About(QWidget):
         if state.phase == 'running':
             words = 'working…'
         elif state.act:
-            words = state.act if state.is_real else f'would {state.act}'
+            words = f'would {state.act}'
         elif state.phase == 'failed':
             words = 'failed'
         elif state.count:

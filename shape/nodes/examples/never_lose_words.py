@@ -9,5 +9,5 @@ def never_lose_words(said):
         answer := ask(named, rules=Text('gruve/examples/cleanup.md')),
         in_time := within(answer, seconds=4),
         # named only gets its turn if nothing came in time
-        paste(prefer(in_time, named)),
+        prefer(in_time, named),
     )[-1]

@@ -352,7 +352,7 @@ class ModelCard(Card):
                 {'anthropic': 'Anthropic', 'openai': 'OpenAI', 'openrouter': 'OpenRouter'}[provider],
                 group=True,
             )
-            for _, name, _, known_for in (item for item in CATALOG if item[0] == provider):
+            for _, name, known_for in (item for item in CATALOG if item[0] == provider):
                 item = add_line(
                     self.rows, name, 'chosen' if name == self.now['name'] else '', '', (provider, name), aside=known_for
                 )

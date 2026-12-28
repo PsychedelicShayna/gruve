@@ -11,16 +11,16 @@ from .running import Ticket, attempt, find_world, node, note
 
 CLEAN = 'Fix punctuation and slips of the tongue. Keep the words and the meaning. Answer only with the text.'
 EFFORTS = 'low', 'medium', 'high', 'xhigh', 'max'
-# Provider, name, how long a stand-in takes to answer for it, and what it is known for.
+# Provider, name, and what it is known for.
 CATALOG = (
-    ('anthropic', 'claude-haiku-5-5', .9, 'quick'),
-    ('anthropic', 'claude-sonnet-5-6', 1.8, 'balanced'),
-    ('anthropic', 'claude-opus-5-6', 3.0, 'thorough'),
-    ('anthropic', 'claude-fable-5-2', 3.4, 'most thorough'),
-    ('openai', 'gpt-6-luna', .7, 'quick'),
-    ('openai', 'gpt-6.1-terra', 1.6, 'balanced'),
-    ('openai', 'gpt-6.3-astra', 2.8, 'thorough'),
-    ('openrouter', 'typesafe/jev-1.16', .3, 'only decides'),
+    ('anthropic', 'claude-haiku-5-5', 'quick'),
+    ('anthropic', 'claude-sonnet-5-6', 'balanced'),
+    ('anthropic', 'claude-opus-5-6', 'thorough'),
+    ('anthropic', 'claude-fable-5-2', 'most thorough'),
+    ('openai', 'gpt-6-luna', 'quick'),
+    ('openai', 'gpt-6.1-terra', 'balanced'),
+    ('openai', 'gpt-6.3-astra', 'thorough'),
+    ('openrouter', 'typesafe/jev-1.16', 'only decides'),
 )
 TIERS = 'standard', 'priority'
 
@@ -40,14 +40,10 @@ class Model:
 
     def __post_init__(self):
         if not self.provider:
-            known = next((provider for provider, name, *_ in CATALOG if name == self.name), None)
+            known = next((provider for provider, name, _ in CATALOG if name == self.name), None)
             if known is None:
                 raise ValueError(f'Say which provider has {self.name}, as in Model({self.name!r}, provider="openai")')
             object.__setattr__(self, 'provider', known)
-
-    @property
-    def pace(self) -> float:
-        return next((pace for _, name, pace, _ in CATALOG if name == self.name), 1.5)
 
 
 class Text:

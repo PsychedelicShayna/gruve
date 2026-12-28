@@ -26,6 +26,5 @@ def piece_by_piece(said):
         pieces := sentences(said),
         polished := polish(each(pieces)),
         # every puts them back in the order you said them
-        whole := join(every(polished), between=' '),
-        paste(whole),
+        join(every(polished), between=' '),
     )[-1]

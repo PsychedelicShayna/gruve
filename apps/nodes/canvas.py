@@ -54,7 +54,6 @@ class Canvas(QGraphicsView):
         self.selection, self.picked_wire = set(), None
         self.states, self.carried, self.said_text, self.is_over = {}, set(), '', False
         self.level = ()    # The parts that were entered to get here.
-        self.pretend = {}  # What parts pretend in a rehearsal, by the way to them.
         self.is_outside = False  # Whether this shows a node that is code, and not what is in one.
         self.card = self.press = self.pulling = self.area = None
         self.moving = QTimer(self, interval=FRAME)
@@ -1033,7 +1032,7 @@ class Canvas(QGraphicsView):
             state.count += 1
             state.facts = event.get('facts') or {}
         elif what == 'act':
-            state.act, state.text, state.is_real = event['act'], event['text'], event.get('real', False)
+            state.act, state.text = event['act'], event['text']
         else:
             state.phase = what
             if what in ('failed', 'unwired'):
@@ -1053,6 +1052,12 @@ class Canvas(QGraphicsView):
                 wire.pulses.append(0.0)
                 self.moving.start()
 
+    def mark_done(self, at):
+        """The person had the act of this node carried out."""
+        if at in self.states:
+            self.states[at].is_done = True
+            self._show_states()
+
     def end_run(self):
         for state in self.states.values():
             if state.phase == 'running':
@@ -1067,8 +1072,6 @@ class Canvas(QGraphicsView):
         for piece in self.pieces.values():
             at = here if self.is_outside or not piece.id else f'{here}/{piece.id}'.strip('/')
             piece.state = self.states.get(at, State()) if piece.id else State()
-            if isinstance(piece, Card):
-                piece.is_pretending = at in self.pretend
             if isinstance(piece, Card) and piece.inner:
                 piece.inner_states = {key.removeprefix(f'{at}/'): state for key, state in self.states.items()
                                       if key.startswith(f'{at}/') and '/' not in key.removeprefix(f'{at}/')}
