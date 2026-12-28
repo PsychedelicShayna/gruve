@@ -66,7 +66,7 @@ Nodes find their places by themselves. If you drag one, its place is noted in a 
 | Right-click anything | Whatever else can be done with it. |
 | F2, Ctrl+D, Del | Rename the wire, duplicate, delete. |
 | Ctrl+Z, Ctrl+Shift+Z | Undo and redo. Drawing and typing share one history. |
-| Wheel, Ctrl+wheel, F | Move, zoom, show everything. |
+| Wheel, Ctrl+wheel, F | Scroll, zoom, show everything. By itself, a graph is never drawn too small to read. |
 
 The source has the keys of a real Vim if [the editor](../apps/editor/README.md) finds Neovim. `:w` saves that file, and Ctrl+S saves all of them.
 

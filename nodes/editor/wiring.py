@@ -87,14 +87,16 @@ class Wiring(QObject):
         return True
 
     def leave(self, count=1):
+        """Go back to a graph before, and to the node through which somebody left it."""
         if count < len(self.trail):
+            node = self.trail[-count].node
             self._go(self.trail[:-count])
+            if node in self.canvas.cards:
+                self.canvas.reveal(node)
 
     def _go(self, trail):
         self.trail, self.module, self.graph = trail, None, None
-        self.canvas.selection = []
-        self.canvas.results = {}
-        self.canvas.follows, self.canvas.is_whole = True, False
+        self.canvas.clear()
         self.refresh()
 
     def close(self):
@@ -284,8 +286,6 @@ class Wiring(QObject):
                 sketch.add(code, function=function, source=source, slot=slot)
             if spot.place:
                 sketch.pin({sketch.selected: find_corner(spot)})
-        if spot.place:
-            self.canvas.follows = False  # Whoever chose a place wants to see it stay there.
         self.edit(change, then)
 
     @staticmethod
@@ -347,8 +347,7 @@ class Wiring(QObject):
 
     def arrange(self):
         """Forget every place that was chosen by hand."""
-        self.canvas.follows = True
-        self.edit(lambda sketch: sketch.pinned.clear())
+        self.edit(lambda sketch: sketch.pinned.clear(), self.canvas.fit)
 
     # Results ------------------------------------------------------------------------------
 

@@ -163,7 +163,7 @@ class Window(QMainWindow):
         self.library.added.connect(lambda name: self.add_function(str(LIBRARY_FILE), name))
         self.library.doubled.connect(self.add_from_library)
 
-        self.bench.node_chosen.connect(lambda id: canvas.graph and id in canvas.graph.nodes and canvas.choose([id]))
+        self.bench.node_chosen.connect(self.choose_node)
         self.bench.place_chosen.connect(self.open_place)
         self.drawing.went_back.connect(self.go_back)
         self.drawing.file_wanted.connect(lambda: self.show_source(wiring.file, 1))
@@ -329,6 +329,12 @@ class Window(QMainWindow):
         if row.kind != "folder":
             self.open_file(row.path, row.function, focuses=focuses)
 
+    def choose_node(self, id):
+        """The row of a node under the bench was clicked."""
+        if self.canvas.graph and id in self.canvas.graph.nodes:
+            self.canvas.reveal(id)
+            self.canvas.choose([id])
+
     def show_library(self, function):
         self.selected_before = self.canvas.selection
         found = next(one for one in self.library.functions if one.name == function)
@@ -488,6 +494,8 @@ class Window(QMainWindow):
         spot = spot or self.find_spot()
         if at is None:
             id = spot.source and spot.source[0]
+            if id:
+                canvas.reveal(id)
             at = canvas.mapToGlobal(canvas.to_view(canvas.places[id]).toPoint() + QPoint(60, 40) if id
                                     else QPoint(canvas.width() // 2 - 180, 60))
         wire = graph.find_wire(*spot.source) or graph.nodes[spot.source[0]].title if spot.source else ""

@@ -7,9 +7,9 @@ here, until it is let go.
 from collections import namedtuple
 import json
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSignalBlocker, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
-from PySide6.QtWidgets import QToolTip, QWidget
+from PySide6.QtWidgets import QScrollBar, QToolTip, QWidget
 
 from .cards import REACH, Card
 from .layout import Item, Wire, arrange
@@ -25,8 +25,11 @@ Drop = namedtuple("Drop", "source slot target port old at")
 Line = namedtuple("Line", "source slot target port path")
 
 FUNCTION = "application/x-gruve-function"  # What is dragged here from the lists: {"path": …, "name": …}.
-SMALLEST, LARGEST, EDGE = .3, 2, 28
-READABLE = .62  # Below this a graph is shown in part rather than as a whole, unless somebody asks for all of it.
+SMALLEST, LARGEST, EDGE = .1, 2, 28
+# Nothing is drawn smaller than this unless somebody asks for it. The smallest writing has 11 pixels at 1.
+READABLE = .92
+BAR = 10             # How thick a scroll bar is. It lies on the empty space around the graph.
+NEAR, BEAT = 32, 16  # So close to an edge, what is dragged takes the view along, every so many milliseconds.
 
 
 def make_path(points):
@@ -59,13 +62,17 @@ class Canvas(QWidget):
         self.looks, self.pins, self.results = {}, {}, {}
         self.selection, self.chosen_line = [], None  # Ids in the order they were chosen, or one (id, port).
         self.scale, self.origin = 1.0, QPointF(EDGE, EDGE)
-        self.follows = True        # The view follows the graph until somebody moves it.
-        self.is_whole = False      # Somebody asked to see everything, however small.
+        self.smallest = READABLE   # What the scale may shrink to by itself. None if somebody chose the scale.
+        self.is_moved = False      # Somebody moved the view since the graph was opened.
+        self.bars = [self._make_bar(0, Qt.Horizontal, "Scroll across"), self._make_bar(1, Qt.Vertical, "Scroll down")]
         self.is_old = False        # The source cannot be drawn right now, so this is from before.
         self.is_stale = False      # The results are from before the last change.
         self.pressed = None        # What the mouse button went down on, until it is let go.
         self.pull = None           # A wire that is being dragged: its fixed end and the free one.
         self.hovered = None
+        self.pointer = None        # Where something is dragged, until it is let go.
+        self.carrying = QTimer(self, interval=BEAT)
+        self.carrying.timeout.connect(self._carry)
 
     # What is shown -------------------------------------------------------------------------
 
@@ -78,8 +85,9 @@ class Canvas(QWidget):
         self.rebuild()
 
     def clear(self):
+        """Show nothing. The next graph begins at its beginning."""
         self.graph, self.cards, self.places, self.lines, self.selection = None, {}, {}, [], []
-        self.chosen_line = self.pull = None
+        self.results, self.chosen_line, self.pull = {}, None, None
         self.update()
 
     def show_results(self, results, *, is_stale=False):
@@ -89,7 +97,7 @@ class Canvas(QWidget):
             self.rebuild()
 
     def rebuild(self):
-        nodes, saw_all = self.graph.nodes, self.shows_all()
+        nodes, is_first, saw_all, was_settled = self.graph.nodes, not self.cards, self.shows_all(), self.is_settled()
         self.cards = {}
         for id, node in nodes.items():
             sources = [one.node and (self.graph.find_wire(one.node, one.slot) or nodes[one.node].title)
@@ -111,10 +119,10 @@ class Canvas(QWidget):
         self.places = {id: QPointF(*place) for id, place in places.items()}
         self.ends = ends
         self.draw_lines()
-        if self.follows:
-            self.fit(SMALLEST if self.is_whole else READABLE)
-        elif saw_all and not self.shows_all():  # Something moved out of view that nobody pushed there.
-            self.bring_back()
+        if is_first:
+            self.fit()
+        elif was_settled or saw_all and not self.shows_all():  # Otherwise somebody chose this place.
+            self.settle()
         self.setAccessibleDescription(", ".join(f"{id}: {node.title}" for id, node in nodes.items()))
         self.update()
 
@@ -131,7 +139,7 @@ class Canvas(QWidget):
         """Choose nodes without telling anybody, because the window already knows."""
         self.selection = [id for id in ids if self.graph and id in self.graph.nodes]
         self.chosen_line = None
-        if self.selection:
+        if self.selection and not any(map(self.shows, self.selection)):
             self.reveal(self.selection[-1])
         self.update()
 
@@ -149,43 +157,88 @@ class Canvas(QWidget):
     def find_bounds(self):
         rect = QRectF()
         for id, card in self.cards.items():
-            rect = rect.united(QRectF(self.places[id].x(), self.places[id].y(), card.width, card.height))
+            rect = rect.united(QRectF(self.places[id], QSizeF(card.width, card.height)))
         return rect
 
-    def shows_all(self):
-        rect = self.find_bounds()
+    def is_in_view(self, rect):
         return QRectF(self.rect()).contains(QRectF(self.to_view(rect.topLeft()), rect.size() * self.scale))
 
-    def bring_back(self):
-        """Move the view as little as needed to show everything again, or fit it if that is not enough."""
-        rect = self.find_bounds()
-        start, size = self.to_view(rect.topLeft()), rect.size() * self.scale
-        room = self.width() - 2 * EDGE - size.width(), self.height() - 2 * EDGE - size.height()
-        if min(room) < 0:
-            self.fit(READABLE)
-        else:
-            place = QPointF(min(max(start.x(), EDGE), EDGE + room[0]), min(max(start.y(), EDGE), EDGE + room[1]))
-            self.origin += place - start
+    def shows(self, id):
+        return self.is_in_view(QRectF(self.places[id], QSizeF(self.cards[id].width, self.cards[id].height)))
 
-    def fit(self, smallest=SMALLEST):
-        """Bring everything into view, or as much as fits when it is drawn no smaller than this."""
+    def shows_all(self):
+        return self.is_in_view(self.find_bounds())
+
+    def find_room(self):
+        """The scale at which everything just fits, across and down."""
         rect = self.find_bounds()
-        if rect.isEmpty() or self.width() < 60 or self.height() < 60:
-            return
-        room = min((self.width() - 2 * EDGE) / rect.width(), (self.height() - 2 * EDGE) / rect.height())
-        self.scale = min(max(room, smallest), 1.0)
-        self.origin = QPointF(self.width() / 2, self.height() / 2) - rect.center() * self.scale
-        if room < smallest:  # The beginning of a graph says most about it, and the selected node even more.
-            start = rect.topLeft() * self.scale
-            self.origin = QPointF(max(self.origin.x(), EDGE - start.x()), max(self.origin.y(), EDGE - start.y()))
-            if self.selection:
-                self.reveal(self.selection[-1])
+        if rect.isEmpty():
+            return 1.0, 1.0
+        return (self.width() - 2 * EDGE) / rect.width(), (self.height() - 2 * EDGE) / rect.height()
+
+    def find_limits(self):
+        """Where the origin belongs, as (lowest, highest) across and down.
+
+        In between, everything is in view if it fits. If it does not, no space is left empty.
+        """
+        rect = self.find_bounds()
+        return [sorted((EDGE - start * self.scale, room - EDGE - end * self.scale)) for start, end, room in (
+            (rect.left(), rect.right(), self.width()), (rect.top(), rect.bottom(), self.height()))]
+
+    def find_settled(self, origin):
+        """The closest place to this one where the origin belongs."""
+        across, down = self.find_limits()
+        return QPointF(min(max(origin.x(), across[0]), across[1]), min(max(origin.y(), down[0]), down[1]))
+
+    def is_settled(self):
+        return bool(self.cards) and (self.find_settled(self.origin) - self.origin).manhattanLength() < 1
+
+    def look_from(self, origin):
+        """Move the view, and the scroll bars with it. There is one where the graph is larger than the view."""
+        self.origin = origin
+        for bar, value, (low, high), room in zip(self.bars, origin.toTuple(), self.find_limits(), self.find_room()):
+            with QSignalBlocker(bar):
+                bar.setRange(0, round(high - low))
+                bar.setPageStep(self.width() if bar.orientation() == Qt.Horizontal else self.height())
+                bar.setValue(round(high - value))
+            bar.setVisible(room < self.scale)
         self.update()
+
+    def change_scale(self, scale, point):
+        """Draw larger or smaller around a point of the view, which stays where it is."""
+        fixed = self.to_scene(point)
+        self.scale = scale
+        self.look_from(point - fixed * scale)
+
+    def fit(self, smallest=READABLE):
+        """Bring everything into view, or the beginning of a graph that would be drawn smaller than this then."""
+        self.smallest, self.is_moved = smallest, False
+        if not self.cards or min(self.width(), self.height()) < 60:
+            return
+        across, down = self.find_room()
+        self.scale = min(max(min(across, down), smallest), 1.0)
+        middle = self.rect().toRectF().center()
+        origin = middle - self.find_bounds().center() * self.scale
+        if across < self.scale:
+            origin.setX(self.width())  # As far to the right as it goes.
+        if down < self.scale:
+            first = next(iter(self.cards))
+            origin.setY(middle.y() - (self.places[first].y() + self.cards[first].height / 2) * self.scale)
+        self.look_from(self.find_settled(origin))
+        if self.selection:
+            self.reveal(self.selection[-1])
+
+    def settle(self):
+        """After a change, move the view as little as needed to have everything in it, if that is possible."""
+        if self.smallest:
+            scale = max(min(self.find_room()), self.smallest)
+            if scale < self.scale:
+                self.change_scale(scale, self.rect().toRectF().center())
+        self.look_from(self.find_settled(self.origin))
 
     def show_all(self):
         """Bring everything into view, however small that makes it."""
-        self.follows = self.is_whole = True
-        self.fit()
+        self.fit(SMALLEST)
 
     def reveal(self, id):
         """Move the view as little as needed to show a node."""
@@ -193,7 +246,7 @@ class Canvas(QWidget):
         width, height = card.width * self.scale, card.height * self.scale
         x = min(max(place.x(), 20), max(self.width() - width - 20, 20))
         y = min(max(place.y(), 20), max(self.height() - height - 20, 20))
-        self.origin += QPointF(x - place.x(), y - place.y())
+        self.look_from(self.origin + QPointF(x, y) - place)
 
     def to_view(self, point):
         return point * self.scale + self.origin
@@ -201,17 +254,42 @@ class Canvas(QWidget):
     def to_scene(self, point):
         return (QPointF(point) - self.origin) / self.scale
 
-    def zoom(self, factor, middle):
-        scale = min(max(self.scale * factor, SMALLEST), LARGEST)
-        fixed = self.to_scene(middle)
-        self.scale, self.follows, self.is_whole = scale, False, False
-        self.origin = QPointF(middle) - fixed * scale
-        self.update()
+    def zoom(self, factor, point):
+        self.smallest, self.is_moved = None, True
+        self.change_scale(min(max(self.scale * factor, SMALLEST), LARGEST), QPointF(point))
+
+    def scroll_by(self, step):
+        """Move the view, but only to where there is something to see."""
+        origin, settled = [], self.find_settled(self.origin)
+        for value, by, back, limits, room in zip(self.origin.toTuple(), step.toTuple(), settled.toTuple(),
+                                                 self.find_limits(), self.find_room()):
+            ends = value, *(limits if room < self.scale else [back])
+            origin.append(min(max(value + by, min(ends)), max(ends)))
+        self.is_moved = True
+        self.look_from(QPointF(*origin))
+
+    def _make_bar(self, index, direction, title):
+        def follow(value):
+            origin = [*self.origin.toTuple()]
+            origin[index] = self.find_limits()[index][1] - value
+            self.is_moved = True
+            self.look_from(QPointF(*origin))
+        bar = name(QScrollBar(direction, self), title)
+        bar.setSingleStep(40)
+        bar.setCursor(Qt.ArrowCursor)
+        bar.valueChanged.connect(follow)
+        bar.hide()
+        return bar
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self.follows and self.graph:
-            self.fit(SMALLEST if self.is_whole else READABLE)
+        across, down = self.bars
+        across.setGeometry(0, self.height() - BAR, self.width() - BAR, BAR)
+        down.setGeometry(self.width() - BAR, 0, BAR, self.height() - BAR)
+        if self.cards and self.is_moved:
+            self.settle()
+        elif self.cards:
+            self.fit(self.smallest)
 
     def hold(self, spot=None):
         """Keep showing a wire that was pulled to a free place, until the node for it is chosen. Or let go of it."""
@@ -379,20 +457,26 @@ class Canvas(QWidget):
 
     def mouseMoveEvent(self, event):
         point = event.position()
-        if not self.pressed:
-            found = self.find(point)
-            hovered = found[1] if found and found[0] == "node" else None
-            self.setCursor(Qt.CrossCursor if found and found[0] in ("in", "out")
-                           else Qt.PointingHandCursor if found and found[0] == "wire" else Qt.ArrowCursor)
-            if hovered != self.hovered:
-                self.hovered = hovered
-                self.update()
+        if self.pressed:
+            if not self.pressed["moved"] and (point - self.pressed["at"]).manhattanLength() < 5:
+                return
+            if not self.pressed["moved"]:
+                self.pressed |= {"moved": True, "origin": QPointF(self.origin)}
+            self._drag_to(point)
+            if self.pressed["kind"] != "pan":
+                self._carry_from(point)
             return
+        found = self.find(point)
+        hovered = found[1] if found and found[0] == "node" else None
+        self.setCursor(Qt.CrossCursor if found and found[0] in ("in", "out")
+                       else Qt.PointingHandCursor if found and found[0] == "wire" else Qt.ArrowCursor)
+        if hovered != self.hovered:
+            self.hovered = hovered
+            self.update()
+
+    def _drag_to(self, point):
+        """Something is held and the pointer is here now, or the view moved under it."""
         step = point - self.pressed["at"]
-        if not self.pressed["moved"] and step.manhattanLength() < 5:
-            return
-        if not self.pressed["moved"]:
-            self.pressed |= {"moved": True, "origin": QPointF(self.origin)}
         if self.pull:
             found = self.find(point)
             over = found[1] if found and found[0] in ("node", "in", "out") else None
@@ -400,24 +484,40 @@ class Canvas(QWidget):
             self.pull |= {"free": self.to_scene(point), "over": over if over != fixed else None}
         elif self.pressed["kind"] == "node":
             for id, start in self.pressed["from"].items():
-                self.places[id] = start + step / self.scale
+                self.places[id] = start + (step - self.origin + self.pressed["origin"]) / self.scale
             self.routes = {number: () if {source, target} & self.pressed["from"].keys() else self.routes.get(number, ())
                            for number, (source, _, target, _) in enumerate(self.ends)}
             self.draw_lines()
         elif self.pressed["kind"] == "pan":
-            self.follows = False
-            self.origin = self.pressed["origin"] + step
+            self.is_moved = True
+            self.look_from(self.pressed["origin"] + step)
         self.update()
+
+    def _carry_from(self, point):
+        """Something is dragged here. Close to an edge it takes the view along, as far as there is something."""
+        self.pointer = point
+        if not self.carrying.isActive():
+            self.carrying.start()
+
+    def _carry(self):
+        if self.pointer is None:
+            self.carrying.stop()
+            return
+        push = [min(max(NEAR - at, 0), 2 * NEAR) - min(max(at - room + NEAR, 0), 2 * NEAR)
+                for at, room in zip(self.pointer.toTuple(), self.size().toTuple())]
+        if any(push):
+            self.scroll_by(QPointF(*push) / 4)
+            if self.pressed:
+                self._drag_to(self.pointer)
 
     def mouseReleaseEvent(self, event):
         pressed, self.pressed = self.pressed, None
-        pull, self.pull = self.pull, None
+        pull, self.pull, self.pointer = self.pull, None, None
         if not pressed:
             return
         if pull and pressed["moved"]:
             self._drop_pull(pull, event.position(), event.globalPosition().toPoint())
         elif pressed["kind"] == "node" and pressed["moved"]:
-            self.follows = False
             self.moved.emit({id: (self.places[id].x(), self.places[id].y()) for id in pressed["from"]})
         elif pressed["kind"] == "node" and pressed["may_drag"]:
             self.choose([pressed["id"]])
@@ -452,7 +552,7 @@ class Canvas(QWidget):
         if event.button() != Qt.LeftButton:
             return
         found = self.find(event.position())
-        self.pressed = self.pull = None
+        self.pressed = self.pull = self.pointer = None
         if not found:
             self.add_wanted.emit(self.make_spot(event.position()), event.globalPosition().toPoint())
         elif found[0] == "wire":
@@ -473,6 +573,7 @@ class Canvas(QWidget):
         if event.reason() == event.Reason.Keyboard and self.selection:
             id = self.selection[-1]
             card = self.cards[id]
+            self.reveal(id)
             point = self.to_view(self.places[id] + QPointF(card.width / 2, card.height / 2)).toPoint()
         found, at = self.find(QPointF(point)), self.mapToGlobal(point)
         if not found:
@@ -494,10 +595,11 @@ class Canvas(QWidget):
             self.zoom(1.0015 ** turned.y(), event.position())
         else:
             step = event.pixelDelta() if not event.pixelDelta().isNull() else turned / 2
-            step = QPoint(step.y(), step.x()) if event.modifiers() & Qt.ShiftModifier else step
-            self.follows = False
-            self.origin += QPointF(step)
-            self.update()
+            across, down = self.find_room()
+            is_only_wide = across < self.scale <= down and not step.x()  # The wheel goes the only way there is.
+            self.scroll_by(step.transposed() if event.modifiers() & Qt.ShiftModifier or is_only_wide else step)
+            if self.pressed and self.pointer is not None:
+                self._drag_to(self.pointer)
         event.accept()
 
     # Functions that are dragged here from the lists --------------------------------------------
@@ -507,9 +609,14 @@ class Canvas(QWidget):
             event.acceptProposedAction()
 
     def dragMoveEvent(self, event):
+        self._carry_from(event.position())
         event.acceptProposedAction()
 
+    def dragLeaveEvent(self, event):
+        self.pointer = None
+
     def dropEvent(self, event):
+        self.pointer = None
         found = self.find(event.position())
         spot = self.make_line_spot(found[1]) if found and found[0] == "wire" else self.make_spot(event.position())
         self.setFocus()
@@ -525,7 +632,7 @@ class Canvas(QWidget):
         elif event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.selection:
             self.opened.emit(self.selection[-1])
         elif event.key() == Qt.Key_Escape:
-            self.pull = self.pressed = None
+            self.pull = self.pressed = self.pointer = None
             self.choose([])
             self.update()
         else:

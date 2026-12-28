@@ -3,13 +3,14 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from .testing import WindowCase, click, drag, press, send_mouse  # This skips all tests where there is no Qt.
+from .testing import WindowCase, click, drag, press, send_mouse, turn_wheel  # This skips all without Qt.
 
 from PySide6.QtCore import QEvent, QPointF, Qt
 
 from gruve.apps.editor import neovim
+from gruve.apps.editor.drive import wait
 from gruve.nodes.editor import menus
-from gruve.nodes.editor.canvas import Spot
+from gruve.nodes.editor.canvas import READABLE, Spot
 
 NOTES = '''\
 from gruve.nodes import *
@@ -145,6 +146,7 @@ class Canvas(WindowCase):
         self.window.add_function("notes.py", "polish", Spot((300, 150)))
         self.settle()
         self.assertEqual(self.canvas.to_view(self.canvas.places["return"]), place)  # There is room for both.
+        self.choose(menus.make_blank_menu(self.window, Spot(None), self.window.pos()), "Show everything")
         for name in ("shout", "polish"):  # Each of them pushes the return further away.
             self.window.add_function("notes.py", name, Spot(None, ("loud", None), ("paste", "text")))
             self.settle()
@@ -178,6 +180,66 @@ class Canvas(WindowCase):
             self.assertEqual(self.canvas.selection, [id])
         press(self.canvas, "<Esc>")
         self.assertEqual(self.canvas.selection, [])
+
+
+class View(WindowCase):
+    """What there is to see of a graph that is much wider than the canvas."""
+
+    def setUp(self):
+        super().setUp()
+        lines = [f"    loud_{number + 1} = shout(loud_{number})\n" for number in range(1, 9)]
+        self.write("notes.py", NOTES.partition("@graph")[0] + "@graph\ndef process(heard):\n"
+                   f"    loud_1 = shout(heard)\n{''.join(lines)}    return paste(loud_9)\n")
+        self.start("notes.py")
+        self.across, self.down = self.canvas.bars
+
+    def test_it_begins_at_the_beginning_in_a_size_that_can_be_read(self):
+        self.assertEqual(self.canvas.scale, READABLE)
+        self.assertEqual((self.canvas.shows("heard"), self.canvas.shows("paste")), (True, False))
+        self.assertEqual((self.across.isVisible(), self.down.isVisible()), (True, False))
+        self.choose(menus.make_blank_menu(self.window, Spot(None), self.window.pos()), "Show everything")
+        self.assertTrue(self.canvas.shows_all())
+        self.assertLess(self.canvas.scale, READABLE)
+        self.assertFalse(self.across.isVisible())
+
+    def test_the_wheel_goes_the_only_way_there_is_and_no_further(self):
+        height = self.find_middle("heard").y()
+        for _ in range(60):
+            turn_wheel(self.canvas, -1)
+        self.assertEqual((self.canvas.shows("heard"), self.canvas.shows("return")), (False, True))
+        self.assertEqual(self.find_middle("heard").y(), height)
+        self.assertTrue(self.canvas.is_settled())
+        self.assertEqual(self.across.value(), self.across.maximum())
+        self.across.setValue(0)
+        self.assertTrue(self.canvas.shows("heard"))
+
+    def test_the_view_stays_where_somebody_works(self):
+        self.canvas.select(["loud_6"])
+        origin = self.canvas.origin
+        self.assertTrue(self.canvas.shows("loud_6"))
+        self.window.buffers.edit("notes.py", lambda text: text.replace("loud_3", "loud_z"))
+        self.settle()
+        self.assertEqual(self.canvas.origin, origin)
+        self.window.trying.run()
+        wait(lambda: self.window.trying.done, what="the run")
+        self.settle()
+        self.assertEqual(self.canvas.origin, origin)
+        self.window.bench.node_chosen.emit("paste")
+        self.assertTrue(self.canvas.shows("paste"))
+        self.wiring.delete(["loud_7", "loud_8", "loud_9"])
+        self.settle()
+        self.assertTrue(self.canvas.is_settled())  # No empty space is left where they were.
+
+    def test_what_is_dragged_to_an_edge_takes_the_view_along(self):
+        start, edge = self.find_out("heard"), QPointF(self.canvas.width() - 4, 200)
+        send_mouse(self.canvas, QEvent.MouseButtonPress, start)
+        send_mouse(self.canvas, QEvent.MouseMove, edge)
+        wait(lambda: self.canvas.shows("return"), what="the end of the graph")
+        self.assertEqual(self.canvas.pull["free"], self.canvas.to_scene(edge))
+        send_mouse(self.canvas, QEvent.MouseMove, self.find_in("loud_9", "text"))
+        send_mouse(self.canvas, QEvent.MouseButtonRelease, self.find_in("loud_9", "text"), held=Qt.NoButton)
+        self.choose(self.find_menu(), "Replace loud_8")
+        self.assertIn("loud_9 = shout(heard)", self.read_body())
 
 
 if __name__ == "__main__":

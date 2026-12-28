@@ -10,8 +10,8 @@ from gruve.apps.editor.drive import find_keys, wait
 from gruve.apps.editor.testing import QtCase
 from gruve.nodes.testing import FolderCase
 
-from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMenu, QPushButton
 
 
@@ -39,6 +39,13 @@ def drag(widget, start, end):
     for part in (.1, .5, 1):
         send_mouse(widget, QEvent.MouseMove, start + (end - start) * part)
     send_mouse(widget, QEvent.MouseButtonRelease, end, held=Qt.NoButton)
+
+
+def turn_wheel(widget, notches, held=Qt.NoModifier):
+    """Turn the wheel over the middle of a widget: up, or down if `notches` is negative."""
+    middle = QPointF(widget.rect().center())
+    QApplication.sendEvent(widget, QWheelEvent(middle, QPointF(widget.mapToGlobal(middle.toPoint())), QPoint(),
+                                               QPoint(0, 120 * notches), Qt.NoButton, held, Qt.NoScrollPhase, False))
 
 
 class WindowCase(FolderCase, QtCase):

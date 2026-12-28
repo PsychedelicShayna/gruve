@@ -36,6 +36,10 @@ QFrame[look="popup"] { background:#1b2331; border:1px solid #46566c; border-radi
 QFrame[look="banner"] { background:#382f22; border:1px solid #6d5a35; border-radius:8px; }
 QFrame[look="side"] { background:#171d27; }
 QMenu::item { padding:6px 22px 6px 12px; }
+QScrollBar:horizontal { border:0; background:transparent; height:8px; margin:1px; }
+QScrollBar::handle:horizontal { background:#455367; min-width:35px; border-radius:3px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background:none; }
 QMenu::item:disabled { color:#6d7a8d; }
 QMenu::separator { height:1px; background:#303d4d; margin:4px 8px; }
 """
