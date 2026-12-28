@@ -73,7 +73,7 @@ def run_in(home, tests):
     env['PATH'] = path_in_test(env.get('PATH', os.defpath))
     env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(HERE), env.get('PYTHONPATH')]))
     began = time.monotonic()
-    result = subprocess.run([sys.executable, HERE / 'contain.py', sys.executable, '-P', '-m', 'unittest', *tests],
+    result = subprocess.run([sys.executable, HERE / 'contain.py', sys.executable, '-P', HERE / 'run_group.py', *tests],
                             cwd=ROOT, env=env, capture_output=True, text=True)
     return result, time.monotonic() - began
 

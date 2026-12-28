@@ -34,6 +34,40 @@ def running(pid):
         return False
 
 
+class OptionalTests(unittest.TestCase):
+    """Use the same named-test launcher as a real job, with no dependency on a particular Qt install."""
+    def group(self, *names):
+        from .python.run_tests import run_in
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base/'optional.py').write_text('import unittest\nraise unittest.SkipTest("Qt is optional")\n')
+            (base/'broken.py').write_text('raise ImportError("invalid adapter import")\n')
+            (base/'present.py').write_text(
+                'import unittest\n'
+                'class Example(unittest.TestCase):\n'
+                '    def test_present(self): print("ran the test")\n'
+                '    def test_failure(self): self.fail("deliberate failure")\n')
+            with patch.dict(os.environ, PYTHONPATH=folder):
+                result, _ = run_in(folder, list(names))
+        return result
+
+    def test_explicit_skip_at_import_does_not_hide_the_other_named_tests(self):
+        for optional in ('optional', 'optional.Example.test_missing'):
+            with self.subTest(name=optional):
+                result = self.group(optional, 'present.Example.test_present')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('ran the test', result.stdout)
+                self.assertIn('Ran 2 tests', result.stderr)
+                self.assertIn('skipped=1', result.stderr)
+
+    def test_missing_imports_and_failures_still_fail_the_job(self):
+        for name, message in [('broken', 'invalid adapter import'), ('present.Example.test_failure', 'deliberate failure')]:
+            with self.subTest(name=name):
+                result = self.group('optional', name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+
 class SafeguardTests(unittest.TestCase):
     def test_a_test_gets_nothing_of_the_users(self):
         self.assertEqual(os.environ['GRUVE_TEST'], '1')
