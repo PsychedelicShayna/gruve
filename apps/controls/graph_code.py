@@ -1,0 +1,154 @@
+"""Vim, completions and the functions actually called by the open Python file."""
+import re
+
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtWidgets import QDialog, QMenu, QWidget
+
+from ..editor import CodeEditor
+from ...post.files import references
+from . import graph_reference as ref
+from .insertion import bind_insert
+from .script_editor import services
+from .theme import Button, box, line
+
+
+class Source(QWidget):
+    action = Signal(str, object)
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.doc = None
+        self.opening = False
+        self.code = code = CodeEditor(services(page.shell))
+        code.surface.setAccessibleName("Post-processor source")
+        code.surface.viewport().installEventFilter(self)
+        self.model = Button("Model…", self.choose_model, name="Edit model arguments")
+        self.links = Button("Links ▾", self.links_menu, name="Open referenced files")
+        self.define = Button("Definition", self.definition, "link", name="Go to definition")
+        self.define.setToolTip("Open the definition under the cursor   F12")
+        self.insert = bind_insert(page, code, lambda: self.doc and (self.doc.path, self.doc.stamp))
+        self.dictate = Button("Insert dictation", self.insert)
+        self.dictate.setToolTip("Ctrl+Shift+I")
+        self.vim = Button("Vim", self.toggle_vim)
+        self.vim.setCheckable(True)
+        self.vim.setChecked(code.wants_vim)
+        column = box(self, vertical=True, gap=6)
+        column.addWidget(code, 1)
+        column.addLayout(line(self.define, self.links, self.model, None, self.dictate, self.vim, gap=4))
+        self.timer = QTimer(self, interval=160, singleShot=True)
+        self.timer.timeout.connect(self.index)
+        code.changed.connect(self.edited)
+        code.cursor_moved.connect(self.moved)
+        code.save_requested.connect(page.save)
+        code.close_requested.connect(lambda force: self.action.emit("close", force))
+
+    def toggle_vim(self):
+        self.code.services.wants_vim = self.vim.isChecked()
+        self.code.set_vim(self.vim.isChecked())
+        self.code.setFocus()
+
+    def show_doc(self, document):
+        self.opening = True
+        try:
+            lang = {".py": "python", ".md": "markdown", ".json": "json"}.get(document.path.suffix, "text")
+            self.doc = document
+            cursor = document.cursor
+            self.code.open(document.source, lang, document.path.name, read_only=document.readonly)
+            if cursor != (0, 0):
+                self.code.go_to(*cursor)
+                if document.readonly:
+                    QTimer.singleShot(0, self, lambda: self.reveal(document, cursor))
+            self.dictate.setVisible(not document.readonly)
+            self.define.setVisible(document.python)
+            self.index()
+        finally:
+            self.opening = False
+
+    def edited(self):
+        if self.opening or not self.doc or self.doc.readonly or self.doc.graph:
+            return
+        self.timer.start()
+        self.action.emit("changed", None)
+
+    def index(self):
+        text = self.code.text() if self.doc.python else ""
+        self.calls = ref.calls(text)
+        self.paths = references(text)
+        self.model.setVisible(bool(self.calls) and not self.doc.readonly)
+        self.links.setVisible(bool(self.paths) and self.doc.path.is_relative_to(self.page.root))
+        self.model.setToolTip("Change arguments on this call, or double-click Model in the source.")
+
+    def reveal(self, document, cursor):
+        if self.doc is document and not self.page.departed:
+            view = self.code.surface.view
+            view.put_on_top(view.find_row(max(0, cursor[0] - 3), 0))
+
+    def moved(self, row, col):
+        if self.doc and not self.opening:
+            self.doc.cursor = (row, col)
+
+    def definition(self):
+        row, col = self.doc.cursor
+        lines = self.code.text().splitlines()
+        if row < len(lines):
+            for item in re.finditer(r"\w+", lines[row]):
+                if item.start() <= col <= item.end() and item[0] in ref.ENTRIES:
+                    self.action.emit("definition", item[0])
+                    return
+        self.page.sidebar.tab(1)
+        self.page.shell.notify("Place the cursor on an imported GRUVE function, or choose one in Reference.")
+
+    def links_menu(self):
+        self.index()
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        for item in dict.fromkeys(p.path for p in self.paths):
+            menu.addAction(item).triggered.connect(
+                lambda _, path=item: self.action.emit("open", self.doc.path.parent / path))
+        menu.popup(self.links.mapToGlobal(self.links.rect().bottomLeft()))
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.MouseButtonDblClick and self.doc and self.doc.python and not self.doc.readonly:
+            cursor = self.code.surface.cursorForPosition(event.position().toPoint())
+            text = self.code.text()
+            hit = ref.at_cursor(text, cursor.blockNumber(), cursor.positionInBlock())
+            if hit:
+                self.modify(text, hit)
+                return True
+        return super().eventFilter(watched, event)
+
+    def choose_model(self):
+        def read(text):
+            if text is None:
+                return
+            calls = ref.calls(text)
+            if not calls:
+                self.index()
+                return
+            current = ref.at_cursor(text, *self.doc.cursor)
+            if current or len(calls) == 1:
+                self.modify(text, current or calls[0])
+                return
+            menu = QMenu(self)
+            menu.setAttribute(Qt.WA_DeleteOnClose)
+            for call in calls:
+                title = f"Line {call.line}   ·   {call.options['model']}"
+                menu.addAction(title).triggered.connect(lambda _, item=call: self.modify(text, item))
+            menu.popup(self.model.mapToGlobal(self.model.rect().bottomLeft()))
+        self.code.read(read)
+
+    def modify(self, text, call):
+        dialog = ref.ModelDialog(self, call)
+        if dialog.exec() == QDialog.Accepted:
+            try:
+                if text != self.code.text():
+                    raise ValueError("The source changed while the form was open. Try again.")
+                settings = dialog.options()
+                if not settings.get("model"):
+                    raise ValueError("Enter a model name.")
+                self.code.replace_all(call.rewrite(text, settings))
+            except ValueError as error:
+                self.page.shell.warn(str(error))
+        dialog.deleteLater()
+        self.code.setFocus()

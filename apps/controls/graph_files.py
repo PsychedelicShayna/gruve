@@ -1,0 +1,270 @@
+"""Local files and the callable library live in different, always reachable tabs."""
+from pathlib import Path
+
+from PySide6.QtCore import QMimeData, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView, QFrame, QLineEdit, QMenu, QStackedWidget, QTreeWidget, QTreeWidgetItem, QWidget,
+)
+
+from ...post.studio import DEMOS
+from .graph_canvas import MIME, VIOLET
+from .theme import Button, GOLD, MINT, MUTED, SKY, box, font, line, note, pen, rule
+
+STYLE = """
+QFrame#library {background:#19212d; border:1px solid #303e51; border-radius:12px;}
+QTreeWidget {background:transparent; border:0; outline:none;}
+QTreeWidget::item {padding:4px 0px; border-radius:5px;}
+QTreeWidget::item:selected {background:#284342; color:#c4f9e5;}
+QTreeWidget::item:hover {background:#263648;}
+QFrame#library QPushButton {padding:5px 7px;}
+"""
+TINT = {"Folder": GOLD, "Python": SKY, "Post-processor": VIOLET, "Markdown": MINT,
+        "Action": "#f1a990", "Example": MINT}
+
+
+def icon(kind):
+    pixmap = QPixmap(38, 38)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.Antialiasing)
+    col = TINT.get(kind, MUTED)
+    base = QColor(col)
+    base.setAlpha(32)
+    p.setBrush(base)
+    p.setPen(pen(col, 1.2))
+    if kind == "Folder":
+        p.drawRoundedRect(QRectF(2, 5, 15, 11), 2, 2)
+        p.drawLine(QPointF(3, 3), QPointF(8, 3))
+        p.drawLine(3, 7, 16, 7)
+    elif kind in ("Post-processor", "Example"):
+        p.drawLine(5, 9, 13, 5)
+        p.drawLine(5, 9, 13, 14)
+        p.setBrush(QColor(col))
+        for x, y in ((4, 9), (14, 4), (14, 14)):
+            p.drawEllipse(QPointF(x, y), 2.1, 2.1)
+    else:
+        p.setPen(Qt.NoPen)
+        p.drawRoundedRect(QRectF(1, 1, 17, 17), 4, 4)
+        p.setPen(QColor(col))
+        p.setFont(font(13, 600))
+        p.drawText(QRectF(0, 0, 19, 19), Qt.AlignCenter,
+                   {"Python": "ƒ", "Markdown": "M", "Action": "↗", "Link": "⌁"}.get(kind, "·"))
+    p.end()
+    return QIcon(pixmap)
+
+
+class Tree(QTreeWidget):
+    moved = Signal(object, object)
+
+    def __init__(self, title):
+        super().__init__()
+        self.setHeaderHidden(True)
+        self.setAccessibleName(title)
+        self.setIndentation(14)
+        self.setIconSize(QSize(19, 19))
+        self.setFont(font(14))
+        self.setUniformRowHeights(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setTextElideMode(Qt.ElideMiddle)
+        self.setMinimumWidth(80)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+
+    def startDrag(self, _):
+        item = self.currentItem()
+        if not item or not getattr(item, "entry", None):
+            return
+        drag = QDrag(self)
+        payload = QMimeData()
+        payload.setData(MIME, str(item.entry.path).encode())
+        drag.setMimeData(payload)
+        drag.setPixmap(self.viewport().grab(self.visualItemRect(item)))
+        drag.exec(Qt.CopyAction | Qt.MoveAction, Qt.CopyAction)
+
+    def dragEnterEvent(self, event):
+        if event.source() is self and event.mimeData().hasFormat(MIME):
+            event.acceptProposedAction()
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, event):
+        if event.source() is not self or not event.mimeData().hasFormat(MIME):
+            return
+        target = self.itemAt(event.position().toPoint())
+        if target and not getattr(target, "folder", None):
+            target = target.parent()
+        old = Path(bytes(event.mimeData().data(MIME)).decode())
+        folder = getattr(target, "folder", self.root)
+        if folder and folder != old.parent and old != folder and old in self.items:
+            self.moved.emit(self.items[old].entry, folder / old.name)
+        event.acceptProposedAction()
+
+
+def add(parent, name, kind, tooltip=""):
+    item = QTreeWidgetItem(parent, [name])
+    item.setIcon(0, icon(kind))
+    item.setToolTip(0, tooltip or kind)
+    return item
+
+
+class Sidebar(QFrame):
+    action = Signal(str, object)
+
+    def __init__(self, root, reference):
+        super().__init__()
+        self.root = root
+        self.setObjectName("library")
+        self.setStyleSheet(STYLE)
+        self.setMinimumWidth(196)
+        self.setMaximumWidth(440)
+        layout = box(self, vertical=True, gap=9, margin=10)
+        self.files = Button("Files", lambda: self.tab(0))
+        self.api = Button("Reference", lambda: self.tab(1))
+        for btn in (self.files, self.api):
+            btn.setCheckable(True)
+        self.new = Button("+", self.new_menu, name="Create a file or folder")
+        self.new.setToolTip("New graph, function, prompt or folder")
+        self.new.setFixedWidth(29)
+        layout.addLayout(line((self.files, 1), (self.api, 2), self.new, gap=5))
+        self.stack = QStackedWidget()
+        layout.addWidget(self.stack, 1)
+        folder = QWidget()
+        self.stack.addWidget(folder)
+        self.stack.addWidget(reference)
+        column = box(folder, vertical=True, gap=8)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Find files…")
+        self.search.setAccessibleName("Find post-processor files")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.filter)
+        self.refresh = Button("↻", lambda: self.action.emit("refresh", None), "link", name="Refresh files")
+        self.refresh.setToolTip("Refresh files from disk")
+        column.addLayout(line((self.search, 1), self.refresh, gap=2))
+        self.tree = Tree("Post-processor files")
+        self.tree.root = root
+        self.tree.setDragDropMode(QAbstractItemView.DragDrop)
+        self.tree.setDefaultDropAction(Qt.CopyAction)
+        self.tree.setDragEnabled(True)
+        self.tree.setAcceptDrops(True)
+        self.tree.itemActivated.connect(self.activated)
+        self.tree.currentItemChanged.connect(self.selected)
+        self.tree.customContextMenuRequested.connect(self.context_menu)
+        self.tree.moved.connect(lambda old, new: self.action.emit("move", (old, new)))
+        self.tree.items = {}
+        column.addWidget(self.tree, 1)
+        self.open = Button("Open", lambda: self.action.emit("open", self.path()))
+        self.attach = Button("+ Node", lambda: self.action.emit("attach", self.path()), name="Add file to graph")
+        self.more = Button("•••", lambda: self.context_menu(None), name="File actions")
+        column.addLayout(line((self.open, 1), (self.attach, 1), self.more, gap=4))
+        self.about = note("", MUTED)
+        column.addWidget(self.about)
+        layout.addWidget(rule())
+        examples = line(gap=3)
+        for key, (title, _) in DEMOS.items():
+            example = Button("◇  " + title, lambda ex=key: self.action.emit("example", ex), "link",
+                             name=f"Open {title.lower()} example")
+            example.setToolTip("A local, read-only example you can run or copy")
+            examples.addWidget(example)
+        layout.addLayout(examples)
+        self.tab(0)
+        self.selected(None)
+
+    def tab(self, index):
+        self.stack.setCurrentIndex(index)
+        self.files.setChecked(index == 0)
+        self.api.setChecked(index == 1)
+
+    def find(self):
+        self.tab(0)
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def fill(self, entries, active, selected=None):
+        tree = self.tree
+        prev = selected or self.path()
+        opened = {path for path, item in tree.items.items() if item.isExpanded()}
+        tree.clear()
+        tree.items = {}
+        root = add(tree, "presets", "Folder", str(self.root))
+        root.folder = self.root
+        root.setFont(0, font(14, 600))
+        root.setForeground(0, QColor(GOLD))
+        tree.items[self.root] = root
+        for entry in sorted(entries, key=lambda e: (len(e.path.parts), not e.folder, e.path.name.casefold())):
+            path = entry.path
+            title = path.name
+            if path.parent == self.root and path.name == active:
+                title += "   •"
+            item = add(tree.items[path.parent], title, entry.kind, f"{entry.kind}  ·  {path.relative_to(self.root)}")
+            item.entry = entry
+            if title != path.name:
+                item.setForeground(0, QColor(MINT))
+            if entry.folder:
+                item.folder = path
+                item.setExpanded(path in opened or title != path.name)
+            tree.items[path] = item
+        root.setExpanded(True)
+        self.filter(self.search.text())
+        self.reveal(prev)
+
+    def path(self):
+        item = self.tree.currentItem()
+        return item.entry.path if getattr(item, "entry", None) else None
+
+    def reveal(self, path):
+        item = self.tree.items.get(path, self.tree.items.get(self.root))
+        if item:
+            self.tree.setCurrentItem(item)
+            self.tree.scrollToItem(item)
+
+    def selected(self, item, *_):
+        entry = getattr(item, "entry", None)
+        self.open.setEnabled(bool(entry and entry.kind not in ("Protected", "Link")))
+        self.attach.setEnabled(bool(entry and entry.kind in ("Python", "Post-processor")))
+        self.more.setEnabled(bool(entry))
+        self.about.setText("Drag Python to the graph." if self.attach.isEnabled() else
+                           "Drop here to move a file." if not entry or entry.folder else entry.kind)
+
+    def filter(self, query):
+        query = query.casefold().strip()
+        visible = {self.root}
+        for path in self.tree.items:
+            if query in path.name.casefold():
+                visible.update((path, *path.parents))
+        for path, item in self.tree.items.items():
+            item.setHidden(path not in visible)
+            if query and path in visible:
+                item.setExpanded(True)
+
+    def activated(self, item, *_):
+        if item and hasattr(item, "entry") and not item.entry.folder:
+            self.action.emit("open", item.entry.path)
+
+    def context_menu(self, point):
+        if point is not None:
+            self.tree.setCurrentItem(self.tree.itemAt(point))
+        item = self.tree.currentItem()
+        if not getattr(item, "entry", None):
+            return
+        path = item.entry.path
+        menu = QMenu(self)
+        for text, op in (("Open", "open"), ("Add to graph", "attach"), ("Save a copy…", "copy"),
+                         ("Rename…", "rename"), ("Move to…", "choose-folder"), ("Show uses", "uses")):
+            action = menu.addAction(text)
+            action.triggered.connect(lambda _, key=op: self.action.emit(key, path))
+            if op == "attach":
+                action.setEnabled(self.attach.isEnabled())
+            elif op in ("copy", "uses"):
+                action.setEnabled(not item.entry.folder)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.popup(self.tree.viewport().mapToGlobal(point) if point is not None
+                   else self.more.mapToGlobal(self.more.rect().bottomLeft()))
+
+    def new_menu(self):
+        menu = QMenu(self)
+        for title, key in (("Post-processor graph…", "graph"), ("Python function…", "function"),
+                           ("Model function…", "model"), ("Prompt…", "prompt"), ("Folder…", "folder")):
+            menu.addAction(title).triggered.connect(lambda _, option=key: self.action.emit("new", option))
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.popup(self.new.mapToGlobal(self.new.rect().bottomLeft()))

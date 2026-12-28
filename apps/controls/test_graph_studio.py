@@ -1,0 +1,252 @@
+"""Exercise the native controls with a real Python worker and synthetic dictation only."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+try:
+    from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    raise unittest.SkipTest("PySide6 is optional")
+
+from ...post import studio, syntax
+from ...post.diagram import Wire
+from ...service.pipeline import Home
+from .graph_reference import ModelDialog, at_cursor, calls, definition
+from .graph_studio import Studio
+from .launcher_stand_in import Recorder
+from .session import Session
+from .ui import Shell
+
+
+class Workspace(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = Home(root/"config")
+        self.home.ensure()
+        self.home.select_preset("cleanup-haiku")
+        self.files = self.home.presets
+        self.session = Session(self.home, root/"run", root/"state"/"recording.json")
+        self.session.state.parent.mkdir(exist_ok=True)
+        self.session.state.write_text("{}")
+        self.session.run = self.inline
+        self.recorder = Recorder(self.session)
+        self.shell = Shell(self.session)
+        self.shell.screen_area = QRect(0, 0, 992, 823)
+        self.shell.open(Studio)
+        self.shell.show()
+        self.page = self.shell.current
+        self.addCleanup(self.close)
+        self.settle()
+
+    def inline(self, task, done=None, *, finally_=None, failed=None, **kwargs):
+        try:
+            result = task()
+        except (OSError, ValueError, RuntimeError) as error:
+            (failed or self.shell.warn)(str(error))
+        else:
+            if done:
+                done(result)
+        finally:
+            if finally_:
+                finally_()
+
+    def settle(self):
+        for _ in range(4):
+            self.app.processEvents()
+            self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def close(self):
+        self.page.confirm = lambda *_: True
+        self.shell.close()
+        self.shell.deleteLater()
+        self.settle()
+
+    def copy(self, demo="inbox"):
+        self.page.file_action("example", demo)
+        self.assertTrue(self.page.doc.readonly)
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("Notebook", True)):
+            self.page.save_button.click()
+        self.settle()
+        self.assertEqual(self.page.doc.path, self.files/"Notebook.post.py")
+        self.assertFalse(self.page.doc.readonly)
+        return self.page
+
+    def test_private_run_shows_wire_values_and_never_changes_live_settings(self):
+        p = self.page
+        self.assertEqual(p.doc.adapter, "cleanup-haiku")
+        p.file_action("example", "inbox")
+        p.bench.go.click()
+        self.assertIn("pencil", p.bench.output.toPlainText())
+        p.diagram_action("pick", ("notes", 0))
+        self.assertIn("hand drawn", p.bench.output.toPlainText())
+        self.assertNotIn("pencil", p.bench.output.toPlainText())
+        p.bench.details.click()
+        self.assertIn('"position": 2', p.bench.output.toPlainText())
+        p.bench.input.setPlainText("Another note")
+        self.assertFalse(p.bench.copy.isEnabled())
+        self.assertFalse(p.canvas.receipts)
+        self.assertFalse(self.recorder.sent)
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+
+    def test_edit_an_arrival_from_a_wire_save_and_select_the_program(self):
+        p = self.copy()
+        p.diagram_action("pick", ("dates", 0))
+        p.inputs.rule.setCurrentIndex(p.inputs.rule.findData("first"))
+        p.inputs.rule.activated.emit(p.inputs.rule.currentIndex())
+        self.assertIn("when='first'", p.doc.source)
+        self.assertTrue(p.doc.dirty)
+        self.assertFalse(p.apply_button.isEnabled())
+        p.undo.click()
+        self.assertNotIn("when='first'", p.doc.source)
+        p.redo.click()
+        p.save_button.click()
+        self.assertEqual(p.doc.path.read_text(), p.doc.source)
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+        p.bench.go.click()
+        self.assertNotIn("pencil", p.bench.output.toPlainText())
+        p.apply_button.click()
+        self.assertEqual(self.home.preset(), p.doc.name)
+        self.assertEqual(self.home.resolve().step_info[0]["kind"], "graph")
+
+    def test_mouse_move_and_wire_round_trip(self):
+        p = self.copy()
+        v = p.canvas
+        block = v.blocks["notes"]
+        start = v.mapFromScene(block.mapToScene(QPointF(70, 43)))
+        end = start + QPoint(-24, 18)
+        before = block.pos()
+        source = p.doc.source
+        QTest.mousePress(v.viewport(), Qt.LeftButton, pos=start)
+        QTest.mouseMove(v.viewport(), end)
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, pos=end)
+        self.settle()
+        self.assertNotEqual(before, block.pos())
+        self.assertEqual(source, p.doc.source)
+        self.assertTrue(p.layout_path(p.doc).is_file())
+        self.assertEqual(self.session.state.read_text(), "{}")
+        origin = v.blocks["said"]
+        start = v.mapFromScene(origin.mapToScene(origin.output()))
+        end = v.mapFromScene(block.mapToScene(block.input()))
+        QTest.mousePress(v.viewport(), Qt.LeftButton, pos=start)
+        QTest.mouseMove(v.viewport(), end)
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, pos=end)
+        self.settle()
+        self.assertEqual(syntax.read(p.doc.source).diagram.names["notes"].wires,
+                         (Wire("sort", "note"), Wire("said")))
+        self.assertEqual(p.doc.focus, ("notes", 1))
+        p.inputs.cut.click()
+        self.assertEqual(syntax.read(p.doc.source).diagram.names["notes"].wires, (Wire("sort", "note"),))
+        p.diagram_action("connect", ("notes", "sort"))
+        self.assertIn("back into itself", self.shell.footer.text())
+
+    def test_a_local_function_becomes_a_real_node_and_is_saved_independently(self):
+        p = self.page
+        function = self.files/"clean.py"
+        function.write_text(studio.NEW_FUNCTION)
+        p.open_processor(None)
+        p.sidebar.action.emit("attach", function)
+        self.assertEqual(p.canvas.diagram.names["deliver"].wires, (Wire("clean"),))
+        p.bench.load("  Test me    ")
+        p.bench.go.click()
+        self.assertEqual(p.bench.output.toPlainText(), "Test me")
+        self.assertFalse(p.doc.path.exists())
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("Quick notes", True)):
+            p.save_button.click()
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+        self.assertEqual(p.doc.path.name, "Quick notes.post.py")
+        self.assertEqual(p.doc.path.read_text(), p.doc.source)
+
+    def test_wire_to_new_function_retains_the_existing_paste_and_returns_to_the_draft(self):
+        p = self.page
+        p.open_processor(None)
+        original = p.doc
+        p.canvas.blocks["deliver"].setSelected(True)
+        point = p.canvas.blocks["deliver"].sceneBoundingRect().center()
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("stats", True)):
+            p.new_document("function", add_to=original, origin="said", point=point)
+        self.assertEqual(p.doc.path.name, "stats.py")
+        p.previous()
+        for _ in range(100):
+            if not p.busy:
+                break
+            QTest.qWait(20)
+        self.assertIs(p.doc, original)
+        self.assertEqual(p.canvas.diagram.names["deliver"].wires, (Wire("said"),))
+        self.assertEqual(p.canvas.diagram.names["stats"].wires, (Wire("said"),))
+        self.assertEqual(p.canvas.diagram.outputs, ("deliver", "stats"))
+        self.assertFalse(p.canvas.blocks["stats"].collidesWithItem(p.canvas.blocks["deliver"]))
+
+    def test_a_changed_file_does_not_overwrite_the_outside_edit(self):
+        p = self.copy()
+        p.diagram_action("remove", "dates")
+        p.doc.path.write_text("# Out of date")
+        p.save_button.click()
+        self.assertIn("changed on disk", self.shell.footer.text())
+        self.assertEqual(p.doc.path.read_text(), "# Out of date")
+        self.assertTrue(p.doc.dirty)
+        self.assertFalse(p.busy)
+
+    def test_source_and_canvas_reuse_the_same_file_no_execution_on_view(self):
+        from .script_editor import services
+        services(self.shell).wants_vim = False
+        p = self.copy()
+        p.show_mode(False)
+        p.source.code.set_vim(False)
+        self.settle()
+        self.assertFalse(p.doc.graph)
+        self.assertEqual(p.doc.source.count("serial"), 1)
+        p.source.code.replace_all(p.doc.source.replace("serial", "first"))
+        self.settle()
+        p.show_mode(True)
+        self.assertTrue(p.doc.graph)
+        self.assertEqual(p.canvas.diagram.names["dates"].when, "first")
+        self.assertTrue(p.doc.dirty)
+        p.diagram_action("open", "notes")
+        self.assertEqual(p.doc.path.name, "line.post.py")
+        self.assertTrue(p.doc.graph)
+        p.previous()
+        self.assertTrue(p.doc.dirty)
+        self.assertEqual(p.canvas.diagram.names["dates"].when, "first")
+        self.assertFalse(self.recorder.sent)
+
+    def test_source_form_is_local_to_the_recognized_constructor(self):
+        self.assertEqual(calls(studio.NEW_FUNCTION), ())
+        line = "    model = Model('openai', name='gpt-6-luna', tier='priority')"
+        source = "from gruve.post import Model\nif True:\n" + line + "\n"
+        call = at_cursor(source, 2, 14)
+        dialog = ModelDialog(self.page, call)
+        dialog.provider.setCurrentText("anthropic")
+        updated = call.rewrite(source, dialog.options())
+        self.assertEqual(calls(updated)[0].options["provider"], "anthropic")
+        self.assertIn("claude-haiku-5-5", updated)
+        self.assertEqual(calls("m = Model('openai', name_from_env())"), ())
+        self.assertEqual(calls("from another import Model\n" + line.strip()), ())
+        self.assertEqual(calls(source + "Model = something_else\n"), ())
+        alias = source.replace("import Model", "import Model as Pick").replace("Model(", "Pick(")
+        self.assertEqual(calls(alias)[0].rewrite(alias, dialog.options()), updated.replace(
+            "import Model", "import Model as Pick").replace("Model(", "Pick("))
+        adapter = (self.files / "cleanup-haiku" / "10-cleanup.py").read_text()
+        call, = calls(adapter)
+        self.assertEqual(call.rewrite(adapter, ModelDialog(self.page, call).options()), adapter)
+        self.assertEqual(definition("ask")[0].name, "models.py")
+
+    def test_no_clipping_at_the_reported_window_size(self):
+        p = self.copy("reading-card")
+        for key in (None, "headline", "card", ("card", 0)):
+            p.diagram_action("pick", key)
+            self.settle()
+            self.assertLessEqual(p.inner.width(), p.viewport().width())
+            self.assertLessEqual(p.inner.height(), p.viewport().height())
+            self.assertGreater(p.canvas.width(), 500)
+            self.assertGreater(p.canvas.height(), 200)
+            self.assertGreater(p.bench.input.width(), 150)

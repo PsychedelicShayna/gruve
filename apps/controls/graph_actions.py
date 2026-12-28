@@ -1,0 +1,488 @@
+"""File and graph commands shared by keyboard, menus and direct manipulation."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox
+
+from ...post import library, studio, syntax
+from ...post.diagram import Wire
+from ...post.files import checked
+from ...shape.filters import source_files
+from . import graph_reference
+from .theme import GOLD
+
+
+class Actions:
+    @staticmethod
+    def popup(menu, button):
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.popup(button.mapToGlobal(button.rect().bottomLeft()))
+
+    def file_action(self, action, data):
+        self.flush(lambda: self.files(action, data))
+
+    def files(self, action, data):
+        if action == "open":
+            self.open_path(data)
+        elif action == "definition":
+            path, row = graph_reference.definition(data)
+            if path not in self.docs:
+                self.docs[path] = studio.Document(path, path.read_text(), None, readonly=True)
+            doc = self.docs[path]
+            doc.cursor = (row, 0)
+            self.visit(doc)
+        elif action == "example":
+            demo = data or "reading-card"
+            self.open_path(studio.EXAMPLES / (demo + ".post.py"))
+            current = self.bench.input.toPlainText()
+            if not current or current in (pair[1] for pair in studio.DEMOS.values()):
+                self.bench.load(studio.DEMOS[demo][1])
+            self.test.setChecked(True)
+            self.toggle()
+        elif action == "refresh":
+            self.reload_unchanged()
+            self.refresh()
+            self.shell.notify("Reloaded saved files. Drafts are still open.")
+        elif action == "new":
+            self.new_document(data)
+        elif action == "attach":
+            if not self.doc.graph:
+                if not self.last_graph or self.last_graph.readonly:
+                    self.open_processor(None)
+                else:
+                    self.visit(self.last_graph)
+            self.attach(data)
+        elif action == "uses":
+            self.show_uses(data)
+        elif action == "copy":
+            self.write_copy(self.docs.get(data) or studio.open_file(self.root, data))
+        elif action in ("move", "rename", "choose-folder"):
+            self.move_entry(action, data)
+
+    def open_path(self, path):
+        path = Path(os.path.abspath(path))
+        example = path.is_relative_to(studio.EXAMPLES)
+        if path in self.docs:
+            doc = self.docs[path]
+            if not doc.dirty and not doc.pending and not doc.readonly and (
+                    source_files.identity(path.lstat()) != doc.stamp):
+                self.docs.pop(path)
+            else:
+                self.visit(doc)
+                return
+        root = studio.EXAMPLES if example else self.root
+        path = checked(root, path)
+        if path.is_dir():
+            if path.parent == self.root:
+                self.current_name = path.name
+                self.open_processor(path.name)
+            elif item := self.sidebar.tree.items.get(path):
+                item.setExpanded(True)
+            return
+        self.visit(studio.open_file(root, path, readonly=example))
+
+    def reload_unchanged(self):
+        doc = self.doc
+        self.docs = {path: item for path, item in self.docs.items() if item.dirty or item.readonly or
+                     item.pending and not item.adapter}
+        if doc.path in self.docs:
+            return
+        if doc.adapter:
+            self.open_processor(doc.adapter)
+        elif doc.path.exists():
+            self.open_path(doc.path)
+        else:
+            self.open_processor(self.active)
+
+    def show_uses(self, file):
+        paths = library.uses(self.root, file)
+        lines = [str(p.relative_to(self.root)) for p in paths]
+        body = "\n".join(lines) if lines else "No direct links in saved Python files."
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("GRUVE · Uses")
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(f"{file.name}   ·   {len(lines)} direct uses")
+        dialog.setInformativeText(body + "\n\nDynamic paths and automatic folder steps are not counted.")
+        dialog.exec()
+
+    def move_entry(self, action, data):
+        if any(doc.dirty for doc in self.docs.values()):
+            raise ValueError("Save the open drafts before moving files and updating their links.")
+        if action == "move":
+            entry, target = data
+        else:
+            entry = self.sidebar.tree.items[data].entry
+            if action == "rename":
+                name, ok = QInputDialog.getText(self, "Rename", "New name", text=data.name)
+                if not ok:
+                    return
+                target = library.destination(self.root, data.parent, name)
+            else:
+                folders = [self.root] + [e.path for e in self.items if e.folder and not e.path.is_relative_to(data)]
+                titles = ["presets" if p == self.root else str(p.relative_to(self.root)) for p in folders]
+                choice, ok = QInputDialog.getItem(self, "Move a file", "Destination folder", titles, editable=False)
+                if not ok:
+                    return
+                target = folders[titles.index(choice)] / data.name
+        previous = entry.path
+        if target == previous:
+            return
+        body = ("Move to presets/" + str(target.relative_to(self.root)) + "?\n\n"
+                "GRUVE updates literal node and prompt paths in Python. Check custom paths yourself.")
+        if not entry.folder and entry.stamp[2] & 0o111:
+            body += "\nMoving an executable can also change what its folder runs."
+        if not self.confirm("Move " + previous.name, body):
+            return
+        home = self.home
+        self.busy = True
+
+        def done(count):
+            self.active = home.preset()
+            doc = self.doc
+            self.docs.clear()
+            self.trail.clear()
+            self.current_name = self.active
+            self.doc = self.last_graph = None
+            self.refresh()
+            if doc.path.is_relative_to(previous):
+                self.open_path(target / doc.path.relative_to(previous))
+            elif doc.adapter and self.root / doc.adapter == previous:
+                self.open_processor(target.name)
+            elif doc.adapter:
+                self.open_processor(doc.adapter)
+            elif doc.path.is_relative_to(self.root) and doc.path.is_file():
+                self.open_path(doc.path)
+            else:
+                self.open_processor(self.active)
+            self.sidebar.reveal(target)
+            self.session.saved.emit()
+            self.shell.notify(f"Moved {previous.name}   ·   Updated {count} linked file{'s' if count != 1 else ''}")
+
+        self.run(lambda: library.move(home, previous, target, entry.stamp), lambda count: self.safe(lambda: done(count)),
+                 finally_=self.finished, finish_on_close=True)
+
+    def new_document(self, kind, *, add_to=None, origin=None, point=None):
+        path = self.sidebar.path()
+        parent = self.root if kind == "graph" or path is None else path if path.is_dir() else path.parent
+        if add_to:
+            parent = add_to.path.parent
+        title, base, ext, source = {
+            "graph": ("Post-processor", "untitled", ".post.py", studio.initial()),
+            "folder": ("Folder", "functions", "", ""),
+            "prompt": ("Prompt", "instructions", ".md", "Describe the task here.\n"),
+            "function": ("Python function", "format_text", ".py", studio.NEW_FUNCTION),
+            "model": ("Model function", "rewrite", ".py", studio.NEW_MODEL),
+        }[kind]
+        proposed = studio.unique(parent, base, ext).name
+        name, ok = QInputDialog.getText(self, "New " + title.lower(), f"{title} in presets/{parent.relative_to(self.root)}",
+                                        text=proposed)
+        if not ok:
+            return
+        if ext and not name.endswith(ext):
+            name = name.removesuffix(".py") + ext
+        target = library.destination(self.root, parent, name)
+        if kind == "folder":
+            library.mkdir(self.home, parent, name)
+        else:
+            if kind != "graph" and name.endswith(".post.py"):
+                raise ValueError("Use a .py filename for a function.")
+            library.save(self.home, target, source, None)
+        self.refresh()
+        self.sidebar.reveal(target)
+        if add_to:
+            self.attach(target, origin, point)
+        if kind != "folder":
+            self.open_path(target)
+        self.session.saved.emit()
+        self.shell.notify("Created " + name)
+
+    def save(self):
+        def write():
+            doc = self.doc
+            if doc.path.is_relative_to(studio.EXAMPLES):
+                self.copy_example()
+            elif doc.pending:
+                self.write_copy(doc)
+            elif doc.dirty:
+                self.write(doc)
+            else:
+                self.shell.notify("No unsaved changes")
+        self.flush(write)
+
+    def save_as(self):
+        self.flush(lambda: self.write_copy(self.doc))
+
+    def copy_example(self):
+        root = self.root
+        demo = self.doc.path.relative_to(studio.EXAMPLES).parts[0].removesuffix(".post.py")
+        title = studio.unique(root, demo, ".post.py").name.removesuffix(".post.py")
+        name, ok = QInputDialog.getText(self, "Copy example", "Name for the graph and its functions folder",
+                                        text=title)
+        if ok:
+            target = studio.example_copy(self.home, name, demo)
+            self.refresh()
+            self.open_path(target)
+            self.session.saved.emit()
+            self.shell.notify("Copied the graph and its files. Apply when you want to use it.")
+
+    def write_copy(self, doc):
+        if doc.path.is_relative_to(studio.EXAMPLES):
+            self.copy_example()
+            return
+        if doc.readonly:
+            raise ValueError("Create a Python function or prompt first.")
+        parent = doc.path.parent
+        ext = ".post.py" if doc.path.name.endswith(".post.py") else doc.path.suffix
+        base = doc.path.name.removesuffix(ext)
+        proposed = doc.path if doc.pending else studio.unique(parent, base + "-copy", ext)
+        label = "New graph name" if ext == ".post.py" else "File name"
+        name, ok = QInputDialog.getText(self, "Save a copy", label, text=proposed.name)
+        if not ok:
+            return
+        if ext and not name.endswith(ext):
+            name = name.removesuffix(".py") + ext
+        target = library.destination(self.root, parent, name)
+        if target != doc.path and target in self.docs:
+            raise ValueError("That name is already open as a draft.")
+        new = studio.Document(target, doc.source, None, positions=dict(doc.positions))
+        self.write(new, previous=doc)
+
+    def write(self, doc, *, previous=None):
+        if doc.path.name.endswith(".post.py"):
+            if doc.graph:
+                syntax.read(doc.source).diagram.validate(runnable=True)
+            elif not studio.callable_source(doc.source):
+                raise ValueError("A post-processor needs a graph or a process(value) function.")
+        if doc.path.parent == self.root and doc.path.name.endswith(".post.py") and not source_files.python_header(
+                doc.source.partition("\n")[0]):
+            raise ValueError("Keep a Python shebang on the first line of a selectable graph.")
+        home, source = self.home, doc.source
+        self.busy = True
+        self.status()
+        if self.source and not self.doc.graph:
+            self.source.code.setEnabled(False)
+
+        def done(stamp):
+            doc.stamp, doc.original, doc.adapter = stamp, source, ""
+            if previous:
+                if previous.pending:
+                    self.docs.pop(previous.path, None)
+                    if previous is self.doc:
+                        self.doc = None
+                self.visit(doc)
+            if doc.graph:
+                self.moved()
+            else:
+                self.source.code.mark_saved(source)
+            self.session.saved.emit()
+            self.shell.notify(f"Saved {doc.path.name}")
+
+        self.run(lambda: library.save(home, doc.path, source, doc.stamp), done, finally_=self.finished,
+                 change="Save post-processor", finish_on_close=True)
+
+    def finished(self):
+        self.busy = False
+        if self.source:
+            self.source.code.setEnabled(True)
+        self.status()
+        self.elide()
+
+    def apply(self):
+        def choose():
+            if self.doc.dirty:
+                raise ValueError("Save changes before applying.")
+            if self.doc.pending and not self.doc.adapter:
+                raise ValueError("Save a copy before applying.")
+            self.apply_named(self.doc.name)
+        self.flush(choose)
+
+    def document_menu(self):
+        menu = QMenu(self)
+        menu.addAction("Save as…").triggered.connect(self.save_as)
+        menu.addAction("Reload saved file").triggered.connect(self.reload_file)
+        if self.current_name and not self.current_name.endswith(".post.py"):
+            action = menu.addAction(f"Step settings for {self.current_name}…")
+            action.triggered.connect(lambda: self.edit_named(self.current_name))
+        menu.addAction("New post-processor…").triggered.connect(lambda: self.file_action("new", "graph"))
+        self.popup(menu, self.file_menu)
+
+    def reload_file(self):
+        def restore():
+            d = self.doc
+            if d.dirty and not self.confirm("Discard unsaved changes to " + d.name + "?", "Reopen the saved file."):
+                return
+            self.docs.pop(d.path, None)
+            self.doc = None
+            if d.adapter or d.pending:
+                self.open_processor(d.adapter or None)
+            elif d.path.is_relative_to(self.root) or d.path.is_relative_to(studio.EXAMPLES):
+                self.open_path(d.path)
+            else:
+                self.visit(d)
+        self.flush(restore)
+
+    def source_action(self, operation, data):
+        if self.opening:
+            return
+        if operation == "changed":
+            self.bench.reset()
+            self.status()
+        elif operation == "close":
+            if data:
+                self.reload_file()
+            elif self.trail:
+                self.previous()
+            else:
+                self.shell.back()
+        else:
+            self.file_action(operation, data)
+
+    def definition(self):
+        if self.doc.graph:
+            self.diagram_action("open", self.canvas.selected_key())
+        else:
+            self.source.definition()
+
+    def insert(self, text):
+        if self.doc.graph or self.doc.readonly:
+            self.shell.notify("Open an editable source file to insert a snippet.", GOLD)
+            return
+        self.source.code.setFocus()
+        self.source.code.insert(text, lambda ok: None if ok else self.shell.warn("Place the cursor in Insert mode."))
+
+    def diagram_action(self, op, data):
+        if not self.busy:
+            self.safe(lambda: self.action(op, data))
+
+    def action(self, op, data):
+        d = self.doc
+        diagram = self.canvas.diagram
+        if not d.graph or diagram is None:
+            return
+        if op == "pick":
+            self.canvas.show_diagram(diagram, d.positions, data, fit=False)
+            if self.bench.reply:
+                self.canvas.receipts_for(self.bench.reply["events"])
+            return
+        if op in ("open", "uses", "trial"):
+            if isinstance(data, tuple):
+                if not d.readonly:
+                    self.inputs.rename_port()
+                return
+            if not data:
+                return
+            b = diagram.names[data]
+            if not b.path:
+                self.show_mode(False)
+                return
+            path = self.node_path(b)
+            if op == "uses":
+                self.show_uses(path)
+            elif op == "trial":
+                item = self.docs.get(path) or studio.open_file(
+                    studio.EXAMPLES if d.readonly else self.root, path, readonly=d.readonly)
+                self.test.setChecked(True)
+                self.toggle()
+                self.try_doc(item)
+            else:
+                self.open_path(path)
+            return
+        if d.readonly:
+            raise ValueError("Use Make a copy to change this example.")
+        if op == "add":
+            self.add_menu(*data)
+        elif op == "drop":
+            self.attach(Path(data[0]), point=data[1])
+        elif op == "connect":
+            origin, target = data
+            wires = (*diagram.names[target].wires, Wire(origin))
+            self.modify(diagram.with_wires(target, wires), (target, len(wires)-1))
+        elif op == "modify":
+            self.modify(*data)
+        elif op == "rewire":
+            key, wires = data
+            self.modify(diagram.with_wires(key[0], wires), key)
+        elif op == "remove" and data:
+            if isinstance(data, tuple):
+                name, idx = data
+                self.modify(diagram.with_wires(name, [w for i, w in enumerate(diagram.names[name].wires) if i != idx]),
+                            name)
+            else:
+                self.modify(diagram.remove(data), None)
+        elif op == "rename":
+            name, ok = QInputDialog.getText(self, "Rename binding", "Python name", text=data)
+            if ok:
+                positions = dict(d.positions)
+                if data in positions:
+                    positions[name] = positions.pop(data)
+                self.modify(diagram.rename(data, name), name, positions)
+
+    def node_path(self, b):
+        root = studio.EXAMPLES if self.doc.path.is_relative_to(studio.EXAMPLES) else self.root
+        return checked(root, self.doc.path.parent / b.path)
+
+    def modify(self, diagram, key, positions=None):
+        doc = self.doc
+        if doc.readonly or self.busy:
+            return
+        rewrite = syntax.read(doc.source).write(diagram)
+        syntax.read(rewrite)
+        doc.edit(rewrite, focus=key, positions=positions)
+        self.bench.reset()
+        self.canvas.show_diagram(diagram, doc.positions, key, fit=not bool(doc.positions))
+        self.status()
+
+    def attach(self, path, origin=None, point=None, *, paste=False):
+        d = self.doc
+        if d.readonly:
+            raise ValueError("Make a copy to edit this graph.")
+        diagram = self.canvas.diagram
+        new_branch = origin is not None
+        if origin is None:
+            origin = d.focus if isinstance(d.focus, str) else None
+            if not origin:
+                origin = next(b.name for b in diagram.boxes if b.kind == "source")
+        if paste:
+            updated, key = diagram.add(origin=origin, kind="paste")
+        else:
+            file = checked(self.root, path)
+            if file == d.path:
+                raise ValueError("A graph cannot call itself.")
+            if file.suffix != ".py" or not studio.callable_source(source_files.read(file)):
+                raise ValueError("Choose a graph or a file with process(value) or transform(text).")
+            relative = os.path.relpath(file, d.path.parent)
+            # Drawing from a socket creates a branch. The Add button inserts
+            # into the route to Paste so that editing a simple chain stays easy.
+            if new_branch:
+                updated, key = diagram.add(relative, origin)
+            else:
+                updated, key = studio.insert(diagram, relative, origin)
+        positions = self.canvas.placement(updated, key, point) if point is not None or d.positions else {}
+        self.modify(updated, key, positions)
+        if positions:
+            self.canvas.ensureVisible(self.canvas.blocks[key])
+
+    def add_menu(self, origin=None, point=None):
+        menu = QMenu(self)
+        for label, kind in (("New Python function…", "function"), ("New model function…", "model")):
+            menu.addAction(label).triggered.connect(
+                lambda _, mode=kind: self.safe(
+                    lambda: self.new_document(mode, add_to=self.doc, origin=origin, point=point)))
+        menu.addAction("Paste in order").triggered.connect(
+            lambda: self.safe(lambda: self.attach(None, origin, point, paste=True)))
+        menu.addSeparator()
+        for entry in self.items:
+            path = entry.path
+            if path == self.doc.path or entry.kind not in ("Python", "Post-processor"):
+                continue
+            title = str(path.relative_to(self.root))
+            menu.addAction(title).triggered.connect(
+                lambda _, file=path: self.safe(lambda: self.attach(file, origin, point)))
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        if point is not None:
+            menu.popup(self.canvas.viewport().mapToGlobal(self.canvas.mapFromScene(point)))
+        else:
+            menu.popup(self.add.mapToGlobal(self.add.rect().bottomLeft()))

@@ -1,0 +1,241 @@
+"""Documentation, jump-to-definition and literal model arguments for the source view."""
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+import inspect
+from pathlib import Path
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QWidget,
+)
+
+from ... import post
+from ...post.files import bindings
+from ...shape.filters import cleanup, source_files
+from .theme import Button, GOLD, MUTED, STYLE, box, caption, font, label, line, note
+
+# Keep the Python objects here. Go to definition opens the same installed implementation.
+ENTRIES = {
+    "Value": (post.Value, "from gruve.post import Value",
+              "One immutable arrival. Read .text, .data, .ports and .inputs. Return None to emit nothing."),
+    "with_text": (post.Value.with_text, "value.with_text('hello')", "Keep the fields and change the text."),
+    "with_data": (post.Value.with_data, "value.with_data(words=12)", "Attach named fields for later decisions."),
+    "to": (post.Value.to, "value.to('review')", "Return on named outputs. Connect with item['review']."),
+    "map": (post.Value.map, "value.map(str.strip)", "Run a function on present text."),
+    "bind": (post.Value.bind, "value.bind(process)", "Pass the whole value to a function."),
+    "history": (post.Value.history, "tuple(value.history())", "Walk the earlier values, including both sides of a join."),
+    "Model": (post.Model, 'Model("openai", "gpt-6-luna", effort="low", tier="priority")',
+              "A provider, model and its settings. Double-click a Model call to change literal arguments."),
+    "ask": (post.ask, 'await ask(model, value.text or "", instructions=prompt("task.md"))',
+            "Generate text with OpenAI or Anthropic. Uses the keys saved in GRUVE."),
+    "prompt": (post.prompt, 'prompt("../shared.md")', "Read a text file relative to this script."),
+    "score": (post.score, 'await score(JEV, value.text or "", question="Is this a question?")',
+              "Return named probabilities. Your own Python decides how to act on them."),
+    "source": (post.source, "said = source()", "Start a graph with the transcript or the parent node's input."),
+    "node": (post.node, 'title = node("title.py", said)', "Call a Python function or another graph by relative path."),
+    "graph": (post.graph, "process = graph(title)", "Choose what to return. Unconnected work outside these paths is skipped."),
+    "paste": (post.paste, "deliver = paste(title)", "Request one ordered paste. A test only displays it."),
+    "run": (post.run, "run(process)", "Read stdin and print the result when launched as a Python script."),
+    "clean": (cleanup.clean, "from gruve.shape.filters.cleanup import clean", "Existing text cleanup helper."),
+    "instructions": (cleanup.instructions, 'instructions(__file__, "../system-prompt.md")',
+                     "Read the local prompt, or point an existing cleanup script at a shared one."),
+}
+
+
+class Reference(QWidget):
+    definition = Signal(str)
+    insert = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        column = box(self, vertical=True)
+        column.addWidget(caption("gruve.post"))
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Find a function…")
+        self.search.setAccessibleName("Search library reference")
+        self.search.setClearButtonEnabled(True)
+        column.addWidget(self.search)
+        self.names = QListWidget()
+        self.names.setAccessibleName("Python library")
+        self.names.setFont(font(14, 500, face="monospace"))
+        self.names.setStyleSheet("QListWidget {padding:4px;} QListWidget::item {padding:4px;}")
+        column.addWidget(self.names, 1)
+        self.summary = note("")
+        self.code = QPlainTextEdit()
+        self.code.setReadOnly(True)
+        self.code.setAccessibleName("Python example")
+        self.code.setFont(font(13, face="monospace"))
+        self.code.setFixedHeight(86)
+        self.code.setStyleSheet("QPlainTextEdit{color:#bfead9; padding:4px;}")
+        column.addWidget(self.summary)
+        column.addWidget(self.code)
+        self.use = Button("Insert", lambda: self.insert.emit(self.code.toPlainText()))
+        self.jump = Button("Definition", self.go)
+        column.addLayout(line(self.jump, self.use, gap=4))
+        for name, (obj, snippet, description) in ENTRIES.items():
+            item = QListWidgetItem(name)
+            item.setToolTip(description)
+            self.names.addItem(item)
+        self.names.currentTextChanged.connect(self.display)
+        self.names.itemActivated.connect(self.go)
+        self.search.textChanged.connect(self.filter)
+        self.names.setCurrentRow(0)
+
+    def filter(self, text):
+        first = None
+        for idx, (name, (_, _, info)) in enumerate(ENTRIES.items()):
+            match = text.casefold() in (name + " " + info).casefold()
+            self.names.item(idx).setHidden(not match)
+            if match and first is None:
+                first = idx
+        self.names.setCurrentRow(-1 if first is None else first)
+
+    def display(self, name):
+        _, snippet, info = ENTRIES.get(name, (None, "", "No matching definitions."))
+        self.summary.setText(info)
+        self.code.setPlainText(snippet)
+        self.jump.setEnabled(bool(snippet))
+        self.use.setEnabled(bool(snippet))
+
+    def go(self, *_):
+        if item := self.names.currentItem():
+            self.definition.emit(item.text())
+
+
+def definition(name):
+    obj = ENTRIES[name][0]
+    return Path(inspect.getfile(obj)).resolve(), inspect.getsourcelines(obj)[1] - 1
+
+
+@dataclass
+class Call:
+    start: int
+    end: int
+    line: int
+    options: dict
+    legacy: bool
+    name: str
+
+    def rewrite(self, text, options):
+        changed = {k: v for k, v in options.items() if self.options.get(k) != v}
+        if not changed:
+            return text
+        if self.legacy:
+            return source_files.configure(text, changed)
+        provider = options["provider"]
+        if provider in ("openai", "anthropic"):
+            source_files.validate_settings(options)
+        parts = [repr(provider), repr(options["model"])]
+        parts.extend(f"{k}={v!r}" for k, v in options.items() if k in ("effort", "tier", "thinking"))
+        expression = self.name + "(" + ", ".join(parts) + ")"
+        raw = text.encode()
+        return (raw[:self.start] + expression.encode() + raw[self.end:]).decode()
+
+
+def calls(text):
+    """Offer a form only for known literals. Dynamic expressions stay in the editor."""
+    if len(text) > 256 * 1024 or "Model" not in text and "clean(" not in text:
+        return ()
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return ()
+    models = {key for key, value in bindings(tree).items() if value == "Model"}
+    offsets = [0]
+    for row in text.splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(row.encode()))
+    results = []
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+            continue
+        name = call.func.id
+        if name == "clean" and (options := source_files.model_info(text)):
+            legacy = True
+        elif name in models:
+            args = call.args + [k.value for k in call.keywords]
+            if any(not isinstance(a, ast.Constant) or not isinstance(a.value, str) for a in args):
+                continue
+            try:
+                model = post.Model(*(arg.value for arg in call.args),
+                                   **{k.arg: k.value.value for k in call.keywords})
+            except TypeError:
+                continue
+            if (model.provider not in ("openai", "anthropic", "openrouter")
+                    or any(getattr(model, key) not in values for key, values in source_files._OPTIONS.items())):
+                continue
+            options = dict(provider=model.provider, model=model.name, effort=model.effort,
+                           tier=model.tier, thinking=model.thinking)
+            legacy = False
+        else:
+            continue
+        results.append(Call(offsets[call.lineno-1] + call.col_offset,
+                            offsets[call.end_lineno-1] + call.end_col_offset, call.lineno, options, legacy, name))
+    return tuple(sorted(results, key=lambda x: x.start))
+
+
+def at_cursor(text, row, column):
+    lines = text.splitlines(keepends=True)
+    index = len(("".join(lines[:row]) + (lines[row][:column] if row < len(lines) else "")).encode())
+    return next((c for c in calls(text) if c.start <= index <= c.end), None)
+
+
+def combo(options):
+    widget = QComboBox()
+    widget.addItems(options)
+    return widget
+
+
+class ModelDialog(QDialog):
+    def __init__(self, parent, call):
+        super().__init__(parent)
+        self.setWindowTitle("GRUVE · Model arguments")
+        self.setObjectName("shell")
+        self.setStyleSheet(STYLE)
+        self.setMinimumWidth(430)
+        body = box(self, vertical=True, gap=13, margin=20)
+        body.addLayout(line(label("Edit model", 19, weight=600), None, caption(f"Line {call.line}")))
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.call = call
+        self.provider = combo(["openai", "anthropic", "openrouter"])
+        self.provider.setCurrentText(call.options["provider"])
+        self.provider.setEnabled(not call.legacy)
+        self.model = combo([])
+        self.model.setEditable(True)
+        self.effort = combo(source_files._OPTIONS["effort"])
+        self.tier = combo(source_files._OPTIONS["tier"])
+        self.thinking = combo(source_files._OPTIONS["thinking"])
+        self.fields = dict(provider=self.provider, model=self.model, effort=self.effort,
+                           tier=self.tier, thinking=self.thinking)
+        for name, field in self.fields.items():
+            title = {"tier": "Service tier", "effort": "Reasoning"}.get(name, name.capitalize())
+            field.setAccessibleName(title)
+            form.addRow(title, field)
+        body.addLayout(form)
+        self.form = form
+        self.provider.currentTextChanged.connect(self.update_provider)
+        self.update_provider()
+        for key, value in call.options.items():
+            if key in self.fields and isinstance(value, str):
+                self.fields[key].setCurrentText(value)
+        text = ("Changing a setting replaces its Python expression, including any environment override."
+                if call.options.get("overrides") else "Updates this call in the draft. Save to change the file.")
+        body.addWidget(note(text, GOLD if call.options.get("overrides") else MUTED))
+        body.addLayout(line(None, Button("Cancel", self.reject), Button("Update draft", self.accept, "primary")))
+
+    def update_provider(self, *_):
+        provider = self.provider.currentText()
+        self.model.clear()
+        self.model.addItems({"openai": [post.LUNA.name, "gpt-6.1-terra", "gpt-6-luna-decisions"],
+                             "anthropic": [post.HAIKU.name], "openrouter": [post.JEV.name]}[provider])
+        self.form.setRowVisible(self.tier, provider == "openai")
+        self.form.setRowVisible(self.thinking, provider == "anthropic")
+        self.form.setRowVisible(self.effort, provider != "openrouter")
+        self.tier.setCurrentText("priority" if provider == "openai" else "default")
+        self.effort.setCurrentText("low")
+
+    def options(self):
+        return {key: field.currentText().strip() for key, field in self.fields.items()
+                if self.form.isRowVisible(field)}
