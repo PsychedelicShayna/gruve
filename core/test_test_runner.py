@@ -3,6 +3,8 @@
 Nothing here can record: every program is `sleep` or `false`.
 """
 import asyncio
+from contextlib import redirect_stdout
+import io
 import os
 import pwd
 import subprocess
@@ -75,6 +77,37 @@ class OptionalTests(unittest.TestCase):
                 result = self.group(name)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+
+    def test_parallel_report_distinguishes_skipped_files_and_silent_early_exits(self):
+        from .python import run_tests
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, PYTHONPATH=folder):
+            path = Path(folder)
+            # Split one module into two jobs. It should count as one skipped file.
+            methods = ''.join(f'    def test_{i}(self): pass\n' for i in range(run_tests.MANY + 1))
+            modules = {
+                'optional': 'import unittest\nraise unittest.SkipTest("Qt is optional")\n'
+                            'class Example(unittest.TestCase):\n' + methods,
+                'present': 'import unittest\nclass Example(unittest.TestCase):\n    def test_one(self): pass\n',
+                'silent': 'raise SystemExit(0)\n',
+                'noisy': 'import sys\nprint("Ran out of memory", file=sys.stderr)\nraise SystemExit(0)\n',
+                'empty': '# no tests\n',
+            }
+            files = []
+            for name, source in modules.items():
+                target = path/f'{name}.py'
+                target.write_text(source)
+                files.append((name, target))
+            with patch.object(run_tests, 'find', return_value=files), patch.object(sys, 'argv', ['runner', '-j', '2']), \
+                    redirect_stdout(io.StringIO()) as output:
+                self.assertTrue(run_tests.main())
+            report = output.getvalue()
+            for name in ('silent', 'noisy', 'empty'):
+                self.assertIn('FAIL ' + name, report)
+            self.assertIn('ok   present', report)
+            self.assertIn('skip optional 1/2', report)
+            self.assertIn('skip optional 2/2', report)
+            self.assertIn('Qt is optional', report)
+            self.assertIn('1 of 5 test files passed, 1 skipped', report)
 
     def test_direct_invocation_refuses_to_import_tests_without_the_private_runner(self):
         with tempfile.TemporaryDirectory() as folder:
