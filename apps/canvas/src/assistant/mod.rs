@@ -192,6 +192,11 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             }
             true
         }
+        // What comes of it is told when the assistant has answered.
+        Action::Model(wish) => {
+            hub.models.ask(wish, None);
+            true
+        }
         Action::Stop => unreachable!("filtered above"),
     };
     if !moved {

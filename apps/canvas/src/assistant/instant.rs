@@ -10,6 +10,8 @@ pub enum Action {
     /// Begins or ends a live conversation, in the viewport where that was said.
     Call,
     HangUp,
+    /// Another model, another serving of it, or more or less thinking.
+    Model(super::models::Wish),
 }
 
 pub fn find(text: &str) -> Option<Action> {
@@ -36,7 +38,7 @@ pub fn find(text: &str) -> Option<Action> {
         "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
         "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
         // The last of them: whoever adds words after these goes on from here with `or_else`.
-        other => return export(other).map(Action::Viewport),
+        other => return export(other).map(Action::Viewport).or_else(|| super::models::word(other).map(Action::Model)),
     })
 }
 
@@ -106,6 +108,23 @@ mod tests {
         ] {
             assert_eq!(find(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_wish_for_another_model_comes_after_every_other_word() {
+        let wish = |text: &str| match find(text) {
+            Some(Action::Model(wish)) => Some(wish),
+            _ => None,
+        };
+        assert_eq!(wish("Use Sol, please.").unwrap().entry, Some("sol"));
+        assert_eq!(wish("Switch to Opus 5.5.").unwrap().entry, Some("opus-5-5"));
+        assert!(wish("Think harder.").is_some() && wish("Which model?").is_some());
+        // Words that end something stay what they are, and thinking is nothing that "stop" stops.
+        assert_eq!(find("stop"), Some(Action::Stop));
+        for text in ["stop thinking", "use sol for the chart", "export sol"] {
+            assert_eq!(find(text), None, "{text}");
+        }
+        assert_eq!(find("export svg"), Some(Action::Viewport("export-svg")));
     }
 
     #[test]

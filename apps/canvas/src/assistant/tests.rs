@@ -1582,3 +1582,112 @@ async fn an_answer_too_long_for_one_line_comes_in_pieces() {
     assert_eq!(see(&mut viewport, "say").await["text"], "Hello.");
     actor.finish(&prompt).await;
 }
+
+/// An assistant on an account with three of the listed models, and the settings in a file of this test's own.
+async fn with_models(
+    name: &str,
+) -> (Arc<Hub>, Arc<crate::settings::Settings>, Actor, Receiver<Arc<str>>, std::path::PathBuf) {
+    let (hub, assistant, mut actor, viewport) = start_quiet();
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = Some(folder.join("canvas-settings.json"));
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &crate::settings::Values::new()));
+    models::start(hub.clone(), settings.clone(), Some(assistant));
+    let listed = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol-ultra"].map(|id| listed_model("openai-codex", id));
+    actor.plays("get_state", Ok(json!({"model": listed[0], "thinkingLevel": "medium"})));
+    actor.plays("get_available_thinking_levels", Ok(json!({"levels": ["off", "low", "medium", "high"]})));
+    actor.plays("get_available_models", Ok(json!({"models": listed})));
+    actor.greet().await;
+    actor.answer_models().await;
+    eventually(|| hub.session().models.len() == 3).await;
+    (hub, settings, actor, viewport, folder)
+}
+
+fn listed_model(provider: &str, id: &str) -> Value {
+    json!({"provider": provider, "id": id, "name": id})
+}
+
+/// The next thing every page was told about the models that this is true of.
+async fn every_page_heard(viewport: &mut Receiver<Arc<str>>, what: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..500 {
+        while let Ok(message) = viewport.try_recv() {
+            let message: Value = serde_json::from_str(&message).unwrap();
+            if what(&message) {
+                return message;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the pages were never told that");
+}
+
+#[tokio::test]
+async fn a_spoken_wish_sets_the_running_model_tells_the_pages_and_is_kept() {
+    let (hub, settings, mut actor, mut viewport, folder) = with_models("spoken").await;
+    assert!(at_once(&hub, "Use Sol.", &[]));
+    let command = actor.receive().await;
+    assert_eq!(
+        (&command["type"], &command["provider"], &command["modelId"], &command["thinkingLevel"]),
+        (&json!("set_model"), &json!("openai-codex"), &json!("gpt-6.2-sol"), &json!("low"))
+    );
+    // Nothing is shown or kept before the assistant has said what it runs.
+    assert!(settings.next("model").is_null());
+    actor.plays("get_state", Ok(json!({"model": listed_model("openai-codex", "gpt-6.2-sol"), "thinkingLevel": "low"})));
+    actor.send(json!({"type": "response", "id": command["id"], "command": "set_model", "success": true})).await;
+    for expected in ["get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    let news =
+        every_page_heard(&mut viewport, |message| message["type"] == "models" && message["now"]["entry"] == "sol")
+            .await;
+    assert_eq!((&news["now"]["effort"], &news["note"]), (&json!("low"), &json!("Sol · low thinking")));
+    assert_eq!(news["next"]["model"], "openai-codex/gpt-6.2-sol");
+    assert_eq!((settings.next("model"), settings.next("thinking")), (json!("openai-codex/gpt-6.2-sol"), json!("low")));
+
+    // One step more of thinking is one command, and the model stays.
+    assert!(at_once(&hub, "think harder", &[]));
+    let command = actor.receive().await;
+    assert_eq!((&command["type"], &command["level"]), (&json!("set_thinking_level"), &json!("medium")));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn a_wish_the_assistant_refuses_changes_and_keeps_nothing() {
+    let (hub, settings, mut actor, mut viewport, folder) = with_models("refused").await;
+    actor.plays("set_model", Err("Model not found: openai-codex/gpt-6.2-sol"));
+    let (page, mut own) = Page::new();
+    hub.models.ask(models::Wish::read(Some("sol"), None, None).unwrap(), Some((page, 4)));
+    assert_eq!(actor.answer_command().await["type"], "set_model");
+    let reply: Value = serde_json::from_str(&own.recv().await.unwrap()).unwrap();
+    assert_eq!(reply, json!({"type": "models", "reply": 4, "error": "Model not found: openai-codex/gpt-6.2-sol"}));
+    assert!(settings.next("model").is_null());
+    assert_eq!(hub.session().model.unwrap().id, "gpt-6-luna");
+
+    // What the account does not list is not even asked for, and words get their answer as a problem for every page.
+    assert!(at_once(&hub, "use opus", &[]));
+    let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert_eq!(problem["text"], "Opus 5.6 is not offered by this account.");
+    assert!(actor.hears_nothing(Duration::from_millis(100)).await);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn without_an_assistant_a_wish_is_kept_for_the_next_start() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-later", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = Some(folder.join("canvas-settings.json"));
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &crate::settings::Values::new()));
+    let mut viewport = hub.watch().1;
+    models::start(hub.clone(), settings.clone(), None);
+    assert!(at_once(&hub, "switch to claude", &[]));
+    let news = every_page_heard(&mut viewport, |message| message["type"] == "models").await;
+    assert_eq!((&news["now"], &news["known"]), (&Value::Null, &json!(false)));
+    assert_eq!(news["note"], "Sonnet 5.6 · medium thinking at the next start");
+    assert_eq!(settings.next("model"), "anthropic/claude-sonnet-5-6");
+    // Whether an account has a faster serving is not known without asking.
+    assert!(at_once(&hub, "fast mode", &[]));
+    let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert_eq!(problem["text"], "Without the assistant nobody knows whether this account offers that.");
+    let _ = std::fs::remove_dir_all(folder);
+}
