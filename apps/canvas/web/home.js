@@ -63,6 +63,8 @@ export const hint = (canvases, create) => {
 
 const make = (tag, className, text) => Object.assign(document.createElement(tag), { className: className || '', textContent: text || '' });
 let layer, tiles, said, notice = () => {}, wait = () => {};
+/** Lists of Home's layer that were open when Home was shown last. */
+let under = new WeakSet();
 /** Home is one of the lists that lie over the canvas one at a time, under the settings and under a question. */
 const LAYER = 20;
 const layers = () => [...document.querySelectorAll('[data-layer]')].filter(element => element !== layer);
@@ -164,7 +166,8 @@ export const home = {
     }, { capture: true });
     // Another list of this kind takes the place of Home.
     if (typeof MutationObserver !== 'undefined') {
-      const other = () => { if (home.on && layers().some(element => Number(element.dataset.layer) === LAYER)) home.hide(); };
+      // Only one that opens after Home: what was open when Home came makes way for it by itself.
+      const other = () => { if (home.on && layers().some(element => Number(element.dataset.layer) === LAYER && !under.has(element))) home.hide(); };
       new MutationObserver(other).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-layer'] });
     }
     const first = asked;
@@ -194,6 +197,7 @@ export const home = {
     listed = list;
     home.on = true;
     render();
+    under = new WeakSet(layers().filter(element => Number(element.dataset.layer) === LAYER));
     layer.dataset.layer = LAYER;
     layer.classList.add('on');
     layer.scrollTop = 0;
