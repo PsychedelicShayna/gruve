@@ -406,9 +406,31 @@ pub fn named(text: &str, _ask: Ask) -> Option<String> {
 /// Does what was asked in a sentence, without the assistant. Only called while the experiment is on. Whoever said it
 /// reads what came of it: `{"type":"groups","note":"…"}` when it was done, a `problem` when it was not.
 pub fn at_once(hub: &Hub, ask: Ask, text: &str) {
-    // skeleton (store): `Ask::Add` finds the group by `named` and adds `hub.doc().0`; `Ask::New` creates it.
-    let _ = (ask, named(text, ask));
-    hub.tell(json!({"type": "problem", "text": "Canvas groups are not built yet."}));
+    let done = said(hub, ask, text);
+    hub.tell(match done {
+        Ok(note) => json!({"type": "groups", "note": note}),
+        Err(problem) => json!({"type": "problem", "text": problem}),
+    });
+}
+
+/// Carries a sentence out and gives the line that says what came of it, or why nothing did.
+fn said(hub: &Hub, ask: Ask, text: &str) -> Result<String, String> {
+    let groups = Groups::at(hub).ok_or("Canvas groups are switched off.")?;
+    let name = named(text, ask).ok_or("That names no canvas group.")?;
+    let change = match ask {
+        Ask::Add => Change::Add { group: name, canvas: hub.doc().0 },
+        Ask::New => Change::Create { name, canvas: None },
+    };
+    let group = groups.change(change).map_err(|problem| problem.text())?.group;
+    let name = group.map(|group| group.name).unwrap_or_default();
+    Ok(match ask {
+        Ask::Add => {
+            let stage = hub.stage();
+            let title = Some(crate::library::title(&stage)).filter(|title| *title != "Untitled");
+            format!("{} is in {name} now", title.unwrap_or("This canvas"))
+        }
+        Ask::New => format!("Canvas group \u{201c}{name}\u{201d} is there"),
+    })
 }
 
 /// `GET /groups` and `POST /groups` with one `Change` as JSON. Both answer `404` while the experiment is off.
@@ -752,6 +774,48 @@ mod tests {
         drop(held);
         create(&hub, "Travel");
         assert_eq!(shown(&hub).len(), 2);
+        done(&main);
+    }
+
+    #[test]
+    fn a_sentence_is_done_at_once_and_says_what_came_of_it() {
+        let main = scratch("sentences");
+        let hub = start(&main);
+        let (_, mut pages) = hub.watch();
+        let say = |text: &str, pages: &mut tokio::sync::broadcast::Receiver<Arc<str>>| {
+            let split = words(text);
+            let ask = asked(&split.iter().map(String::as_str).collect::<Vec<_>>()).expect(text);
+            at_once(&hub, ask, text);
+            told(pages)
+        };
+        let made = say("New canvas group Travel Plans.", &mut pages);
+        let id = Groups::at(&hub).unwrap().find("travel plans").unwrap().id;
+        assert_eq!(
+            made,
+            [
+                json!({"type": "groups", "changed": true, "made": id}),
+                json!({"type": "groups", "note": "Canvas group \u{201c}Travel Plans\u{201d} is there"}),
+            ]
+        );
+        // A new group has nothing in it.
+        assert_eq!(shown(&hub), [("Travel Plans".into(), vec![])]);
+        let added = say("add this canvas to group travel plans, please", &mut pages);
+        assert_eq!(
+            added,
+            [
+                json!({"type": "groups", "changed": true}),
+                json!({"type": "groups", "note": "Sign-up is in Travel Plans now"}),
+            ]
+        );
+        assert_eq!(shown(&hub), [("Travel Plans".into(), vec!["main".to_owned()])]);
+
+        // What cannot be done is said, and nothing changes.
+        let refused = say("Add this canvas to group Budget.", &mut pages);
+        assert_eq!(refused, [json!({"type": "problem", "text": "There is no canvas group \u{201c}Budget\u{201d}."})]);
+        let refused = say("new canvas group TRAVEL plans", &mut pages);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0]["type"], "problem");
+        assert_eq!(shown(&hub), [("Travel Plans".into(), vec!["main".to_owned()])]);
         done(&main);
     }
 

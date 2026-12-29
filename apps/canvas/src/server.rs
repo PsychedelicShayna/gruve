@@ -1022,6 +1022,12 @@ mod tests {
         // The page's part of it is among the files.
         assert_eq!(ask(&host, "GET", "/groups.js", None, "").await.0, 200);
 
+        // Said in a sentence, it is done without the assistant.
+        assert!(assistant::at_once(&app.hub, "New canvas group Travel.", &[]));
+        assert!(assistant::at_once(&app.hub, "Add this canvas to group Travel, please.", &[]));
+        let (_, body) = ask(&host, "GET", "/groups", None, "").await;
+        let told = read(&body);
+        assert_eq!((&told["groups"][0]["name"], &told["groups"][0]["canvases"]), (&json!("Travel"), &json!(["main"])));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
