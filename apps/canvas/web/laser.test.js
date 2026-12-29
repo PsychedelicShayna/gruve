@@ -202,11 +202,38 @@ test('Escape and a word take back what waits, and nothing more', () => {
   expect(laser.last()).toBeNull();
   laser.draw(ctx, state.clock + OUT);
   expect(ctx.drawn).toEqual([]);
-  // Nothing is left, so Escape is free for something else. A word still asks the server, which may know more.
+  // Nothing is left, so Escape is free for something else. The word is carried out by the server itself.
   expect(laser.wipe()).toBe(false);
   expect(sent).toHaveLength(2);
-  expect(laser.wipe(true)).toBe(false);
-  expect(sent).toHaveLength(3);
+});
+
+test('dictated words wait while a stroke is drawn, and the stroke ends where it was released', () => {
+  const { laser, sent, tools, state } = page();
+  laser.linger = () => state.lingered = (state.lingered ?? 0) + 1;
+  laser.turn(true);
+  const at = (x, y) => ({ clientX: x, clientY: y, pointerId: 1, button: 0 });
+  tools.down(at(400, 200));
+  expect(state.lingered).toBe(1);
+  tools.move(at(440, 200));
+  expect(state.lingered).toBe(2);
+  // A quick hand: no move was seen between there and the release.
+  tools.up(at(520, 200));
+  expect(state.lingered).toBe(3);
+  expect(sent[0].points).toHaveLength(3);
+  expect(sent[0].points[2][0] - sent[0].points[1][0]).toBeCloseTo(2 * (sent[0].points[1][0] - sent[0].points[0][0]));
+});
+
+test('a stroke the server refused goes out, and with reduced motion it cools in one step', () => {
+  const { laser, sent, drag, state, waits } = page(), ctx = canvas();
+  laser.turn(true);
+  drag([400, 200], [440, 200]);
+  state.still = true;
+  laser.draw(ctx, state.clock + BRIGHT + 20);
+  expect(waits.at(-1)).toBeLessThan(COOL);
+  laser.hear({ gone: [sent[0].id], wiped: false });
+  ctx.drawn.length = 0;
+  laser.draw(ctx, state.clock + 1);
+  expect(ctx.drawn).toEqual([]);
 });
 
 test('a stroke that cannot be sent does not pretend to wait', () => {

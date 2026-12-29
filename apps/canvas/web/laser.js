@@ -52,10 +52,11 @@ export class Laser {
   /**
    * `tools` is the seam for pointer tools, `send(message)` tells the server, `say(text, ms)` shows a short note,
    * `wake()` asks for a new picture, `cursor(name, on)` shows what the pointer does, and `view(id)` finds the view of a
-   * surface. The rest is for tests: `now()` is the clock, `still()` whether nothing should move, `later` waits.
+   * surface. `linger()` holds back dictated words while the person is still drawing, and `still()` tells whether
+   * nothing should move. The rest is for tests: `now()` is the clock, `later` waits.
    */
-  start({ tools, send, say = () => {}, wake = () => {}, cursor = () => {}, view, now = () => performance.now(), still = () => false, later = (run, after) => setTimeout(run, after) }) {
-    Object.assign(this, { tools, send, say, wake, cursor, view, now, still, later });
+  start({ tools, send, say = () => {}, wake = () => {}, cursor = () => {}, linger = () => {}, view, now = () => performance.now(), still = () => false, later = (run, after) => setTimeout(run, after) }) {
+    Object.assign(this, { tools, send, say, wake, cursor, linger, view, now, still, later });
     tools.register('laser', this.tool());
     globalThis.addEventListener?.('keydown', event => this.key(event));
     return this;
@@ -103,6 +104,8 @@ export class Laser {
         const level = flat(view);
         this.held = gesture.data = { view, flat: level, color: this.pick(), points: [this.place(view, screen, world)], at: screen, met: [] };
         if (!level && node?.thing) this.held.met.push(node.thing);
+        // Words that were dictated just before wait for the stroke they are about.
+        this.linger();
         this.wake();
       },
       move: ({ screen, world, node }, { data }) => {
@@ -112,11 +115,18 @@ export class Laser {
         if (Math.hypot(screen[0] - data.at[0], screen[1] - data.at[1]) < 2) return;
         data.points.push(this.place(data.view, screen, world));
         data.at = screen;
+        this.linger();
         this.wake();
       },
-      up: (_point, { data, moved }) => {
+      up: (point, { data, moved }) => {
         if (!data.view) return;
         this.held = null;
+        // A quick hand is released past the last place it was seen at, and that is where the stroke ends.
+        if (moved && point?.screen && Math.hypot(point.screen[0] - data.at[0], point.screen[1] - data.at[1]) >= 2) {
+          if (!data.flat && point.node?.thing && data.met.at(-1) !== point.node.thing) data.met.push(point.node.thing);
+          data.points.push(this.place(data.view, point.screen, point.world));
+        }
+        this.linger();
         this.finish(data, moved);
       },
       // A stroke that was cut short was not meant.
@@ -157,7 +167,7 @@ export class Laser {
       if (bounds && !again) {
         const [x, y, w, h] = bounds;
         this.latest = { surface: stroke.surface, bounds: { x, y, w, h }, closed: Boolean(closed), color: stroke.color, id: stroke.id };
-      }
+      } else if (!again) this.latest = null;
       // The assistant missed what it was told, so the stroke waits again.
       if (known && again) known.gone = null;
       // How it was read, so that a loop that went wrong is seen before anything is said.
@@ -170,13 +180,10 @@ export class Laser {
     this.wake();
   }
 
-  /**
-   * Takes back every stroke that still waits. Returns whether there was one. `anyway` also asks the server when this
-   * window knows of none.
-   */
-  wipe(anyway = false) {
+  /** Takes back every stroke that still waits. Returns whether there was one. */
+  wipe() {
     const now = this.now(), waiting = this.strokes.filter(stroke => glow(stroke, now, this.newest()) && stroke.gone == null);
-    if (!waiting.length && !anyway) return false;
+    if (!waiting.length) return false;
     for (const stroke of waiting) stroke.gone = now;
     this.send({ type: 'laser', wipe: true });
     this.wake();
@@ -194,7 +201,8 @@ export class Laser {
       const end = Math.min(stroke.gone ?? Infinity, newest + WAIT), cooling = clock >= stroke.born + BRIGHT && clock < stroke.born + BRIGHT + COOL;
       if (!still && (clock >= end || cooling)) moving = true;
       // Otherwise it stays as it is until it cools or goes out, and the picture can rest until then.
-      else next = Math.min(next, clock < stroke.born + BRIGHT ? stroke.born + BRIGHT : Infinity, end);
+      // Without motion it becomes an ember in one step, halfway through the time it would have cooled in.
+      else next = Math.min(next, clock < stroke.born + BRIGHT + (still ? COOL / 2 : 0) ? stroke.born + BRIGHT + (still ? COOL / 2 : 0) : Infinity, end);
       this.paint(ctx, stroke, glow(stroke, clock, newest, still));
     }
     if (this.held) this.paint(ctx, { ...this.held, surface: this.held.view.id }, { width: 4, alpha: 1, halo: 0.22 });

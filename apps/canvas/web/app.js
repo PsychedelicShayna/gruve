@@ -1,6 +1,6 @@
 // The viewport: keeps the connection, gives every shown surface a frame, and turns pointer and keys into messages.
 import { color, css, setTheme } from './palette.js';
-import { View } from './painter.js';
+import { View, still } from './painter.js';
 import { Listener } from './mentions.js';
 import { returned } from './returned.js';
 import { SpaceView } from './space.js';
@@ -88,7 +88,6 @@ const DO = {
   'no-connect': () => tools.activate(),
   laser: () => laser.turn(true),
   'no-laser': () => laser.turn(false),
-  'wipe-laser': () => laser.wipe(true),
 };
 
 /** Returns whether there is a connection to send it on. */
@@ -220,7 +219,7 @@ Object.assign(tools, {
 });
 tools.register('move', moveTool({ send, point: held => point(held), cursor, wake }));
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
-laser.start({ tools, send, say: notice, wake, cursor, view: id => views.get(id) });
+laser.start({ tools, send, say: notice, wake, cursor, linger: () => talk.linger(), still: () => still.matches, view: id => views.get(id) });
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
 canvas.addEventListener('mousedown', event => event.preventDefault());
