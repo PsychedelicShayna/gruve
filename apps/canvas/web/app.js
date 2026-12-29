@@ -11,7 +11,8 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
-import { pictures } from './export.js';
+import { pictures, render } from './export.js';
+import { answer as picture } from './eyes.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
@@ -45,6 +46,7 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
+    if (message.type === 'render') return void picture(message, send, render, () => document.documentElement.style.colorScheme);
     if (controls.hear(message)) return;
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }

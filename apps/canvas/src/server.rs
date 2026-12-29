@@ -128,6 +128,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "connect-tool.js" "text/javascript; charset=utf-8"
     "embed.js" "text/javascript; charset=utf-8"
     "export.js" "text/javascript; charset=utf-8"
+    "eyes.js" "text/javascript; charset=utf-8"
     "images.js" "text/javascript; charset=utf-8"
     "home.css" "text/css; charset=utf-8"
     "home.js" "text/javascript; charset=utf-8"
