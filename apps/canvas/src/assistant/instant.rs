@@ -12,6 +12,8 @@ pub enum Action {
     HangUp,
     /// Opens or makes a canvas.
     Library(crate::library::Ask),
+    /// Goes back, forward, or to a surface by its number.
+    Go(crate::navigation::Go),
 }
 
 pub fn find(text: &str) -> Option<Action> {
@@ -23,9 +25,14 @@ pub fn find(text: &str) -> Option<Action> {
     if let Some(ask) = crate::library::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
         return Some(Action::Library(ask));
     }
+    if let Some(go) = crate::navigation::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
+        return Some(Action::Go(go));
+    }
     Some(match words.join(" ").as_str() {
         "home" => Action::Viewport("home"),
         "close home" => Action::Viewport("no-home"),
+        "switcher" => Action::Viewport("switcher"),
+        "close switcher" => Action::Viewport("no-switcher"),
         "stop" | "stop it" | "quiet" | "be quiet" => Action::Stop,
         "undo" | "undo that" | "undo it" => Action::Undo,
         "redo" | "redo that" | "redo it" => Action::Redo,
@@ -111,6 +118,22 @@ mod tests {
             "export it as SVG",
             "export 4k 2k",
         ] {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn going_back_and_the_switcher_are_single_words() {
+        use crate::navigation::Go;
+        assert_eq!(find("Back."), Some(Action::Go(Go::Back)));
+        assert_eq!(find("forward"), Some(Action::Go(Go::Forward)));
+        assert_eq!(find("Go to three, please."), Some(Action::Go(Go::Surface(3))));
+        assert_eq!(find("Surface 2"), Some(Action::Go(Go::Surface(2))));
+        assert_eq!(find("Switcher."), Some(Action::Viewport("switcher")));
+        assert_eq!(find("close switcher"), Some(Action::Viewport("no-switcher")));
+        for text in
+            ["switch", "switch to the chart", "go back to the budget", "what is open", "back menu", "move it back"]
+        {
             assert_eq!(find(text), None, "{text}");
         }
     }

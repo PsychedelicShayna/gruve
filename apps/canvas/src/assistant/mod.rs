@@ -239,6 +239,12 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             crate::library::at_once(hub, ask);
             true
         }
+        Action::Go(to) => {
+            if let Err(problem) = crate::navigation::go(hub, to) {
+                hub.tell(json!({"type": "problem", "text": problem}));
+            }
+            true
+        }
         Action::Stop => unreachable!("filtered above"),
     };
     if !moved {
