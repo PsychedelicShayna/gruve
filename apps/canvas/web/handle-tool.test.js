@@ -190,6 +190,27 @@ test('on the thing itself only the dot takes the grip, so a small thing can stil
   expect(one.sent.at(-1).type).toBe('size');
 });
 
+test('a neighbour within reach of the grip is still clicked and moved, not the grip', () => {
+  const one = page('box');
+  // A card whose corner is 19 px from the grip of the box, which is at 667, 247.
+  const near = { key: 'n', thing: 'n', drag: true, at: [700, 262], area: [-20, -10, 40, 20] };
+  one.view.actors.set('n', { node: near });
+  const hit = one.view.hit;
+  one.view.hit = (x, y) => (x >= 680 && x <= 720 && y >= 252 && y <= 272 ? near : hit(x, y));
+  one.tools.down(one.at(684, 256));
+  one.tools.up(one.at(684, 256));
+  expect([one.sent, one.clicks]).toEqual([[], ['n']]);
+  one.drag([684, 256], [704, 256]);
+  expect(one.sent.at(-1)).toEqual({ type: 'move', surface: 's', id: 'n', to: [720, 262], live: false });
+  // On the dot itself the grip still wins, and so it does on the ground at the same distance.
+  one.view.hit = () => near;
+  one.drag([670, 250], [690, 250]);
+  expect(one.sent.at(-1).type).toBe('size');
+  one.view.hit = () => null;
+  one.drag([684, 256], [704, 256]);
+  expect(one.sent.at(-1).type).toBe('size');
+});
+
 test('a side that is thinner than the least stays as thin while the other is pulled', () => {
   const one = page('box');
   one.view.actors.get('box').node.area = [-60, -5, 120, 10];

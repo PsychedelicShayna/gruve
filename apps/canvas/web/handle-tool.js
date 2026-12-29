@@ -33,12 +33,15 @@ export function grip(view) {
   return { node, at: [(corner[0] - x) * zoom + fx + fw / 2 + RING, (corner[1] - y) * zoom + fy + fh / 2 + RING] };
 }
 
-/** On the thing itself only the dot that is drawn takes the grip, so that a small thing can still be clicked and moved. */
+/**
+ * On the thing itself, and on any other thing that a drag would move, only the dot that is drawn takes the grip: a
+ * small thing can still be clicked and moved, and so can a neighbour. The generous reach is for the ground around it.
+ */
 const DOT = 12;
 
 const near = (view, [sx, sy], node) => {
   const found = view && grip(view);
-  const reach = found && node?.key === found.node.key ? DOT : REACH;
+  const reach = found && (node?.drag || node?.key === found.node.key) ? DOT : REACH;
   return found && Math.hypot(sx - found.at[0], sy - found.at[1]) <= reach ? found : null;
 };
 
