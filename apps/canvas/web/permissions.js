@@ -5,10 +5,16 @@
 // set to, and the words for a kept answer. This shows that and carries a wish back, and what is shown changes only when
 // the server says that it has changed. The page puts `section` into the sheet.
 
-/** The levels in the words of the menu. Which of them a line offers is the server's to say. */
-const LEVELS = [{ value: 'ask', label: 'Ask' }, { value: 'allow', label: 'Allow' }, { value: 'deny', label: 'Never' }];
+/**
+ * The words of the menu for the levels. Which levels a line offers, and in which order, is the server's to say: one
+ * that has no word here is shown under its own name.
+ */
+const WORDS = { ask: 'Ask', allow: 'Allow', deny: 'Never' };
 
-let policy = null, send = () => false, draw = null;
+let policy = null, send = () => false, draw = null, failure = '';
+
+/** The buttons of a part, which is a row or has rows. */
+const buttons = part => [...part.children].flatMap(row => [row, ...row.children]).filter(node => node.tagName === 'BUTTON');
 
 function h(tag, className, text = '') {
   const node = document.createElement(tag);
@@ -29,7 +35,16 @@ export const permissions = {
   hear(message, by) {
     if (message.type !== 'permissions') return;
     if (by) send = by;
-    policy = message;
+    [policy, failure] = [message, ''];
+    draw?.();
+  },
+
+  /**
+   * The connection is lost. What was shown may not hold for the server that answers next, so nothing of it stays to be
+   * pressed until that one has said what holds.
+   */
+  lost() {
+    policy = null;
     draw?.();
   },
 
@@ -39,18 +54,27 @@ export const permissions = {
     body.append(damaged, kinds, kept, failed);
     let rows = [], built = null;
     /** Asks the server for a change. Nothing is shown as changed before it says so. */
-    const ask = wish => { failed.textContent = send({ type: 'permit', ...wish }) ? '' : 'The canvas is not running.'; };
-    const level = kind => policy.kinds.find(line => line.kind === kind)?.level;
+    const ask = wish => { failed.textContent = failure = send({ type: 'permit', ...wish }) ? '' : 'The canvas is not running.'; };
+    const level = kind => policy?.kinds.find(line => line.kind === kind)?.level;
 
     draw = () => {
-      if (!policy) return;
+      failed.textContent = failure;
+      if (!policy) {
+        [rows, built, damaged.hidden] = [[], null, true];
+        damaged.replaceChildren();
+        kept.replaceChildren();
+        return kinds.replaceChildren(h('p', 'controls-note', 'Waiting for the canvas.'));
+      }
       const lines = policy.kinds || [], answers = policy.remembered || [];
+      // A button that was pressed with the keyboard is built anew below. The focus stays at its place.
+      const held = [damaged, kept].find(part => part.contains?.(document.activeElement));
+      const place = held ? buttons(held).indexOf(document.activeElement) : -1;
       // Only while the file cannot be read: what is wrong with it, and the one way to start afresh.
       damaged.hidden = !policy.damaged;
       damaged.replaceChildren(...(policy.damaged ? [
         h('span', 'controls-label', 'The saved permissions cannot be read'),
         button('Reset permissions', () => ask({ do: 'reset' })),
-        h('p', 'controls-note', `Only painting is allowed and nothing is saved until you reset (${policy.damaged}).`),
+        h('p', 'controls-note', `What you change here lasts until the canvas ends. Resetting goes back to what is allowed out of the box and saves again (${policy.damaged}).`),
       ] : []));
 
       // The lines are built again only when the server names other ones, so that the focus stays where it is.
@@ -60,7 +84,7 @@ export const permissions = {
         rows = lines.map(({ kind, title, levels }) => sheet.field({
           kind: 'choice',
           label: title,
-          options: LEVELS.filter(({ value }) => levels.includes(value)),
+          options: levels.map(value => ({ value, label: WORDS[value] ?? value })),
           read: () => level(kind),
           write: to => ask({ do: 'grant', kind, level: to }),
         }));
@@ -78,6 +102,10 @@ export const permissions = {
         const all = h('div', 'controls-row permissions-kept');
         all.append(h('span'), button('Forget all', () => answers.forEach(forget)));
         kept.append(all);
+      }
+      if (held) {
+        const left = buttons(held).length ? buttons(held) : buttons(kept);
+        (left[Math.min(place, left.length - 1)] || body.closest?.('.controls-scroll'))?.focus({ preventScroll: true });
       }
     };
     draw();

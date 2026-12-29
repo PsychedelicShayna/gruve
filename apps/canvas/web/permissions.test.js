@@ -11,6 +11,8 @@ function element(tag = '') {
     click: () => (on.click || []).forEach(act => act({ target: node, preventDefault() {} })),
     append(...more) { for (const child of more) { child.parent = node; node.children.push(child); } },
     replaceChildren(...more) { node.children = []; node.append(...more); },
+    contains: other => { for (let at = other; at; at = at.parent) if (at === node) return true; return false; },
+    focus: () => { document.activeElement = node; },
   };
   return node;
 }
@@ -54,6 +56,9 @@ test('there is a line for each kind the server names and for no other, with the 
   expect(shown('Paint on this canvas')).toEqual(['Ask*', 'Allow', 'Never']);
   // What the server does not offer cannot be chosen: all of the shell has no "allow" here.
   expect(shown('Run commands and use files')).toEqual(['Ask', 'Never*']);
+  // The levels and their order are the server's, also one that the menu has no word for.
+  hear({ kinds: [line('paint', 'Paint on this canvas', 'ask', ['deny', 'ask', 'once'])] });
+  expect(shown('Paint on this canvas')).toEqual(['Never', 'Ask*', 'once']);
   hear({ kinds: [] });
   expect(texts()).toContain('The assistant has nothing it would need a permission for.');
   expect(pills('Paint on this canvas')).toEqual([]);
@@ -71,10 +76,39 @@ test('a choice asks the server, and shows only what the server says holds', () =
   accepts = false;
   pills('Paint on this canvas')[1].click();
   expect(texts()).toContain('The canvas is not running.');
+  // What the server says next is news from a canvas that runs.
   accepts = true;
   hear();
-  pills('Paint on this canvas')[0].click();
   expect(texts()).not.toContain('The canvas is not running.');
+});
+
+test('without a connection nothing of the last server stays to be pressed', () => {
+  hear({ damaged: 'reading canvas-permissions.json: EOF', remembered: [kept('paint', '', true, 'paint on the canvas')] });
+  permissions.lost();
+  expect(all(body).filter(node => node.tagName === 'BUTTON' && !node.parent.hidden)).toEqual([]);
+  expect(texts()).toEqual(['Waiting for the canvas.']);
+  // The next server says what holds for it, and the lines are its own.
+  hear();
+  expect(shown('Paint on this canvas')).toEqual(['Ask', 'Allow*', 'Never']);
+  expect(texts()).not.toContain('Reset permissions');
+});
+
+test('a button that is pressed with the keyboard leaves the focus at its place', () => {
+  const answers = ['Budget', 'Plan', 'Notes'].map(name => kept('read_canvas', name, true, `read the canvas “${name}”`));
+  const forgets = () => all(body).filter(node => node.textContent === 'Forget');
+  hear({ remembered: answers });
+  forgets()[1].focus();
+  hear({ remembered: [answers[0], answers[2]] });
+  expect(document.activeElement).toBe(forgets()[1]);
+  // The last of them is gone: the one before it has the focus, and never a button that is no longer on the page.
+  hear({ remembered: [answers[0]] });
+  expect(document.activeElement).toBe(forgets()[0]);
+  // Reset takes its own row away. The focus goes on to what is kept.
+  hear({ remembered: [answers[0]], damaged: 'EOF' });
+  all(body).find(node => node.textContent === 'Reset permissions').focus();
+  hear({ remembered: [answers[0]] });
+  expect(document.activeElement).toBe(forgets()[0]);
+  document.activeElement = null;
 });
 
 test('kept answers are plain lines that can be forgotten, one or all', () => {
@@ -108,6 +142,8 @@ test('resetting is offered only while the server says that the file is damaged',
   hear({ damaged: 'reading canvas-permissions.json: EOF while parsing an object' });
   expect(texts()).toContain('Reset permissions');
   expect(texts().some(text => text.includes('reading canvas-permissions.json: EOF while parsing an object'))).toBe(true);
+  // What is allowed is said by the lines, which can be changed meanwhile, and not by this note.
+  expect(texts().some(text => /painting|allowed and/.test(text))).toBe(false);
   press('Reset permissions');
   expect(sent).toEqual([{ type: 'permit', do: 'reset' }]);
   hear();

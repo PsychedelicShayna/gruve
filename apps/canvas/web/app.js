@@ -63,6 +63,7 @@ function connect() {
     voice.lost();
     live.lost();
     asking.hear({ type: 'ask', done: true });
+    permissions.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
