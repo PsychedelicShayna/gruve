@@ -7,6 +7,9 @@ import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { live } from './live.js';
+import { tools } from './tools.js';
+import { moveTool } from './move-tool.js';
+import { connectTool } from './connect-tool.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -75,6 +78,8 @@ const DO = {
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+  connect: () => tools.activate('connect'),
+  'no-connect': () => tools.activate(),
 };
 
 /** Returns whether there is a connection to send it on. */
@@ -99,12 +104,12 @@ function update(message) {
   surfaces = message.surfaces;
   const drop = id => { views.get(id)?.close(); views.delete(id); };
   for (const id of views.keys()) if (!shown.includes(id)) drop(id);
-  for (const { id, scene, names } of message.shown) {
+  for (const { id, scene, names, module } of message.shown) {
     // The same name can come back as something else.
     const Kind = scene.space ? SpaceView : View;
     if (views.get(id)?.constructor !== Kind) { drop(id); views.set(id, new Kind(id)); }
     views.get(id).update(scene, now, message.live);
-    views.get(id).names = names;
+    Object.assign(views.get(id), { names, module });
   }
   listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
@@ -131,7 +136,7 @@ function arrange() {
     const [, y, , h] = all[i];
     const view = views.get(id);
     // At least half of a frame stays for the picture. A caption that comes or goes during a drag must not move it.
-    view.place(all[i], held?.moved ? view.floor : y + h < innerHeight ? 44 : Math.min(h / 2, talk.height()));
+    view.place(all[i], tools.dragging ? view.floor : y + h < innerHeight ? 44 : Math.min(h / 2, talk.height()));
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);
@@ -163,6 +168,7 @@ function draw() {
   let moving = Math.abs(numbersAim - numbers) > 0.01;
   for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers, pixels }) || moving;
   if (shown.length > 1) divide();
+  tools.draw(ctx, { pixels });
   drawing = moving;
   if (moving) requestAnimationFrame(draw);
 }
@@ -181,56 +187,27 @@ function divide() {
 
 // ---------- pointer ----------
 const viewAt = (x, y) => shown.map(id => views.get(id)).find(({ frame: [fx, fy, w, h] }) => x >= fx && y >= fy && x < fx + w && y < fy + h);
-let held = null;
+const cursor = (name, on) => canvas.classList.toggle(name, on);
+/** Makes one edit, like a script does. Resolves to what went wrong, or to nothing. */
+const edit = body => fetch('/edit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  .then(async reply => (reply.ok ? '' : await reply.text()), () => 'The canvas is not running.');
+Object.assign(tools, {
+  viewAt,
+  capture: id => canvas.setPointerCapture(id),
+  release: id => canvas.hasPointerCapture(id) && canvas.releasePointerCapture(id),
+  settled: () => arrange(),
+  wake: () => wake(),
+});
+tools.register('move', moveTool({ send, point: held => point(held), cursor, wake }));
+tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
 canvas.addEventListener('mousedown', event => event.preventDefault());
-canvas.addEventListener('pointerdown', event => {
-  const view = viewAt(event.clientX, event.clientY);
-  // The right button opens a menu, which can swallow its release.
-  if (!view || held || event.button === 2) return;
-  canvas.setPointerCapture(event.pointerId);
-  const node = event.button === 0 ? view.hit(event.clientX, event.clientY) : null;
-  const [x, y] = view.toSurface(event.clientX, event.clientY);
-  held = { pointer: event.pointerId, view, x: event.clientX, y: event.clientY, moved: false, key: node?.key, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
-});
-
-canvas.addEventListener('pointermove', event => {
-  if (!held) {
-    const node = viewAt(event.clientX, event.clientY)?.hit(event.clientX, event.clientY);
-    canvas.classList.toggle('grab', Boolean(node?.drag));
-    return;
-  }
-  if (event.pointerId !== held.pointer) return;
-  const [dx, dy] = [event.clientX - held.x, event.clientY - held.y];
-  // A trembling hand is not a drag.
-  if (!held.moved && Math.hypot(dx, dy) < 6) return;
-  held.moved = true;
-  canvas.classList.add('grabbing');
-  if (held.node) {
-    moveHeld(event, true);
-  } else {
-    held.view.pan(dx, dy);
-    Object.assign(held, { x: event.clientX, y: event.clientY });
-    wake();
-  }
-});
-
-function moveHeld(event, live) {
-  const [x, y] = held.view.toSurface(event.clientX, event.clientY);
-  send({ type: 'move', surface: held.view.id, id: held.node.thing, to: [x - held.grip[0], y - held.grip[1]], live });
-}
-
-for (const name of ['pointerup', 'pointercancel']) {
-  canvas.addEventListener(name, event => {
-    if (event.pointerId !== held?.pointer) return;
-    if (held.moved && held.node) moveHeld(event, false);
-    else if (!held.moved && event.type === 'pointerup') point(held);
-    held = null;
-    arrange();
-    canvas.classList.remove('grabbing');
-  });
-}
+canvas.addEventListener('pointerdown', event => tools.down(event));
+canvas.addEventListener('pointermove', event => tools.move(event));
+canvas.addEventListener('pointerup', event => tools.up(event));
+canvas.addEventListener('pointercancel', event => tools.cancel(event));
+canvas.addEventListener('contextmenu', event => tools.context(event));
 
 /** A click points at a thing, so that "this" has a meaning. Another click takes it back. */
 function point({ view, key }) {
@@ -318,6 +295,7 @@ talk.start({
   edited,
   /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {
+    if (tools.special) return tools.activate();
     if (!busy && [...views.values()].some(view => view.pointed.size)) point({});
     else send({ type: 'stop' });
   },
@@ -331,6 +309,10 @@ addEventListener('keydown', event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !talk.typing) {
     event.preventDefault();
     send({ type: event.shiftKey ? 'redo' : 'undo' });
+  }
+  if (event.altKey && event.code === 'KeyL' && !event.repeat) {
+    event.preventDefault();
+    tools.toggle('connect');
   }
   if (event.key === 'Tab') {
     event.preventDefault();
