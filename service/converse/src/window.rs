@@ -1,9 +1,12 @@
 //! Targeted i3 operations for orders about the window at the beginning of a turn.
 
+use std::io::{self, Read};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, ensure};
-use gruve_desk::X11Desk;
+use gruve_desk::{Desk, X11Desk};
+use gruve_events::Step;
 use serde_json::Value;
 
 #[derive(Clone, Copy, clap::Subcommand)]
@@ -11,6 +14,8 @@ pub enum Operation {
     Status,
     Fullscreen,
     Restore,
+    /// Type one literal line from standard input. Never submit it.
+    Type,
     /// Move this window to a numbered i3 workspace without changing the view.
     Workspace {
         #[arg(value_parser = clap::value_parser!(u8).range(1..=99))]
@@ -86,6 +91,25 @@ fn change(xid: u32, pid: u32, before: &Window, action: &str) -> anyhow::Result<W
 pub fn apply(xid: u32, pid: u32, operation: Operation) -> anyhow::Result<()> {
     let before = inspect(xid, pid)?;
     let desired = match operation {
+        Operation::Type => {
+            let mut text = String::new();
+            io::stdin().take(32769).read_to_string(&mut text)?;
+            ensure!(!text.is_empty() && text.len() <= 32768, "expected a short line of text");
+            let display = std::env::var("DISPLAY").context("no X11 display")?;
+            let mut desk = X11Desk::open(&display, crate::Folders::find()?.pictures())?;
+            let target = desk.aim().context("no focused window")?;
+            ensure!(
+                target.window == xid && target.process == Some(pid),
+                "the original window is no longer focused"
+            );
+            ensure!(!target.asks_password, "cannot type into a hidden prompt");
+            let count = text.chars().count();
+            let steps = [Step::Text { text }];
+            desk.check(&steps)?;
+            desk.run(&target, &steps, &AtomicBool::new(false))?;
+            println!("Sent {count} characters to window {xid}. No Enter key sent.");
+            return Ok(());
+        }
         Operation::Status => before.fullscreen,
         Operation::Fullscreen => true,
         Operation::Restore => false,

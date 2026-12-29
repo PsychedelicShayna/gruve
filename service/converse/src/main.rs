@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::bail;
 use clap::{Parser, Subcommand};
 use gruve_converse::{
-    Client, EarlierOrder, Folders, Next, Status, Story, check_wake, read_line, run,
+    Client, EarlierOrder, Folders, Next, Status, Story, check_wake, read_line, run_with_tools,
 };
 use gruve_events::{Command, EarState, Event, KeptWhy, Problem, UttId};
 use jiff::tz::TimeZone;
@@ -41,7 +41,11 @@ enum Action {
         operation: window::Operation,
     },
     /// Switch conversations on, in this terminal, until Ctrl+C or `off`
-    On,
+    On {
+        /// Allow native NeoPi tasks, peer coordination and desktop tools.
+        #[arg(long)]
+        operator: bool,
+    },
     /// Count wake names locally without starting an assistant or sending orders
     Check {
         /// Listening time after the microphone is ready
@@ -58,6 +62,8 @@ enum Action {
     },
     /// Stop everything that is going on
     Stop,
+    /// Ask the conversation machine to begin a new NeoPi session
+    Fresh,
     /// The talk key: begin to speak, or say that you are done
     Talk,
     /// Give an order, and follow it to its end
@@ -265,7 +271,7 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
     if let Some(name) = profile {
         folders = folders.profile(&name)?;
     }
-    if matches!(action, Action::On | Action::Check { .. }) {
+    if matches!(action, Action::On { .. } | Action::Check { .. }) {
         // Two, so that the assistant is still heard while the disk is slow.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -275,13 +281,16 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
             Action::Check { seconds } => {
                 runtime.block_on(check_wake(&folders, Duration::from_secs(seconds)))
             }
-            _ => runtime.block_on(run(&folders)),
+            Action::On { operator } => runtime.block_on(run_with_tools(&folders, operator)),
+            _ => unreachable!(),
         };
     }
 
     let mut client = Client::connect(&folders.socket())?;
     match action {
-        Action::Check { .. } | Action::On | Action::Window { .. } => unreachable!("handled above"),
+        Action::Check { .. } | Action::On { .. } | Action::Window { .. } => {
+            unreachable!("handled above")
+        }
         Action::Off => {
             client.end()?;
             writeln!(stdout(), "Conversations are off.")?;
@@ -290,6 +299,12 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
             let command = Command::Stop;
             client.tell(Event::User { command })?;
             writeln!(stdout(), "Stopped.")?;
+        }
+        Action::Fresh => {
+            let seq = client.tell(Event::User {
+                command: Command::Fresh,
+            })?;
+            writeln!(stdout(), "New session requested at event {seq}.")?;
         }
         Action::Talk => {
             client.tell(Event::KeyTalk { down: true })?;

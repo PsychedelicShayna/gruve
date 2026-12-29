@@ -44,7 +44,7 @@ pub use listener::{Connector, ListenerLauncher, Program, Running, Stream};
 pub use listener_program::launch_listener;
 pub use players::{FollowPlayers, Players, TellSound, follow_players};
 pub use repairs::{Repairer, repair_with};
-pub use service::{launch_neopi, run};
+pub use service::{launch_neopi, run, run_with_tools};
 pub use socket::serve;
 pub use speaker::Speaker;
 pub use status::Status;

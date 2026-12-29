@@ -6,6 +6,40 @@ import numberOne from "../src/number-one.js";
 const prompt = "[gruve order 3]\nbegan: wake\nwords: your choice\nwindow step: fullscreen 31 42\nwindow then: \"first\"";
 const step = { reason: "prompt", prompt };
 process.env.GRUVE_CONVERSE = "/example/with a space/gruve-converse";
+delete process.env.GRUVE_OPERATOR;
+
+test("only operator mode adds the two desktop tools and keeps the full tool set", async () => {
+    const rules = { min() {return this;}, max() {return this;}, int() {return this;},
+        optional() {return this;}, positive() {return this;} };
+    const tools = {}, calls = [];
+    process.env.GRUVE_OPERATOR = "1";
+    try {
+        numberOne({
+            zod: new Proxy({}, { get: () => () => rules }),
+            on(name) { assert.notEqual(name, "session_start"); },
+            registerTool(tool) { tools[tool.name] = tool; },
+            async exec(...args) { calls.push(args); return {code: 0, stdout: "project data"}; },
+        });
+    } finally {
+        delete process.env.GRUVE_OPERATOR;
+    }
+    assert.deepEqual(Object.keys(tools).sort(), ["voice_threads", "voice_window"]);
+    const {signal} = new AbortController();
+    const read = params => tools.voice_threads.execute("example", params, signal);
+    assert.equal((await read({project: "one path"})).content[0].text, "project data");
+    await read({thread: "one", messages: 3});
+    assert.equal(calls[0][0], "t3");
+    assert.deepEqual(calls[0][1], ["thread", "list", "--project", "one path", "--json"]);
+    assert.equal(calls[0][2].signal, signal);
+    assert.deepEqual(calls[1][1], ["thread", "show", "one", "--messages", "3", "--json"]);
+    for (const selection of [{}, {thread: "--help"}, {thread: "one", project: "two"}]) {
+        await assert.rejects(read(selection), /either/);
+    }
+    assert.equal(calls.length, 2);
+    const window = params => tools.voice_window.execute("example", params, signal);
+    await assert.rejects(window({action: "type"}), /text/);
+    await assert.rejects(window({action: "workspace"}), /destination/);
+});
 
 function harness(reply) {
     const calls = [];

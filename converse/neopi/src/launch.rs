@@ -42,7 +42,7 @@ pub struct Launch {
 
 impl Launch {
     /// What only the assistant needs. [`crate::NeoPi::run`] adds the rest.
-    pub(crate) fn command(&self) -> anyhow::Result<Command> {
+    pub(crate) fn command(&self, operator: bool) -> anyhow::Result<Command> {
         let mut command = Command::new(&self.program);
 
         // The person cannot see a terminal prompt. Only the main assistant gets a shell.
@@ -65,7 +65,12 @@ impl Launch {
             command.args(["--model", model]);
         }
         command.args(["--thinking", &self.thinking]);
-        command.args(["--system-prompt", &self.instructions]);
+        let flag = if operator {
+            "--append-system-prompt"
+        } else {
+            "--system-prompt"
+        };
+        command.args([flag, &self.instructions]);
         command.current_dir(&self.working_folder);
         command.env("GRUVE_CONVERSE", std::env::current_exe()?);
         Ok(command)
@@ -73,10 +78,13 @@ impl Launch {
 }
 
 /// What every NeoPi gets that GRUVE starts. The person's own additions stay with the person.
-pub(crate) fn complete(command: &mut Command, settings: &Path) {
+pub(crate) fn complete(command: &mut Command, settings: &Path, operator: bool) {
     command.args(["--mode", "rpc", "--exit-with-parent"]);
-    command.args(["--no-title", "--no-lsp", "--no-mcp", "--no-extensions"]);
-    command.args(["--no-skills", "--no-rules", "--no-context-files"]);
+    command.args(["--no-title", "--no-ui"]);
+    if !operator {
+        command.args(["--no-lsp", "--no-mcp", "--no-extensions"]);
+        command.args(["--no-skills", "--no-rules", "--no-context-files"]);
+    }
     command.arg("--config").arg(settings);
 
     // NeoPi's own reports about its tools go to its makers, and could quote the person.

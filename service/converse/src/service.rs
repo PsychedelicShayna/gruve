@@ -10,7 +10,7 @@ use anyhow::{Context, anyhow, bail};
 use gruve_aloud::LocalVoice;
 use gruve_desk::{Desk, X11Desk};
 use gruve_journal::Journal;
-use gruve_neopi::{Assistant, Conversation as Session, Launch};
+use gruve_neopi::{Assistant, Conversation as Session, Launch, NeoPi};
 use gruve_openrouter::Key;
 use gruve_sound::Pack;
 use gruve_spoken_order::{Service, Shaper};
@@ -143,6 +143,11 @@ async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
 }
 
 pub async fn run(folders: &Folders) -> anyhow::Result<()> {
+    run_with_tools(folders, false).await
+}
+
+/// Keep the ordinary assistant unchanged unless the operator switch is explicit.
+pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result<()> {
     let choices = load(&folders.settings()?)?;
     let repairer = choices.repair_model.map(prepare_repairs).transpose()?;
     let voice = choices.voice_model.map(prepare_voice).transpose()?;
@@ -169,7 +174,19 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
         thinking: choices.model.thinking.clone(),
         model_at_home: choices.scout_model_at,
     });
-    let launcher = launch_neopi(describe_launch(choices.model, session, folders));
+    let mut launch = describe_launch(choices.model, session, folders);
+    let launcher: Launcher = if operator {
+        launch.instructions.push_str(include_str!("../operator.md"));
+        Box::new(move |cause| {
+            let launch = launch.clone();
+            Box::pin(async move {
+                let agent = NeoPi::launch_with_tools(&launch, true)?;
+                Assistant::start(agent, launch.conversation, cause).await
+            })
+        })
+    } else {
+        launch_neopi(launch)
+    };
     let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
     let speaker = match voice {
