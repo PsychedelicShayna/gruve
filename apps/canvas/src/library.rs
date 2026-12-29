@@ -30,6 +30,8 @@ pub struct Library {
     main: Option<PathBuf>,
     /// The person named the file, so the canvas begins with that document and with no other.
     named: bool,
+    /// One turn from a document to another at a time, so that none is prepared from a file another turn still changes.
+    turning: Mutex<()>,
     /// Keeps a second canvas away from the same file, as long as this one runs.
     _lock: Option<File>,
     /// The documents in the order of the list that was given out last, which is what a spoken number means.
@@ -128,6 +130,7 @@ impl Library {
         Ok(Self {
             main,
             named: false,
+            turning: Mutex::default(),
             _lock: lock,
             listed: Mutex::default(),
             chosen: AtomicBool::new(false),
@@ -246,6 +249,7 @@ impl Library {
 
     /// Opens a document for every viewport. If it cannot be opened, the open one stays as it is. Returns its title.
     pub fn open(&self, hub: &Hub, id: &str) -> Result<String, Problem> {
+        let _turn = self.turning.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if hub.doc().0 != id {
             let opened = self.prepare(id)?;
             hub.switch(opened);
@@ -258,6 +262,7 @@ impl Library {
     /// still empty and unsaved is that new one already.
     pub fn create(&self, hub: &Hub) -> Result<String, Problem> {
         let folder = self.folder().ok_or(Problem::Unsaved)?;
+        let _turn = self.turning.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         self.chosen.store(true, Relaxed);
         if hub.is_blank() {
             return Ok(hub.doc().0);
