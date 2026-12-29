@@ -77,7 +77,7 @@ const DO = {
   'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
   home: () => home.show(),
-  'no-home': () => home.hide(),
+  'no-home': () => home.leave(),
 };
 
 /** Returns whether there is a connection to send it on. */

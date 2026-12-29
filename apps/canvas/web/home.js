@@ -50,7 +50,7 @@ let layer, tiles, said, notice = () => {};
 /** The list as the server gave it out last. Numbers mean places in this one. */
 let listed = { canvases: [], create: false };
 /** The canvas this page shows, and whether Home came up by itself and nobody has chosen yet. */
-let doc, unasked = false;
+let doc, rev, unasked = false;
 
 async function ask(path, method = 'GET') {
   const reply = await fetch(path, { method });
@@ -97,6 +97,14 @@ function render() {
     if (small) preview(small, canvas.preview);
   });
 }
+
+/**
+ * Whether a picture of the canvas says that Home has done its work. One of another canvas does: someone chose, here
+ * or elsewhere. So does a change to the open one while Home is up unasked: the person went on with it, by speaking to
+ * the assistant for example, and must see what happens to it.
+ */
+export const chosen = (message, { doc, rev, on, unasked }) =>
+  doc !== undefined && (message.doc !== doc || (on && unasked && message.rev !== rev));
 
 export const home = {
   on: false,
@@ -173,12 +181,14 @@ export const home = {
     }
   },
 
-  /** Every picture of the canvas comes by here. When it is one of another canvas, someone has chosen, here or elsewhere. */
+  /** Every picture of the canvas comes by here. */
   stage(message) {
-    if (doc !== undefined && message.doc !== doc) {
-      unasked = false;
-      home.hide();
+    const other = doc !== undefined && message.doc !== doc;
+    if (chosen(message, { doc, rev, on: home.on, unasked })) {
+      // Going on with the open canvas is a choice of it, which the server hears, so that Home stays away.
+      if (other) unasked = false;
+      home.leave();
     }
-    doc = message.doc;
+    ({ doc, rev } = message);
   },
 };

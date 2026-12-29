@@ -4,7 +4,7 @@ import { expect, test } from 'bun:test';
 // What the modules use of a browser.
 globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
-const { hint, line, pressed, when } = await import('./home.js');
+const { chosen, hint, line, pressed, when } = await import('./home.js');
 const { framing } = await import('./preview.js');
 
 const at = (...date) => new Date(...date).getTime();
@@ -62,4 +62,17 @@ test('a small picture holds all of a scene, in the middle', () => {
   expect(framing([-50, -400, 100, 800], 320, 200)).toEqual({ x: 0, y: 0, zoom: 172 / 800 });
   // A single small thing is not blown up to fill it.
   expect(framing([0, 0, 10, 10], 320, 200).zoom).toBe(1.3);
+});
+
+test('Home goes away when another canvas is opened, or the open one is gone on with while Home came by itself', () => {
+  const page = { doc: 'main', rev: 4, on: true, unasked: true };
+  expect(chosen({ doc: 'other', rev: 5 }, page)).toBe(true);
+  expect(chosen({ doc: 'main', rev: 5 }, page)).toBe(true);
+  // The same picture again, as after a connection came back, is no change.
+  expect(chosen({ doc: 'main', rev: 4 }, page)).toBe(false);
+  // A person who asked for Home keeps it while the assistant paints behind it.
+  expect(chosen({ doc: 'main', rev: 5 }, { ...page, unasked: false })).toBe(false);
+  expect(chosen({ doc: 'other', rev: 5 }, { ...page, unasked: false })).toBe(true);
+  // The first picture a page gets chooses nothing.
+  expect(chosen({ doc: 'main', rev: 1 }, { on: true, unasked: true })).toBe(false);
 });
