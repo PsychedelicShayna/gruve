@@ -322,15 +322,17 @@ pub fn facts(session: &Session, on: impl Fn(&str) -> bool) -> String {
     };
     let transcript = match &session.file {
         _ if !on(TELL_TRANSCRIPT) => "The person keeps to themselves whether and where a transcript is written.".into(),
-        // The name of the file has the id in it. With the id switched off only the folder is told.
+        // The name of the file has the id in it. With the id switched off only the folder is told, also while the id
+        // is not known.
         Some(file) => {
-            match session.id.as_deref().filter(|id| !on(TELL_SESSION) && !id.is_empty() && file.contains(*id)) {
-                None => format!("The transcript of this session is written to {file}."),
-                Some(id) => match Path::new(file).parent().and_then(Path::to_str).filter(|folder| !folder.contains(id))
-                {
-                    Some(folder) => format!("The transcript of this session is written into the folder {folder}."),
-                    None => "A transcript of this session is written.".into(),
-                },
+            let id = session.id.as_deref().filter(|id| !id.is_empty());
+            let folder = Path::new(file).parent().and_then(Path::to_str).filter(|folder| !folder.is_empty());
+            match folder.filter(|folder| id.is_none_or(|id| !folder.contains(id))) {
+                _ if on(TELL_SESSION) || id.is_some_and(|id| !file.contains(id)) => {
+                    format!("The transcript of this session is written to {file}.")
+                }
+                Some(folder) => format!("The transcript of this session is written into the folder {folder}."),
+                None => "A transcript of this session is written.".into(),
             }
         }
         None => "No transcript of this session is written.".into(),
@@ -596,6 +598,11 @@ mod tests {
         let named = Session { id: Some("01a0".into()), file: Some("/01a0/01a0.jsonl".into()), ..Session::default() };
         let text = facts(&named, |key| key == TELL_TRANSCRIPT);
         assert!(!text.contains("01a0") && text.ends_with("A transcript of this session is written."), "{text}");
+        // Nor the name of the file while the id is not known, and never a folder that is none.
+        let unknown = Session { file: Some("/sessions/01a0.jsonl".into()), ..Session::default() };
+        assert!(facts(&unknown, |key| key == TELL_TRANSCRIPT).ends_with("into the folder /sessions."));
+        let bare = Session { file: Some("01a0.jsonl".into()), ..Session::default() };
+        assert!(facts(&bare, |key| key == TELL_TRANSCRIPT).ends_with("A transcript of this session is written."));
     }
 
     #[test]
