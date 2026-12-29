@@ -67,6 +67,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/session", get(async |State(app): State<Arc<App>>| Json(app.hub.session())))
         .route("/say", post(say))
         .route("/guide", get(async || modules::guide()))
+        .merge(crate::assets::routes())
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
         .with_state(app)
@@ -118,6 +119,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "app.js" "text/javascript; charset=utf-8"
     "connect-tool.js" "text/javascript; charset=utf-8"
     "embed.js" "text/javascript; charset=utf-8"
+    "images.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
     "move-tool.js" "text/javascript; charset=utf-8"

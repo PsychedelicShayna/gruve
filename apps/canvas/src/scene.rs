@@ -138,6 +138,8 @@ pub enum Shape {
     },
     /// A tube through points in space, smooth where there are more than two.
     Tube { points: Vec<[f64; 3]>, thick: f64, closed: bool, heads: [bool; 2], fill: Paint },
+    /// A picture the canvas keeps, by its hash, in a rectangle with round corners.
+    Image { asset: String, rect: Rect, r: f32, fit: Fit },
     Text {
         /// The point the first line hangs from: its top, and its left or centre.
         at: [f32; 2],
@@ -153,6 +155,16 @@ pub enum Shape {
         #[serde(skip_serializing_if = "Option::is_none")]
         halo: Option<Paint>,
     },
+}
+
+/// What happens to a picture in a rectangle of another shape.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    /// All of it shows, with room left at two sides.
+    Contain,
+    /// It fills the rectangle, and what sticks out is cut off.
+    Cover,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

@@ -8,6 +8,7 @@ import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { Reporter } from './viewport.js';
 import { live } from './live.js';
+import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
 import { connectTool } from './connect-tool.js';
@@ -107,6 +108,7 @@ function update(message) {
   const now = performance.now();
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
+  images.saw(shown);
   const drop = id => { views.get(id)?.close(); views.delete(id); };
   for (const id of views.keys()) if (!shown.includes(id)) drop(id);
   for (const { id, scene, names, module, embeds } of message.shown) {
@@ -263,6 +265,14 @@ canvas.addEventListener('dblclick', event => {
   if (source) { if (send({ type: 'show', surfaces: [source] })) edited(''); }
   else view?.fit();
   wake();
+});
+
+// ---------- pictures ----------
+images.start({
+  where(x, y) { const view = viewAt(x, y); return view && { surface: view.id, at: view.toSurface(x, y) }; },
+  front: () => shown[0],
+  notice,
+  woke: wake,
 });
 
 // ---------- words ----------
