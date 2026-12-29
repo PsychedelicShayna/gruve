@@ -107,6 +107,83 @@ test('a thing is not linked to the group it lies in, but to another group', () =
   expect(saved).toEqual([{ kind: 'link', surface: 's', from: 'a', to: 'h' }]);
 });
 
+test('beside a thing in a group the thing is meant, not the group, and the empty part of the group is the group', () => {
+  // `a` and `b` lie in `g`, and `c` in `h`.
+  const nodes = [group('g', -200, 0, 380, 300), group('h', 250, 0, 200, 200), card('a', -280), card('b', -120), card('c', 250)];
+  expect(meant(show(nodes), [120, 228])?.key).toBe('a');
+  expect(meant(show(nodes), [200, 100])?.key).toBe('g');
+  const { tools, saved, drag } = page(nodes);
+  tools.activate('connect');
+  // From just below `a` to just below its neighbour, and then to just below `c` in the other group.
+  drag([120, 224], [200, 260], [280, 224]);
+  drag([120, 224], [400, 260], [650, 224]);
+  expect(saved).toEqual([{ kind: 'link', surface: 's', from: 'a', to: 'b' }, { kind: 'link', surface: 's', from: 'a', to: 'c' }]);
+});
+
+test('after a first click, a drag from another thing begins there, and a drag from nothing moves the view and keeps the first', () => {
+  const nodes = [card('a', -200), card('b', 200), card('c', 0, 120)];
+  const { tools, view, saved, drag, click } = page(nodes);
+  tools.activate('connect');
+  click(200, 200);
+  drag([600, 200], [500, 260], [400, 320]);
+  expect(saved.splice(0)).toEqual([{ kind: 'link', surface: 's', from: 'b', to: 'c' }]);
+  click(200, 200);
+  drag([400, 60], [430, 60]);
+  expect(view.panned).toEqual([[30, 0]]);
+  click(600, 200);
+  expect(saved.splice(0)).toEqual([{ kind: 'link', surface: 's', from: 'a', to: 'b' }]);
+  // The first thing itself can still be dragged from.
+  click(200, 200);
+  drag([200, 200], [300, 260], [400, 320]);
+  expect(saved).toEqual([{ kind: 'link', surface: 's', from: 'a', to: 'c' }]);
+});
+
+test('a second click means the thing that was pressed, also when the hand trembles on to its neighbour or the thing goes', () => {
+  // `b` and `c` lie side by side: between them, the nearer one is meant.
+  const nodes = [card('a', -200), card('b', 100), card('c', 220)];
+  const { tools, view, saved, at, click } = page(nodes);
+  tools.activate('connect');
+  click(200, 200);
+  tools.down(at(558, 200));
+  tools.move(at(562, 200));
+  tools.up(at(562, 200));
+  expect(saved.splice(0)).toEqual([{ kind: 'link', surface: 's', from: 'a', to: 'b' }]);
+  click(200, 200);
+  tools.down(at(558, 200));
+  view.update({ nodes: [nodes[0], nodes[2]], bounds: [-400, -200, 800, 400] }, 0);
+  tools.up(at(558, 200));
+  expect(saved).toEqual([]);
+});
+
+test('a drag draws no link with another button, to a thing outside of the frame, or after its first thing has gone', () => {
+  const { tools, view, saved, at, drag, click } = page();
+  tools.activate('connect');
+  tools.down({ ...at(200, 200), button: 1 });
+  tools.move({ ...at(600, 200), button: 1 });
+  tools.up({ ...at(600, 200), button: 1 });
+  expect([saved, view.panned.splice(0)]).toEqual([[], [[400, 0]]]);
+  // The view now shows only its left half, and `b` lies beyond it.
+  view.frame = [0, 0, 400, 400];
+  view.camera.x = 200;
+  drag([200, 200], [400, 200], [600, 200]);
+  expect(saved).toEqual([]);
+  view.frame = [0, 0, 800, 400];
+  view.camera.x = 0;
+  tools.down(at(200, 200));
+  tools.move(at(550, 200));
+  view.update({ nodes: [card('b', 200)], bounds: [-400, -200, 800, 400] }, 0);
+  tools.move(at(552, 200));
+  tools.up(at(600, 200));
+  expect([saved, view.panned]).toEqual([[], []]);
+  // A second gesture that the browser cuts short forgets the first thing, too.
+  click(600, 200);
+  tools.down(at(600, 200));
+  tools.cancel(at(600, 200));
+  view.update({ nodes: pair(), bounds: [-400, -200, 800, 400] }, 0);
+  click(200, 200);
+  expect(saved).toEqual([]);
+});
+
 test('the gesture that is cut short and the tool that is left forget the first thing', () => {
   const { tools, saved, at, click } = page();
   tools.activate('connect');

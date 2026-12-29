@@ -32,12 +32,17 @@ export function ends(view) {
  */
 export function meant(view, screen, from) {
   const mine = from && box(view, from);
-  let found = null, best = [Infinity, Infinity];
+  const near = [];
   for (const node of ends(view)) {
     const at = box(view, node);
     if (from && node.key !== from.key && (holds(at, mine) || holds(mine, at))) continue;
     const score = [away(at, screen), at[2] * at[3]];
-    if (score[0] > REACH) continue;
+    if (score[0] <= REACH) near.push({ node, at, score });
+  }
+  let found = null, best = [Infinity, Infinity];
+  for (const { node, at, score } of near) {
+    // A thing within reach is meant before the group it lies in, also where the point is in the group and beside the thing.
+    if (near.some(other => other.score[1] < score[1] && holds(at, other.at))) continue;
     // What is painted later lies on top, so of two alike the later one is meant.
     if (score[0] < best[0] || (score[0] === best[0] && score[1] <= best[1])) [found, best] = [node, score];
   }
@@ -73,11 +78,19 @@ export function connectTool({ save, say = () => {}, views = () => [], cursor = (
     return found || null;
   };
   const forget = () => { from = null; over = null; wake(); };
-  const look = ({ view, screen }) => {
-    at = screen;
+  /** The thing a point means, on a board and where the board shows: a gesture goes on outside of its view's frame. */
+  const find = ({ view, screen }, first) => {
+    if (!applies(view)) return undefined;
+    const [x, y, w, h] = view.frame;
+    if (screen[0] < x || screen[1] < y || screen[0] > x + w || screen[1] > y + h) return undefined;
+    return meant(view, screen, first)?.key;
+  };
+  const look = point => {
+    const { view } = point;
+    at = point.screen;
     const first = begun();
     // A link stays on its own surface.
-    const key = applies(view) && (!first || view === from.view) ? meant(view, screen, first)?.key : undefined;
+    const key = !first || view === from.view ? find(point, first) : undefined;
     over = key === undefined ? null : { view, key };
     wake();
     return key ?? null;
@@ -107,32 +120,41 @@ export function connectTool({ save, say = () => {}, views = () => [], cursor = (
         say('Connecting works on boards, and this is not one.', 4000);
         return;
       }
-      gesture.data = { last: point.screen, press: look(point) };
-      if (gesture.data.press && !begun()) {
-        from = { view: point.view, key: gesture.data.press };
+      // Only the main button draws. The others move the view, as they always do.
+      const main = !point.button;
+      // `on` is the thing that was pressed, and `press` the one a link from the first thing can go to.
+      gesture.data = { last: point.screen, on: main ? find(point, null) ?? null : null, press: main ? look(point) : null };
+      if (gesture.data.on && !begun()) {
+        from = { view: point.view, key: gesture.data.on };
         gesture.data.began = true;
         look(point);
       }
     },
     move(point, { data }) {
       if (!data.last) return;
-      if (begun()) return look(point);
-      // A drag that begins on nothing moves the view, as it always does.
+      // What a drag is, is settled once, when it begins: from a thing it draws a link from that thing, whatever was
+      // clicked before, and from nothing it moves the view and keeps what was clicked.
+      if (!data.drag) {
+        data.drag = data.on ? 'link' : 'pan';
+        if (data.on && !data.began) from = { view: point.view, key: data.on };
+      }
+      if (data.drag === 'link') return begun() ? look(point) : undefined;
       point.view.pan(point.screen[0] - data.last[0], point.screen[1] - data.last[1]);
       data.last = point.screen;
       wake();
     },
     up(point, { data, moved }) {
-      if (!data.last) return;
-      const first = begun(), target = first && look(point);
-      // A click on the first thing only takes it. Everything else ends at a second thing, or takes the first one back.
-      if (first && !moved && data.began) return;
-      if (!first && moved) return;
+      if (!data.last || data.drag === 'pan') return;
+      // A click on the first thing only takes it.
+      if (!moved && data.began) return;
+      // Everything else ends at a second thing, or takes the first one back. A click means the thing that was pressed,
+      // also when the hand trembled on to its neighbour; a drag means the thing it is let go at.
+      const first = begun(), target = first && (moved ? look(point) : data.press);
       const second = target && node(from.view, target);
       if (second) connect(from.view, first, second);
       forget();
     },
-    cancel(_, { data }) { if (data.began) forget(); },
+    cancel(_, { data }) { if (data.drag !== 'pan') forget(); },
     hover: look,
     draw(ctx) {
       const first = begun();
