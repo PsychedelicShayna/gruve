@@ -61,7 +61,7 @@ on `PATH`, as `npi-session.test.js` does.
 ## played.js
 
 ```sh
-gruve-canvas --feed demo=bun feeds/played.js feeds/fixtures/standup.jsonl
+gruve-canvas --feed 'demo=bun feeds/played.js feeds/fixtures/standup.jsonl'
 ```
 
 `played.js FILE [--pace MS]` prints the lines of a file and ends. It is for trying the canvas without an account and
@@ -74,7 +74,7 @@ an edited message, a withdrawn one, one without a time, and text in several scri
 
 ```sh
 npi sessions list --json            # the `path` of the session to watch
-gruve-canvas --feed agent=bun feeds/npi-session.js /path/to/session.jsonl
+gruve-canvas --feed 'agent=bun feeds/npi-session.js /path/to/session.jsonl'
 ```
 
 `npi-session.js SESSION [--once] [--every MS] [--last N] [--from NAME]` shows what the assistant of one NeoPi session
@@ -160,7 +160,9 @@ What it cannot see:
 Not supported: a password for the server or the nick (SASL, NickServ). A channel that needs a registered nick, an
 invitation or a key refuses the join.
 
-How it ends: a nick that is in use or not accepted, a channel that does not let it in, being removed from the
+How it ends: a nick that is not accepted, a channel that does not let it in, being removed from the
 channel, and arguments that cannot be meant end with 2 and a sentence in the log; the feed is not connected until you
 change something. A server that cannot be reached, closes, or says nothing for five minutes ends with 1, and the
-canvas starts the source again after a pause, with a gap on the page where messages may be missing.
+canvas starts the source again after a pause, with a gap on the page where messages may be missing. A nick that is in
+use ends with 1 as well: after a dropped connection the server holds the old one under that nick for some minutes. If
+somebody else has the nick, the log says so once a minute until you pick another.

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { run } from './check.js';
-import { stamp } from './npi-session.js';
+import { line, stamp } from './npi-session.js';
 
 const source = `${import.meta.dir}/npi-session.js`;
 
@@ -79,6 +79,11 @@ test('an answer longer than a line may be is cut so that the canvas takes it', a
   expect(lines[0].text).toStartWith('Budget. "quoted"');
   expect(lines[0].text).toEndWith('…');
   expect(lines[0].text.length).toBeGreaterThan(5000);
+});
+
+test('a message that is too long without its text is given up, not shortened forever', () => {
+  const written = line({ id: 'a', from: 'n'.repeat(70000), text: 'Budget' });
+  expect(JSON.parse(written).text).toBe('…');
 });
 
 test('what cannot work as set up ends with 2 and one sentence: no session, no npi, a session that cannot be read', async () => {

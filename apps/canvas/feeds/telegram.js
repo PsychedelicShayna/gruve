@@ -38,10 +38,13 @@ export function line(update, only) {
   if (!chat || !GROUPS.has(chat.type)) return null;
   if (only && String(chat.id) !== only) return null;
   const text = message.text ?? message.caption;
+  const id = `${chat.id}:${message.message_id}`;
+  // An edit that took the words away withdraws them. For a message that never had any, this means nothing.
+  if ((typeof text !== 'string' || !text) && update.edited_message) return { id, gone: true };
   if (typeof text !== 'string' || !text) return null;
   const from = only ? sender(message) : `${sender(message)} (${chat.title ?? chat.id})`;
   const written = Number.isFinite(message.date) ? { at: stamp(new Date(message.date * 1000)) } : {};
-  return { id: `${chat.id}:${message.message_id}`, from, text, ...written };
+  return { id, from, text, ...written };
 }
 
 function leave(code, sentence) {

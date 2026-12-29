@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { run } from './check.js';
+import { line } from './telegram.js';
 
 // The bot API here is a stand-in on a free local port. `run` hands the source no environment but PATH and what a test
 // gives, and every test gives the stand-in's address, so nothing in this file can reach the real service.
@@ -88,6 +89,12 @@ test('a private chat, a channel and a message without words are left out', async
     ['-1001:6', 'Budget, as a picture'],
     ['-1001:7', 'Confirm'],
   ]);
+});
+
+test('an edit that takes the caption away withdraws the message', () => {
+  const edited = { message_id: 5, date: at, chat: group, from: sam, photo: [{}] };
+  expect(line({ update_id: 2, edited_message: edited }, null)).toEqual({ id: '-1001:5', gone: true });
+  expect(line({ update_id: 3, message: edited }, null)).toBe(null);
 });
 
 test('an edited message is the same id again', async () => {

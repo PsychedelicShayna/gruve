@@ -107,7 +107,9 @@ async function main() {
         return leave(2, `the server does not accept the nick "${nick}". Pick another.`);
       case '433':
       case '436':
-        return leave(2, `the nick "${nick}" is in use on ${where}. Pick another.`);
+        // After a dropped connection the server holds the old one for minutes, under this very nick. So this is no end:
+        // the canvas tries again, at most once a minute.
+        return leave(1, `the nick "${nick}" is in use on ${where}. If this stays, pick another.`);
       case '464':
       case '465':
         return leave(2, `the server ${where} does not let this connection in: ${last}`);

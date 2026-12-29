@@ -129,12 +129,12 @@ test('an endless line is dropped and what follows it still arrives', async () =>
   expect(lines.map(line => line.text)).toEqual(['Confirm']);
 });
 
-test('a nick in use ends with 2 and a sentence: starting again would not mend it', async () => {
+test('a nick in use ends with 1 and a sentence: after a dropped connection the old one still holds it', async () => {
   const { heard, address } = server((line, send) => {
     if (line.startsWith('USER ')) send(':stand.in 433 * canvas :Nickname is already in use');
   });
   const { lines, code, errors } = await run(source, [address, 'canvas', '#team']);
-  expect(code).toBe(2);
+  expect(code).toBe(1);
   expect(lines).toEqual([]);
   expect(errors).toContain('canvas');
   expect(errors).toContain('in use');

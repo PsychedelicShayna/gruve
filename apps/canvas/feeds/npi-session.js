@@ -53,6 +53,8 @@ export function line(message) {
     if (keep > 0 && text.charCodeAt(keep - 1) >= 0xd800 && text.charCodeAt(keep - 1) <= 0xdbff) keep -= 1;
     text = text.slice(0, keep);
     written = JSON.stringify({ ...message, text: `${text}…` });
+    // What is too long without any text cannot be shortened here, and the canvas drops it.
+    if (!text) break;
   }
   return written;
 }
