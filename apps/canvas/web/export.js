@@ -61,12 +61,35 @@ export function extent(node, measure = widthOf) {
   return box && [box[0] + node.at[0], box[1] + node.at[1], box[2] + node.at[0], box[3] + node.at[1]];
 }
 
-/** The nodes that are asked for. A key can be the key of a node or the name of its thing, which has all its parts. */
+/**
+ * Whether a node is asked for. A key can be the key of a node or the name of its thing, which has all its parts. Some of
+ * them belong to no thing that can be pointed at, such as the line of a series in a chart: their key is a space, what
+ * they are, and the name (` line sales`).
+ */
+function asked(wanted) {
+  return node => wanted.has(node.key) || (node.thing !== undefined && wanted.has(node.thing))
+    || (node.key[0] === ' ' && wanted.has(node.key.slice(node.key.indexOf(' ', 1) + 1)));
+}
+
+/** The nodes that are asked for. It is a mistake to ask for things of which none is there. */
 function chosen(scene, keys) {
   if (!keys) return scene.nodes;
-  const wanted = new Set(keys);
-  return scene.nodes.filter(node => wanted.has(node.key) || (node.thing !== undefined && wanted.has(node.thing)));
+  const nodes = scene.nodes.filter(asked(new Set(keys)));
+  if (!nodes.length) throw new Error('None of the things that were asked for is there.');
+  return nodes;
 }
+
+/** How large the title is and how far from the corner. In a picture that is too narrow for it, it is smaller. */
+function heading(title, unit, padding, width, measure = widthOf) {
+  const side = Math.max(padding * 0.55, 20 * unit);
+  if (!title) return { letters: 0, side, wide: 0 };
+  let letters = 27 * unit, wide = measure(title, `420 ${letters}px ${TITLE}`);
+  if (width && wide > width - 2 * side) [letters, wide] = [(letters * Math.max(width - 2 * side, 1)) / wide, Math.max(width - 2 * side, 1)];
+  return { letters, side, wide: wide + 2 * side };
+}
+
+/** Both sides of a picture that has no shape of its own: a side that is missing follows from the other, 16 to 9. */
+const sides = ({ width, height }, [w, h]) => [width ?? (height ? Math.round((height * w) / h) : w), height ?? (width ? Math.round((width * h) / w) : h)];
 
 /**
  * Where everything goes in a picture: its size in pixels, how many pixels a unit of the surface is, and the pixel at
@@ -76,7 +99,7 @@ function chosen(scene, keys) {
  * Without a size a unit is a pixel. With one side given, the other follows from what is shown.
  */
 export function layout(scene, { keys, crop, width, height, padding, limit, title } = {}, measure) {
-  const nodes = chosen(scene, keys);
+  let nodes = chosen(scene, keys);
   let box = crop;
   if (!box) {
     const boxes = nodes.map(node => extent(node, measure)).filter(Boolean);
@@ -85,19 +108,24 @@ export function layout(scene, { keys, crop, width, height, padding, limit, title
     const [l, t, r, b] = boxes.reduce((a, c) => [Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.max(a[2], c[2]), Math.max(a[3], c[3])], [Infinity, Infinity, -Infinity, -Infinity]);
     box = boxes.length ? [l, t, r - l, b - t] : [0, 0, 1, 1];
   }
-  const [x, y] = box, [w, h] = [Math.max(box[2], 1), Math.max(box[3], 1)];
+  // A frame can be smaller than a unit. Only one without any size is given one.
+  const [x, y] = box, [w, h] = [box[2], box[3]].map(side => (crop && side > 0 ? side : Math.max(side, 1)));
+  // What lies outside of a frame is not in the picture at all, so its words are not in the file either.
+  if (crop) nodes = nodes.filter(node => { const e = extent(node, measure); return e && e[0] <= x + w && e[2] >= x && e[1] <= y + h && e[3] >= y; });
   // How large things are that keep their size, such as the title: as on a window of 1440 by 900.
   const unit = width && height ? Math.min(width / 1440, height / 900) : width ? width / 1440 : height ? height / 900 : 1;
   // A crop is a frame that somebody has chosen, so it gets no margin unless one is asked for.
   let pad = padding ?? (crop ? 0 : Math.round(64 * unit));
-  const letters = title ? 27 * unit : 0, head = title ? Math.round(letters * 1.9) : 0;
+  const head = title ? Math.round(27 * unit * 1.9) : 0;
   let scale = Math.min(width ? (width - 2 * pad) / w : Infinity, height ? (height - 2 * pad - head) / h : Infinity, limit ?? Infinity);
   if (!Number.isFinite(scale)) scale = 1;
-  if (!(scale > 0)) { pad = 0; scale = Math.min(width ? width / w : Infinity, height ? Math.max(height - head, 1) / h : Infinity); }
-  width ??= Math.ceil(w * scale + 2 * pad);
+  if (!(scale > 0)) { pad = 0; scale = Math.min(width ? width / w : Infinity, height ? Math.max(height - head, 1) / h : Infinity, limit ?? Infinity); }
+  const { letters, side, wide } = heading(title, unit, pad, width, measure);
+  // A drawing that is narrower than its title gets the room that the title needs.
+  width ??= Math.ceil(Math.max(w * scale + 2 * pad, wide));
   height ??= Math.ceil(h * scale + 2 * pad + head);
   const origin = [(width - w * scale) / 2 - x * scale, head + (height - head - h * scale) / 2 - y * scale];
-  return { nodes, crop: [x, y, w, h], cut: Boolean(crop), width, height, scale, origin, unit, padding: pad, head, letters };
+  return { nodes, crop: [x, y, w, h], cut: Boolean(crop), width, height, scale, origin, unit, padding: pad, head, letters, side };
 }
 
 // ---------- painting ----------
@@ -136,8 +164,7 @@ function paintTitle(ctx, plan, title) {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = css(color('ink'));
-  const side = Math.max(plan.padding * 0.55, 20 * plan.unit);
-  ctx.fillText(title, side, side * 0.75 + plan.letters);
+  ctx.fillText(title, plan.side, plan.side * 0.75 + plan.letters);
   ctx.restore();
 }
 
@@ -211,7 +238,7 @@ const familiesOf = (nodes, title) => [...new Set([...nodes.flatMap(node => node.
 async function vector(scene, o) {
   if (scene.space) {
     // Bodies in space are lit and hide each other, which only their own renderer can show. Their picture is put inside.
-    const [width, height] = [o.width ?? SIZES['2k'][0], o.height ?? SIZES['2k'][1]];
+    const [width, height] = sides(o, SIZES['2k']);
     const url = await dataUrl(await space(scene, { ...o, format: 'png', width, height }));
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><image width="${width}" height="${height}" href="${url}"/></svg>`;
   }
@@ -273,15 +300,19 @@ async function page(scene, o) {
 // ---------- space ----------
 /**
  * A scene in three dimensions as its own renderer shows it, once everything has arrived and the camera has come to rest.
- * A crop means nothing there, because the surface has no flat coordinates.
+ * A crop means nothing there, because the surface has no flat coordinates: `render` refuses it. The margin is the
+ * renderer's own, so `padding` does not count either.
  */
 async function space(scene, o) {
   const { SpaceView } = await import('./space.js');
-  const [width, height] = [o.width ?? SIZES['1080p'][0], o.height ?? SIZES['1080p'][1]];
+  const [width, height] = sides(o, SIZES['1080p']);
   const pixels = Math.min(width / 1440, height / 900), [w, h] = [width / pixels, height / pixels];
-  const wanted = o.keys && new Set(o.keys), keep = scene.nodes.map(node => !wanted || wanted.has(node.key) || wanted.has(node.thing));
+  const keep = scene.nodes.map(o.keys ? asked(new Set(o.keys)) : () => true);
+  if (!keep.some(Boolean)) throw new Error('None of the things that were asked for is there.');
   // A still picture does not turn, and its labels belong to the nodes that are left.
   const still = { ...scene, nodes: scene.nodes.filter((_, i) => keep[i]), space: { ...scene.space, turn: false, spots: scene.space.spots.filter((_, i) => keep[i]) } };
+  // The camera looks at what is left, not at the room that everything took.
+  if (o.keys) Object.assign(still.space, room(still));
   const canvas = (o.canvas ?? makeCanvas)(width, height), ctx = canvas.getContext('2d'), back = tone(o.background);
   const view = new SpaceView('export');
   try {
@@ -296,19 +327,39 @@ async function space(scene, o) {
     // Long after everything began, so nothing is on its way any more.
     view.draw(ctx, 1e9, 1e9, { numbers: 0, pixels });
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    paintTitle(ctx, { unit: pixels, letters: 27 * pixels, padding: 64 * pixels }, o.title);
+    paintTitle(ctx, heading(o.title, pixels, 64 * pixels, width, o.measure), o.title);
   } finally {
     view.close();
   }
   return toBlob(canvas, KINDS[o.format] ?? KINDS.png);
 }
 
+/** The room that the bodies of a scene take, as the server works it out for all of them. */
+export function room({ nodes, space }) {
+  const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+  const add = (point, by) => point.forEach((v, i) => { low[i] = Math.min(low[i], v - by[i]); high[i] = Math.max(high[i], v + by[i]); });
+  nodes.forEach((node, n) => {
+    let any = false;
+    for (const shape of node.shapes) {
+      if (shape.shape === 'solid') add(shape.center, shape.size.map(v => v / 2));
+      else if (shape.shape === 'tube') for (const point of shape.points) add(point, [0, 1, 2].map(() => shape.thick / 2));
+      else continue;
+      any = true;
+    }
+    // Words alone are where their label is.
+    if (!any && space.spots[n]) add(space.spots[n], [0, 0, 0]);
+  });
+  return low[0] > high[0] ? { low: [-1, -1, -1], high: [1, 1, 1] } : { low, high };
+}
+
 /**
  * A picture of a scene, as a Blob.
  *
  * - `keys`: only these nodes, by their keys or by the names of their things. The picture is as large as they are.
- * - `crop`: [x, y, width, height] on the surface. Nothing outside of it is shown.
- * - `width`, `height`: the size in pixels. With one of them the other follows, with none a unit is a pixel.
+ * - `crop`: [x, y, width, height] on the surface. Nothing outside of it is shown, or is in the file. A scene in space
+ *   has no flat surface, so a crop of one is refused.
+ * - `width`, `height`: the size in pixels. With one of them the other follows, with none a unit is a pixel. A scene in
+ *   space is 16 to 9 unless both are given. A page fits its window and takes no size.
  * - `padding`: the margin in pixels. What is shown is as large as fits inside and sits in the middle.
  * - `background`: a colour of the palette or `#rrggbb`, or `null` for none.
  * - `format`: `png` (also `jpeg`, `webp`), `svg`, or `html` for a page that needs nothing else.
@@ -318,6 +369,11 @@ async function space(scene, o) {
 export async function render(scene, options = {}) {
   const o = { format: 'png', background: 'canvas', ...options };
   if (!KINDS[o.format]) throw new Error(`There is no export as ${o.format}.`);
+  // A size that is not one would be drawn for ever, or not at all.
+  for (const name of ['width', 'height', 'limit']) if (o[name] != null && !(Number.isFinite(o[name]) && o[name] > 0)) throw new Error(`The ${name} of a picture has to be above 0.`);
+  if (o.padding != null && !(Number.isFinite(o.padding) && o.padding >= 0)) throw new Error('The padding of a picture cannot be below 0.');
+  if (o.crop && (o.crop.length !== 4 || !o.crop.every(Number.isFinite))) throw new Error('A crop is [x, y, width, height].');
+  if (o.crop && scene.space) throw new Error('A scene in space has no flat surface to crop.');
   if (o.format === 'html') return new Blob([await page(scene, o)], { type: KINDS.html });
   if (o.format === 'svg') return new Blob([await vector(scene, o)], { type: KINDS.svg });
   return scene.space ? space(scene, o) : raster(scene, o);
@@ -342,16 +398,18 @@ const fileName = (title, format, size) => `${(title || 'canvas').toLowerCase().r
  * `format` and `size` (a name in `SIZES`) choose what it becomes. `surface` is the surface, by default the first one in
  * view. `download: false` keeps it from being saved as a file. Everything else goes to `render`: `keys`, `crop`,
  * `width`, `height`, `padding`, `background`.
+ *
+ * A scene in space is seen as it was set up, like every other export. `turned: true` shows it from where the person has
+ * turned it to in this window.
  */
-export async function exportCanvas({ format = 'png', size = '1080p', surface, download = true, ...more } = {}) {
+export async function exportCanvas({ format = 'png', size = '1080p', surface, download = true, turned = false, ...more } = {}) {
   const found = stage?.shown.find(s => surface === undefined || s.id === surface);
   if (!found || !found.scene.nodes.length) {
     tell('There is nothing to export yet.', 3000);
     return null;
   }
   let { scene } = found;
-  // Space is seen from where the person has turned it to.
-  const aim = views?.get(found.id)?.aim;
+  const aim = turned && views?.get(found.id)?.aim;
   if (scene.space && aim?.yaw !== undefined) scene = { ...scene, space: { ...scene.space, view: [aim.yaw, aim.pitch] } };
   // A part of the surface is not the surface, so it does not carry its title.
   const options = { format, title: more.keys || more.crop ? undefined : found.title || undefined, ...more };

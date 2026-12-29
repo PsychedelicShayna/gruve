@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
 const { setTheme } = await import('./palette.js');
-const { SIZES, extent, layout, render } = await import('./export.js');
+const { SIZES, extent, layout, render, room } = await import('./export.js');
 setTheme('dark');
 
 const words = (text, more = {}) => ({ shape: 'text', at: [-60, -10], lines: [text], size: 16, leading: 1.3, weight: 500, font: 'body', fill: 'ink', align: 'left', ...more });
@@ -195,4 +195,61 @@ test('a page is the drawing and its fonts and nothing that runs', async () => {
 
 test('a format that does not exist is refused', async () => {
   await expect(render(board, { format: 'pdf' })).rejects.toThrow('There is no export as pdf.');
+});
+
+test('the line of a series is a part of it, although nobody can point at the line', async () => {
+  const dot = { key: 'sales 0', thing: 'sales', at: [10, 10], area: [-4, -4, 8, 8], enter: 'draw', shapes: [{ shape: 'rect', rect: [-4, -4, 8, 8], radius: 4, fill: 'sky' }] };
+  const line = what => ({ key: ` line ${what}`, at: [0, 0], area: [0, 0, 100, 50], enter: 'draw', shapes: [{ shape: 'curve', points: [[0, 0], [30, 40], [60, 40], [100, 0]], stroke: 'sky', width: 3.5, dashed: what === 'costs', heads: [false, false] }] });
+  const chart = { bounds: [0, 0, 100, 50], dots: false, nodes: [line('sales'), line('costs'), dot] };
+  expect(layout(chart, { keys: ['sales'] }).nodes.map(node => node.key)).toEqual([' line sales', 'sales 0']);
+  expect(await svg(chart, { keys: ['sales'] })).not.toContain('stroke-dasharray');
+});
+
+test('asking for things of which none is there is a mistake, not an empty picture', async () => {
+  await expect(render(board, { keys: ['gone'], ...plain, format: 'svg' })).rejects.toThrow('None of the things');
+  await expect(render(board, { keys: [] })).rejects.toThrow('None of the things');
+});
+
+test('a size that is not one is refused before anything is drawn', async () => {
+  for (const wrong of [{ width: -1, height: 100 }, { width: 0 }, { height: NaN }, { limit: 0 }, { padding: -3 }, { crop: [0, 0, 10] }]) {
+    await expect(render(board, { format: 'svg', ...plain, ...wrong })).rejects.toThrow();
+  }
+  await expect(render({ ...board, space: { spots: [] } }, { crop: [0, 0, 10, 10] })).rejects.toThrow('no flat surface');
+});
+
+test('a frame smaller than a unit keeps its shape, and a small picture keeps its limit', () => {
+  const { width, height } = layout(board, { crop: [100, 50, 0.25, 0.5], width: 200 });
+  expect([width, height]).toEqual([200, 400]);
+  expect(layout(board, { width: 40, height: 40, padding: 24, limit: 0.01 }).scale).toBe(0.01);
+});
+
+test('what lies outside of a frame is not in the file', async () => {
+  const text = await svg(board, { crop: [100, 50, 200, 100] });
+  expect(text).toContain('>Form</text>');
+  expect(text).not.toContain('Confirm');
+});
+
+test('a title has room in a narrow drawing, and is smaller in a narrow picture', async () => {
+  const title = 'Planning and priorities for February', measure = (words, font) => words.length * parseFloat(/([\d.]+)px/.exec(font)[1]) * 0.5;
+  const small = { bounds: [0, 0, 0, 0], dots: false, nodes: [card('a', 80, 30, 'Form')] };
+  const free = layout(small, { title }, measure);
+  expect(free.width).toBe(Math.ceil(title.length * 13.5 + 2 * free.side));
+  // The title of a picture with a size grows with it, so only a very long one has to give way.
+  const long = title.repeat(4), fixed = layout(small, { title: long, width: 300 }, measure);
+  expect(fixed.width).toBe(300);
+  expect(long.length * fixed.letters * 0.5 + 2 * fixed.side).toBeCloseTo(300);
+  expect(layout(small, { title: 'Plan', width: 300 }, measure).letters).toBeCloseTo((27 * 300) / 1440);
+});
+
+test('signs that XML cannot hold are left out of the words', async () => {
+  const text = await svg({ bounds: [0, 0, 0, 0], dots: false, nodes: [card('a', 80, 30, '\u001b[31mred\u0000 & blue')] });
+  expect(text).toContain('>[31mred &amp; blue</text>');
+});
+
+test('the room of a scene in space is the room of the bodies that are in it', () => {
+  const body = (key, center) => ({ key, thing: key, shapes: [{ shape: 'solid', center, size: [1, 2, 1] }] });
+  const tube = { key: 't', thing: 't', shapes: [{ shape: 'tube', points: [[0, 0, 0], [4, 0, 0]], thick: 0.5 }] };
+  expect(room({ nodes: [body('a', [0, 1, 0])], space: { spots: [] } })).toEqual({ low: [-0.5, 0, -0.5], high: [0.5, 2, 0.5] });
+  expect(room({ nodes: [body('a', [0, 1, 0]), tube], space: { spots: [] } })).toEqual({ low: [-0.5, -0.25, -0.5], high: [4.25, 2, 0.5] });
+  expect(room({ nodes: [], space: { spots: [] } })).toEqual({ low: [-1, -1, -1], high: [1, 1, 1] });
 });
