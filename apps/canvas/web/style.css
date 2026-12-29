@@ -12,6 +12,10 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 
 #titles h1 { position: fixed; left: 0; top: 0; padding: 26px 34px 0; max-width: 60vw; font: 420 27px/1.2 Newsreader, serif; letter-spacing: -.01em; color: var(--ink); pointer-events: none; text-wrap: balance; }
 #titles h1.small { font-size: 20px; padding: 18px 24px 0; }
+/* The kind of surface, said quietly beside its title. */
+#titles h1 { overflow-wrap: break-word; }
+#titles .kind { font: 500 11px/1 Figtree, system-ui, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: light-dark(color-mix(in srgb, var(--soft) 80%, var(--ink)), color-mix(in srgb, var(--soft) 75%, var(--canvas))); white-space: nowrap; vertical-align: .25em; }
+#titles .kind:not(.alone) { margin-left: .4em; }
 
 #welcome { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; opacity: 0; transition: opacity .5s; }
 #welcome.on { opacity: 1; }
@@ -28,7 +32,14 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #said .ahead { opacity: .42; }
 @media (max-height: 760px) { #heard { --lines: 1; } #said { --lines: 2; } }
 #wave { width: min(560px, 80vw); height: 54px; }
-#words { width: min(900px, 92vw); height: 40px; border: 0; outline: 0; background: none; color: var(--ink); font: 500 22px Figtree, sans-serif; text-align: center; caret-color: transparent; pointer-events: auto; }
+/* The words share one row with what stands beside them. The sides take the room their buttons need and the words take
+   the rest, so nothing lies on typed text at any window size. Buttons stand on the row's floor and may rise above it.
+   Only the buttons take the pointer: the empty room beside them leaves it to the canvas. */
+#composer { justify-self: stretch; min-width: 0; height: 40px; display: flex; align-items: flex-end; gap: 12px; }
+#composer .side { flex: 1 1 0; display: flex; align-items: flex-end; gap: 10px; }
+#composer .side > * { pointer-events: auto; }
+#composer .side.after { justify-content: flex-end; }
+#words { flex: 0 1 900px; min-width: 0; height: 40px; border: 0; outline: 0; background: none; color: var(--ink); font: 500 22px Figtree, sans-serif; text-align: center; caret-color: transparent; pointer-events: auto; }
 #talk.typing #words { caret-color: var(--ink); }
 #fuse { width: 220px; height: 2px; border-radius: 1px; background: var(--ink); opacity: 0; }
 #talk.sending #fuse { animation: burn var(--burn) linear; }
@@ -36,13 +47,15 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #talk.typing p.on { opacity: .25; }
 
 /* Large, because it is there for people whose hands hurt. It is filled for as long as the microphone is open. */
-#call { --loud: 0; position: fixed; right: 26px; bottom: 24px; min-width: 64px; height: 64px; padding: 0 19px; display: flex; align-items: center; gap: 10px; border: 0; border-radius: 32px; background: var(--panel); color: var(--soft); font: 500 17px Figtree, sans-serif; cursor: pointer; transition: background .25s, color .25s; }
+#call { --loud: 0; flex: none; min-width: 64px; height: 64px; padding: 0 19px; display: flex; align-items: center; gap: 10px; border: 0; border-radius: 32px; background: var(--panel); color: var(--soft); font: 500 17px Figtree, sans-serif; cursor: pointer; transition: background .25s, color .25s; }
 #call[hidden] { display: none; }
 #call:hover, #call:focus-visible { color: var(--ink); }
 #call:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 #call svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 #call svg rect { fill: currentColor; stroke: none; }
 #call span:empty { display: none; }
+/* In a narrow window the fill alone says that the microphone is open, and the words keep their room. */
+@media (max-width: 560px) { #call span { display: none; } }
 #call.on, #call.calling { background: var(--rose); color: var(--canvas); }
 #call.on { box-shadow: 0 0 0 calc(3px + var(--loud) * 16px) color-mix(in srgb, var(--rose) 28%, transparent); }
 #call.calling { animation: calling 1.2s ease-in-out infinite alternate; }
