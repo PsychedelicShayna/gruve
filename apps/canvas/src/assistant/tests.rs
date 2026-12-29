@@ -2583,15 +2583,26 @@ async fn without_an_assistant_a_wish_is_kept_for_the_next_start() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// What every page was told since it was last looked at, without waiting for more.
+/// What every page was told since `viewport` began to listen, without waiting for more. A page that fell behind has
+/// missed something, and then nothing can be said about all of it.
 fn told_so_far(viewport: &mut Receiver<Arc<str>>) -> Vec<Value> {
-    std::iter::from_fn(|| viewport.try_recv().ok()).map(|message| serde_json::from_str(&message).unwrap()).collect()
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut all = Vec::new();
+    loop {
+        match viewport.try_recv() {
+            Ok(message) => all.push(serde_json::from_str(&message).unwrap()),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return all,
+            Err(TryRecvError::Lagged(missed)) => panic!("{missed} messages to the pages were missed"),
+        }
+    }
 }
 
 #[tokio::test]
 async fn a_wish_said_in_a_live_conversation_changes_the_model_that_works_and_the_call_goes_on() {
     let (hub, settings, assistant, mut actor, mut viewport, folder) = with_models_and_a_line("live").await;
     let (_page, mut own) = call_up(&assistant, &mut actor).await;
+    // Hears everything from here on: the searches below pass over what they do not look for.
+    let mut whole = hub.watch().1;
     actor.transcript("user", 1, "Use", false).await;
     actor.transcript("user", 1, "Use Sol.", true).await;
     // The wish is carried out when it has been said, before the live voice hands anything over.
@@ -2621,14 +2632,17 @@ async fn a_wish_said_in_a_live_conversation_changes_the_model_that_works_and_the
     assert!(hub.talking() && own.try_recv().is_err());
     actor.transcript("user", 2, "Draw a house", true).await;
     assert_eq!(see(&mut viewport, "heard").await["live"], "1-2");
-    // Nobody was asked for leave, and nothing went wrong.
-    let rest = told_so_far(&mut viewport);
-    assert!(rest.iter().all(|message| message["type"] != "ask" && message["type"] != "problem"), "{rest:?}");
+    // Nobody was asked for leave, and nothing went wrong, from the wish to the words after it.
+    let all = told_so_far(&mut whole);
+    assert!(
+        all.iter().any(|message| message["type"] == "models") && all.iter().any(|message| message["live"] == "1-2")
+    );
+    assert!(all.iter().all(|message| message["type"] != "ask" && message["type"] != "problem"), "{all:?}");
     let _ = std::fs::remove_dir_all(folder);
 }
 
 #[tokio::test]
-async fn a_wish_in_the_middle_of_an_answer_counts_from_the_next_request_and_the_work_goes_on() {
+async fn a_wish_in_the_middle_of_an_answer_is_carried_out_and_the_work_goes_on() {
     let (hub, _settings, assistant, mut actor, mut viewport, folder) = with_models_and_a_line("live-busy").await;
     let _call = call_up(&assistant, &mut actor).await;
     actor.transcript("user", 1, "Draw a house", true).await;
