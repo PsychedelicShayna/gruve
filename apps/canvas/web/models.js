@@ -38,7 +38,8 @@ const away = message => Boolean(message?.away) || (desk?.settings ? desk.setting
  */
 export function rows(message) {
   const later = away(message), open = Boolean(message?.known) || later;
-  const entries = open ? message?.entries || [] : [], chosen = message?.now || (later ? message?.next : null) || null;
+  // What runs is filled, and its thinking offered, only with the list: until then the server takes no wish at all.
+  const entries = open ? message?.entries || [] : [], chosen = open && (message?.now || (later ? message?.next : null)) || null;
   const family = name => entries.filter(entry => entry.family === name && entry.offered).map(entry => ({ value: entry.key, label: entry.name }));
   const missing = entries.filter(entry => !entry.offered).map(entry => entry.name);
   const servings = entries.find(entry => entry.key === chosen?.entry)?.servings || [];
@@ -48,7 +49,7 @@ export function rows(message) {
     missing: missing.length ? `Not offered by this account: ${missing.join(', ')}.` : '',
     // A row with nothing to choose is left out.
     servings: servings.some(serving => serving !== 'standard') ? named(SERVINGS, servings) : [],
-    efforts: named(EFFORTS, (message?.now || later) && message?.efforts || []),
+    efforts: named(EFFORTS, open && (message?.now || later) && message?.efforts || []),
     chosen: { entry: chosen?.entry ?? null, serving: chosen?.serving ?? null, effort: chosen?.effort ?? null },
   };
 }
@@ -60,7 +61,7 @@ export function told(message, settings) {
   const option = settings?.capabilities.options.model, level = settings?.capabilities.options.thinking;
   if (!now) {
     const lines = [];
-    if (!assistant) lines.push(saves ? 'A choice applies at the next start.' : 'Nothing is saved in this run, so there is nothing to choose.');
+    if (!assistant) lines.push(saves ? 'A choice applies at the next start.' : message?.away ? 'A choice applies when the assistant starts again in this run.' : 'Nothing is saved in this run, so there is nothing to choose.');
     if (next) lines.push(`The next start uses ${next.label}.`);
     return { now: assistant ? 'Asking the assistant…' : 'No assistant is running', note: lines.join(' ') };
   }

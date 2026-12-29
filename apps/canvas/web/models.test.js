@@ -59,6 +59,13 @@ test('the rows offer what the account has, and the filled ones are what runs', (
   const asking = rows(message({ ...saved, known: false }));
   expect([asking.openai, asking.claude, asking.efforts, asking.missing, asking.chosen.entry]).toEqual([[], [], [], '', null]);
   expect(summary(message({ ...saved, known: false }))).toBe('');
+  // It has told what runs before it has told its list: that is said, and nothing can be chosen, as the server refuses it.
+  const early = rows(message({ known: false }));
+  expect([early.openai, early.servings, early.efforts, early.chosen]).toEqual([[], [], [], { entry: null, serving: null, effort: null }]);
+  expect(told(message({ known: false }), settings()).now).toBe('Sol · low thinking');
+  // Gone in a run that saves nothing: a choice still counts for its return.
+  const unsaved = settings({ capabilities: { saves: false, options: {} } });
+  expect(told(message({ ...saved, next: null, away: true }), unsaved).note).toBe('A choice applies when the assistant starts again in this run.');
   // It runs something that it could not tell: the list is there, and nothing is filled.
   const untold = rows(message(saved));
   expect([untold.openai.length, untold.efforts, untold.chosen.entry]).toEqual([3, [], null]);
