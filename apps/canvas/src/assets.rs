@@ -162,8 +162,11 @@ fn orientation(tiff: &[u8]) -> Option<u16> {
         let two: [u8; 2] = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
         Some(if little { u16::from_le_bytes(two) } else { u16::from_be_bytes(two) })
     };
-    let long = |at: usize| Some(if little { short(at)? as usize } else { short(at + 2)? as usize });
-    // Offsets beyond 64 KB cannot be in a segment, so the low half of one is all of it.
+    // Offsets beyond 64 KB cannot be in a segment, so the high half of one has to be nothing.
+    let long = |at: usize| {
+        let (low, high) = if little { (short(at)?, short(at + 2)?) } else { (short(at + 2)?, short(at)?) };
+        (high == 0).then_some(usize::from(low))
+    };
     let list = long(4)?;
     let mut entries = (0..usize::from(short(list)?)).map(|i| list + 2 + i * 12);
     short(entries.find(|&entry| short(entry) == Some(0x0112))? + 8)
@@ -249,7 +252,7 @@ impl Assets {
             Some(found) => found,
             // What was taken was looked at as a whole, so the rest is read before it is given up.
             None => {
-                file.take(MAX_BYTES as u64).read_to_end(&mut head).ok()?;
+                file.take(MAX_BYTES.saturating_sub(head.len()) as u64).read_to_end(&mut head).ok()?;
                 inspect(&head)?
             }
         };
