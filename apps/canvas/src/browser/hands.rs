@@ -960,18 +960,39 @@ mod tests {
     #[tokio::test]
     async fn a_lost_connection_releases_keys_and_buttons() {
         let (browser, viewer, mut own, mut peer, lease) = in_hands().await;
+        // Another window looks on, as the door enrols one, so the page stays revealed when the first goes.
+        let (other, _others) = window(&browser);
+        browser.heard.came(other.id());
         holds_down(&browser, &viewer, &mut own, &mut peer, lease.id).await;
         drop(own);
         browser.leave(&viewer);
-        assert_eq!((browser.hands.out(), browser.see("docs", |p| p.hands)), (None, Ok(None)));
+        assert_eq!(
+            (browser.hands.out(), browser.see("docs", |p| (p.hands, p.cover.covered))),
+            (None, Ok((None, false)))
+        );
         lets_go(&mut peer).await;
         assert_eq!(methods(&answers(&mut peer, 1).await), ["Page.captureScreenshot"]);
-        // Another window may have the hands now.
-        let (other, _others) = window(&browser);
+        // The other window may have the hands now.
         let (taken, asked) = tokio::join!(browser.hands(Who::Viewer(&other), "docs", ROOM), answers(&mut peer, 3));
         assert_eq!(taken.map(|lease| (lease.id, lease.viewer)), Ok((2, other.id())));
         let expected = ["Browser.getWindowForTarget", "Emulation.setDeviceMetricsOverride", "Page.startScreencast"];
         assert_eq!(methods(&asked), expected);
+    }
+
+    #[tokio::test]
+    async fn when_the_last_window_goes_with_the_hands_the_page_is_covered_and_no_picture_is_taken() {
+        let (browser, viewer, mut own, mut peer, lease) = in_hands().await;
+        browser.heard.came(viewer.id());
+        holds_down(&browser, &viewer, &mut own, &mut peer, lease.id).await;
+        drop(own);
+        browser.leave(&viewer);
+        assert_eq!(
+            (browser.hands.out(), browser.see("docs", |p| (p.hands, p.cover.covered))),
+            (None, Ok((None, true)))
+        );
+        // What was held is let go in the page all the same, and nobody is there to look at a still.
+        lets_go(&mut peer).await;
+        assert!(quiet(&mut peer).await, "a page that nobody looks at was pictured");
     }
 
     #[tokio::test]
