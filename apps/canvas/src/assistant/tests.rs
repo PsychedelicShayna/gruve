@@ -4054,6 +4054,26 @@ async fn words_said_before_the_assistant_opened_a_canvas_are_refused_there_and_n
 }
 
 #[tokio::test]
+async fn a_yes_does_not_paint_what_was_begun_before_the_assistant_opened_the_canvas() {
+    let (hub, _trip, folder) = two_canvases("asked");
+    let (hub, authority, assistant, mut actor, mut viewport, _) =
+        start_under_on(hub, &[(Kind::Paint, Decision::Ask), (Kind::Canvases, Decision::Allow)]).await;
+    assistant.say(say("open the budget and add a note"));
+    actor.receive().await;
+    // It begins the note while the first canvas is open. Nothing of it shows, because painting is asked for first.
+    actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
+    actor.call("open", "canvas_open", json!({"canvas": "main"})).await;
+    assert!(!actor.answer().await.2);
+    actor.call("begun-before", "canvas_paint", paint("begun-before")).await;
+    let id = see(&mut viewport, "ask").await["id"].as_u64().unwrap();
+    authority.request(permissions::Request::Answer { id, answer: "once".into() });
+    let (_, text, is_error) = actor.answer().await;
+    assert_eq!((text.as_str(), is_error), (super::navigation::EARLY, true));
+    assert_eq!((hub.doc().0.as_str(), notes(&hub)), ("main", 1));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
 async fn a_tool_the_person_said_never_to_is_no_longer_offered_until_they_take_that_back() {
     let (hub, trip, folder) = two_canvases("never");
     let (hub, authority, assistant, mut actor, mut viewport, offered) =

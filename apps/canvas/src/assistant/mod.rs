@@ -437,8 +437,9 @@ struct Writing {
     block: String,
     /// Empty if the assistant did not give it yet.
     call: String,
-    /// When it was begun, from `Hub::begin`.
-    begun: u64,
+    /// When it was begun, from `Hub::begin`. `None` if painting was not simply allowed then: it never shows as a
+    /// draft, and is carried out as of when the words were asked.
+    begun: Option<u64>,
     /// The document that the words it answers were said to, from `Hub::turn`.
     turn: u64,
     /// Its beginning said that it is a paint call. Then no other tool's call is the end of it.
@@ -1084,11 +1085,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, call, tool } => {
-                // Not every model tells the tool before the arguments. And nothing shows before the person has allowed
-                // it, not even as a draft.
-                let may = || self.host.authority.authorize(Operation::Paint, "") == Decision::Allow;
-                if (tool == PAINT || tool.is_empty()) && may() {
-                    self.feel(Mood::Painting);
+                // Not every model tells the tool before the arguments. Nothing shows before the person has allowed
+                // it, not even as a draft: `written` sees to that. But when it was begun, and for which opening, is
+                // kept all the same, so that a yes cannot paint it on a canvas that was opened since.
+                if tool == PAINT || tool.is_empty() {
+                    let may = self.host.authority.authorize(Operation::Paint, "") == Decision::Allow;
+                    if may {
+                        self.feel(Mood::Painting);
+                    }
                     // What is left of an earlier message was never called.
                     let message = |block: &str| block.rsplit_once(':').map(|(message, _)| message.to_owned());
                     let before = self.drafts.len();
@@ -1096,7 +1100,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     if self.drafts.len() < before {
                         self.hub.draft(self.written());
                     }
-                    let (begun, turn, paint) = (self.hub.begin(), self.bound, tool == PAINT);
+                    let (begun, turn, paint) = (may.then(|| self.hub.begin()), self.bound, tool == PAINT);
                     self.drafts.push(Writing { block, call, begun, turn, paint, draft: Draft::default() });
                 }
             }
@@ -1110,7 +1114,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Call { id, call, tool, arguments } => {
                 let i = self.beginning(&call, &tool, &arguments);
                 let writing = i.map(|i| self.drafts.remove(i));
-                let begun = writing.map_or((self.asked, self.bound), |writing| (writing.begun, writing.turn));
+                let begun = writing
+                    .map_or((self.asked, self.bound), |writing| (writing.begun.unwrap_or(self.asked), writing.turn));
                 self.feel(Mood::Thinking);
                 let blind = self.untold.is_some();
                 self.called(id, tool, arguments, begun, blind);
@@ -1262,15 +1267,16 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return vec![];
         }
         let written = |Writing { begun, turn, draft, .. }: &Writing| {
+            let begun = (*begun)?;
             // Up to the first edit that has no surface yet.
             let mut edits: Vec<_> = addressed(draft.surface(), draft.edits()).map_while(Result::ok).collect();
             if self.untold.is_some() {
                 // The rest is going to be refused.
                 edits.truncate(self.new_ones(&edits));
             }
-            Written { call: *begun, turn: *turn, edits }
+            Some(Written { call: begun, turn: *turn, edits })
         };
-        self.drafts.iter().map(written).collect()
+        self.drafts.iter().filter_map(written).collect()
     }
 
     fn answered(&mut self, prompt: Option<u64>, problem: Option<String>, dropped: bool) {
