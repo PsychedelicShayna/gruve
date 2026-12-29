@@ -40,13 +40,13 @@ pub struct Host {
     pub authority: Arc<Authority>,
     pub settings: Arc<Settings>,
     /// The way into the conversation that this tool is called from.
-    pub(super) asks: mpsc::UnboundedSender<super::Ask>,
+    pub(super) asks: mpsc::WeakUnboundedSender<super::Ask>,
 }
 
 impl Host {
     /// Sends the assistant a command of its protocol, as `Assistant::command` does.
     pub fn command(&self, payload: Value) -> impl Future<Output = Result<Value, super::Refusal>> + Send + 'static {
-        super::command(&self.asks, payload)
+        super::command(self.asks.upgrade(), payload)
     }
 }
 

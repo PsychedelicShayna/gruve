@@ -2296,7 +2296,11 @@ async fn remember_that_is_kept_only_after_a_yes_and_forget_that_takes_it_back() 
     answer(&ask, "once");
     let prompt = actor.receive().await;
     let told = message(&prompt);
-    assert!(told.starts_with("[instructions]\nThe canvas added this to the person's standing instructions"), "{told}");
+    assert!(
+        told.starts_with("[instructions]\nThe person said yes to keeping \u{201c}I prefer blue for risks.\u{201d}"),
+        "{told}"
+    );
+    assert!(told.contains("Only these count from now on:\nI prefer blue for risks.\n[/instructions]"), "{told}");
     assert!(told.contains("\u{201c}I prefer blue for risks.\u{201d}"), "{told}");
     assert!(told.ends_with("The person says: Remember that I prefer blue for risks."), "{told}");
     assert_eq!(told.matches("[instructions]").count(), 1, "{told}");
@@ -2334,6 +2338,67 @@ async fn remember_that_is_kept_only_after_a_yes_and_forget_that_takes_it_back() 
     let heard = tokio::time::timeout(Duration::from_millis(150), actor.take()).await;
     assert!(heard.is_err(), "{heard:?}");
     assert_eq!(session_context::standing(&assistant.settings), "");
+}
+
+#[tokio::test]
+async fn a_stop_right_after_a_yes_keeps_no_line() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("remember that tidy means a grid"));
+    let ask = question(&mut viewport).await;
+    // The yes has left its question, and the stop comes before the conversation has got to either.
+    let id = ask["id"].as_u64().unwrap();
+    assistant.authority.request(permissions::Request::Answer { id, answer: "once".into() });
+    assistant.stop(None);
+    assert!(actor.hears_nothing(Duration::from_millis(150)).await);
+    assert_eq!(session_context::standing(&assistant.settings), "");
+}
+
+#[tokio::test]
+async fn a_line_that_cannot_be_asked_about_now_is_not_passed_on_as_if_it_were_kept() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("remember that tidy means a grid"));
+    let ask = question(&mut viewport).await;
+    // A second one while the first is asked about comes back to be said again.
+    assistant.say(say("remember that blue is for risks"));
+    assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().starts_with("One line at a time"));
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "remember that blue is for risks");
+    assert!(actor.hears_nothing(Duration::from_millis(150)).await);
+    let id = ask["id"].as_u64().unwrap();
+    assistant.authority.request(permissions::Request::Answer { id, answer: "no".into() });
+    let prompt = actor.receive().await;
+    actor.finish(&prompt).await;
+    // One that is too long to ask about goes on as words, and the person is told that nothing was kept.
+    let long = format!("remember that {}", "word ".repeat(60));
+    assistant.say(say(&long));
+    assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().starts_with("Not remembered"));
+    let prompt = actor.receive().await;
+    assert!(!message(&prompt).contains("[instructions]"), "{prompt}");
+    assert_eq!(session_context::standing(&assistant.settings), "");
+}
+
+#[tokio::test]
+async fn instructions_that_went_with_dropped_words_are_told_again() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    instruct(&assistant, "Use blue for risks.");
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    assert!(message(&prompt).contains("[instructions]"), "{prompt}");
+    actor.send(json!({"type": "response", "id": prompt["id"], "success": false, "error": "No key"})).await;
+    assert_eq!(see(&mut viewport, "problem").await["text"], "No key");
+    assistant.say(say("again"));
+    let prompt = actor.receive().await;
+    assert!(message(&prompt).contains("from now on:\nUse blue for risks.\n[/instructions]"), "{prompt}");
+    // And when a stop withdraws the words that waited with them.
+    instruct(&assistant, "Use green for wins.");
+    assistant.say(say("and this"));
+    assert!(message(&actor.receive().await).contains("Use green for wins."));
+    assistant.stop(None);
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assistant.say(say("now"));
+    assert!(message(&actor.receive().await).contains("from now on:\nUse green for wins.\n[/instructions]"));
 }
 
 #[tokio::test]

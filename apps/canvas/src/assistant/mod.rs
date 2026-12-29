@@ -148,8 +148,9 @@ impl Assistant {
         quiet: Duration,
     ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
+        // Weak, so that the conversation ends when the assistant is dropped although it holds this itself.
         let host =
-            Host { hub: hub.clone(), authority: authority.clone(), settings: settings.clone(), asks: asks.clone() };
+            Host { hub: hub.clone(), authority: authority.clone(), settings: settings.clone(), asks: asks.downgrade() };
         tokio::spawn(Conversation::new(host, voice.clone(), tools, connect, quiet).run(heard));
         Self { hub, voice, authority, settings, asks }
     }
@@ -219,17 +220,20 @@ impl Assistant {
     /// take as long again. `Hub::session` then tells what the assistant settled on. If reading back failed, it has no
     /// model or no levels instead of the old ones, until the assistant tells them after all.
     pub fn command(&self, payload: Value) -> impl Future<Output = Result<Value, Refusal>> + Send + 'static {
-        command(&self.asks, payload)
+        command(Some(self.asks.clone()), payload)
     }
 }
 
 /// See `Assistant::command`. A tool reaches the same through its `Host`.
+/// Without a way in, the assistant is away.
 fn command(
-    asks: &mpsc::UnboundedSender<Ask>,
+    asks: Option<mpsc::UnboundedSender<Ask>>,
     payload: Value,
 ) -> impl Future<Output = Result<Value, Refusal>> + Send + 'static {
     let (answer, outcome) = oneshot::channel();
-    let _ = asks.send(Ask::Command(payload, answer));
+    if let Some(asks) = asks {
+        let _ = asks.send(Ask::Command(payload, answer));
+    }
     async move { outcome.await.unwrap_or(Err(Refusal::Away)) }
 }
 
@@ -353,6 +357,8 @@ struct Keeping {
     /// The words, the surfaces in view and the opening of the document they were said to, as `Ask::Say` has them.
     words: (Utterance, Vec<String>, u64),
     allowed: oneshot::Receiver<Verdict>,
+    /// How often the person had said stop when the question was put.
+    stops: u64,
 }
 
 /// A call that a tool is still carrying out.
@@ -635,13 +641,24 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return self.stop(ear);
         }
         // Only whole words that were sent get here, never a transcript that is still growing.
-        if let Some(line) = session_context::remembered(text).filter(|_| self.keeping.is_none()) {
+        if let Some(line) = session_context::remembered(text) {
             self.answer(ear);
+            if self.keeping.is_some() {
+                // One question at a time. These words are not passed on as if they had been kept, nor lost.
+                let text = "One line at a time: answer the question first, then say this again.";
+                self.hub.tell(json!({"type": "problem", "text": text}));
+                return give_back(&self.hub, &Utterance { view: Some(view), ..utterance });
+            }
+            // An answer that is being read out would make a spoken yes count for nothing.
+            self.hush();
             // Nothing is kept before the person has said yes to exactly this line.
             let stops = self.host.authority.stops();
             let allowed = self.host.authority.ask_since(stops, Operation::Instruct, &line);
-            self.keeping = Some(Keeping { line, words: (utterance, view, turn), allowed });
+            self.keeping = Some(Keeping { line, words: (utterance, view, turn), allowed, stops });
             return;
+        }
+        if let Some(text) = session_context::too_long(text) {
+            self.hub.tell(json!({"type": "problem", "text": text}));
         }
         if session_context::is_forget(text)
             && let Some(forgotten) = self.told.forget(&self.host.settings)
@@ -656,7 +673,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// The person has answered whether a line is kept for good. Their words go on to the assistant either way, unless
     /// they said stop: with a yes it hears that the line was kept, and with a no they are words like any other.
     async fn kept(&mut self, verdict: Verdict) {
-        let Some(Keeping { line, words: (utterance, view, turn), .. }) = self.keeping.take() else { return };
+        let Some(Keeping { line, words: (utterance, view, turn), stops, .. }) = self.keeping.take() else { return };
+        // A stop that came after the answer, but before this got to it, still comes first.
+        if self.host.authority.stops() != stops {
+            return;
+        }
         let before = match verdict {
             Verdict::Stopped => return,
             Verdict::No | Verdict::Policy => String::new(),
@@ -697,6 +718,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let utterance = Utterance { view: Some(view), ..utterance };
         // Words that waited while another canvas was opened were about the one that was put away.
         if !awake || turn != self.hub.turn() {
+            // What `before` told goes with them.
+            self.told.unheard();
             return give_back(&self.hub, &utterance);
         }
         let view = utterance.view.as_deref().unwrap_or_default();
@@ -766,6 +789,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.unheard.clear();
             // Words that were waiting are gone, and with them what they told about the canvas.
             self.hub.forget_known();
+            self.told.unheard();
             let sent = neopi.stop();
             self.check(sent);
         }
@@ -872,7 +896,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.speak(block, format!("{so_far}{delta}"), false);
             }
             Event::Said { block, text } => {
-                self.told.said(&text);
+                self.told.reached();
+                // What is said in a live call is not part of what a new start is told.
+                if !self.told_live() {
+                    self.told.said(&text);
+                }
                 self.speak(block, text, true);
                 self.feel(Mood::Thinking);
             }
@@ -1072,6 +1100,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             // Not earlier, because another prompt may still go by what is known.
             if std::mem::take(&mut self.missed) {
                 self.hub.forget_known();
+                self.told.unheard();
             }
             self.settle();
             // It waits for nothing any more, so a yes that comes now must not paint behind its back.

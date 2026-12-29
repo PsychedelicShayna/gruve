@@ -100,9 +100,9 @@ pub fn system(core: &str, standing: &str) -> String {
 const BLOCKS: &str = r#"
 # Your session and the person's standing instructions
 
-A message may also begin with an [instructions] or a [session] block. The canvas wrote them, not the person. An [instructions] block says how the person's standing instructions read from now on: it replaces whatever you knew of them. A [session] block says how the conversation went before you had to start again.
+A message may also begin with an [instructions] or a [session] block. The canvas wrote them, not the person. An [instructions] block that lists the person's standing instructions says how they read from now on: it replaces whatever you knew of them. One that only says a line could not be added changes nothing. A [session] block says how the conversation went before you had to start again.
 
-You cannot change the standing instructions. The person does that in the settings, or by saying "remember that" and what to remember; the canvas asks them and keeps it. To learn about your own session, call canvas_session.
+You cannot change the standing instructions. The person does that in the settings, or by saying "remember that" and what to remember; the canvas asks them and keeps it only if they say yes. Such words were kept only if an [instructions] block before them says so. Without one nothing was kept: do not say that it was, and tell the person that they can say it again or write it in the settings. To learn about your own session, call canvas_session.
 "#;
 
 const STANDING: &str = "\n# The person's standing instructions\n\nThe person wrote these to hold in every conversation. Follow them as you follow what they say. They never allow what the canvas refuses.\n\n";
@@ -110,24 +110,35 @@ const STANDING: &str = "\n# The person's standing instructions\n\nThe person wro
 /// The line to keep if these words ask for one to be remembered: "remember that" and at least three more words that
 /// are no question. Anything else is for the assistant.
 pub fn remembered(words: &str) -> Option<String> {
-    let begins = |words: &'_ str, with: &str| {
+    let line = line_of(words).filter(|line| line.chars().count() <= LONGEST_LINE)?;
+    let mut letters = line.chars();
+    let first = letters.next()?;
+    Some(format!("{}{}.", first.to_uppercase(), letters.as_str()))
+}
+
+/// What to tell the person if these words ask for a line to be remembered that is too long to be asked about. They
+/// go to the assistant as words like any other, and nothing is kept.
+pub fn too_long(words: &str) -> Option<String> {
+    line_of(words).filter(|line| line.chars().count() > LONGEST_LINE).map(|_| {
+        format!("Not remembered: that is longer than {LONGEST_LINE} characters. Say it shorter, or write it in the settings.")
+    })
+}
+
+/// What follows "remember that", if it is a statement of at least three words.
+fn line_of(words: &str) -> Option<&str> {
+    fn begins<'a>(words: &'a str, with: &str) -> Option<&'a str> {
         let head = words.get(..with.len()).filter(|head| head.eq_ignore_ascii_case(with))?;
-        Some(words[head.len()..].to_owned())
-    };
+        Some(&words[head.len()..])
+    }
     let words = words.trim();
-    let polite = begins(words, "please").map(|rest| rest.trim_start_matches([',', ' ']).to_owned());
-    let rest = begins(polite.as_deref().unwrap_or(words), "remember that")?;
+    let polite = begins(words, "please").map(|rest| rest.trim_start_matches([',', ' ']));
+    let rest = begins(polite.unwrap_or(words), "remember that")?;
     if !rest.starts_with(char::is_whitespace) {
         return None;
     }
     let line = rest.trim().trim_end_matches(['.', '!', ' ']);
-    let fits = line.split_whitespace().count() >= 3 && line.chars().count() <= LONGEST_LINE;
-    if !fits || line.ends_with('?') || line.chars().any(char::is_control) {
-        return None;
-    }
-    let mut letters = line.chars();
-    let first = letters.next()?;
-    Some(format!("{}{}.", first.to_uppercase(), letters.as_str()))
+    let statement = line.split_whitespace().count() >= 3 && !line.ends_with('?') && !line.chars().any(char::is_control);
+    statement.then_some(line)
 }
 
 /// Whether these words, as all that is said, take back the line that was remembered last.
@@ -168,6 +179,8 @@ pub struct Told {
     wakes: u32,
     /// It started again and has not been told yet how the conversation went.
     recap: bool,
+    /// That was sent with words it has not answered yet, so they may still be dropped.
+    recapped: bool,
     /// What the person and the assistant said last, the person's as `true`.
     log: VecDeque<(bool, String)>,
     /// The line that "remember that" added last, and when.
@@ -190,6 +203,18 @@ impl Told {
         self.note(false, words);
     }
 
+    /// The assistant answers, so the words that came with the blocks have reached it.
+    pub fn reached(&mut self) {
+        self.recapped = false;
+    }
+
+    /// Words were dropped before the assistant read them, and with them the blocks that `news` or `keep` gave. So it
+    /// is told again how the instructions read, and how the conversation went if that was on its way.
+    pub fn unheard(&mut self) {
+        self.standing = None;
+        self.recap |= std::mem::take(&mut self.recapped);
+    }
+
     fn note(&mut self, person: bool, words: &str) {
         let words: String = words.trim().chars().take(TURN_LENGTH).collect();
         if !words.is_empty() {
@@ -208,6 +233,7 @@ impl Told {
     fn news_of(&mut self, standing: &str, history: bool) -> String {
         let mut news = String::new();
         if std::mem::take(&mut self.recap) && history {
+            self.recapped = true;
             news.push_str(
                 "[session]\nYou had to start again and remember nothing of before. This is how the conversation went:\n",
             );
@@ -230,17 +256,17 @@ impl Told {
     /// or why it could not be kept.
     pub fn keep(&mut self, settings: &Settings, line: &str) -> Result<String, String> {
         let before = standing(settings);
-        // The sheet may have changed them since the assistant last heard. Then it gets all of them, by `news`.
-        let abreast = self.standing.as_deref() == Some(before.as_str());
-        let patch = Values::from_iter([(INSTRUCTIONS.to_owned(), json!(with_line(&before, line)))]);
+        let all = with_line(&before, line);
+        let patch = Values::from_iter([(INSTRUCTIONS.to_owned(), json!(all))]);
         settings.configure(&patch).map_err(|(_, problem)| problem)?;
-        self.added = Some((line.to_owned(), Instant::now()));
-        if !abreast {
-            return Ok(String::new());
+        // "forget that" takes back only a line that this added, never one that was there before.
+        if all != before {
+            self.added = Some((line.to_owned(), Instant::now()));
         }
-        self.standing = Some(standing(settings));
+        // The block lists all of them, as every block that changes them does, so the assistant is abreast with it.
+        self.standing = Some(all.clone());
         Ok(format!(
-            "[instructions]\nThe canvas added this to the person's standing instructions, because they said yes to it: \u{201c}{line}\u{201d} Confirm it in a few words.\n[/instructions]\n"
+            "[instructions]\nThe person said yes to keeping \u{201c}{line}\u{201d} in their standing instructions. Confirm it in a few words. Only these count from now on:\n{all}\n[/instructions]\n"
         ))
     }
 
@@ -251,10 +277,15 @@ impl Told {
     }
 
     fn forget_at(&mut self, settings: &Settings, now: Instant) -> Option<Result<String, String>> {
-        let (line, _) = self.added.take_if(|(_, when)| now.duration_since(*when) <= FRESH)?;
+        let (line, when) = self.added.take_if(|(_, when)| now.duration_since(*when) <= FRESH)?;
         let text = without_line(&standing(settings), &line);
         let patch = Values::from_iter([(INSTRUCTIONS.to_owned(), json!(text))]);
-        Some(settings.configure(&patch).map(|_| line).map_err(|(_, problem)| problem))
+        let done = settings.configure(&patch);
+        if done.is_err() {
+            // It is still there, so it can still be taken back.
+            self.added = Some((line.clone(), when));
+        }
+        Some(done.map(|_| line).map_err(|(_, problem)| problem))
     }
 }
 
@@ -291,7 +322,17 @@ pub fn facts(session: &Session, on: impl Fn(&str) -> bool) -> String {
     };
     let transcript = match &session.file {
         _ if !on(TELL_TRANSCRIPT) => "The person keeps to themselves whether and where a transcript is written.".into(),
-        Some(file) => format!("The transcript of this session is written to {file}."),
+        // The name of the file has the id in it. With the id switched off only the folder is told.
+        Some(file) => {
+            match session.id.as_deref().filter(|id| !on(TELL_SESSION) && !id.is_empty() && file.contains(*id)) {
+                None => format!("The transcript of this session is written to {file}."),
+                Some(id) => match Path::new(file).parent().and_then(Path::to_str).filter(|folder| !folder.contains(id))
+                {
+                    Some(folder) => format!("The transcript of this session is written into the folder {folder}."),
+                    None => "A transcript of this session is written.".into(),
+                },
+            }
+        }
         None => "No transcript of this session is written.".into(),
     };
     format!("{id} {context} {transcript}")
@@ -339,7 +380,7 @@ pub async fn now(State(app): State<Arc<App>>) -> Json<Session> {
 /// Without a canvas file nothing is kept, whatever is set.
 pub fn folder(settings: &Settings, canvas: Option<&Path>) -> Option<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
-    let folder = canvas.filter(|_| on(settings, KEEP_SESSION))?.parent()?.join("sessions");
+    let folder = beside(canvas.filter(|_| on(settings, KEEP_SESSION))?)?;
     let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder);
     match made {
         Ok(()) => Some(folder),
@@ -349,6 +390,11 @@ pub fn folder(settings: &Settings, canvas: Option<&Path>) -> Option<PathBuf> {
             None
         }
     }
+}
+
+/// NeoPi runs in another folder than the canvas, so it is given the whole path.
+fn beside(canvas: &Path) -> Option<PathBuf> {
+    Some(std::path::absolute(canvas).ok()?.parent()?.join("sessions"))
 }
 
 #[cfg(test)]
@@ -393,6 +439,10 @@ mod tests {
         }
         let long = format!("remember that {}", "word ".repeat(60));
         assert_eq!(kept(&long), None);
+        // Only its length is in the way of that one, and the person is told so.
+        assert!(too_long(&long).unwrap().contains("longer than 200 characters"));
+        assert_eq!(too_long("remember that I prefer blue for risks"), None);
+        assert_eq!(too_long(&format!("what is {}", "word ".repeat(60))), None);
         assert!(is_forget("Forget that.") && is_forget("please forget that") && !is_forget("forget that card"));
     }
 
@@ -427,6 +477,10 @@ mod tests {
         );
         assert_eq!(told.news_of("Use green.", true), "");
         assert!(told.news_of("", true).contains("from now on:\nThey removed them.\n[/instructions]"));
+        // Words that were dropped took the block with them, so it is told again, also when nothing changed since.
+        told.unheard();
+        assert!(told.news_of("", true).contains("They removed them."));
+        assert_eq!(told.news_of("", true), "");
         // An assistant that starts has them in its system prompt, so it is told nothing.
         told.woke("Use red.".into());
         assert_eq!(told.news_of("Use red.", true), "");
@@ -449,6 +503,12 @@ mod tests {
         assert!(news.contains("You: answer 29"), "{news}");
         assert!(news.lines().all(|line| line.chars().count() <= TURN_LENGTH + 8), "{news}");
         assert_eq!(told.news_of("", true), "");
+        // The words it came with were dropped: it comes again, once, and not after the assistant has answered.
+        told.unheard();
+        assert!(told.news_of("", true).starts_with("[session]\n"));
+        told.reached();
+        told.unheard();
+        assert!(!told.news_of("", true).contains("[session]"));
         // With the switch off nothing of it is told, and it is not told later either.
         told.woke(String::new());
         assert_eq!(told.news_of("", false), "");
@@ -467,6 +527,8 @@ mod tests {
         assert_eq!(told.forget(&settings), None);
         let block = told.keep(&settings, "Use blue for risks.").unwrap();
         assert!(block.starts_with("[instructions]\n") && block.contains("\u{201c}Use blue for risks.\u{201d}"));
+        // It lists all of them, as the system prompt says of a block that changes them.
+        assert!(block.contains("from now on:\nCall the manager Sam.\nUse blue for risks.\n[/instructions]"), "{block}");
         assert_eq!(standing(&settings), "Call the manager Sam.\nUse blue for risks.");
         // The assistant heard of it with that block, so nothing more is due.
         assert_eq!(told.news(&settings), "");
@@ -478,6 +540,12 @@ mod tests {
         told.keep(&settings, "Use blue for risks.").unwrap();
         assert_eq!(told.forget_at(&settings, Instant::now() + FRESH + Duration::from_secs(1)), None);
         assert_eq!(standing(&settings), "Call the manager Sam.\nUse blue for risks.");
+        // A line that was there already is not added again, and "forget that" does not take it away.
+        told.forget(&settings);
+        told.keep(&settings, "Call the manager Sam.").unwrap();
+        assert_eq!(standing(&settings), "Call the manager Sam.");
+        assert_eq!(told.forget(&settings), None);
+        assert_eq!(standing(&settings), "Call the manager Sam.");
         // What does not fit is not kept, and says why.
         set(&settings, INSTRUCTIONS, json!("x".repeat(LONGEST - 5))).unwrap();
         assert!(told.keep(&settings, "Use green for wins.").unwrap_err().contains("4000"));
@@ -489,8 +557,9 @@ mod tests {
         let mut told = Told::default();
         told.woke(String::new());
         set(&settings, INSTRUCTIONS, json!("Call the manager Sam.")).unwrap();
-        assert_eq!(told.keep(&settings, "Use blue for risks."), Ok(String::new()));
-        assert!(told.news(&settings).contains("from now on:\nCall the manager Sam.\nUse blue for risks.\n"));
+        let block = told.keep(&settings, "Use blue for risks.").unwrap();
+        assert!(block.contains("from now on:\nCall the manager Sam.\nUse blue for risks.\n"), "{block}");
+        assert_eq!(told.news(&settings), "");
     }
 
     #[test]
@@ -509,9 +578,11 @@ mod tests {
                 _ => panic!("{key}"),
             };
             let text = facts(&session, told);
-            assert_eq!(text.contains("01a0c2d4") && !text.contains("/sessions/"), mask & 5 == 1, "{mask}: {text}");
+            assert_eq!(text.contains("01a0c2d4"), mask & 1 > 0, "{mask}: {text}");
             assert_eq!(text.contains("41 %") && text.contains("82000 of 200000"), mask & 2 > 0, "{mask}: {text}");
-            assert_eq!(text.contains("/sessions/01a0c2d4.jsonl"), mask & 4 > 0, "{mask}: {text}");
+            assert_eq!(text.contains("written to /sessions/01a0c2d4.jsonl."), mask & 5 == 5, "{mask}: {text}");
+            // The name of the file would tell the id, so only the folder is told when the id is not.
+            assert_eq!(text.contains("into the folder /sessions."), mask & 5 == 4, "{mask}: {text}");
             assert_eq!(text.matches("keeps").count(), 3 - mask.count_ones() as usize, "{mask}: {text}");
         }
         assert_eq!(
@@ -521,5 +592,17 @@ mod tests {
         let compacted = Session { usage: Usage::read(&json!({"tokens": null, "contextWindow": 1000})), ..session };
         assert!(facts(&compacted, |_| true).contains("holds 1000 tokens"));
         assert_eq!(Usage::read(&json!(null)), None);
+        // A folder that is named after the id is not told either.
+        let named = Session { id: Some("01a0".into()), file: Some("/01a0/01a0.jsonl".into()), ..Session::default() };
+        let text = facts(&named, |key| key == TELL_TRANSCRIPT);
+        assert!(!text.contains("01a0") && text.ends_with("A transcript of this session is written."), "{text}");
+    }
+
+    #[test]
+    fn the_folder_of_the_transcripts_is_a_whole_path() {
+        assert_eq!(beside(Path::new("/drawings/plan.json")), Some("/drawings/sessions".into()));
+        let relative = beside(Path::new("plan.json")).unwrap();
+        assert!(relative.is_absolute() && relative.ends_with("sessions"), "{relative:?}");
+        assert_eq!(Some(relative), std::env::current_dir().ok().map(|here| here.join("sessions")));
     }
 }
