@@ -53,7 +53,7 @@ const told = (rev = 4, doc = 'd1', drawn = scene) => ({
 const close = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
 const measure = (text, font) => text.length * parseFloat(font.split(' ')[1]) * 0.5;
 
-let log, refuse, pointed, stroke, broken;
+let log, refuse, pointed, stroke, broken, down, slow;
 const blobs = [];
 const settled = () => new Promise(done => setTimeout(done, 0));
 const press = (key, more = {}) => {
@@ -83,7 +83,7 @@ selectionExport.start({
   save: (made, name) => log.push(['save', made, name]),
 });
 frame.start({
-  send: message => { log.push(['send', message]); return true; },
+  send: message => { if (down) return false; log.push(['send', message]); return true; },
   notice: text => log.push(['notice', text]),
   // A stroke glows, with its line, until the test says that it has faded. The pointer still knows its outline then.
   laser: {
@@ -97,6 +97,7 @@ frame.start({
   paint: async (drawn, options) => {
     log.push(['paint', options]);
     if (broken) { broken = false; throw new Error('It is too large.'); }
+    if (slow) await new Promise((done, fail) => { slow = { done, fail }; });
     blobs.push({ type: 'image/png', options });
     return blobs.at(-1);
   },
@@ -107,7 +108,7 @@ frame.start({
 beforeEach(() => {
   frame.close();
   selectionExport.settle('leave');
-  [log, refuse, pointed, stroke, others, typed, broken] = [[], false, new Set(), null, [], 0, false];
+  [log, refuse, pointed, stroke, others, typed, broken, down, slow] = [[], false, new Set(), null, [], 0, false, false, null];
   words.value = '';
   document.activeElement = words;
   for (const one of [selectionExport, frame]) { one.hear(told(1, 'other')); one.hear(told()); }
@@ -604,4 +605,80 @@ test('a picture that fails after another was chosen does not close the view', as
   frame.choose('proportion', '4:3');
   await settled();
   expect([frame.open, log.at(-1)]).toEqual([false, ['notice', 'That could not be framed. It is too large.']]);
+});
+
+test('a view that cannot ask what its things hold now saves nothing until it can', async () => {
+  frame.things('s', ['a', 'b']);
+  answer();
+  await settled();
+  const without = { ...scene, nodes: scene.nodes.filter(node => node.key !== 'l1') };
+  log = [];
+  down = true;
+  for (const one of [selectionExport, frame]) one.hear(told(5, 'd1', without));
+  press('Enter');
+  press('ArrowRight');
+  await settled();
+  expect([paints().length, log.some(([what]) => what === 'save'), frame.open]).toEqual([0, false, true]);
+  expect(log.filter(([what]) => what === 'notice').length).toBe(1);
+  // The canvas is told again when it is reached again, with nothing new in it: now the view can ask, and saves.
+  down = false;
+  frame.hear(told(5, 'd1', without));
+  selectionExport.hear({ type: 'export', id: 9, doc: 'd1', rev: 5, surface: 's', things: ['a', 'b'], keys: ['a', 'b'], to: 'frame' });
+  await settled();
+  expect(log.filter(([what]) => what === 'save').map(([, made]) => made.options)).toEqual([optionsFor(describe(without, { keys: ['a', 'b'], proportion: '16:9' }))]);
+});
+
+test('a canvas that changes while a picture is painted has nothing painted, shown or closed before the server answers', async () => {
+  frame.things('s', ['a', 'b']);
+  answer();
+  await settled();
+  const shown = view().children[0].children[0].src;
+  const without = { ...scene, nodes: scene.nodes.filter(node => node.key !== 'l1') };
+  // Two choices: one picture is on its way and another is to follow. Then the canvas changes, and the first one fails.
+  log = [];
+  slow = true;
+  frame.choose('proportion', '16:9');
+  frame.choose('margin', 'roomy');
+  const { fail } = slow;
+  slow = null;
+  for (const one of [selectionExport, frame]) one.hear(told(5, 'd1', without));
+  fail(new Error('It is too large.'));
+  await settled();
+  expect([paints().length, frame.open, log.some(([what]) => what === 'notice'), view().children[0].children[0].src]).toEqual([1, true, false, shown]);
+  selectionExport.hear({ type: 'export', id: 9, doc: 'd1', rev: 5, surface: 's', things: ['a', 'b'], keys: ['a', 'b'], to: 'frame' });
+  expect((await frame.painted).description).toEqual(describe(without, { keys: ['a', 'b'], proportion: '16:9', margin: 'roomy' }));
+});
+
+test('Save that waits for one picture does not save another that is framed in its place', async () => {
+  frame.things('s', ['d']);
+  answer();
+  await settled();
+  log = [];
+  for (const one of [selectionExport, frame]) one.hear(told(5));
+  press('Enter');
+  frame.whole();
+  await settled();
+  expect([log.some(([what]) => what === 'save'), frame.open]).toEqual([false, true]);
+});
+
+test('a loop whose answer waited for the canvas asks once for what it holds there', async () => {
+  stroke = { id: 'k1', surface: 's', closed: true, bounds: { x: 0, y: 20, w: 250, h: 160 } };
+  frame.circled();
+  answer();
+  await settled();
+  expect(view().children[1].children[1].textContent.startsWith('Form')).toBe(true);
+  // The view asks again after a change, and the answer for the next one comes before its telling, in which the second
+  // card has taken the place of the first in the loop.
+  for (const one of [selectionExport, frame]) one.hear(told(5));
+  const moved = { ...scene, nodes: scene.nodes.filter(node => node.key !== 'l1').map(node => (node.key === 'a' ? box('a', 1600) : node.key === 'b' ? box('b', 100) : node)) };
+  answer(6);
+  log = [];
+  for (const one of [selectionExport, frame]) one.hear(told(6, 'd1', moved));
+  expect(log.filter(([what]) => what === 'send').map(([, message]) => message.things)).toEqual([['b']]);
+  press('Enter');
+  await settled();
+  expect(log.some(([what]) => what === 'save')).toBe(false);
+  answer(6);
+  await settled();
+  expect(log.filter(([what]) => what === 'save').map(([, made]) => made.options.keys)).toEqual([['b']]);
 });

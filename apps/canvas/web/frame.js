@@ -198,7 +198,8 @@ async function paint(mine) {
   mine.busy = true;
   let made = null;
   try {
-    while (mine.dirty && view === mine) {
+    // A view that waits for the server paints nothing: what is chosen stays to be painted when the answer is there.
+    while (mine.dirty && !mine.stale && view === mine) {
       mine.dirty = false;
       try {
         const description = chosen();
@@ -206,14 +207,16 @@ async function paint(mine) {
       } catch (error) {
         made = null;
         if (view !== mine) return null;
-        // A picture that failed and is no longer the one chosen is passed over for the one that is.
-        if (mine.dirty) continue;
+        // A picture that failed and is no longer the one chosen, or is of the canvas as it was, is passed over.
+        if (mine.dirty || mine.stale) continue;
         close();
         on.notice(`That could not be framed. ${error.message}`, 5000);
         return null;
       }
       const { description } = made;
       if (view !== mine) return made;
+      // The canvas changed while this was painted: it is not shown, and the next one waits for the server.
+      if (mine.stale) { made = null; mine.dirty = true; continue; }
       if (mine.address) on.forget(mine.address);
       mine.address = on.url(made.blob);
       mine.image.src = mine.address;
@@ -251,6 +254,9 @@ function redraw() {
   mine.dirty = true;
   if (!mine.busy) mine.painted = paint(mine);
 }
+
+/** What the person asks to frame now is not what Save or Copy was pressed for: that wish ends with the old choice. */
+const anew = () => { if (view) view.want = null; };
 
 function show(source) {
   // What is shown now is the newest wish: an answer that is still on its way to an earlier one is for nobody.
@@ -342,6 +348,7 @@ function ask(surface, things, { loop = null, note = '', again = false, tries = 0
   const shown = shownAs(surface);
   if (!shown) { on.notice('That surface is not in view.', 3000); return false; }
   if (shown.scene.space) { on.notice('A scene in space has no flat picture to frame.', 4000); return false; }
+  if (!again) anew();
   asked = { surface, things, loop, note, again, tries, rev: stage.rev };
   if (on.send({ type: 'export', surface, things, to: 'frame', ...(again ? { again } : {}) })) return true;
   asked = null;
@@ -424,11 +431,12 @@ export const frame = {
     const before = stage;
     stage = message;
     if (before && before.doc !== message.doc) { close(); [asked, waits] = [null, null]; return; }
-    const order = waits;
+    const order = waits, was = asked;
     waits = null;
     // An order that waited for this telling shows the view as it is now.
     if (order && ordered(order)) return;
-    if (!view || before?.rev === message.rev) return;
+    // A view that could not ask what its things hold asks again when the canvas is told anew, as after a reconnection.
+    if (!view || (before?.rev === message.rev && !(view.stale && !asked))) return;
     const { source } = view, shown = shownAs(source.surface);
     if (!shown || shown.scene.space) return close();
     if (!source.things && !source.loop) return redraw();
@@ -439,9 +447,11 @@ export const frame = {
     if (!things.length) { asked = null; return void show({ surface: source.surface, loop: source.loop, note: EMPTY }); }
     view.stale = true;
     view.made = null;
+    // The order that waited has asked again already.
+    if (asked && asked !== was) return;
     if (ask(source.surface, things, { loop: source.loop, again: true })) return;
-    view.stale = false;
-    redraw();
+    // The server cannot be asked, so nobody knows what the things hold now: the picture stays unsaved until it can.
+    on.notice('The canvas changed and cannot be reached, so this picture cannot be saved yet.', 5000);
   },
 
   get open() { return Boolean(view); },
@@ -463,6 +473,7 @@ export const frame = {
     }
     const things = inside(shownAs(loop.surface).scene, loop);
     if (things.length) return ask(loop.surface, things, { loop });
+    anew();
     return show({ surface: loop.surface, loop, note: EMPTY });
   },
 
@@ -476,6 +487,7 @@ export const frame = {
   whole(surface) {
     const shown = stage?.shown.find(one => (surface === undefined ? !one.scene.space && one.scene.nodes.length : one.id === surface));
     if (!shown || shown.scene.space || !shown.scene.nodes.length) { on.notice('There is nothing to frame yet.', 3000); return false; }
+    anew();
     return show({ surface: shown.id });
   },
 
