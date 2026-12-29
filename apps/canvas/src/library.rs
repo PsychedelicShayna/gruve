@@ -38,6 +38,8 @@ pub struct Library {
     listed: Mutex<Vec<String>>,
     /// Someone has opened or made a document since the start, so nobody needs to be asked which one they want.
     chosen: AtomicBool,
+    /// groups: the experiment with groups of canvases is on for this run (`--groups`).
+    grouped: bool,
 }
 
 /// A document that is ready to be shown. Whatever can go wrong with opening one has happened before this exists.
@@ -148,6 +150,7 @@ impl Library {
             _lock: lock,
             listed: Mutex::default(),
             chosen: AtomicBool::new(false),
+            grouped: false,
         })
     }
 
@@ -156,11 +159,63 @@ impl Library {
         Self { named, ..self }
     }
 
-    fn folder(&self) -> Option<PathBuf> {
+    /// groups: switches the experiment with groups of canvases on or off. It is off unless this says otherwise.
+    pub fn grouped(self, grouped: bool) -> Self {
+        Self { grouped, ..self }
+    }
+
+    /// groups: whether that experiment is on.
+    pub(crate) fn is_grouped(&self) -> bool {
+        self.grouped
+    }
+
+    /// groups (store): the ids of all documents there are, the open one too if it has no file yet. Nothing is read
+    /// for this, so one that cannot be opened is among them.
+    pub(crate) fn ids(&self, hub: &Hub) -> Vec<String> {
+        let mut ids: Vec<String> = self.files().into_iter().map(|(id, ..)| id).collect();
+        let active = hub.doc().0;
+        if !ids.contains(&active) {
+            ids.insert(0, active);
+        }
+        ids
+    }
+
+    /// groups (tools): a document that is not open, prepared and locked as for opening, to be changed in its file.
+    /// The lock is held for as long as the result lives; the file a person named is locked by the library itself for
+    /// as long as it runs. The open document is refused: the hub changes that one.
+    pub(crate) fn closed(&self, hub: &Hub, id: &str) -> Result<Opened, Problem> {
+        if self.main.is_none() {
+            return Err(Problem::Unsaved);
+        }
+        if hub.doc().0 == id {
+            return Err(Problem::Busy("it is the canvas that is open here".into()));
+        }
+        // A document that has no file yet is none that could be changed in its file.
+        self.path(id).filter(|path| path.is_file()).ok_or(Problem::Unknown)?;
+        self.prepare(id)
+    }
+
+    /// groups (tools): does something while no document is opened or made here, so that the one that is open stays
+    /// the open one from the first step to the last. Nothing in `work` may open a document itself.
+    pub(crate) fn steady<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _turn = self.turning.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        work()
+    }
+
+    /// groups (tools): what is on a document, read without opening or locking it. The open one is as the hub has it.
+    pub(crate) fn peek(&self, hub: &Hub, id: &str) -> Result<Stage, Problem> {
+        if hub.doc().0 == id {
+            return Ok(hub.stage());
+        }
+        let path = self.path(id).filter(|path| path.is_file()).ok_or(Problem::Unknown)?;
+        read(&path).map_err(Problem::Unreadable)
+    }
+
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
         Some(self.main.as_ref()?.parent().unwrap_or(Path::new("")).join("canvases"))
     }
 
-    fn path(&self, id: &str) -> Option<PathBuf> {
+    pub(crate) fn path(&self, id: &str) -> Option<PathBuf> {
         if id == MAIN {
             return self.main.clone();
         }
@@ -790,5 +845,39 @@ mod tests {
         assert_eq!(listed["canvases"].as_array().unwrap().len(), 1);
         assert_eq!(hub.library().create(&hub), Err(Problem::Unsaved));
         assert_eq!(hub.library().open(&hub, MAIN).unwrap(), "Only");
+    }
+    #[test]
+    fn a_canvas_that_is_not_open_is_read_and_held_without_being_opened() {
+        let main = scratch("closed");
+        let hub = start(&main);
+        hub.edit(&board("Budget")).unwrap();
+        let trip = hub.library().create(&hub).unwrap();
+        hub.edit(&board("Trip")).unwrap();
+        let (library, turn) = (hub.library(), hub.turn());
+        // Reading: the one in its file, the open one as the hub has it, and nothing that is no canvas.
+        assert_eq!(title(&library.peek(&hub, MAIN).unwrap()), "Budget");
+        assert_eq!(title(&library.peek(&hub, &trip).unwrap()), "Trip");
+        for wrong in ["nothing", "../canvas", "_groups", ""] {
+            assert_eq!(library.peek(&hub, wrong).err(), Some(Problem::Unknown), "{wrong}");
+            assert_eq!(library.closed(&hub, wrong).err(), Some(Problem::Unknown), "{wrong}");
+        }
+        // Holding, to change it in its file: never the open one, which the hub changes.
+        assert!(matches!(library.closed(&hub, &trip).err(), Some(Problem::Busy(_))));
+        let held = library.closed(&hub, MAIN).ok().unwrap();
+        assert_eq!((held.id.as_str(), title(&held.stage)), (MAIN, "Budget"));
+        assert_eq!(held.file.as_deref(), Some(main.as_path()));
+        drop(held);
+        assert_eq!((hub.doc().0, hub.turn()), (trip.clone(), turn), "nothing was opened for any of this");
+        // One of the folder is locked for as long as it is held, so nothing else opens or changes it meanwhile.
+        library.open(&hub, MAIN).unwrap();
+        let held = library.closed(&hub, &trip).ok().unwrap();
+        assert_eq!(held.tag.as_deref(), Some(trip.as_str()));
+        assert!(matches!(library.open(&hub, &trip), Err(Problem::Busy(_))));
+        drop(held);
+        library.open(&hub, &trip).unwrap();
+        done(&main);
+        // Without a file there is no other canvas to hold.
+        let alone = Hub::open(None).unwrap();
+        assert_eq!(alone.library().closed(&alone, "nothing").err(), Some(Problem::Unsaved));
     }
 }

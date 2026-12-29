@@ -12,3 +12,7 @@
 #switcher b { flex: 1; min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #switcher button small { flex: none; font-size: 14px; color: var(--soft); }
 #switcher button[aria-current]::before { content: ''; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 2px; background: var(--ink); }
+/* The line of canvas groups: every name is a target as large as an answer, and the one that is shown is filled. */
+#switcher .filter { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 4px 8px; }
+#switcher .filter button { flex: none; justify-content: center; width: auto; min-width: 88px; max-width: 100%; min-height: 44px; padding: 0 18px; border-radius: 22px; font-size: 15px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: outline-color .15s, background .15s, color .15s; }
+#switcher .filter button[aria-pressed="true"] { background: color-mix(in srgb, var(--ink) 12%, transparent); color: var(--ink); }

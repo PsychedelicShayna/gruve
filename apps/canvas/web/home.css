@@ -18,3 +18,17 @@
 #home .what b { font-weight: 500; font-size: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #home .what small { font-size: 15px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #home .new .picture { background: none; border: 2px dashed color-mix(in srgb, var(--soft) 55%, transparent); font-size: 54px; }
+/* Canvas groups: one part for every group above the canvases that are in none. Only there when there is a group. */
+#home h3 { display: flex; align-items: baseline; gap: 12px; padding: 0 8px 14px; font: 500 19px/1.2 Figtree, sans-serif; }
+#home h3 small { font: 400 15px/1.2 Figtree, sans-serif; color: var(--soft); }
+#home .group { margin-bottom: 38px; }
+#home .none { padding: 4px 8px 0; font-size: 15px; color: var(--soft); }
+/* A chosen tile stays marked while the pointer travels over others to its chips, and is not hidden behind them. */
+#home .tile { scroll-margin: 96px 0 250px; }
+#home .tile.picked { outline-color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
+/* Its chips lie above the words. Each one is large enough to hit without aiming. */
+#home .chips { position: fixed; left: 50%; bottom: 150px; transform: translateX(-50%); display: flex; gap: 12px; max-width: calc(100vw - 68px); overflow-x: auto; scrollbar-width: none; padding: 10px; border-radius: 34px; background: var(--panel); box-shadow: 0 10px 40px #0005; }
+#home .chip { flex: none; min-width: 88px; min-height: 44px; padding: 0 20px; border: 0; border-radius: 22px; background: none; color: var(--ink); font: 500 15px Figtree, sans-serif; white-space: nowrap; cursor: pointer; outline: 2px solid color-mix(in srgb, var(--ink) 22%, transparent); outline-offset: -2px; transition: outline-color .15s, background .15s; }
+#home .chip:hover, #home .chip:focus-visible { outline-color: var(--ink); }
+#home .chip.in { background: var(--ink); color: var(--canvas); outline-color: var(--ink); }
+#home .chip.new { outline-style: dashed; color: var(--soft); }
