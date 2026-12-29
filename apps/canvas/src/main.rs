@@ -113,10 +113,11 @@ async fn main() -> anyhow::Result<()> {
     let permissions = permissions::place(options.file.as_deref(), config_dir())?;
     let hub = Arc::new(hub::Hub::open(options.file)?);
     let authority = Authority::open(permissions, hub.clone());
-    options.grants.into_iter().for_each(|(kind, level)| authority.set(kind, level));
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
     let listener =
         tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
+    // Only now, because these are kept: a canvas that could not start must not have changed what is allowed.
+    options.grants.into_iter().for_each(|(kind, level)| authority.set(kind, level));
     let instructions = assistant::instructions();
     let launch = options.assistant.map(|program| Launch {
         program,
