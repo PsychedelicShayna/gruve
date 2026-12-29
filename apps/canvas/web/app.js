@@ -293,11 +293,13 @@ talk.start({
     return true;
   },
   edited,
-  /** Escape stops the assistant, or else takes back what was pointed at. */
+  /** Whether Escape leaves a tool, which it does before it takes the words back. */
+  leaves: () => tools.special,
+  /** Escape stops the assistant and leaves a tool, or else takes back what was pointed at. */
   escape(busy) {
-    if (tools.special) return tools.activate();
-    if (!busy && [...views.values()].some(view => view.pointed.size)) point({});
-    else send({ type: 'stop' });
+    const left = tools.special && tools.activate();
+    if (!left && !busy && [...views.values()].some(view => view.pointed.size)) point({});
+    else if (busy || !left) send({ type: 'stop' });
   },
 });
 

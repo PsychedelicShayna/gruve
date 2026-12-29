@@ -48,10 +48,10 @@ const { voice } = await import('./voice.js');
 const { talk } = await import('./talk.js');
 setTheme('dark');
 
-let sent = [], escaped = [];
+let sent = [], escaped = [], leaving = false;
 voice.start({ began: () => talk.wake(), blocked() {}, hushed: () => talk.hushed() });
 let edits = 0, spoken = '';
-talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => sent.push(text), escape: busy => escaped.push(busy) });
+talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => sent.push(text), escape: busy => escaped.push(busy), leaves: () => leaving });
 const words = $('words');
 
 /** Lets time pass, with timers and pictures. */
@@ -183,6 +183,16 @@ test('Escape first stops the voice, also when it is only on its way or its words
   expect(words.value).toBe('');
   tell('comes');
   expect(voice.busy).toBe(true);
+});
+
+test('Escape leaves a tool before it takes the words back', () => {
+  type('Keep me');
+  leaving = true;
+  words.tell('keydown', { key: 'Escape' });
+  leaving = false;
+  expect([words.value, escaped]).toEqual(['Keep me', [false]]);
+  words.tell('keydown', { key: 'Escape' });
+  expect([words.value, escaped]).toEqual(['', [false]]);
 });
 
 test('whoever changes the words is heard, and whoever only moves in them is not', () => {
