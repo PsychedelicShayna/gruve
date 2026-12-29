@@ -322,7 +322,11 @@ fn carried_over(host: &Host, arguments: &Value, turn: Option<u64>) -> Result<Str
         return Ok(match (kept, rest) {
             (Ok(()), None) => format!("Copied. {came}"),
             (Err(why), None) => format!("Copied. {came} {why}"),
-            (Err(why), Some(_)) => format!("Copied, not moved. {came} {why} So it stays on `{other}` as well."),
+            // The arrival ended the undo history as a move does, also when it turns out to be a copy.
+            (Err(why), Some(_)) => format!(
+                "Copied, not moved. {came} {why} Undo here does not reach behind its arrival. So it stays on `{other}` \
+                 as well."
+            ),
             (Ok(()), Some(rest)) => match crate::hub::keep(&there_file, there.tag.as_deref(), &rest) {
                 // Undo is this canvas's own and puts nothing back into the other file, so it stops at this arrival.
                 Ok(()) => format!(
@@ -331,7 +335,7 @@ fn carried_over(host: &Host, arguments: &Value, turn: Option<u64>) -> Result<Str
                 ),
                 Err(error) => format!(
                     "Copied, not moved. {came} It stays on `{other}` as well, because that canvas could not be saved: \
-                     {error:#}."
+                     {error:#}. Undo here does not reach behind its arrival."
                 ),
             },
         });
