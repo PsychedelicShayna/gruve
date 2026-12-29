@@ -1,0 +1,7 @@
+/* The Permissions part of the settings. A kept answer is a plain line with one control beside it. */
+.permissions-kept > *, .permissions-damaged > .controls-pill { grid-column: auto; }
+.permissions-kept > .controls-pill, .permissions-damaged > .controls-pill { grid-area: 1 / 2; }
+.permissions-kept > .controls-value { white-space: pre-wrap; }
+.permissions-none { padding: 10px 0 6px; }
+.permissions-damaged[hidden] { display: none; }
+.permissions-damaged > .controls-label { color: var(--rose); }

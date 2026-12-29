@@ -156,7 +156,12 @@ fn connection() -> (NeoPi, Actor) {
 }
 
 fn say(text: &str) -> Utterance {
-    Utterance { text: text.into(), pointed: vec![], view: None, early: None }
+    Utterance { text: text.into(), pointed: vec![], view: None, early: None, question: None }
+}
+
+/// Words that began while this question was on the screen.
+fn answering(text: &str, question: u64) -> Utterance {
+    Utterance { question: Some(question), ..say(text) }
 }
 
 /// Skips to the next message of this type.
@@ -1523,6 +1528,20 @@ fn probes() -> Vec<ToolSpec> {
     all
 }
 
+#[tokio::test]
+async fn the_menu_has_a_line_for_what_the_tools_of_the_assistant_need() {
+    let kinds = |authority: &Authority| {
+        let menu: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
+        let lines = menu["kinds"].as_array().unwrap().iter();
+        lines.map(|line| line["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    // Out of the box the assistant looks, which needs no grant, paints, and makes pictures for the person.
+    let (_hub, assistant, _actor, _viewport) = start();
+    assert_eq!(kinds(&assistant.authority), ["paint", "export"]);
+    let (_hub, authority, _assistant, _actor, _viewport, _) = start_under(&[]).await;
+    assert_eq!(kinds(&authority), ["paint", "canvases", "external", "shell", "messages", "export"]);
+}
+
 /// A conversation under these grants, with the tools of the tests. Returns the names of the tools it was offered.
 async fn start_under(
     grants: &[(Kind, Decision)],
@@ -1606,7 +1625,7 @@ fn notes(hub: &Hub) -> usize {
 #[tokio::test]
 async fn out_of_the_box_the_assistant_gets_painting_and_looking_and_nothing_else() {
     let (.., offered) = start_under(&[]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_export"]);
 }
 
 #[tokio::test]
@@ -1635,7 +1654,7 @@ async fn a_tool_that_was_not_granted_is_refused_and_does_not_run() {
 async fn an_assistant_that_may_not_paint_changes_nothing_and_shows_nothing() {
     let (hub, _authority, assistant, mut actor, mut viewport, offered) =
         start_under(&[(Kind::Paint, Decision::Deny)]).await;
-    assert_eq!(offered, ["canvas_look"]);
+    assert_eq!(offered, ["canvas_look", "canvas_export"]);
     assistant.say(say("draw"));
     actor.receive().await;
     actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
@@ -1658,7 +1677,7 @@ async fn an_assistant_that_may_not_paint_changes_nothing_and_shows_nothing() {
 async fn a_question_is_asked_before_painting_and_the_answer_decides() {
     let (hub, authority, assistant, mut actor, mut viewport, offered) =
         start_under(&[(Kind::Paint, Decision::Ask)]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_export"]);
     assistant.say(say("draw"));
     actor.receive().await;
     let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
@@ -1712,7 +1731,7 @@ async fn words_that_answer_the_question_do_not_reach_the_assistant() {
 
     actor.call("one", "canvas_paint", paint("one")).await;
     see(&mut viewport, "ask").await;
-    assistant.say(say("Yes, please."));
+    assistant.say(answering("Yes, please.", 1));
     // They are shown as heard, and what is pointed at stays for the words the assistant does get.
     assert_eq!(see(&mut viewport, "heard").await, json!({"type": "heard", "text": "Yes, please."}));
     // The next thing the assistant gets is the result, and no prompt.
@@ -1724,7 +1743,13 @@ async fn words_that_answer_the_question_do_not_reach_the_assistant() {
     see(&mut viewport, "ask").await;
     assistant.say(say("no, make it red instead"));
     assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: no, make it red instead"));
-    assistant.say(say("never"));
+    // So are words that began before this question was there: under the last one, or under none.
+    assistant.say(answering("yes", 1));
+    assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: yes"));
+    assistant.say(say("always"));
+    assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: always"));
+    assert_eq!(notes(&hub), 1);
+    assistant.say(answering("never", 2));
     assert_eq!(actor.answer().await, ("two".into(), DECLINED.into(), true));
     assert_eq!(notes(&hub), 1);
     // And that was for good.
@@ -1753,12 +1778,12 @@ async fn while_the_canvas_speaks_a_yes_is_not_counted_and_a_no_is() {
     see(&mut viewport, "ask").await;
     assert!(voice.busy());
     // A microphone could have heard the canvas say it. The person is told, and the assistant is not bothered.
-    assistant.say(say("yes"));
+    assistant.say(answering("yes", 1));
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("not counted"));
     actor.nothing_but_a_look().await;
     assert_eq!(notes(&hub), 0);
     // A no is safe, whoever said it.
-    assistant.say(say("no"));
+    assistant.say(answering("no", 1));
     let (id, text, is_error) = actor.answer().await;
     assert_eq!((id.as_str(), text.as_str(), is_error), ("one", DECLINED, true));
     assert_eq!(notes(&hub), 0);
@@ -1973,7 +1998,7 @@ async fn a_call_the_assistant_gave_up_is_neither_asked_about_nor_answered() {
 async fn a_tool_can_answer_later_and_with_a_picture() {
     let (_hub, _authority, assistant, mut actor, _viewport, offered) =
         start_under(&[(Kind::Canvases, Decision::Allow)]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_export", "read_canvas"]);
     assistant.say(say("look at the budget"));
     actor.receive().await;
 
@@ -2008,12 +2033,12 @@ async fn a_tool_can_answer_later_and_with_a_picture() {
 #[tokio::test]
 async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
     let (_hub, authority, assistant, mut actor, mut viewport, offered) = start_under(&[]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_export"]);
     assistant.say(say("hello"));
     actor.receive().await;
 
     authority.set(Kind::Canvases, Decision::Ask);
-    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "canvas_export", "read_canvas"]);
     // An answer that is remembered changes the policy, but not what is offered.
     actor.call("one", "read_canvas", json!({"mark": "granted", "name": "budget"})).await;
     let ask = see(&mut viewport, "ask").await;
@@ -2022,7 +2047,7 @@ async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
     assert_eq!(actor.answer().await, ("one".into(), "ran granted".into(), false));
 
     authority.set(Kind::Canvases, Decision::Deny);
-    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look"]);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "canvas_export"]);
     // It may still think it has the tool. Then it is refused, whatever was remembered.
     actor.call("two", "read_canvas", json!({"mark": "revoked", "name": "budget"})).await;
     let (_, text, is_error) = actor.answer().await;
@@ -2341,7 +2366,7 @@ async fn prepare_with(
     conversation.early = Arc::new(Early::new(mode));
     (conversation.gate.patience, conversation.gate.settle) = (patience, settle);
     tokio::spawn(conversation.run(heard));
-    let assistant = Assistant { hub: hub.clone(), voice, authority, asks };
+    let assistant = Assistant { hub: hub.clone(), voice, authority, asks, chosen: Arc::default() };
     actor.greet().await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
     Prepared { hub, assistant, actor, viewport, page: Page::new().0, ear }
@@ -2375,7 +2400,8 @@ impl Prepared {
     /// The viewport sends the words it reported.
     fn send_at(&self, revision: u64, text: &str, pointed: &[Pointed]) {
         let early = Some(early::Stamp { request: 1, revision });
-        let utterance = Utterance { text: text.into(), pointed: pointed.to_vec(), view: Some(self.hub.view()), early };
+        let (text, pointed, view) = (text.into(), pointed.to_vec(), Some(self.hub.view()));
+        let utterance = Utterance { text, pointed, view, early, question: None };
         self.assistant.say_from(utterance, Some(self.ear.clone()));
     }
 
@@ -3233,4 +3259,402 @@ async fn a_stroke_of_the_laser_pointer_in_between_drops_what_was_prepared() {
     let message = canvas.delivered_once("Make this red").await;
     assert!(message.contains("with the laser pointer"), "{message}");
     assert!(canvas.hub.stage().current().unwrap().things[0].props.get("color").is_none());
+}
+
+const CARDS: &str = r#"[{"op":"open","surface":"s","module":"board","title":"Sign-up"},{"kind":"card","id":"form","title":"Form"},{"kind":"card","id":"confirm","title":"Confirm"},{"kind":"link","id":"l1","from":"form","to":"confirm"}]"#;
+
+/// What a window was told, if anything.
+fn ordered(own: &mut mpsc::Receiver<Arc<str>>) -> Option<Value> {
+    own.try_recv().ok().map(|text| serde_json::from_str(&text).unwrap())
+}
+
+#[tokio::test]
+async fn a_picture_for_the_person_is_asked_about_before_any_window_hears_of_it() {
+    let (hub, authority, assistant, mut actor, mut viewport, offered) = start_under(&[]).await;
+    assert!(offered.contains(&"canvas_export".to_owned()));
+    hub.edit(&serde_json::from_str::<Vec<Value>>(CARDS).unwrap()).unwrap();
+    let (page, mut own) = Page::new();
+    hub.exports.uses(&page);
+    assistant.say(say("copy cards one and two"));
+    actor.receive().await;
+    let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
+
+    // The question names where the picture would go, and until it is answered no window is told anything.
+    actor.call("one", "canvas_export", json!({"things": ["#1", "#2"], "to": "clipboard"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(
+        (&ask["kind"], &ask["text"]),
+        (&json!("export"), &json!("May the assistant put a picture of the canvas into “the clipboard”?"))
+    );
+    actor.nothing_but_a_look().await;
+    assert_eq!(ordered(&mut own), None);
+
+    // No: the assistant hears it, and still no window is told.
+    answer(1, "no");
+    let (id, text, is_error) = actor.answer().await;
+    assert_eq!((id.as_str(), text.as_str(), is_error), ("one", DECLINED, true));
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+    assert_eq!(ordered(&mut own), None);
+
+    // Yes for this once: the window that was used last is asked, with what comes along, for this canvas as it is.
+    actor.call("two", "canvas_export", json!({"things": ["#1", "#2"], "to": "clipboard"})).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 2);
+    answer(2, "once");
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+    actor.nothing_but_a_look().await;
+    let (doc, rev) = hub.doc();
+    let order = ordered(&mut own).unwrap();
+    assert_eq!(
+        order,
+        json!({"type": "export", "id": 1, "doc": doc, "rev": rev, "surface": "s",
+            "things": ["form", "confirm"], "keys": ["form", "confirm", "l1"], "to": "clipboard"})
+    );
+    // What the window says of it is what the assistant hears.
+    hub.exports.done(&page, 1, Some(&doc), rev, Ok("Copied a picture.".into()));
+    assert_eq!(actor.answer().await, ("two".into(), "Copied a picture.".into(), false));
+
+    // A yes was for that one picture, and for the clipboard. A file is another question.
+    actor.call("three", "canvas_export", json!({"things": ["form"]})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"], "May the assistant put a picture of the canvas into “a file in the downloads”?");
+    answer(3, "once");
+    actor.nothing_but_a_look().await;
+    assert_eq!(ordered(&mut own).unwrap()["to"], "file");
+    // A window that says it failed is an error for the assistant.
+    hub.exports.done(&page, 2, Some(&doc), rev, Err("That could not be exported.".into()));
+    assert_eq!(actor.answer().await, ("three".into(), "That could not be exported.".into(), true));
+}
+
+#[tokio::test]
+async fn a_yes_to_a_picture_of_one_canvas_does_not_export_the_canvas_opened_since() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[]).await;
+    let cards = serde_json::from_str::<Vec<Value>>(CARDS).unwrap();
+    hub.edit(&cards).unwrap();
+    let (page, mut own) = Page::new();
+    hub.exports.uses(&page);
+    assistant.say(say("save card one"));
+    actor.receive().await;
+    actor.call("one", "canvas_export", json!({"things": ["#1"]})).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 1);
+    // Another canvas is opened while the question still shows. It has a card one of its own.
+    let other =
+        crate::library::Opened { id: "other".into(), stage: Default::default(), file: None, lock: None, tag: None };
+    hub.switch(other).unwrap();
+    hub.edit(&cards).unwrap();
+    authority.request(permissions::Request::Answer { id: 1, answer: "once".into() });
+    let (id, text, is_error) = actor.answer().await;
+    assert!(id == "one" && is_error && text.contains("opened another canvas"), "{text}");
+    assert_eq!(ordered(&mut own), None);
+    // A picture that is simply allowed from now on does not carry the old words over to this canvas either.
+    authority.set(Kind::Export, Decision::Allow);
+    actor.call("two", "canvas_export", json!({"things": ["#1"]})).await;
+    let (id, text, is_error) = actor.answer_after_offers().await;
+    assert!(id == "two" && is_error && text.contains("opened another canvas"), "{text}");
+    assert_eq!(ordered(&mut own), None);
+}
+
+#[tokio::test]
+async fn a_picture_that_cannot_be_made_or_is_not_allowed_reaches_no_window() {
+    let (hub, authority, assistant, mut actor, _viewport, _) = start_under(&[(Kind::Export, Decision::Allow)]).await;
+    hub.edit(&serde_json::from_str::<Vec<Value>>(CARDS).unwrap()).unwrap();
+    assistant.say(say("save card one"));
+    actor.receive().await;
+
+    // Nobody could paint it.
+    actor.call("alone", "canvas_export", json!({"things": ["#1"]})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(is_error && text.starts_with("There is no window"), "{text}");
+
+    let (page, mut own) = Page::new();
+    hub.exports.uses(&page);
+    // Things that are not there, a surface that is not in view, and no things at all.
+    for arguments in [json!({"things": ["#9"]}), json!({"things": ["#1"], "surface": "x"}), json!({}), json!(null)] {
+        actor.call("wrong", "canvas_export", arguments.clone()).await;
+        assert!(actor.answer().await.2, "{arguments}");
+    }
+    assert_eq!(ordered(&mut own), None);
+    // A number is a call number, also as a number.
+    actor.call("number", "canvas_export", json!({"things": [2]})).await;
+    actor.nothing_but_a_look().await;
+    assert_eq!(ordered(&mut own).unwrap()["keys"], json!(["confirm"]));
+
+    // Denied: it is no longer offered, and a call is refused without a window hearing of it.
+    authority.set(Kind::Export, Decision::Deny);
+    actor.call("denied", "canvas_export", json!({"things": ["#1"]})).await;
+    let (id, text, is_error) = actor.answer_after_offers().await;
+    assert_eq!((id.as_str(), is_error), ("denied", true));
+    assert!(text.starts_with("Not allowed: the person has not granted export."), "{text}");
+    assert_eq!(ordered(&mut own), None);
+}
+
+/// An assistant on an account with three of the listed models, and the settings in a file of this test's own.
+async fn with_models(
+    name: &str,
+) -> (Arc<Hub>, Arc<crate::settings::Settings>, Actor, Receiver<Arc<str>>, std::path::PathBuf) {
+    let (hub, assistant, mut actor, viewport) = start_quiet();
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = Some(folder.join("canvas-settings.json"));
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &crate::settings::Values::new()));
+    models::start(hub.clone(), settings.clone(), Some(assistant));
+    let listed = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol-ultra"].map(|id| listed_model("openai-codex", id));
+    actor.plays("get_state", Ok(json!({"model": listed[0], "thinkingLevel": "medium"})));
+    actor.plays("get_available_thinking_levels", Ok(json!({"levels": ["off", "low", "medium", "high"]})));
+    actor.plays("get_available_models", Ok(json!({"models": listed})));
+    actor.greet().await;
+    actor.answer_models().await;
+    eventually(|| hub.session().models.len() == 3).await;
+    (hub, settings, actor, viewport, folder)
+}
+
+fn listed_model(provider: &str, id: &str) -> Value {
+    json!({"provider": provider, "id": id, "name": id})
+}
+
+/// The next thing every page was told about the models that this is true of.
+async fn every_page_heard(viewport: &mut Receiver<Arc<str>>, what: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..500 {
+        while let Ok(message) = viewport.try_recv() {
+            let message: Value = serde_json::from_str(&message).unwrap();
+            if what(&message) {
+                return message;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the pages were never told that");
+}
+
+#[tokio::test]
+async fn a_spoken_wish_sets_the_running_model_tells_the_pages_and_is_kept() {
+    let (hub, settings, mut actor, mut viewport, folder) = with_models("spoken").await;
+    assert!(at_once(&hub, "Use Sol.", &[]));
+    let command = actor.receive().await;
+    assert_eq!(
+        (&command["type"], &command["provider"], &command["modelId"], &command["thinkingLevel"]),
+        (&json!("set_model"), &json!("openai-codex"), &json!("gpt-6.2-sol"), &json!("low"))
+    );
+    // Nothing is shown or kept before the assistant has said what it runs.
+    assert!(settings.next("model").is_null());
+    actor.plays("get_state", Ok(json!({"model": listed_model("openai-codex", "gpt-6.2-sol"), "thinkingLevel": "low"})));
+    actor.send(json!({"type": "response", "id": command["id"], "command": "set_model", "success": true})).await;
+    for expected in ["get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    let news =
+        every_page_heard(&mut viewport, |message| message["type"] == "models" && message["now"]["entry"] == "sol")
+            .await;
+    assert_eq!((&news["now"]["effort"], &news["note"]), (&json!("low"), &json!("Sol · low thinking")));
+    assert_eq!(news["next"]["model"], "openai-codex/gpt-6.2-sol");
+    assert_eq!((settings.next("model"), settings.next("thinking")), (json!("openai-codex/gpt-6.2-sol"), json!("low")));
+
+    // One step more of thinking is one command, and the model stays.
+    assert!(at_once(&hub, "think harder", &[]));
+    let command = actor.receive().await;
+    assert_eq!((&command["type"], &command["level"]), (&json!("set_thinking_level"), &json!("medium")));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn a_wish_the_assistant_refuses_changes_and_keeps_nothing() {
+    let (hub, settings, mut actor, mut viewport, folder) = with_models("refused").await;
+    actor.plays("set_model", Err("Model not found: openai-codex/gpt-6.2-sol"));
+    let (page, mut own) = Page::new();
+    hub.models.ask(models::Wish::read(Some("sol"), None, None).unwrap(), Some((page, 4)));
+    assert_eq!(actor.answer_command().await["type"], "set_model");
+    let reply: Value = serde_json::from_str(&own.recv().await.unwrap()).unwrap();
+    assert_eq!(reply, json!({"type": "models", "reply": 4, "error": "Model not found: openai-codex/gpt-6.2-sol"}));
+    assert!(settings.next("model").is_null());
+    assert_eq!(hub.session().model.unwrap().id, "gpt-6-luna");
+
+    // What the account does not list is not even asked for, and words get their answer as a problem for every page.
+    assert!(at_once(&hub, "use opus", &[]));
+    let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert_eq!(problem["text"], "Opus 5.6 is not offered by this account.");
+    assert!(actor.hears_nothing(Duration::from_millis(100)).await);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn a_model_that_comes_back_fast_is_set_to_its_standard_serving_or_the_wish_fails() {
+    let (hub, settings, mut actor, _viewport, folder) = with_models("fast").await;
+    let (page, mut own) = Page::new();
+    // The assistant keeps a fast mode for each family of models, so the new model may be in it.
+    let sol = listed_model("openai-codex", "gpt-6.2-sol");
+    actor.plays("set_model", Ok(json!({})));
+    actor.plays("set_fast_mode", Ok(json!({})));
+    actor.plays("get_state", Ok(json!({"model": sol, "thinkingLevel": "low", "fastModeActive": true})));
+    hub.models.ask(models::Wish::read(Some("sol"), None, None).unwrap(), Some((page.clone(), 7)));
+    let read = ["get_state", "get_available_thinking_levels"];
+    for expected in ["set_model"].into_iter().chain(read).chain(["set_fast_mode"]).chain(read) {
+        let command = actor.answer_command().await;
+        assert_eq!(command["type"], expected);
+        assert!(expected != "set_fast_mode" || command["enabled"] == false, "{command}");
+    }
+    // It said yes and is fast all the same: that is not what was wished, and nothing is kept.
+    let reply: Value = serde_json::from_str(&own.recv().await.unwrap()).unwrap();
+    assert_eq!(reply["error"], "The assistant did not take that. It runs Sol, fast · low thinking.");
+    assert!(settings.next("model").is_null());
+
+    hub.models.ask(models::Wish::read(None, Some("standard"), None).unwrap(), Some((page, 8)));
+    assert_eq!(actor.answer_command().await["type"], "set_fast_mode");
+    actor.plays("get_state", Ok(json!({"model": sol, "thinkingLevel": "low", "fastModeActive": false})));
+    for expected in read {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    let reply: Value = serde_json::from_str(&own.recv().await.unwrap()).unwrap();
+    assert_eq!(reply, json!({"type": "models", "reply": 8}));
+    assert_eq!(settings.next("model"), "openai-codex/gpt-6.2-sol");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn the_fast_mode_of_a_model_that_was_not_wished_for_is_left_alone() {
+    let (hub, settings, mut actor, _viewport, folder) = with_models("kept-mode").await;
+    let (page, mut own) = Page::new();
+    // It says yes to the model and still runs the one before, which is in its fast mode.
+    actor.plays("set_model", Ok(json!({})));
+    let luna = listed_model("openai-codex", "gpt-6-luna");
+    actor.plays("get_state", Ok(json!({"model": luna, "thinkingLevel": "medium", "fastModeActive": true})));
+    hub.models.ask(models::Wish::read(Some("sol"), None, None).unwrap(), Some((page, 3)));
+    for expected in ["set_model", "get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    let reply: Value = serde_json::from_str(&own.recv().await.unwrap()).unwrap();
+    assert!(reply["error"].as_str().unwrap().starts_with("The assistant did not take that."), "{reply}");
+    assert!(actor.hears_nothing(Duration::from_millis(100)).await);
+    assert!(settings.next("model").is_null());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn a_page_hears_that_the_assistant_could_not_start_and_choices_add_up_until_it_does() {
+    let (hub, assistant, actor, mut viewport) = start_quiet();
+    // Nothing is saved in this run, so only the run itself can keep a choice.
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), None, &crate::settings::Values::new()));
+    models::start(hub.clone(), settings.clone(), Some(assistant.clone()));
+    // It goes before it has said anything, with a page already there: the session is as empty as before.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    drop(actor);
+    let news = every_page_heard(&mut viewport, |message| message["type"] == "models").await;
+    assert_eq!((&news["away"], &news["now"]), (&json!(true), &Value::Null));
+
+    let ask = |entry, serving, effort| {
+        let (page, own) = Page::new();
+        hub.models.ask(models::Wish::read(entry, serving, effort).unwrap(), Some((page, 1)));
+        own
+    };
+    let answer = |text: Arc<str>| serde_json::from_str::<Value>(&text).unwrap();
+    assert!(answer(ask(Some("terra"), None, None).recv().await.unwrap())["error"].is_null());
+    // The level is one of the model chosen a moment ago, and is added to it.
+    let refused = answer(ask(None, None, Some("max")).recv().await.unwrap());
+    assert_eq!(refused["error"], "Terra does not offer max thinking.");
+    assert!(answer(ask(None, None, Some("high")).recv().await.unwrap())["error"].is_null());
+    let (model, thinking) = assistant.begins_with().unwrap();
+    assert_eq!(model.unwrap().rsplit('/').next(), Some("gpt-6.1-terra"));
+    assert_eq!(thinking.as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn asked_which_model_runs_an_assistant_that_cannot_tell_is_not_called_gone() {
+    let (hub, _settings, mut actor, mut viewport, folder) = with_models("untold").await;
+    // After a change the assistant does not say what it runs, and not when it is asked again either.
+    actor.plays("set_thinking_level", Ok(json!({})));
+    actor.plays("get_state", Err("Not now"));
+    assert!(at_once(&hub, "think high", &[]));
+    for expected in ["set_thinking_level", "get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert!(at_once(&hub, "which model", &[]));
+    for expected in ["get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert_eq!(problem["text"], "The assistant has not told which model runs now. Try again in a moment.");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn a_level_chosen_while_the_assistant_is_gone_goes_with_the_model_of_the_command_line() {
+    let (hub, assistant, actor, mut viewport) = start_quiet();
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-flag", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = Some(folder.join("canvas-settings.json"));
+    let none = crate::settings::Values::new();
+    let saved: crate::settings::Values =
+        [("model".to_owned(), json!("openai-codex/gpt-6.2-sol"))].into_iter().collect();
+    crate::settings::Settings::open(hub.clone(), kept.clone(), &none).configure(&saved).unwrap();
+    // Sol is saved, and this run was started with Terra.
+    let given = [("model".to_owned(), json!("openai-codex/gpt-6.1-terra"))].into_iter().collect();
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &given));
+    models::start(hub.clone(), settings.clone(), Some(assistant.clone()));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    drop(actor);
+    every_page_heard(&mut viewport, |message| message["type"] == "models" && message["away"] == true).await;
+
+    let ask = |effort| {
+        let (page, own) = Page::new();
+        hub.models.ask(models::Wish::read(None, None, Some(effort)).unwrap(), Some((page, 1)));
+        own
+    };
+    let answer = |text: Arc<str>| serde_json::from_str::<Value>(&text).unwrap();
+    assert_eq!(answer(ask("max").recv().await.unwrap())["error"], "Terra does not offer max thinking.");
+    assert!(answer(ask("high").recv().await.unwrap())["error"].is_null());
+    let (model, thinking) = assistant.begins_with().unwrap();
+    assert_eq!((model.as_deref(), thinking.as_deref()), (Some("openai-codex/gpt-6.1-terra"), Some("high")));
+    assert_eq!(settings.next("model"), "openai-codex/gpt-6.2-sol");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn a_level_for_the_next_start_is_one_of_the_model_that_starts() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-level", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = Some(folder.join("canvas-settings.json"));
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &crate::settings::Values::new()));
+    models::start(hub.clone(), settings.clone(), None);
+    let ask = |entry, effort| {
+        let (page, own) = Page::new();
+        hub.models.ask(models::Wish::read(entry, None, effort).unwrap(), Some((page, 1)));
+        own
+    };
+    let answer = |text: Arc<str>| serde_json::from_str::<Value>(&text).unwrap();
+    assert_eq!(answer(ask(Some("terra"), None).recv().await.unwrap()), json!({"type": "models", "reply": 1}));
+    let refused = answer(ask(None, Some("max")).recv().await.unwrap());
+    assert_eq!(refused["error"], "Terra does not offer max thinking.");
+    assert_eq!(settings.next("thinking"), "low");
+    assert_eq!(models::message(&hub, &settings)["efforts"], json!(["low", "medium", "high"]));
+    assert!(answer(ask(Some("terra"), Some("off")).recv().await.unwrap())["error"].is_string());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn without_an_assistant_a_wish_is_kept_for_the_next_start() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-later", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = Some(folder.join("canvas-settings.json"));
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &crate::settings::Values::new()));
+    let mut viewport = hub.watch().1;
+    models::start(hub.clone(), settings.clone(), None);
+    assert!(at_once(&hub, "switch to claude", &[]));
+    let news = every_page_heard(&mut viewport, |message| message["type"] == "models").await;
+    assert_eq!((&news["now"], &news["known"]), (&Value::Null, &json!(false)));
+    assert_eq!(news["note"], "Sonnet 5.6 · medium thinking at the next start");
+    assert_eq!(settings.next("model"), "anthropic/claude-sonnet-5-6");
+    // Whether an account has a faster serving is not known without asking.
+    assert!(at_once(&hub, "fast mode", &[]));
+    let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert_eq!(problem["text"], "Without the assistant nobody knows whether this account offers that.");
+    // Nor is a faster serving that is saved taken off by a word that could not be carried out.
+    settings
+        .configure(&[("model".to_owned(), json!("openai-codex/gpt-6.3-astra-fast"))].into_iter().collect())
+        .unwrap();
+    assert!(at_once(&hub, "fast mode off", &[]));
+    let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert!(problem["text"].as_str().unwrap().starts_with("No assistant is running. Choose the model again"));
+    assert_eq!(settings.next("model"), "openai-codex/gpt-6.3-astra-fast");
+    let _ = std::fs::remove_dir_all(folder);
 }

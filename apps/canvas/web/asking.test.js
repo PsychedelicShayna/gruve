@@ -6,6 +6,7 @@ function element(tag) {
   const on = {}, classes = new Set();
   const made = {
     tag, id: '', textContent: '', value: '', children: [], attributes: {}, parent: null,
+    getBoundingClientRect: () => ({ top: 520 }),
     classList: { add: c => classes.add(c), contains: c => classes.has(c) },
     setAttribute: (name, value) => { made.attributes[name] = value; },
     addEventListener: (name, act) => { on[name] = act; },
@@ -16,10 +17,11 @@ function element(tag) {
   };
   return made;
 }
-const talk = element('div'), words = element('input');
+const talk = element('div'), words = element('input'), root = new Map();
 talk.append(element('p'));
 Object.assign(globalThis, {
-  document: { getElementById: id => ({ talk, words })[id], createElement: element, activeElement: words },
+  document: { getElementById: id => ({ talk, words })[id], createElement: element, activeElement: words, documentElement: { style: { setProperty: (name, value) => root.set(name, value), removeProperty: name => root.delete(name) } } },
+  innerHeight: 700,
   addEventListener: (name, act, capture) => { if (name === 'keydown' && capture) pressed = act; },
   requestAnimationFrame: act => act(),
 });
@@ -130,7 +132,7 @@ test('the next question takes the place of the last, and a lost connection takes
   ask(8, 'May the assistant paint on the canvas?');
   expect(talk.children.filter(child => child.id === 'ask').length).toBe(1);
   expect(question().children[0].textContent).toBe('May the assistant paint on the canvas?');
-  asking.hear({ type: 'ask', done: true });
+  asking.lost();
   expect(question()).toBeUndefined();
 });
 
@@ -138,4 +140,68 @@ test('other messages are not for it', () => {
   asking.hear({ type: 'stage', id: 1 }, send);
   asking.hear({ type: 'permissions', grants: {} }, send);
   expect(question()).toBeUndefined();
+});
+
+test('words can answer only the question that was shown when they began', () => {
+  // Without words, and with words that began before any question, there is none to answer.
+  expect(asking.question).toBeUndefined();
+  asking.words('make it');
+  ask(7);
+  asking.words('make it red');
+  expect(asking.question).toBeUndefined();
+  // Words that begin under a question are for that one, also when the next has taken its place by the time they go.
+  asking.words('');
+  asking.words('y');
+  asking.words('yes');
+  expect(asking.question).toBe(7);
+  asking.hear({ type: 'ask', id: 7, done: true }, send);
+  ask(8);
+  expect(asking.question).toBe(7);
+  // Once they are sent or taken back, the next words begin anew.
+  asking.words('');
+  expect(asking.question).toBeUndefined();
+  asking.words('no');
+  expect(asking.question).toBe(8);
+  asking.words('');
+});
+
+test('words that came back, words from before a lost connection and spaces answer nothing', () => {
+  // Words the server gave back were said before this question, and so was whatever is added to them.
+  ask(8);
+  asking.returned();
+  asking.words('always use blue');
+  expect(asking.question).toBeUndefined();
+  asking.words('');
+  // A server that starts again counts from one: the 1 a draft began under is not the 1 that is asked then.
+  ask(1);
+  asking.words('yes');
+  expect(asking.question).toBe(1);
+  asking.lost();
+  expect(question()).toBeUndefined();
+  ask(1);
+  asking.words('yes please');
+  expect(asking.question).toBeUndefined();
+  asking.words('');
+  // A page that fell behind is told the same question again by the same server. The words still answer it.
+  asking.words('yes');
+  asking.hear({ type: 'ask', done: true });
+  ask(1);
+  expect(asking.question).toBe(1);
+  asking.words('');
+  // Spaces that were there before the question are no words, and sending them empties the composer without a word.
+  asking.hear({ type: 'ask', id: 1, done: true }, send);
+  asking.words(' ');
+  ask(2);
+  asking.words(' yes');
+  expect(asking.question).toBe(2);
+  asking.words('');
+});
+
+test('the question says where it begins, so that the sheet stands above it and not on it', () => {
+  expect(root.has('--floor')).toBe(false);
+  ask(7);
+  // From its top to the bottom of the window, and a little air.
+  expect(root.get('--floor')).toBe('192px');
+  asking.hear({ type: 'ask', id: 7, done: true }, send);
+  expect(root.has('--floor')).toBe(false);
 });

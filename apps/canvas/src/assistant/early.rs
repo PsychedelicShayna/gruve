@@ -713,6 +713,7 @@ mod tests {
             pointed: vec![],
             view: Some(vec!["s".into()]),
             early: Some(early.stamp()),
+            question: None,
         };
         let same = Context { same_page: true, ..Context::default() };
         assert_eq!(decide(&early, &last("Draw a chart"), &same), Verdict::Confirm);
