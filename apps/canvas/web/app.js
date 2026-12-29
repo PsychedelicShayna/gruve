@@ -10,6 +10,7 @@ import { Reporter } from './viewport.js';
 import { live } from './live.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import { models } from './models.js';
 import { pictures } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
@@ -43,7 +44,7 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
-    if (controls.hear(message)) return;
+    if (controls.hear(message) || models.hear(message)) return;
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
@@ -365,6 +366,7 @@ addEventListener('keydown', event => {
 });
 
 controls.start({ send, notice, hold: () => talk.hold() });
+models.start({ send, notice });
 
 addEventListener('resize', arrange);
 pictures.start({ notice });
