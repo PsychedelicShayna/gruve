@@ -127,6 +127,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "controls.css" "text/css; charset=utf-8"
     "controls.js" "text/javascript; charset=utf-8"
     "connect-tool.js" "text/javascript; charset=utf-8"
+    "context-menu.js" "text/javascript; charset=utf-8"
     "embed.js" "text/javascript; charset=utf-8"
     "export.js" "text/javascript; charset=utf-8"
     "images.js" "text/javascript; charset=utf-8"

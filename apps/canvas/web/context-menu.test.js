@@ -1,0 +1,41 @@
+// Run with `bun test web`. The menu itself needs a page; what it decides does not.
+import { expect, test } from 'bun:test';
+import { chosenBy, gather, place } from './context-menu.js';
+
+test('the rows of every offer come one after the other, under the first head', () => {
+  const copy = () => {}, frame = () => {};
+  const offers = [
+    point => (point.node ? { head: 'Form', items: [{ label: 'Copy as a picture', act: copy }] } : null),
+    () => ({ items: [{ label: 'Frame it', act: frame }] }),
+    () => ({ head: 'Nothing', items: [] }),
+  ];
+  expect(gather({ node: { thing: 'form' } }, offers)).toEqual({ head: 'Form', items: [{ label: 'Copy as a picture', act: copy }, { label: 'Frame it', act: frame }] });
+  expect(gather({ node: null }, offers)).toEqual({ head: '', items: [{ label: 'Frame it', act: frame }] });
+  expect(gather({ node: null }, [() => null]).items).toEqual([]);
+});
+
+test('the first row is under the pointer, and the menu stays inside the window', () => {
+  const window = [1440, 900];
+  const [left, top] = place([700, 400], 2, window);
+  // The first row begins below the padding and the head, and is 48 high.
+  expect([700 - left > 0 && 700 - left < 248, 400 - (top + 8 + 34)]).toEqual([true, 24]);
+  expect(place([700, 400], 2, window, false)[1]).toBe(400 - 8 - 24);
+  // In a corner it moves in, by the edge that every side keeps.
+  expect(place([1435, 895], 2, window)).toEqual([1440 - 248 - 12, 900 - (16 + 34 + 96) - 12]);
+  expect(place([2, 3], 2, window)).toEqual([12, 12]);
+});
+
+test('a number chooses a row only from the empty field of the words', () => {
+  const composer = { value: '' };
+  globalThis.document = { activeElement: composer };
+  expect(chosenBy({ key: '1' }, 2, composer)).toBe(0);
+  expect(chosenBy({ key: '2' }, 2, composer)).toBe(1);
+  expect(chosenBy({ key: '3' }, 2, composer)).toBe(null);
+  expect(chosenBy({ key: 'a' }, 2, composer)).toBe(null);
+  expect(chosenBy({ key: '1', ctrlKey: true }, 2, composer)).toBe(null);
+  composer.value = 'card ';
+  expect(chosenBy({ key: '1' }, 2, composer)).toBe(null);
+  composer.value = '';
+  globalThis.document = { activeElement: { value: '' } };
+  expect(chosenBy({ key: '1' }, 2, composer)).toBe(null);
+});
