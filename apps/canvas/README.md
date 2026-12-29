@@ -40,7 +40,7 @@ The canvas then says what the assistant writes, sentence by sentence. It sounds 
 
 ## Talking live
 
-Click the microphone, press `Ctrl+Space` or say *talk to me*, and you can just talk, without sending anything. A second voice, NeoPi's live voice, listens and answers right away. It hands what there is to do to the assistant and tells you what comes of it. You can interrupt it. The button is filled for as long as the microphone is open, and swells with your voice. Another click, *hang up*, *mute* or *stop listening* closes the microphone.
+Click the microphone in the dock beside the words, press `Ctrl+Space` or say *talk to me*, and you can just talk, without sending anything. A second voice, NeoPi's live voice, listens and answers right away. It hands what there is to do to the assistant and tells you what comes of it. You can interrupt it. The button says where the conversation is: *Connecting* while the voice is being reached, *Listening* and filled for as long as the microphone is open, when it also swells with your voice, and *Ended* for a moment afterwards. Another click, *hang up*, *mute* or *stop listening* closes the microphone. The part *Voice* of the settings shows the same, together with whether answers are read aloud and by which engine.
 
 ![The board fills while the live voice speaks](docs/live.png)
 
