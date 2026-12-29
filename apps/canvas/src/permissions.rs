@@ -106,6 +106,9 @@ pub enum Operation {
     ReadFile,
     WriteFile,
     Message,
+    /// Keeping a line in the person's standing instructions, which every later conversation begins with. No level
+    /// allows it: the person is asked about every line, and the resource is that line.
+    Instruct,
     /// A picture of this canvas, rendered for the assistant.
     Picture,
     /// chats: making rows of a chat page into things of this canvas, where the assistant reads them from then on.
@@ -116,7 +119,7 @@ pub enum Operation {
 
 impl Operation {
     #[allow(dead_code, reason = "for whoever lists them, such as the menu")]
-    pub const ALL: [Operation; 12] = [
+    pub const ALL: [Operation; 13] = [
         Operation::Look,
         Operation::Paint,
         Operation::ReadCanvas,
@@ -126,15 +129,16 @@ impl Operation {
         Operation::ReadFile,
         Operation::WriteFile,
         Operation::Message,
+        Operation::Instruct,
         Operation::Picture,
         Operation::CopyMessages,
         Operation::Export,
     ];
 
-    /// The grant it takes. `None` is always allowed.
+    /// The grant it takes. With `None` no grant decides: looking is always allowed, and an instruction always asks.
     pub fn kind(self) -> Option<Kind> {
         Some(match self {
-            Operation::Look => return None,
+            Operation::Look | Operation::Instruct => return None,
             Operation::Paint => Kind::Paint,
             Operation::ReadCanvas | Operation::OpenCanvas => Kind::Canvases,
             Operation::Fetch => Kind::External,
@@ -163,6 +167,7 @@ impl Operation {
             Operation::ReadFile => ("read a file", "read the file"),
             Operation::WriteFile => ("write a file", "write the file"),
             Operation::Message => ("send a message to another session", "send a message to"),
+            Operation::Instruct => ("keep a standing instruction", "always keep in mind"),
             Operation::Picture => ("take a picture of the canvas", "take a picture of"),
             Operation::CopyMessages => ("copy messages of a chat to the canvas", "copy messages of the chat"),
             Operation::Export => ("export a picture of the canvas", "put a picture of the canvas into"),
@@ -286,6 +291,11 @@ impl Policy {
     /// Denying always wins: over what was remembered when the kind is off, and over the level when this very resource
     /// was refused for good.
     fn authorize(&self, operation: Operation, resource: &str) -> Decision {
+        if operation == Operation::Instruct {
+            // A yes that was kept is for that line as it was added then, and not for adding it again unasked.
+            let refused = self.remembered(operation, resource) == Some(false);
+            return if refused || resource.chars().count() > LONGEST { Decision::Deny } else { Decision::Ask };
+        }
         let Some(kind) = operation.kind() else { return Decision::Allow };
         match (self.level(kind), self.remembered(operation, resource)) {
             (Decision::Deny, _) | (_, Some(false)) => Decision::Deny,
@@ -598,7 +608,9 @@ impl Authority {
         let answer = if now.duration_since(since) >= self.patience { Answer::No } else { answer };
         let question = state.questions.pop_front().expect("it is there");
         let waited_for = !question.waiting.is_closed();
-        if waited_for && answer.is_kept() {
+        // A yes to a standing instruction is for that one time, and the line is not written down here as well.
+        let once = question.operation == Operation::Instruct && answer.allows();
+        if waited_for && answer.is_kept() && !once {
             state.policy.forget(question.operation, &question.resource);
             let kept = Remembered {
                 operation: question.operation,
@@ -865,6 +877,8 @@ mod tests {
         for operation in Operation::ALL {
             let expected = match operation {
                 Operation::Look | Operation::Paint => Decision::Allow,
+                // Never allowed and never switched off: the person is asked about every line.
+                Operation::Instruct => Decision::Ask,
                 // A picture shows more than the words do, so the person is asked.
                 Operation::Picture => Decision::Ask,
                 // A picture for the person is asked about, and never made without a yes.
@@ -920,6 +934,43 @@ mod tests {
     }
 
     #[test]
+    fn a_standing_instruction_is_asked_about_every_time_and_no_grant_allows_it() {
+        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), Decision::Allow)).collect();
+        let mut policy = Policy { grants, ..Policy::default() };
+        let line = "Use blue for risks.";
+        assert_eq!(policy.authorize(Operation::Instruct, line), Decision::Ask);
+        // A yes that was kept does not let the same line in again unasked, and a no that was kept refuses it.
+        let kept = |allow| Remembered { operation: Operation::Instruct, resource: line.into(), allow };
+        policy.remembered.push(kept(true));
+        assert_eq!(policy.authorize(Operation::Instruct, line), Decision::Ask);
+        policy.remembered.push(kept(false));
+        assert_eq!(policy.authorize(Operation::Instruct, line), Decision::Deny);
+        assert_eq!(policy.authorize(Operation::Instruct, "Use green for wins."), Decision::Ask);
+        // What cannot be read whole in the question is not asked about.
+        assert_eq!(policy.authorize(Operation::Instruct, &"x".repeat(LONGEST + 1)), Decision::Deny);
+        assert_eq!(
+            Operation::Instruct.question(line),
+            "May the assistant always keep in mind \u{201c}Use blue for risks.\u{201d}?"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_always_to_a_standing_instruction_is_a_yes_for_once_and_writes_nothing_down() {
+        let (authority, mut viewport) = fresh();
+        let mut kept = authority.ask(Operation::Instruct, "Use blue for risks.");
+        told(&mut viewport);
+        authority.request(Request::Answer { id: 1, answer: "always".into() });
+        assert_eq!(kept.try_recv(), Ok(Verdict::Yes));
+        assert!(authority.state().policy.remembered.is_empty());
+        // A never is kept, so that line is not asked about again.
+        let mut refused = authority.ask(Operation::Instruct, "Use green for wins.");
+        told(&mut viewport);
+        authority.request(Request::Answer { id: 2, answer: "never".into() });
+        assert_eq!(refused.try_recv(), Ok(Verdict::No));
+        assert_eq!(authority.authorize(Operation::Instruct, "Use green for wins."), Decision::Deny);
+    }
+
+    #[test]
     fn a_kind_that_a_file_from_before_it_existed_does_not_mention_is_at_its_level_out_of_the_box() {
         let file = scratch("before-export");
         let old = r#"{"version":1,"grants":{"paint":"allow","canvases":"ask","external":"deny","shell":"deny","messages":"deny"}}"#;
@@ -955,12 +1006,15 @@ mod tests {
         // not known means nothing.
         let policy: Policy =
             serde_json::from_str(r#"{"version":1,"grants":{"canvases":"yes","everything":"allow"}}"#).unwrap();
-        for operation in Operation::ALL.into_iter().filter(|operation| *operation != Operation::Look) {
+        let granted = |operation: &Operation| !matches!(operation, Operation::Look | Operation::Instruct);
+        for operation in Operation::ALL.into_iter().filter(granted) {
             // What asks out of the box still asks when the file does not name it, and is never allowed by that.
             let asks = [Operation::Picture, Operation::Export].contains(&operation);
             let expected = if asks { Decision::Ask } else { Decision::Deny };
             assert_eq!(policy.authorize(operation, "x"), expected, "{operation:?}");
         }
+        // Asking is not granting.
+        assert_eq!(policy.authorize(Operation::Instruct, "x"), Decision::Ask);
         let files = [
             ("broken", "{"),
             ("newer", r#"{"version":2,"grants":{"shell":"allow"}}"#),

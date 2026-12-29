@@ -12,6 +12,7 @@ import { early } from './early.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import './session-context.js';
 import { answer as picture } from './eyes.js';
 import { permissions } from './permissions.js';
 import { models } from './models.js';

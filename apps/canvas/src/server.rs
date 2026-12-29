@@ -73,6 +73,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/edit", post(edit))
         .route("/look", get(look))
         .route("/session", get(async |State(app): State<Arc<App>>| Json(app.hub.session())))
+        .route("/session/now", get(crate::assistant::session_context::now))
         .route("/say", post(say))
         .route("/early", get(tally))
         .route("/guide", get(guide))
@@ -138,6 +139,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "asking.js" "text/javascript; charset=utf-8"
     "controls.css" "text/css; charset=utf-8"
     "controls.js" "text/javascript; charset=utf-8"
+    "session-context.js" "text/javascript; charset=utf-8"
     "connect-tool.js" "text/javascript; charset=utf-8"
     "context-menu.js" "text/javascript; charset=utf-8"
     "embed.js" "text/javascript; charset=utf-8"
@@ -630,7 +632,11 @@ mod tests {
         send(json!({"type": "permit", "do": "grant", "kind": "everything", "level": "allow"})).unwrap_err();
         send(json!({"type": "permit", "do": "open", "kind": "shell"})).unwrap_err();
         for operation in Operation::ALL {
-            let expected = operation.kind().map_or(Decision::Allow, Kind::unset);
+            let expected = match operation.kind() {
+                // Whoever keeps a standing instruction asks about each one, whatever is granted.
+                _ if operation == Operation::Instruct => Decision::Ask,
+                kind => kind.map_or(Decision::Allow, Kind::unset),
+            };
             assert_eq!(app.authority.authorize(operation, "x"), expected, "{operation:?}");
         }
     }

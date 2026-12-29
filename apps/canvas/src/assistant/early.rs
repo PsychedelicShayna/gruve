@@ -22,7 +22,7 @@ use super::live::Phone;
 use super::neopi::{Event, NeoPi};
 use super::tally::{Stopped, Tally, Timings};
 use super::tools::{LOOK, Reply};
-use super::{Ask, Assistant, Conversation, Mood, Page, Pointed, Utterance};
+use super::{Ask, Assistant, Conversation, Mood, Page, Pointed, Utterance, session_context};
 use crate::permissions::{Decision, Operation};
 use crate::voice::Ear;
 
@@ -398,7 +398,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn start_early(&mut self, Waiting { armed, page, ear, since }: Waiting) {
         let text = armed.text.trim();
         let free = self.open == 0 && !self.spoken && self.gate.turn.is_none() && self.engaged.is_none();
-        let wanted = self.early.mode == Eager::Ready && !text.is_empty() && instant::find(text).is_none();
+        // While the person is asked whether a line is kept, nothing begins that could come to be read out over it.
+        let free = free && self.keeping.is_none();
+        // Words that ask for a line to be remembered or forgotten are the canvas's to act on first, and it asks the
+        // person before it keeps anything. An early turn that answered them would pass that by.
+        let kept = session_context::remembered(text).is_some() || session_context::too_long(text).is_some();
+        let plain = !kept && !session_context::is_forget(text);
+        let wanted = self.early.mode == Eager::Ready && !text.is_empty() && instant::find(text).is_none() && plain;
         // A stroke of the laser pointer stops glowing when the assistant is told of it, and a person would see that. So
         // an early turn never tells one: not one that waits now, and not one that is drawn a moment later.
         let drawn = self.hub.marks.waiting(&armed.view);
@@ -408,7 +414,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let sight = self.hub.sight.told();
         let told = self.describe(&armed.view, &armed.pointed, false);
         self.prompts += 1;
-        let message = format!("{told}{}The person says: {text}", self.unseen(self.prompts));
+        // What is due before the person's next words goes with these, as it goes with final ones. `drop_early` has it
+        // told again.
+        let news = self.told.news(&self.host.settings, self.prompts);
+        let message = format!("{news}{told}{}The person says: {text}", self.unseen(self.prompts));
         let (prompt, document, until) = (self.prompts, self.hub.turn(), since + self.gate.patience);
         let (held, cancelled, done, stale, shown) = (vec![], false, false, false, self.hub.sight.since(&sight));
         let turn = Turn { armed, page, ear, prompt, document, until, sight, shown, stale, held, cancelled, done };
@@ -628,6 +637,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hub.describe_anew();
         self.hub.sight.recall(turn.sight, &turn.shown);
         self.gate.unseen = Some(turn.armed.text.trim().to_owned());
+        // What the early words carried of the person's standing instructions, or of the conversation before, is told
+        // again with the next ones: the assistant is taken not to have read words that were dropped.
+        self.told.refused(turn.prompt);
         for event in turn.held {
             if let Event::Call { id, .. } = event {
                 self.refuse_early(id, why);

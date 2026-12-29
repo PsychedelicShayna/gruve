@@ -179,6 +179,7 @@ async fn main() -> anyhow::Result<()> {
     let kept = file.as_ref().and_then(|_| settings::default_path());
     // Before the canvas is opened, so that a canvas file that is in the way of the policy is not even read.
     let permissions = permissions::place(file.as_deref(), config_dir())?;
+    let canvas = file.clone();
     let library = Arc::new(library::Library::beside(file)?.named(named));
     // The file that was named, or else the canvas that was changed last. Home offers the others.
     let opened = library.resume()?;
@@ -211,10 +212,13 @@ async fn main() -> anyhow::Result<()> {
         model: settings.get("model").as_str().map(str::to_owned),
         thinking: settings.get("thinking").as_str().unwrap_or("low").to_owned(),
         instructions,
+        sessions: assistant::session_context::folder(&settings, canvas.as_deref()),
     });
     let voice = voice_command(&settings, &given)?.map(|command| Arc::new(Voice::start(hub.clone(), command)));
     let early = Arc::new(Early::new(eager));
-    let start = |launch| Assistant::start(hub.clone(), voice.clone(), authority.clone(), launch, early.clone());
+    let start = |launch| {
+        Assistant::start(hub.clone(), voice.clone(), authority.clone(), settings.clone(), launch, early.clone())
+    };
     let assistant = launch.map(start);
     assistant::models::start(hub.clone(), settings.clone(), assistant.clone());
     let web = path(settings.get("web"));
