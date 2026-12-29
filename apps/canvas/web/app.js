@@ -11,10 +11,11 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
-import { models } from './models.js';
+import { models, summary as modelLine } from './models.js';
 import { canvasRows } from './canvas-rows.js';
 import { numbers } from './numbers.js';
 import { voiceControls } from './voice-controls.js';
+import { liveModel } from './live-model.js';
 import { mute } from './mute.js';
 import { pictures } from './export.js';
 import * as images from './images.js';
@@ -356,7 +357,8 @@ live.start({
     talk.wake();
   },
 });
-voiceControls.start({ controls, live, voice });
+liveModel.start({ controls, works: modelLine, watch: follow => models.watch(follow) });
+voiceControls.start({ controls, live, voice, worker: liveModel });
 
 talk.start({
   changed: () => numbers.typed(talk.typing),
