@@ -733,7 +733,17 @@ fn instant_words_need_no_assistant() {
     let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
     assert!(at_once(&hub, "show the numbers", &[]));
     assert_eq!(next()["type"], "heard");
-    assert_eq!(next()["what"], "numbers");
+    let first = next();
+    assert_eq!(first["what"], "numbers");
+    // Words that follow each other within a millisecond are still told apart by their time.
+    let mut last = first["at"].as_u64().unwrap();
+    for word in ["no numbers", "numbers"].repeat(20) {
+        assert!(at_once(&hub, word, &[]));
+        assert_eq!(next()["type"], "heard");
+        let at = next()["at"].as_u64().unwrap();
+        assert!(at > last, "{at} follows {last}");
+        last = at;
+    }
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
     assert!(at_once(&hub, "Undo that.", &[]));
     assert!(hub.stage().surfaces.is_empty());
@@ -1099,7 +1109,10 @@ async fn live_commands_are_carried_out_once() {
     while see(&mut viewport, "mood").await["mood"] != "thinking" {}
     actor.transcript("user", 2, "Show the numbers", true).await;
     actor.delegate("Show the numbers").await;
-    assert_eq!(see(&mut viewport, "do").await["what"], "numbers");
+    let told_to = see(&mut viewport, "do").await;
+    assert_eq!(told_to["what"], "numbers");
+    // The windows of one browser know by this that they were told the same thing.
+    assert!(told_to["at"].as_u64().unwrap() > 0);
     actor.transcript("user", 3, "Stop!", true).await;
     assert_eq!(told(&mut own).await["is"], "quiet");
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
