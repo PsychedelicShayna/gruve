@@ -134,6 +134,9 @@ pub enum Event {
     },
     #[serde(rename = "turn.started")]
     TurnStarted,
+    /// A native NeoPi job can resume the foreground conversation without a new order.
+    #[serde(rename = "agent.background")]
+    AgentBackground { pending: bool },
     #[serde(rename = "turn.ended")]
     TurnEnded {
         text: String,

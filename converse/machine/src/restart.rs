@@ -126,6 +126,7 @@ impl Machine {
     }
 
     pub(crate) fn stop_everything(&mut self) {
+        self.turn.background = false;
         self.cancel_compaction();
         self.row("T24");
         self.forget_speech();
@@ -148,6 +149,7 @@ impl Machine {
     }
 
     pub(crate) fn start_fresh_conversation(&mut self) {
+        self.turn.background = false;
         self.cancel_compaction();
         self.row("T25");
         // The words that asked for it can be gone when GRUVE restarts, but not this.

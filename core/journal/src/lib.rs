@@ -272,6 +272,7 @@ fn belongs_to(event: &Event) -> Home {
         | Event::PromptRefused { .. }
         | Event::PromptDone { .. }
         | Event::TurnStarted
+        | Event::AgentBackground { .. }
         | Event::AgentRetry { .. }
         | Event::AgentAlive
         | Event::WindowStepOffered { .. }

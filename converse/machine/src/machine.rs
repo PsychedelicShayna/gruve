@@ -392,6 +392,12 @@ impl Machine {
                 aborted,
             } => self.prompt_done(*prompt, *error, *aborted),
             Event::TurnStarted => self.turn_started(),
+            Event::AgentBackground { pending } => {
+                // A late frame must not bring back a turn the user has stopped.
+                if !pending || self.turn.agent == crate::turn::AgentState::Running {
+                    self.turn.background = *pending;
+                }
+            }
             Event::TurnEnded { text, error } => self.turn_ended(text, *error),
             Event::AgentRetry { delay_ms, usage } => self.agent_retries(*delay_ms, *usage),
             Event::AgentAlive => self.agent_is_alive(),

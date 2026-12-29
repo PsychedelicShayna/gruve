@@ -71,6 +71,7 @@ struct Turn {
 
 #[derive(Default)]
 pub struct Listener {
+    awaiting_jobs: bool,
     /// Sent, and neither accepted nor refused.
     sent: HashSet<PromptId>,
     /// Accepted, and not done.
@@ -129,7 +130,16 @@ impl Listener {
             "agent_end" if frame["yielded"] == false => {}
             "agent_end" => {
                 self.read_judgement(&frame["messages"]);
+                let pending = frame["awaitingAsyncWork"] == true;
+                if pending != self.awaiting_jobs {
+                    self.awaiting_jobs = pending;
+                    events.push(Event::AgentBackground { pending });
+                }
                 events.extend(self.end_turn());
+            }
+            "session_settled" if self.awaiting_jobs => {
+                self.awaiting_jobs = false;
+                events.push(Event::AgentBackground { pending: false });
             }
             "message_end" => self.read_message(&frame["message"]),
             "message_update" => events.extend(read_update(&frame["assistantMessageEvent"])),
