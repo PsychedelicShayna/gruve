@@ -418,7 +418,8 @@ addEventListener('keydown', event => {
 
 mute.start();
 groups.start({ notice }); // groups (home): before Home and the switcher, which ask it
-home.start({ notice, wait: talk.wait });
+// groups (home): `fill(text)` puts words into the empty composer for the person to finish, and says whether it did.
+home.start({ notice, wait: talk.wait, fill: text => talk.takeBack(text) });
 navigation.start({ notice, wait: talk.wait, left: () => edited(''), open: id => home.open(id), home: () => home.show(), show: id => { if (send({ type: 'show', surfaces: [id] })) edited(''); } });
 controls.start({ send, notice, hold: () => talk.hold() });
 controls.section(permissions.section);
