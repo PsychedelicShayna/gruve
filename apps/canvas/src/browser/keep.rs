@@ -7,12 +7,13 @@
 //! way and does not confine it. A second look at where the top has arrived catches what the first could not see.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use super::cdp::{Event, Problem, Session, Tab};
-use super::{Browser, Site, Stage};
+use super::{Browser, Change, Site, Stage};
 
 /// The origin of an address, as `scheme://host` or `scheme://host:port` in small letters, or `None` if it is no address
 /// a page can open. A file has the origin `file://`, and so has every other file.
@@ -100,9 +101,14 @@ fn rule() -> Value {
     json!({"patterns": [{"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}]})
 }
 
+/// How often the title of a page that shows a still is looked at. The browser does not tell of a title by itself, and
+/// what would make it tell is a mark by which a site knows that it is led.
+const LOOK: Duration = Duration::from_secs(5);
+
 /// Called for every new tab before it goes anywhere: installs the rule that keeps it on its way, and starts the task
-/// that watches the tab from then on (requests that wait for an answer, new documents, popups, questions). It returns
-/// `Ok` only when the browser has confirmed the rule, and the spine navigates only after that.
+/// that watches the tab from then on (requests that wait for an answer, new documents, popups, questions) and the one
+/// that looks at its title. It returns `Ok` only when the browser has confirmed the rule, and the spine navigates only
+/// after that.
 pub async fn install(browser: &Browser, tab: &Tab, site: &Site) -> Result<(), Problem> {
     // Until the lead plays the rule in `browser::tests::opens`, a played browser of another part opens without it.
     #[cfg(test)]
@@ -124,14 +130,64 @@ pub async fn install(browser: &Browser, tab: &Tab, site: &Site) -> Result<(), Pr
     tab.call("Fetch.enable", rule()).await?;
     let watch = Watch { browser: browser.handle(), tab: tab.clone(), site: site.clone(), top, target };
     tokio::spawn(watch.run(events));
+    let titles = Titles { browser: browser.handle(), tab: tab.clone(), page: site.name.clone(), seen: None };
+    tokio::spawn(titles.run());
     Ok(())
 }
 
-/// The page is not what the still shows any more: it shows another document. Only a still can be
+/// The page is not what the still shows any more: its title changed, or it shows another document. Only a still can be
 /// older than the page, and telling the windows what they know already helps nobody.
 fn differs(browser: &Browser, page: &str) {
     if browser.see(page, |page| page.still.is_some() && !page.changed) == Ok(true) {
         let _ = browser.change(page, |page| page.changed = true);
+    }
+}
+
+/// Looks at the title of one tab while its page shows a still that nobody uses, and says when it is another than it
+/// was at that still. The title stays in here: the canvas only learns that it changed.
+struct Titles {
+    browser: Arc<Browser>,
+    tab: Tab,
+    page: String,
+    /// The still that was looked at last, by its time, and the title the page had then.
+    seen: Option<(u64, String)>,
+}
+
+impl Titles {
+    /// Looks at once when there is a new still, so that the title of that moment is the measure, and now and then
+    /// after it.
+    async fn run(mut self) {
+        let (session, mut changes) = (self.tab.session().clone(), self.browser.changes());
+        let mut now_and_then = tokio::time::interval_at(tokio::time::Instant::now() + LOOK, LOOK);
+        now_and_then.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                change = changes.recv() => match change {
+                    Ok(Change::Frame(frame)) if frame.page == self.page && !frame.live => {}
+                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return,
+                },
+                _ = now_and_then.tick() => {}
+                () = session.closed() => return,
+            }
+            self.look().await;
+        }
+    }
+
+    async fn look(&mut self) {
+        let showing =
+            |page: &super::Page| page.at.filter(|_| page.still.is_some() && !page.changed && page.hands.is_none());
+        let Ok(Some(still)) = self.browser.see(&self.page, showing) else { return };
+        let Ok(told) = self.tab.call("Target.getTargetInfo", json!({})).await else { return };
+        let Some(title) = told["targetInfo"]["title"].as_str() else { return };
+        match &self.seen {
+            Some((seen, was)) if *seen == still => {
+                if was != title {
+                    differs(&self.browser, &self.page);
+                }
+            }
+            _ => self.seen = Some((still, title.to_owned())),
+        }
     }
 }
 
@@ -299,8 +355,6 @@ mod tests {
         assert!(!listed(&site, "http://docs.example/") && !listed(&site, "https://docs.example.evil.example/"));
         assert!(!listed(&site, "https://docs.example:8443/") && !listed(&site, "about:blank"));
     }
-
-    use std::time::Duration;
 
     use crate::browser::cdp::play::{Peer, played};
     use crate::browser::tests::on;
@@ -499,6 +553,9 @@ mod tests {
         assert_eq!(seen(&browser), (1, false));
         browser.change("docs", |page| page.cover.covered = false).unwrap();
         assert!(browser.show(still()).is_some());
+        // The still is the moment at which the title is asked for, to have its measure.
+        let (id, _) = peer.expect("Target.getTargetInfo").await;
+        peer.reply(id, json!({"targetInfo": {"targetId": "top", "title": "Budget"}})).await;
         browser
             .change("docs", |page| page.note = Some("stayed: https://elsewhere.example is not listed".into()))
             .unwrap();
@@ -506,6 +563,42 @@ mod tests {
         peer.event(Some("tab"), "Page.frameNavigated", top("https://docs.example/next")).await;
         heard(&mut peer).await;
         assert_eq!((seen(&browser), note(&browser)), ((2, true), None));
+    }
+
+    #[tokio::test]
+    async fn a_title_that_is_another_than_at_the_still_is_told_and_the_title_itself_never() {
+        let (browser, _) = on();
+        let (session, mut peer) = played();
+        let mut titles = Titles { browser: browser.handle(), tab: session.tab("tab"), page: "docs".into(), seen: None };
+        let changed = |browser: &Browser| browser.see("docs", |page| page.changed).unwrap();
+        // Nothing is asked about a page that shows no still: covered, or in somebody's hands.
+        titles.look().await;
+        browser.change("docs", |page| page.cover.covered = false).unwrap();
+        assert!(browser.show(still()).is_some());
+        browser.change("docs", |page| page.hands = Some(1)).unwrap();
+        titles.look().await;
+        browser.change("docs", |page| page.hands = None).unwrap();
+        for (title, differs) in [("Budget", false), ("Budget", false), ("Budget (2)", true)] {
+            let plays = async {
+                let (id, _) = peer.expect("Target.getTargetInfo").await;
+                peer.reply(id, json!({"targetInfo": {"targetId": "top", "title": title}})).await;
+            };
+            tokio::join!(titles.look(), plays);
+            assert_eq!(changed(&browser), differs, "{title}");
+        }
+        assert!(!browser.told().contains("Budget"));
+        // Once it is told, nothing more is asked until there is a new still, and that one is the measure from then on.
+        titles.look().await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        assert!(browser.show(still()).is_some());
+        let plays = async {
+            let (id, _) = peer.expect("Target.getTargetInfo").await;
+            peer.reply(id, json!({"targetInfo": {"targetId": "top", "title": "Budget (2)"}})).await;
+        };
+        tokio::join!(titles.look(), plays);
+        assert!(!changed(&browser));
+        drop(peer);
+        assert_eq!(session.call("Anything", json!({})).await, Err(Problem::Closed));
     }
 
     #[tokio::test]
