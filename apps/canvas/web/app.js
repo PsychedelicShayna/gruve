@@ -30,6 +30,8 @@ function connect() {
   socket = new WebSocket(`ws://${location.host}/live`);
   socket.binaryType = 'arraybuffer';
   socket.onopen = () => { retry = 400; notice(''); };
+  // Preparing early (early.js): only a canvas that asks on this connection is told anything.
+  socket.addEventListener('open', () => early.hear({}));
   socket.onmessage = ({ data }) => {
     if (data instanceof ArrayBuffer) return voice.play(data);
     const message = JSON.parse(data);
