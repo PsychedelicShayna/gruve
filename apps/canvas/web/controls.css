@@ -63,9 +63,8 @@
 #controls :is(button, input):disabled { opacity: .45; cursor: default; }
 
 /* What lies over the canvas is painted in the order in which Escape closes it: a higher layer lies on a lower one,
-   whatever came into the page last. The canvas carries the layer of its tools and stays where it is. A notice is
-   above all of them. */
-[data-layer="20"]:not(canvas) { z-index: 20 !important; }
-[data-layer="30"]:not(canvas) { z-index: 30 !important; }
-[data-layer="40"]:not(canvas) { z-index: 40 !important; }
+   whatever came into the page last. The sheet is at 30. Lists and Home (layer 20) choose their own place below that,
+   since some of them lie under the words and the dock and some over them. A question (layer 40) is above the sheet,
+   and takes the words along when it stands among them. A notice is above all of them. */
+[data-layer="40"]:not(canvas), #talk:has([data-layer="40"]) { z-index: 40; }
 #notice { z-index: 50; }
