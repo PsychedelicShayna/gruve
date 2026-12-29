@@ -7,15 +7,25 @@ const element = () => ({
   classList: { names: new Set(), add(name) { this.names.add(name); }, remove(name) { this.names.delete(name); }, toggle(name, on) { if (on) this.names.add(name); else this.names.delete(name); } },
   append(...all) { this.children.push(...all); }, replaceChildren(...all) { this.children = all; }, before() {},
   setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.dataset[name === 'data-layer' ? 'layer' : name]; },
-  addEventListener() {},
+  heard: {}, addEventListener(type, listener) { this.heard[type] = listener; },
 });
 globalThis.matchMedia = () => ({ matches: true });
-globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} }, createElement: element, getElementById: element, querySelectorAll: () => layers };
-const layers = [];
-globalThis.addEventListener = () => {};
+globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} }, createElement: tag => { const made = Object.assign(element(), { tag }); all.push(made); return made; }, getElementById: id => (id === 'words' ? words : element()), querySelectorAll: () => layers };
+const layers = [], all = [], keys = [];
+// The words, empty and with the focus in them, as when a person talks.
+const words = Object.assign(element(), { value: '' });
+document.activeElement = words;
+globalThis.addEventListener = (type, listener) => { if (type === 'keydown') keys.push(listener); };
 const fetched = [];
-globalThis.fetch = async (path, options) => { fetched.push([path, options?.method || 'GET']); return { ok: true, json: async () => ({ canvases: library }) }; };
-const { navigation, pressed, rows } = await import('./navigation.js');
+// The canvas runs without groups until a test gives it some: then `/groups` is not there, as on a canvas without them.
+let grouped;
+globalThis.fetch = async (path, options) => {
+  fetched.push([path, options?.method || 'GET']);
+  if (path === '/groups') return grouped ? { ok: true, status: 200, json: async () => ({ save: true, problem: null, groups: grouped }) } : { ok: false, status: 404 };
+  return { ok: true, json: async () => ({ canvases: library }) };
+};
+const { navigation, line, pressed, rows } = await import('./navigation.js');
+const { groups } = await import('./groups.js');
 
 const surfaces = [{ id: 'a', title: 'Form', module: 'board' }, { id: 'b', title: 'Budget', module: 'chart' }, { id: 'c', title: '', module: 'board' }];
 const library = [{ id: 'main', n: 1, title: 'Form' }, { id: 'trip', n: 2, title: 'Trip' }, { id: 'old', problem: 'damaged' }, { id: 'plan', n: 3, title: 'Plan' }];
@@ -126,7 +136,9 @@ test('"open two" means a row only while the switcher shows, and going anywhere c
   navigation.open();
   await new Promise(resolve => setTimeout(resolve));
   // The canvases are listed without the numbers of Home being given out anew.
-  expect(fetched.every(([path]) => path === '/go/canvases')).toBe(true);
+  expect(fetched.every(([path]) => path === '/go/canvases' || path === '/groups')).toBe(true);
+  // Whether there are groups is asked once, and a canvas without them is not asked again.
+  expect(fetched.filter(([path]) => path === '/groups').length).toBe(1);
 
   // Under a question or the settings nothing is taken, by word or by a click that still gets through.
   layers.push({ dataset: { layer: '40' } });
@@ -157,4 +169,157 @@ test('the switcher takes the place of a Home that is still on its way', async ()
   expect(hidden).toBe(1);
   navigation.close();
   home.hide = hide;
+});
+
+// What the switcher shows, as a person reads it: every heading, name of a group, line and row.
+const panel = () => all.findLast(made => made.id === 'switcher');
+const read = () => panel().children.flatMap(part => (part.className === 'filter'
+  ? [part.children.map(name => (name.attributes['aria-pressed'] === 'true' ? `[${name.textContent}]` : name.textContent)).join(' ')]
+  : [part.tag === 'button' ? part.children.map(child => child.textContent).filter(Boolean).join(' ') : part.textContent + part.children.map(child => child.textContent).join('')]));
+const key = (name, more = {}) => {
+  const event = { key: name, stopped: false, preventDefault() {}, stopImmediatePropagation() { this.stopped = true; }, ...more };
+  // Every start listens anew, and the page starts once: the last one is the page's.
+  keys.at(-1)(event);
+  return event.stopped;
+};
+const settle = () => new Promise(resolve => setTimeout(resolve));
+const filterOf = () => panel().children.find(part => part.className === 'filter');
+
+test('the line of groups reads All and then every group, and is not there without a group or another canvas', () => {
+  const known = [{ id: 'g-1', name: 'Budget', canvases: ['trip'] }, { id: 'g-2', name: 'Travel', canvases: [] }];
+  expect(line(known, null)).toEqual([{ id: null, name: 'All', on: true }, { id: 'g-1', name: 'Budget', on: false }, { id: 'g-2', name: 'Travel', on: false }]);
+  expect(line(known, 'g-2').map(name => name.on)).toEqual([false, false, true]);
+  // A group that is gone is not shown: then it is all of them.
+  expect(line(known, 'g-9').map(name => name.on)).toEqual([true, false, false]);
+  expect(line([], null)).toEqual([]);
+  expect(line(known, null, false)).toEqual([]);
+});
+
+test('left and right turn the line only where it is, from the empty words, and not under a question', () => {
+  const open = { on: true, typed: '', line: true };
+  expect(pressed({ key: 'ArrowRight' }, open)).toEqual({ turn: 1 });
+  expect(pressed({ key: 'ArrowLeft' }, open)).toEqual({ turn: -1 });
+  // Without groups the keys are not the switcher's, as before there were any.
+  expect(pressed({ key: 'ArrowRight' }, { ...open, line: false })).toBeUndefined();
+  for (const key of ['ArrowLeft', 'ArrowRight']) {
+    expect(pressed({ key }, { ...open, typed: 'budget ' })).toBeUndefined();
+    expect(pressed({ key }, { ...open, focused: false })).toBeUndefined();
+    expect(pressed({ key }, { ...open, on: false })).toBeUndefined();
+    expect(pressed({ key }, { ...open, above: true })).toBeUndefined();
+    expect(pressed({ key, shiftKey: true }, open)).toBeUndefined();
+  }
+  // With Alt they still go back and forward.
+  expect(pressed({ key: 'ArrowLeft', altKey: true }, open)).toBe('back');
+});
+
+test('a group is shown whole, and all canvases only as far as they were used last', () => {
+  const many = Array.from({ length: 9 }, (_, i) => ({ id: `c${i}`, n: i + 1, title: `Canvas ${i}` }));
+  expect(rows({ surfaces: [], doc: 'c0' }, many).filter(row => row.kind === 'canvas').length).toBe(4);
+  const whole = rows({ surfaces: [{ id: 'a' }], doc: 'c0' }, many, true).filter(row => row.kind === 'canvas');
+  expect(whole.map(row => row.n)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+});
+
+test('without groups the switcher is what it was', async () => {
+  navigation.close();
+  navigation.stage(stage(['a']));
+  navigation.open();
+  await settle();
+  expect(read()).toEqual(['On this canvasSay “open two”, or press its number', '1 Form board', '2 Budget chart', '3 Untitled board', 'Other canvases', '4 Trip canvas', '5 Plan canvas', 'All canvases say “home”']);
+  expect(panel().children.map(part => part.tag)).toEqual(['h3', 'button', 'button', 'button', 'h3', 'button', 'button', 'button']);
+  // Left and right are nobody's keys here.
+  expect(key('ArrowRight')).toBe(false);
+  expect(navigation.filter).toBe(null);
+  navigation.close();
+});
+
+test('the switcher shows one group at a time, with its own running numbers, and all again when it is opened anew', async () => {
+  const done = [];
+  navigation.start({ open: id => done.push(['open', id]), notice: text => done.push(['notice', text]) });
+  grouped = [{ id: 'g-1', name: 'Budget', canvases: ['plan', 'main'] }, { id: 'g-2', name: 'Travel', canvases: [] }];
+  groups.forget();
+  navigation.stage(stage(['a']));
+  navigation.open();
+  await settle();
+  expect(read().slice(4)).toEqual(['Other canvases← → change the group', '[All] Budget Travel', '4 Trip canvas', '5 Plan canvas', 'All canvases say “home”']);
+
+  // Right shows Budget: Plan is the fourth row now, and the open canvas is not among them.
+  expect(key('ArrowRight')).toBe(true);
+  expect(navigation.filter).toBe('g-1');
+  expect(read().slice(4)).toEqual(['Other canvases← → change the group', 'All [Budget] Travel', '4 Plan canvas', 'All canvases say “home”']);
+  // A group with nothing to go to says so, and the line stays to leave it by.
+  key('ArrowRight');
+  expect(read().slice(4)).toEqual(['Other canvases← → change the group', 'All Budget [Travel]', 'No other canvas in this group.']);
+  // It stops at both ends.
+  key('ArrowRight');
+  expect(navigation.filter).toBe('g-2');
+  for (let i = 0; i < 4; i++) key('ArrowLeft');
+  expect(navigation.filter).toBe(null);
+
+  // Not while something is typed, not from another field, and not under a question.
+  words.value = 'budget';
+  expect(key('ArrowRight')).toBe(false);
+  words.value = '';
+  document.activeElement = null;
+  expect(key('ArrowRight')).toBe(false);
+  document.activeElement = words;
+  layers.push({ dataset: { layer: '40' } });
+  expect(key('ArrowRight')).toBe(false);
+  // A click that still gets through under a question chooses nothing either.
+  filterOf().children[1].heard.click();
+  expect(navigation.filter).toBe(null);
+  layers.length = 0;
+
+  // Every name is a target: a click shows that group, and the number that is said means the row as it stands there.
+  filterOf().children[1].heard.click();
+  expect(navigation.filter).toBe('g-1');
+  expect(navigation.said('open five')).toBe(true);
+  expect(done).toEqual([['notice', 'There is no 5 in the switcher.']]);
+  expect(key('4')).toBe(true);
+  expect(done.slice(1)).toEqual([['open', 'plan']]);
+
+  // It was closed by going there, and comes up on all canvases again.
+  expect([navigation.isOpen, navigation.filter]).toEqual([false, null]);
+  navigation.open();
+  await settle();
+  expect(read()[5]).toBe('[All] Budget Travel');
+  key('ArrowRight');
+  key('Escape');
+  expect([navigation.isOpen, navigation.filter]).toEqual([false, null]);
+});
+
+test('groups that change elsewhere renew the line, and never the rows of the group a person is looking at', async () => {
+  grouped = [{ id: 'g-1', name: 'Budget', canvases: ['plan', 'trip'] }];
+  navigation.open();
+  await settle();
+  // On all canvases a new group joins the line.
+  grouped = [...grouped, { id: 'g-2', name: 'Travel', canvases: ['trip'] }];
+  groups.hear({ changed: true });
+  await settle();
+  expect(read()[5]).toBe('[All] Budget Travel');
+
+  key('ArrowRight');
+  expect(read().slice(5)).toEqual(['All [Budget] Travel', '4 Trip canvas', '5 Plan canvas', 'All canvases say “home”']);
+  // Trip leaves Budget in another window: the rows and their numbers stay until the line is turned.
+  grouped = [{ id: 'g-1', name: 'Budget', canvases: ['plan'] }, grouped[1]];
+  groups.hear({ changed: true });
+  await settle();
+  expect(read().slice(5)).toEqual(['All [Budget] Travel', '4 Trip canvas', '5 Plan canvas', 'All canvases say “home”']);
+  key('ArrowRight');
+  await settle();
+  key('ArrowLeft');
+  expect(read().slice(5)).toEqual(['All [Budget] Travel', '4 Plan canvas', 'All canvases say “home”']);
+
+  // The group that is shown is deleted meanwhile: turning away from it finds all canvases, and no group that is gone.
+  grouped = [grouped[1]];
+  groups.hear({ changed: true });
+  await settle();
+  key('ArrowLeft');
+  await settle();
+  expect(read()[5]).toBe('[All] Travel');
+  navigation.close();
+  // A closed switcher does not listen.
+  const asked = fetched.length;
+  groups.hear({ changed: true });
+  await settle();
+  expect(fetched.length).toBe(asked);
 });

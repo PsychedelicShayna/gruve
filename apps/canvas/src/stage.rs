@@ -11,7 +11,7 @@ use crate::names::Names;
 use crate::schema::{self, Kind, Place, Spot, Type};
 
 const MAX_THINGS: usize = 1000;
-const MAX_SURFACES: usize = 40;
+pub(crate) const MAX_SURFACES: usize = 40;
 
 /// Anything that can be pointed at and talked about.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,7 +66,7 @@ impl Thing {
     }
 
     /// The things its `Ref` and `End` fields name, which this thing cannot exist without.
-    fn anchors(&self, kind: &Kind) -> Vec<&str> {
+    pub(crate) fn anchors(&self, kind: &Kind) -> Vec<&str> {
         kind.fields
             .iter()
             .filter(|f| matches!(f.kind, Type::Ref | Type::End))
@@ -97,7 +97,7 @@ impl Surface {
         self.things.iter().find(|t| t.id == id)
     }
 
-    fn kind(&self, name: &str) -> Result<&'static Kind, String> {
+    pub(crate) fn kind(&self, name: &str) -> Result<&'static Kind, String> {
         let kinds = self.module().kinds();
         kinds.iter().find(|k| k.name == name).ok_or_else(|| {
             let known: Vec<_> = kinds.iter().map(|k| k.name).collect();
@@ -115,7 +115,7 @@ impl Surface {
     }
 
     /// Replaces call numbers by ids in every reference, and refuses references to nothing.
-    fn link_up(&mut self) -> Result<(), String> {
+    pub(crate) fn link_up(&mut self) -> Result<(), String> {
         self.link(true)
     }
 
@@ -165,7 +165,7 @@ impl Surface {
     }
 
     /// Removes a thing, everything anchored to it, and its name from lists. References have to be linked before.
-    fn remove(&mut self, id: &str) {
+    pub(crate) fn remove(&mut self, id: &str) {
         let mut gone = vec![id.to_owned()];
         while let Some(id) = gone.pop() {
             let named = |name: &str| name == id;

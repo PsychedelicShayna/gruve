@@ -4943,6 +4943,486 @@ async fn nothing_of_a_row_reaches_the_assistant_by_looking_pointing_the_laser_or
     actor.finish(&prompt).await;
 }
 
+// groups (tools): reading other canvases, carrying things between them, and keeping the groups.
+
+/// A canvas that was started with `--groups`: "Sign-up" in `main` with two linked cards, and "Travel" with a note,
+/// which is the open one. Returns the name of "Travel", and the folder of it all.
+fn grouped(name: &str) -> (Arc<Hub>, String, std::path::PathBuf) {
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-groups-tools-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let library = crate::library::Library::beside(Some(folder.join("canvas.json"))).unwrap().grouped(true);
+    let library = Arc::new(library);
+    let opened = library.resume().unwrap();
+    let hub = Arc::new(Hub::with(library, opened));
+    hub.edit(&serde_json::from_str::<Vec<Value>>(CARDS).unwrap()).unwrap();
+    let travel = hub.library().create(&hub).unwrap();
+    let board = json!({"op": "open", "surface": "s", "module": "board", "title": "Travel"});
+    hub.edit(&[board, json!({"kind": "note", "id": "tickets", "text": "Tickets"})]).unwrap();
+    (hub, travel, folder)
+}
+
+/// The things on a surface of a canvas: as its file has them, or as the hub has them if it is the open one.
+fn things_of(hub: &Hub, canvas: &str, surface: &str) -> Vec<String> {
+    let stage = hub.library().peek(hub, canvas).unwrap();
+    stage.surface(surface).map(|s| s.things.iter().map(|t| t.id.clone()).collect()).unwrap_or_default()
+}
+
+/// A conversation that may do anything with the other canvases, in which the person has just spoken.
+async fn carrying(hub: Arc<Hub>) -> (Arc<Hub>, Assistant, Actor, Value) {
+    let (hub, _authority, assistant, mut actor, _viewport, _) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    assistant.say(say("bring the sign-up over"));
+    let prompt = actor.receive().await;
+    (hub, assistant, actor, prompt)
+}
+
+#[tokio::test]
+async fn without_the_switch_for_groups_the_tools_for_canvases_are_those_of_main() {
+    let (hub, trip, folder) = two_canvases("ungrouped");
+    let (_hub, _authority, assistant, mut actor, _viewport, offered) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    let new = [canvases::READ, canvases::TRANSFER, canvases::ORGANIZE];
+    assert!(!offered.iter().any(|name| new.contains(&name.as_str())), "{offered:?}");
+    assistant.say(say("what is in the budget"));
+    actor.receive().await;
+    let calls = [
+        (canvases::READ, json!({"canvas": "main"})),
+        (canvases::TRANSFER, json!({"from": "main", "surface": "s"})),
+        (canvases::ORGANIZE, json!({"do": "create", "name": "Budget"})),
+    ];
+    for (tool, arguments) in calls {
+        assert_eq!(actor.call_tool(tool, arguments).await, (format!("there is no tool `{tool}`"), true));
+    }
+    // The list is navigation's, which knows no groups and takes no notice of one.
+    let (text, failed) = actor.call_tool("canvas_list", json!({"group": "Budget"})).await;
+    assert!(!failed && !text.contains("group"), "{text}");
+    assert_eq!(text.lines().next().unwrap(), format!("- `{trip}` \"Trip\": board; 1 surfaces, 0 things; open now"));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn with_the_switch_the_other_canvases_are_still_out_of_reach_until_they_are_granted() {
+    let (hub, travel, folder) = grouped("denied");
+    let before = std::fs::read_to_string(folder.join("canvas.json")).unwrap();
+    let (hub, _authority, assistant, mut actor, _viewport, offered) = start_under_on(hub, &[]).await;
+    // Whatever else is offered by now, nothing that reaches another canvas is.
+    let theirs = ["canvas_list", "canvas_open", canvases::READ, canvases::TRANSFER, canvases::ORGANIZE];
+    assert!(offered.contains(&"canvas_paint".to_owned()), "{offered:?}");
+    assert!(!offered.iter().any(|name| theirs.contains(&name.as_str())), "{offered:?}");
+    assistant.say(say("bring the sign-up over"));
+    actor.receive().await;
+    // It was never offered these, and calls them all the same. None of them runs.
+    let calls = [
+        ("canvas_list", json!({"group": "Budget"})),
+        (canvases::READ, json!({"canvas": "main"})),
+        (canvases::TRANSFER, json!({"from": "main", "surface": "s"})),
+        (canvases::TRANSFER, json!({"to": "main", "surface": "s", "move": true})),
+        (canvases::ORGANIZE, json!({"do": "create", "name": "Budget", "canvas": "main"})),
+    ];
+    for (tool, arguments) in calls {
+        let (text, failed) = actor.call_tool(tool, arguments).await;
+        assert!(failed && text.starts_with("Not allowed: the person has not granted canvases."), "{tool}: {text}");
+        assert!(!text.contains("Form"), "{text}");
+    }
+    assert_eq!((hub.stage().surfaces.len(), things_of(&hub, &travel, "s")), (1, vec!["tickets".to_owned()]));
+    assert_eq!(std::fs::read_to_string(folder.join("canvas.json")).unwrap(), before);
+    assert!(!folder.join("canvases").join(crate::groups::FILE).exists());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn reading_and_changing_a_canvas_is_asked_for_that_canvas_and_a_no_does_nothing() {
+    let (hub, travel, folder) = grouped("asked");
+    let turn = hub.turn();
+    let (hub, authority, assistant, mut actor, mut viewport, offered) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Ask)]).await;
+    for tool in ["canvas_list", canvases::READ, canvases::TRANSFER, canvases::ORGANIZE] {
+        assert!(offered.iter().any(|name| name == tool), "{tool} is not among {offered:?}");
+    }
+    assistant.say(say("what is on the sign-up canvas"));
+    actor.receive().await;
+    let asked = |text: &str, canvas: &str| format!("May the assistant {text} the canvas \u{201c}{canvas}\u{201d}?");
+    let answer = |ask: &Value, answer: &str| {
+        authority.request(permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: answer.into() });
+    };
+
+    actor.call("read", canvases::READ, json!({"canvas": "main"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!((ask["kind"].as_str(), ask["text"].as_str()), (Some("canvases"), Some(asked("read", "main").as_str())));
+    answer(&ask, "no");
+    assert_eq!(actor.answer().await, ("read".to_owned(), DECLINED.to_owned(), true));
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+
+    // A yes is for the canvas the question named. Here that is the open one, read the same way.
+    actor.call("here", canvases::READ, json!({"canvas": travel})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"].as_str(), Some(asked("read", &travel).as_str()));
+    answer(&ask, "once");
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error && text.contains("Tickets") && !text.contains("Form"), "{text}");
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+
+    // So the other one is asked about again, and is read without being opened.
+    actor.call("there", canvases::READ, json!({"canvas": "main"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"].as_str(), Some(asked("read", "main").as_str()));
+    answer(&ask, "once");
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error, "{text}");
+    assert!(text.starts_with("Canvas `main`: 1 surfaces. In view: `s`.\n\nSurface `s`: board \"Sign-up\", 3 things\n"));
+    assert!(text.contains("title:\"Form\"") && text.contains("title:\"Confirm\""), "{text}");
+    assert_eq!((hub.doc().0, hub.turn()), (travel.clone(), turn));
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+
+    // Sending something there changes that canvas, which is another question. A no leaves both as they were.
+    actor.call("send", canvases::TRANSFER, json!({"to": "main", "surface": "s"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"].as_str(), Some(asked("change", "main").as_str()));
+    answer(&ask, "no");
+    assert_eq!(actor.answer().await, ("send".to_owned(), DECLINED.to_owned(), true));
+    assert!(things_of(&hub, "main", "s-2").is_empty());
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+
+    // And the groups are a third one, about no canvas at all.
+    actor.call("group", canvases::ORGANIZE, json!({"do": "create", "name": "Budget"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"], "May the assistant change the groups of canvases?");
+    answer(&ask, "no");
+    assert_eq!(actor.answer().await, ("group".to_owned(), DECLINED.to_owned(), true));
+    assert!(!folder.join("canvases").join(crate::groups::FILE).exists());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn whatever_changes_the_open_canvas_needs_painting_to_be_allowed_as_well() {
+    let (hub, travel, folder) = grouped("unpainted");
+    let grants = [(Kind::Canvases, Decision::Allow), (Kind::Paint, Decision::Ask)];
+    let (hub, _authority, assistant, mut actor, _viewport, _) = start_under_on(hub, &grants).await;
+    assistant.say(say("bring the sign-up over"));
+    actor.receive().await;
+    let changing = [
+        json!({"from": "main", "surface": "s"}),
+        json!({"from": "main", "surface": "s", "move": true}),
+        json!({"to": "main", "surface": "s", "move": true}),
+    ];
+    for arguments in changing {
+        let (text, failed) = actor.call_tool(canvases::TRANSFER, arguments).await;
+        assert!(failed, "{text}");
+        assert!(text.starts_with("Nothing was moved or copied: painting on this canvas is not simply allowed"));
+    }
+    assert_eq!((hub.stage().surfaces.len(), things_of(&hub, &travel, "s")), (1, vec!["tickets".to_owned()]));
+    assert_eq!(things_of(&hub, "main", "s"), ["form", "confirm", "l1"]);
+    // A copy that is sent away changes nothing here, so it needs no more than the other canvas does.
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"to": "main", "surface": "s"})).await;
+    assert!(!failed && text.starts_with("Copied."), "{text}");
+    assert_eq!(things_of(&hub, "main", "s-2"), ["tickets"]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_surface_is_brought_from_another_canvas_and_a_move_takes_it_away_there_only_when_nothing_is_lost() {
+    let (hub, _travel, folder) = grouped("brought");
+    let (hub, _assistant, mut actor, _prompt) = carrying(hub).await;
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"from": "main", "surface": "s"})).await;
+    assert!(!failed, "{text}");
+    let copied = "Copied. The surface `s` of `main` (board \"Sign-up\", 3 things) is on this canvas now, as the \
+                  surface `s-2`. It is in view, beside what was there.";
+    assert_eq!(text, copied);
+    assert_eq!(things_of(&hub, &hub.doc().0, "s-2"), ["form", "confirm", "l1"]);
+    assert_eq!(hub.stage().shown, ["s", "s-2"]);
+    assert_eq!(things_of(&hub, "main", "s"), ["form", "confirm", "l1"]);
+
+    // One card of two that are linked: the link could be on neither canvas afterwards, so nothing is moved.
+    let one = json!({"from": "main", "surface": "s", "things": ["form"], "move": true});
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, one).await;
+    assert!(failed && text.starts_with("Nothing was moved or copied: taking that away"), "{text}");
+    assert!(text.contains("link `l1` (#3)") && text.contains("copy instead"), "{text}");
+    assert_eq!((hub.stage().surfaces.len(), things_of(&hub, "main", "s").len()), (2, 3));
+
+    // With its link, which brings the other card along as a copy, it goes. That card stays where it was, too.
+    let two = json!({"from": "main", "surface": "s", "things": ["#1", "l1"], "move": true});
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, two).await;
+    assert!(!failed && text.starts_with("Moved. `form`, `l1` from the surface `s` of `main` are on this"), "{text}");
+    assert!(text.contains("A copy of `confirm` came along") && text.contains("It is gone from `main`"), "{text}");
+    assert_eq!(things_of(&hub, &hub.doc().0, "s-3"), ["form", "confirm", "l1"]);
+    assert_eq!(things_of(&hub, "main", "s"), ["confirm"]);
+    // The other canvas has given it up, so undo here does not take it away: it would be on neither then.
+    assert!(text.contains("Undo here does not take it away again"), "{text}");
+    assert!(!hub.step(true));
+    assert_eq!(things_of(&hub, &hub.doc().0, "s-3"), ["form", "confirm", "l1"]);
+
+    // The whole surface, and the canvas it came from is left with nothing.
+    let whole = json!({"from": "main", "surface": "s", "move": true});
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, whole).await;
+    assert!(!failed && text.starts_with("Moved. The surface `s` of `main`"), "{text}");
+    assert_eq!(things_of(&hub, &hub.doc().0, "s-3"), ["form", "confirm", "l1"]);
+    assert_eq!(things_of(&hub, &hub.doc().0, "s-4"), ["confirm"]);
+    assert!(hub.library().peek(&hub, "main").unwrap().surfaces.is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_surface_is_sent_to_another_canvas_and_a_move_can_be_undone_here() {
+    let (hub, travel, folder) = grouped("sent");
+    let (hub, _assistant, mut actor, _prompt) = carrying(hub).await;
+    hub.edit(&[json!({"kind": "note", "id": "hotel", "text": "Hotel"})]).unwrap();
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"to": "main", "surface": "s"})).await;
+    let copied = "Copied. The surface `s` of this canvas (board \"Travel\", 2 things) is on `main` now, as the \
+                  surface `s-2`.";
+    assert_eq!((text.as_str(), failed), (copied, false));
+    // It is in the file of the other canvas, beside what was there, and that canvas shows what it showed.
+    let there = hub.library().peek(&hub, "main").unwrap();
+    assert_eq!((there.shown.clone(), there.surfaces.len()), (vec!["s".to_owned()], 2));
+    assert_eq!(there.surface("s-2").unwrap().things, hub.stage().surface("s").unwrap().things);
+    assert_eq!(things_of(&hub, "main", "s"), ["form", "confirm", "l1"]);
+
+    // One note is moved: it is gone here, and undo brings it back here.
+    let one = json!({"to": "main", "surface": "s", "things": ["hotel"], "move": true});
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, one).await;
+    assert!(!failed && text.starts_with("Moved. `hotel` from the surface `s` of this canvas is on `main`"), "{text}");
+    assert_eq!(things_of(&hub, "main", "s-3"), ["hotel"]);
+    assert_eq!(things_of(&hub, &travel, "s"), ["tickets"]);
+    assert!(hub.step(true));
+    assert_eq!(things_of(&hub, &travel, "s"), ["tickets", "hotel"]);
+
+    // The whole surface: the canvas is left empty, and the other one has it when it is opened.
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"to": "main", "surface": "s", "move": true})).await;
+    assert!(!failed && text.starts_with("Moved."), "{text}");
+    assert!(hub.stage().surfaces.is_empty());
+    hub.library().open(&hub, "main").unwrap();
+    assert_eq!(things_of(&hub, "main", "s-4"), ["tickets", "hotel"]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_move_whose_destination_cannot_be_saved_leaves_the_source_whole() {
+    let (hub, travel, folder) = grouped("unkept");
+    let (hub, _assistant, mut actor, _prompt) = carrying(hub).await;
+    let main = folder.join("canvas.json");
+    let before = (std::fs::read_to_string(&main).unwrap(), hub.stage());
+    // A folder where the file is written before it takes its place makes saving fail, whoever runs the test.
+    std::fs::create_dir_all(crate::hub::with_suffix(&main, ".partial")).unwrap();
+    let away = json!({"to": "main", "surface": "s", "move": true});
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, away).await;
+    assert!(failed && text.starts_with("Nothing was moved or copied: `main` could not be saved"), "{text}");
+    assert_eq!((std::fs::read_to_string(&main).unwrap(), hub.stage()), before);
+
+    // The other way round, the open canvas is the one that cannot be saved. What came is shown, and stays there too.
+    let here = hub.library().path(&travel).unwrap();
+    std::fs::create_dir_all(crate::hub::with_suffix(&here, ".partial")).unwrap();
+    let over = json!({"from": "main", "surface": "s", "move": true});
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, over).await;
+    assert!(!failed && text.starts_with("Copied, not moved."), "{text}");
+    assert!(text.contains("could not be saved") && text.ends_with("So it stays on `main` as well."), "{text}");
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), before.0);
+    assert_eq!(things_of(&hub, &travel, "s-2"), ["form", "confirm", "l1"]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_transfer_begun_before_another_canvas_was_opened_does_nothing() {
+    let (hub, travel, folder) = grouped("elsewhere");
+    let (hub, _assistant, mut actor, _prompt) = carrying(hub).await;
+    // The person does not wait for it, and opens the other canvas themselves.
+    hub.library().open(&hub, "main").unwrap();
+    let before = (std::fs::read_to_string(hub.library().path(&travel).unwrap()).unwrap(), hub.stage());
+    let late = [
+        json!({"from": "main", "surface": "s"}),
+        json!({"from": travel, "surface": "s", "move": true}),
+        json!({"to": travel, "surface": "s", "move": true}),
+    ];
+    for arguments in late {
+        let (text, failed) = actor.call_tool(canvases::TRANSFER, arguments).await;
+        assert_eq!((text.as_str(), failed), (canvases::ELSEWHERE, true));
+    }
+    assert_eq!((std::fs::read_to_string(hub.library().path(&travel).unwrap()).unwrap(), hub.stage()), before);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_chat_is_never_carried_and_is_read_only_as_a_chat() {
+    let (hub, travel, folder) = grouped("chat");
+    feed(&hub, "team", &["Order the okapi parts"]);
+    hub.edit(&[
+        json!({"op": "open", "surface": "team", "module": "chat", "title": "Team"}),
+        json!({"kind": "feed", "id": "feed", "source": "team"}),
+        json!({"op": "show", "surfaces": ["s", "team"]}),
+    ])
+    .unwrap();
+    let main = folder.join("canvas.json");
+    let before = std::fs::read_to_string(&main).unwrap();
+    let (hub, assistant, mut actor, prompt) = carrying(hub).await;
+    let silent = |text: &str| {
+        assert!(text.contains(&format!("Surface `team`: {}", canvases::CHAT)), "{text}");
+        for theirs in ["Team", "okapi", "feed", "source"] {
+            assert!(!text.contains(theirs), "it tells `{theirs}`: {text}");
+        }
+    };
+    let away = json!({"to": "main", "surface": "team"});
+    for arguments in [away.clone(), json!({"to": "main", "surface": "team", "things": ["feed"]})] {
+        let (text, failed) = actor.call_tool(canvases::TRANSFER, arguments).await;
+        assert!(failed && text.contains("`team` is a chat, and a chat is never carried to another canvas"), "{text}");
+    }
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), before);
+    let (text, failed) = actor.call_tool(canvases::READ, json!({"canvas": travel})).await;
+    assert!(!failed && text.contains("Tickets"), "{text}");
+    silent(&text);
+    actor.finish(&prompt).await;
+
+    // The same when that canvas is not the open one.
+    hub.library().open(&hub, "main").unwrap();
+    assistant.say(say("what is on the travel canvas"));
+    actor.receive().await;
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    let (text, failed) = actor.call_tool(canvases::READ, json!({"canvas": travel})).await;
+    assert!(!failed && text.contains("Tickets"), "{text}");
+    silent(&text);
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"from": travel, "surface": "team"})).await;
+    assert!(failed && text.contains("a chat is never carried"), "{text}");
+    assert_eq!(hub.stage().surfaces.len(), 1);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn the_pictures_of_what_is_copied_are_put_where_the_other_canvas_keeps_its_own() {
+    let (hub, travel, folder) = grouped("pictures");
+    let picture = crate::assets::samples::png(40, 30);
+    let hash = crate::assets::store().put(&picture).unwrap().hash;
+    hub.edit(&[json!({"kind": "image", "id": "map", "image": hash, "title": "Route"})]).unwrap();
+    let (hub, _assistant, mut actor, _prompt) = carrying(hub).await;
+    let main = folder.join("canvas.json");
+    let (here, there) = (hub.library().path(&travel).unwrap(), std::fs::read_to_string(&main).unwrap());
+    let (ours, theirs) = (crate::assets::folder_of(&here).join(&hash), crate::assets::folder_of(&main).join(&hash));
+    // The file of the picture is gone: the other canvas could not show it, so nothing is sent.
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"to": "main", "surface": "s"})).await;
+    assert!(failed && text.contains("is not with the canvas it is taken from"), "{text}");
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), there);
+    std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
+    std::fs::write(&ours, &picture).unwrap();
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"to": "main", "surface": "s"})).await;
+    assert!(!failed, "{text}");
+    assert_eq!(std::fs::read(&theirs).unwrap(), picture);
+    assert_eq!(things_of(&hub, "main", "s-2"), ["tickets", "map"]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn the_list_tells_of_the_groups_and_a_call_that_is_no_change_to_them_changes_nothing() {
+    let (hub, travel, folder) = grouped("listed");
+    let (_hub, _assistant, mut actor, _prompt) = carrying(hub).await;
+    let (text, failed) = actor.call_tool("canvas_list", json!({})).await;
+    assert!(!failed, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with(&format!("- `{travel}` \"Travel\": board; 1 surfaces, 1 things; open now")));
+    assert!(lines[1].starts_with("- `main` \"Sign-up\": board; 1 surfaces, 3 things"), "{text}");
+    assert!(lines.last().unwrap().contains("canvas group") && text.contains(canvases::ORGANIZE), "{text}");
+    let (text, failed) = actor.call_tool("canvas_list", json!({"group": "Nowhere"})).await;
+    assert!(failed && text.starts_with("There is no canvas group \u{201c}Nowhere\u{201d}."), "{text}");
+    let wrong = [
+        json!({}),
+        json!({"do": "burn", "group": "Budget"}),
+        json!({"do": "add", "group": "Budget"}),
+        json!({"do": "rename", "group": "Budget", "name": ""}),
+    ];
+    for arguments in wrong {
+        let (text, failed) = actor.call_tool(canvases::ORGANIZE, arguments).await;
+        assert!(failed && text.starts_with("Nothing was changed. `do` must be `create`"), "{text}");
+    }
+    // Neither is a canvas that is no canvas read, nor a transfer that names both ends or none carried out.
+    for wrong in ["nothing", "../canvas", "_groups", ""] {
+        let (text, failed) = actor.call_tool(canvases::READ, json!({"canvas": wrong})).await;
+        assert!(failed && text.contains("canvas_list"), "{text}");
+    }
+    let wrong = [
+        json!({"surface": "s"}),
+        json!({"from": "main", "to": "main", "surface": "s"}),
+        json!({"from": travel, "surface": "s"}),
+        json!({"from": "nothing", "surface": "s"}),
+        json!({"from": "main", "surface": "nowhere"}),
+        json!({"from": "main", "surface": "s", "things": []}),
+        json!({"from": "main", "surface": "s", "things": ["nobody"]}),
+        json!({"from": "main"}),
+    ];
+    for arguments in wrong {
+        let (text, failed) = actor.call_tool(canvases::TRANSFER, arguments.clone()).await;
+        assert!(failed && text.starts_with("Nothing was moved or copied: "), "{arguments}: {text}");
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn the_assistant_keeps_the_groups_and_lists_by_them_and_being_in_a_group_grants_nothing() {
+    let (hub, travel, folder) = grouped("organized");
+    let (hub, authority, assistant, mut actor, mut viewport, _) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    assistant.say(say("put my canvases into a group"));
+    actor.receive().await;
+    let (budget, trips) = ("\u{201c}Budget\u{201d}", "\u{201c}Travel\u{201d}");
+    let create = json!({"do": "create", "name": "Budget", "canvas": "main"});
+    let (text, failed) = actor.call_tool(canvases::ORGANIZE, create).await;
+    assert_eq!((text, failed), (format!("There is a canvas group {budget} now, with `main` in it."), false));
+    let add = json!({"do": "add", "group": "budget", "canvas": travel});
+    let said = format!("`{travel}` is in the canvas group {budget} now.");
+    assert_eq!(actor.call_tool(canvases::ORGANIZE, add).await, (said, false));
+    let empty = json!({"do": "create", "name": "Travel", "canvas": null, "group": ""});
+    let said = format!("There is a canvas group {trips} now. It is empty.");
+    assert_eq!(actor.call_tool(canvases::ORGANIZE, empty).await, (said, false));
+    // What the store refuses is said in its words, and nothing is changed.
+    let again = actor.call_tool(canvases::ORGANIZE, json!({"do": "create", "name": "budget"})).await;
+    assert_eq!(again, (format!("Nothing was changed. There is a canvas group {budget} already."), true));
+    let nowhere = json!({"do": "add", "group": "Budget", "canvas": "nothing"});
+    let (text, failed) = actor.call_tool(canvases::ORGANIZE, nowhere).await;
+    assert!(failed && text.starts_with("Nothing was changed. There is no canvas `nothing`."), "{text}");
+
+    let (text, failed) = actor.call_tool("canvas_list", json!({})).await;
+    assert!(!failed, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], format!("- `{travel}` \"Travel\": board; 1 surfaces, 1 things; open now; in Budget"));
+    assert_eq!(lines[1], "- `main` \"Sign-up\": board; 1 surfaces, 3 things; in Budget");
+    let groups = format!("The canvas groups: {budget} (2 canvases), {trips} (empty). `canvas_organize` changes them.");
+    assert_eq!(*lines.last().unwrap(), groups);
+
+    let remove = json!({"do": "remove", "group": "Budget", "canvas": travel});
+    let said = format!("`{travel}` is no longer in the canvas group {budget}.");
+    assert_eq!(actor.call_tool(canvases::ORGANIZE, remove).await, (said, false));
+    let (text, failed) = actor.call_tool("canvas_list", json!({"group": "budget"})).await;
+    assert!(!failed, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], format!("Only the canvases of the group {budget}."));
+    assert_eq!(lines[1], "- `main` \"Sign-up\": board; 1 surfaces, 3 things; in Budget");
+    assert!(!text.contains(&format!("`{travel}`")), "{text}");
+    let (text, failed) = actor.call_tool("canvas_list", json!({"group": "Travel"})).await;
+    assert!(!failed && text.starts_with(&format!("Only the canvases of the group {trips}. It is empty.\n")), "{text}");
+    assert!(!text.contains("- `"), "{text}");
+
+    // Being in a group grants nothing: each canvas is still asked about by itself.
+    authority.set(Kind::Canvases, Decision::Ask);
+    actor.call("read", canvases::READ, json!({"canvas": "main"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"], "May the assistant read the canvas \u{201c}main\u{201d}?");
+    authority.request(permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: "no".into() });
+    assert_eq!(actor.answer_after_offers().await, ("read".to_owned(), DECLINED.to_owned(), true));
+    authority.set(Kind::Canvases, Decision::Allow);
+
+    let rename = json!({"do": "rename", "group": "Budget", "name": "Money"});
+    let renamed = format!("The canvas group {budget} is called \u{201c}Money\u{201d} now.");
+    assert_eq!(actor.answer_to(canvases::ORGANIZE, rename).await, (renamed, false));
+    let delete = json!({"do": "delete", "group": "Money"});
+    let gone = "The canvas group \u{201c}Money\u{201d} is gone. Every canvas that was in it is kept.";
+    assert_eq!(actor.call_tool(canvases::ORGANIZE, delete).await, (gone.to_owned(), false));
+    assert_eq!(things_of(&hub, "main", "s"), ["form", "confirm", "l1"]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+impl Actor {
+    /// Calls a tool and gives its answer, past the tools that are offered anew when the policy has changed.
+    async fn answer_to(&mut self, tool: &str, arguments: Value) -> (String, bool) {
+        self.call("c", tool, arguments).await;
+        let (_, text, failed) = self.answer_after_offers().await;
+        (text, failed)
+    }
+}
+
 #[tokio::test]
 async fn a_chat_is_left_out_of_what_the_assistant_measures_and_of_the_pictures_it_gets() {
     let (hub, _authority, assistant, mut actor, _viewport, _file) =

@@ -404,7 +404,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         // person before it keeps anything. An early turn that answered them would pass that by.
         let kept = session_context::remembered(text).is_some() || session_context::too_long(text).is_some();
         let plain = !kept && !session_context::is_forget(text);
-        let wanted = self.early.mode == Eager::Ready && !text.is_empty() && instant::find(text).is_none() && plain;
+        let wanted = self.early.mode == Eager::Ready
+            && !text.is_empty()
+            && instant::find(text).is_none_or(|action| !super::acts(&self.hub, &action))
+            && plain;
         // A stroke of the laser pointer stops glowing when the assistant is told of it, and a person would see that. So
         // an early turn never tells one: not one that waits now, and not one that is drawn a moment later.
         let drawn = self.hub.marks.waiting(&armed.view);

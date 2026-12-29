@@ -311,7 +311,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.spoken = true;
         self.put_off();
         let mut words = text.split("\n\n").peekable();
-        if idle && words.peek().is_some() && words.all(|said| instant::find(said).is_some()) {
+        // groups (store): its sentences count as done only where they act at once.
+        let done = |said: &str| instant::find(said).is_some_and(|action| super::acts(&self.hub, &action));
+        if idle && words.peek().is_some() && words.all(done) {
             // That has been done already, and there is nothing to say about it.
             self.stopped = self.open;
             if let Some(neopi) = &mut self.neopi {
