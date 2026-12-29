@@ -7,6 +7,7 @@ import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { live } from './live.js';
+import * as images from './images.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -264,6 +265,14 @@ canvas.addEventListener('wheel', event => {
 canvas.addEventListener('dblclick', event => {
   viewAt(event.clientX, event.clientY)?.fit();
   wake();
+});
+
+// ---------- pictures ----------
+images.start({
+  where(x, y) { const view = viewAt(x, y); return view && { surface: view.id, at: view.toSurface(x, y) }; },
+  front: () => shown[0],
+  notice,
+  woke: wake,
 });
 
 // ---------- words ----------
