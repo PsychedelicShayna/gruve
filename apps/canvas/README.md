@@ -14,7 +14,15 @@ Then just type, or dictate into the page: the place for words always has the foc
 gruve-canvas --model anthropic/claude-sonnet-5-6
 ```
 
-Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*, *voice on*, *voice off*, *talk to me*, *hang up*.
+Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*, *voice on*, *voice off*, *talk to me*, *hang up*, *settings*.
+
+## Settings
+
+The glyph beside the words, `Ctrl+,` or the word *settings* opens a sheet with everything the command line sets. Opened by the glyph or the word, it leaves the focus in the words, so you can go on dictating; opened by the key, the focus is inside, `Tab` goes round its controls and the arrows go through a row of choices. `Escape` or *close settings* closes it.
+
+The model, how long it thinks, the voice and the port are kept for the next start in `$XDG_CONFIG_HOME/gruve/canvas-settings.json`. An option on the command line comes before what is kept, for that run, and the sheet says so. Where the canvas is saved, which assistant runs and where the page comes from are only ever set on the command line; the sheet shows them with the option that sets them, and a click on it copies the command line. With `--no-file` nothing is kept, the settings neither.
+
+Other parts of the page add their own sections and dock buttons through [`web/controls.js`](web/controls.js), and their own settings through [`src/settings.rs`](src/settings.rs).
 
 ## Voice
 
