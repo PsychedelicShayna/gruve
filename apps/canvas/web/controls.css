@@ -1,5 +1,6 @@
-/* The dock mirrors the microphone on the other side of the words, and stays as quiet as a glyph can be. */
-#dock { position: fixed; left: 26px; bottom: 28px; display: flex; gap: 10px; }
+/* The dock stands in the row of the words, before them, and stays as quiet as a glyph can be. It takes its room from the
+   row, so the words give way to it and it never lies on what is typed. */
+#dock { flex: none; display: flex; align-items: flex-end; gap: 10px; }
 .dock-button { width: 56px; height: 56px; display: grid; place-items: center; border: 0; border-radius: 28px; background: none; color: color-mix(in srgb, var(--soft) 60%, transparent); cursor: pointer; transition: background .25s, color .25s; }
 .dock-button[hidden] { display: none; }
 .dock-button:hover, .dock-button:focus-visible, .dock-button.on { background: var(--panel); color: var(--ink); }

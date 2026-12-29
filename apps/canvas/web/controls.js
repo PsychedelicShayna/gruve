@@ -64,7 +64,8 @@ const LAYER = 30;
 
 function build() {
   if (dock) return;
-  dock = h('div', { id: 'dock' });
+  // The dock stands in the row of the words and takes its room from it, so that it never lies on what is typed.
+  dock = $('dock');
   // The sheet keeps its round corners while what is in it scrolls.
   scroller = h('div', { class: 'controls-scroll', tabindex: -1 });
   sheet = h('aside', { id: 'controls', role: 'dialog', 'aria-label': 'Settings', 'data-keeps-focus': true }, scroller);
@@ -74,8 +75,7 @@ function build() {
   sheet.addEventListener('keydown', event => { if (!(event.ctrlKey && event.code === 'Space')) event.stopPropagation(); });
   // A focus that leaves for nowhere goes back to the words.
   sheet.addEventListener('focusout', event => { if (!event.relatedTarget) setTimeout(() => { if (!sheet.contains(document.activeElement)) toWords(); }); });
-  const notice = $('notice');
-  for (const part of [dock, sheet]) document.body.insertBefore(part, notice);
+  document.body.insertBefore(sheet, $('notice'));
   actions.forEach(place);
 }
 

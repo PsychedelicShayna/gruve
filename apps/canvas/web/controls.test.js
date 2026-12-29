@@ -44,7 +44,8 @@ Object.assign(globalThis, {
 const { controls, note, when, STOPS } = await import('./controls.js');
 let sent = [], accepts = true, noticed = [], held = 0;
 controls.start({ send: message => accepts && Boolean(sent.push(message)), notice: text => noticed.push(text), hold: () => held++ });
-const [dock, sheet] = document.body.children, [scroller] = sheet.children;
+// The page has the dock in the row of the words. The sheet is built, and lies over the page.
+const dock = $('dock'), [sheet] = document.body.children, [scroller] = sheet.children;
 const words = $('words');
 const key = event => { let stopped = false; listeners.keydown({ preventDefault() {}, stopImmediatePropagation() { stopped = true; }, ...event }); return stopped; };
 
