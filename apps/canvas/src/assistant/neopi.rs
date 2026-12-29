@@ -15,6 +15,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use super::chunks::Chunks;
+
 /// Programs to look for, best first.
 const PROGRAMS: &[&str] = &["npi-nightly", "npi", "neopi", "omp"];
 
@@ -189,6 +191,8 @@ pub struct NeoPi {
     pub patience: Duration,
     /// The optional features it announced when it became ready.
     capabilities: Vec<String>,
+    /// A frame that comes in pieces.
+    chunks: Chunks,
     /// Ends the process when dropped.
     _child: Option<Child>,
 }
@@ -227,6 +231,7 @@ impl NeoPi {
             commands: 0,
             patience: PATIENCE,
             capabilities: vec![],
+            chunks: Chunks::default(),
             _child: None,
         }
     }
@@ -241,6 +246,10 @@ impl NeoPi {
         };
         let capabilities = ready["capabilities"].as_array().into_iter().flatten();
         self.capabilities = capabilities.filter_map(|name| name.as_str().map(str::to_owned)).collect();
+        if ready["supportedProtocolVersions"].as_array().is_some_and(|versions| versions.contains(&json!(2))) {
+            // From then on a long response comes in pieces instead of not at all. If this is refused, it stays as it was.
+            let _ = self.request(json!({"id": "protocol", "type": "negotiate_protocol", "protocolVersion": 2})).await;
+        }
         let tools: Vec<_> = tools
             .iter()
             .map(|t| {
@@ -398,7 +407,7 @@ impl NeoPi {
                 Some(_) = self.writer.join_next() => bail!("it takes no more input"),
             };
             // Anything that is not JSON is stray output of some library.
-            if let Ok(frame) = serde_json::from_str(&line) {
+            if let Some(frame) = serde_json::from_str(&line).ok().and_then(|frame| self.chunks.take(frame)) {
                 return Ok(frame);
             }
         }

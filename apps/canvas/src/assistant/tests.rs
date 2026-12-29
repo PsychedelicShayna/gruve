@@ -32,14 +32,19 @@ impl Actor {
     /// Gets ready the way NeoPi does.
     async fn greet(&mut self) {
         self.send(json!({"type": "ready"})).await;
-        for expected in ["set_host_tools", "set_event_filter"] {
-            let command = self.receive().await;
-            assert_eq!(command["type"], expected);
-            self.send(json!({"type": "response", "id": command["id"], "success": true})).await;
-        }
+        self.agree(&["set_host_tools", "set_event_filter"]).await;
         // Then the canvas asks about the session.
         for expected in ["get_state", "get_available_thinking_levels", "get_available_models"] {
             assert_eq!(self.answer_command().await["type"], expected);
+        }
+    }
+
+    /// Says yes to what the canvas sets up before anything else.
+    async fn agree(&mut self, commands: &[&str]) {
+        for expected in commands {
+            let command = self.receive().await;
+            assert_eq!(command["type"], *expected);
+            self.send(json!({"type": "response", "id": command["id"], "success": true})).await;
         }
     }
 
@@ -1243,10 +1248,7 @@ async fn after_it_started_the_canvas_knows_the_model_and_what_else_there_is() {
     let (hub, _assistant, mut actor, _viewport) = start();
     assert_eq!(hub.session(), Session::default());
     actor.send(json!({"type": "ready", "capabilities": ["get_usage"]})).await;
-    for _ in 0..2 {
-        let command = actor.receive().await;
-        actor.send(json!({"type": "response", "id": command["id"], "success": true})).await;
-    }
+    actor.agree(&["set_host_tools", "set_event_filter"]).await;
     assert_eq!(actor.answer_command().await, json!({"id": "command-1", "type": "get_state", "includeDump": false}));
     actor.plays("get_available_models", Err("Unknown command: get_available_models"));
     actor.answer_command().await;
@@ -1363,4 +1365,26 @@ async fn a_command_that_gets_no_answer_is_given_up_and_one_that_was_cancelled_br
     assert_eq!((id, command.as_str()), (kept, "get_state"));
     assert_eq!(result.unwrap()["thinkingLevel"], "low");
     assert!(neopi.command(json!({"no": "type"})).is_err());
+}
+
+#[tokio::test]
+async fn an_answer_too_long_for_one_line_comes_in_pieces() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.send(json!({"type": "ready", "supportedProtocolVersions": [1, 2]})).await;
+    actor.agree(&["negotiate_protocol", "set_host_tools", "set_event_filter"]).await;
+    actor.answer_command().await;
+    actor.answer_command().await;
+    let command = actor.receive().await;
+    let models: Vec<_> = (0..40).map(|n| json!({"provider": "stage", "id": format!("actor-{n}")})).collect();
+    let response = json!({"type": "response", "id": command["id"], "success": true, "data": {"models": models}});
+    for piece in chunks::tests::pieces(&response, 100) {
+        actor.send(piece).await;
+    }
+    eventually(|| hub.session().models.len() == 40).await;
+    // What follows the pieces is read as before.
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    actor.update(0, json!({"type": "text_end", "content": "Hello."})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "Hello.");
+    actor.finish(&prompt).await;
 }

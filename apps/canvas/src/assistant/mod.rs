@@ -1,5 +1,6 @@
 //! The conversation: what a person says goes to the assistant, and what the assistant says and paints comes back.
 
+mod chunks;
 mod draft;
 mod instant;
 mod live;
@@ -394,6 +395,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hub.learn(|session| session.learn(command, &result));
         match waiter {
             Waiter::Start => {
+                if let Err(why) = &result {
+                    eprintln!("The assistant did not answer `{command}`: {why}");
+                }
                 if !self.waiting.values().any(|waiter| matches!(waiter, Waiter::Start)) {
                     let took = self.woke.elapsed().as_millis();
                     eprintln!("{} It told that {took} ms after it was ready.", self.hub.session().summary());
