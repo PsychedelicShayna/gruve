@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
 const { setTheme } = await import('./palette.js');
-const { SIZES, extent, layout, pending, picked, render, room } = await import('./export.js');
+const { SIZES, extent, layout, pending, picked, pictures, render, room } = await import('./export.js');
 setTheme('dark');
 
 const words = (text, more = {}) => ({ shape: 'text', at: [-60, -10], lines: [text], size: 16, leading: 1.3, weight: 500, font: 'body', fill: 'ink', align: 'left', ...more });
@@ -279,4 +279,58 @@ test('letters are held back for the choice only while they can still become one'
   expect(['2', '2 ', '4K', '10', '1080', '1080p '].map(pending)).toEqual([true, true, true, true, true, true]);
   // "2 more cards" and "10 items" are words for the conversation, and so is everything that begins with a letter.
   expect(['2 m', '10 i', '4x', '7', 'h', 's', ''].map(pending)).toEqual([false, false, false, false, false, false, false]);
+});
+
+/** The page as far as the choice needs it: the field of the words, the things that lie over the canvas, and events. */
+function page() {
+  const heard = {}, layers = [], said = [];
+  const element = () => ({ dataset: {}, classList: { add() {} }, append() {}, setAttribute() {}, addEventListener() {}, remove() { layers.splice(layers.indexOf(this), 1); } });
+  const field = { id: 'words', value: '', dispatchEvent() {} };
+  const old = { document: globalThis.document, addEventListener: globalThis.addEventListener, MutationObserver: globalThis.MutationObserver, requestAnimationFrame: globalThis.requestAnimationFrame };
+  Object.assign(globalThis, {
+    document: {
+      ...old.document, visibilityState: 'visible', activeElement: field, head: { append() {} }, body: { append: made => layers.push(made) },
+      createElement: element, getElementById: id => (id === 'words' ? field : null), querySelectorAll: () => layers.filter(layer => layer.dataset.layer),
+    },
+    addEventListener: (name, act) => { heard[name] = act; },
+    MutationObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame() {},
+  });
+  pictures.start({ notice: text => said.push(text) });
+  /** Changes the field as a program or a person does, and waits until a choice would have been made. */
+  const put = async (value, inputType, more = {}, meanwhile = () => {}) => {
+    heard.beforeinput({ target: field });
+    field.value = value;
+    heard.input({ target: field, inputType, ...more });
+    meanwhile();
+    await new Promise(done => setTimeout(done, 200));
+  };
+  return { field, layers, said, put, element, open: () => { pictures.close(); pictures.choose(); }, done: () => { pictures.close(); Object.assign(globalThis, old); } };
+}
+
+test('words that arrive in one piece choose only when they are new, complete and nothing lies over the choice', async () => {
+  const { field, layers, said, put, element, open, done } = page();
+  try {
+    // With nothing drawn yet, an export that was chosen says so: that is how a choice shows here.
+    open();
+    await put('4K ', 'insertText');
+    expect([said.length, field.value]).toEqual([1, '']);
+    // A correction that leaves a number is no choice, and the words stay.
+    open();
+    field.value = '29';
+    await put('2', 'deleteContentBackward');
+    expect([said.length, field.value]).toEqual([1, '2']);
+    // Neither is a word that is still being composed.
+    field.value = '';
+    open();
+    await put('3', 'insertCompositionText', { isComposing: true });
+    expect([said.length, field.value]).toEqual([1, '3']);
+    // What comes to lie over the choice before it is made keeps the words.
+    field.value = '';
+    open();
+    await put('4K ', 'insertText', {}, () => layers.push(Object.assign(element(), { dataset: { layer: '30' } })));
+    expect([said.length, field.value]).toEqual([1, '4K ']);
+  } finally {
+    done();
+  }
 });

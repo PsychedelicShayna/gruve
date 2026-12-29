@@ -579,16 +579,19 @@ function key(event) {
 }
 
 /**
- * Dictation that puts its words into the field all at once presses no keys. What it puts there while the choice is open
- * is a choice if it is the number or the label of one, and words for the conversation if not.
+ * Dictation that puts its words into the field all at once presses no keys. What it puts into the empty field while the
+ * choice is open is a choice if it is the number or the label of one, and words for the conversation if not. A
+ * correction of words that are there is never a choice, and neither is a word that is still being composed.
  */
 function heard(event) {
   const words = event.target;
-  if (!sheet || said || words.id !== 'words' || above()) return;
+  if (!sheet || said || words.id !== 'words' || above() || event.isComposing) return;
   clearTimeout(pause);
-  if (!pending(words.value)) return close();
+  const fresh = was === '' && ['insertText', 'insertFromPaste'].includes(event.inputType);
+  if (!fresh || !pending(words.value)) return close();
   pause = setTimeout(() => {
-    const choice = picked(words.value);
+    // Something that came to lie over the choice in the meantime keeps the words for itself.
+    const choice = !above() && picked(words.value);
     close();
     if (!choice) return;
     words.value = '';
@@ -596,6 +599,10 @@ function heard(event) {
     exportCanvas(choice.options);
   }, 160);
 }
+
+/** What stood in the field of the words before it changes. */
+let was = null;
+const changing = ({ target }) => { if (target.id === 'words') was = target.value; };
 
 // A window that nobody looks at saves no file when another one is told to export.
 const seen = act => () => { if (document.visibilityState === 'visible') act(); };
@@ -606,6 +613,7 @@ export const pictures = {
   start({ notice }) {
     tell = notice;
     addEventListener('keydown', key, true);
+    addEventListener('beforeinput', changing, true);
     addEventListener('input', heard, true);
   },
   /** Remembers the stage as it was last sent, and the views that show it. */
