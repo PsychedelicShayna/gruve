@@ -141,6 +141,7 @@ async fn main() -> anyhow::Result<()> {
     });
     let voice = voice_command(&settings, &given)?.map(|command| Arc::new(Voice::start(hub.clone(), command)));
     let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), launch));
+    assistant::models::start(hub.clone(), settings.clone(), assistant.clone());
     let web = path(settings.get("web"));
     let app = Arc::new(server::App { hub, assistant, voice, web, settings, pages: server::Pages::default() });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);

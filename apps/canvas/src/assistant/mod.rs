@@ -4,6 +4,7 @@ mod chunks;
 mod draft;
 mod instant;
 mod live;
+pub mod models;
 mod neopi;
 mod session;
 
@@ -80,7 +81,8 @@ enum Waiter {
 /// may take seconds to find them all, and words that come meanwhile would have to wait for that.
 const QUIET: Duration = Duration::from_secs(3);
 
-/// The way into the conversation. It runs until this is dropped.
+/// The way into the conversation. It runs until every copy of this is dropped.
+#[derive(Clone)]
 pub struct Assistant {
     hub: Arc<Hub>,
     asks: mpsc::UnboundedSender<Ask>,
@@ -152,7 +154,6 @@ impl Assistant {
     /// When a command that can change the session has worked, the session is read back before this resolves, which may
     /// take as long again. `Hub::session` then tells what the assistant settled on. If reading back failed, it has no
     /// model or no levels instead of the old ones, until the assistant tells them after all.
-    #[allow(dead_code)] // The controls sheet and the model picker are its first users.
     pub fn command(&self, payload: Value) -> impl Future<Output = Result<Value, Refusal>> + Send + 'static {
         let (answer, outcome) = oneshot::channel();
         let _ = self.asks.send(Ask::Command(payload, answer));

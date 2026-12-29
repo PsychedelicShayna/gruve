@@ -29,6 +29,8 @@ pub struct Hub {
     _lock: Option<File>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// Where wishes for another model go in. Whoever carries them out follows the session from here.
+    pub models: crate::assistant::models::Door,
 }
 
 #[derive(Default)]
@@ -225,7 +227,14 @@ impl Hub {
             _ => Stage::default(),
         };
         let state = Mutex::new(State { names: Names::of(&stage), stage, mood: "away", ..State::default() });
-        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock, sight: Default::default() })
+        Ok(Self {
+            state,
+            viewports: broadcast::channel(64).0,
+            file,
+            _lock: lock,
+            sight: Default::default(),
+            models: Default::default(),
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -280,6 +289,7 @@ impl Hub {
 
     pub fn learn(&self, change: impl FnOnce(&mut Session)) {
         change(&mut self.state().session);
+        self.models.changed();
     }
 
     pub fn set_mood(&self, mood: &'static str) {
