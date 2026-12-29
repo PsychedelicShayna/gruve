@@ -124,6 +124,34 @@ async fn words_become_speech_and_paint() {
 }
 
 #[tokio::test]
+async fn the_assistant_hears_once_what_the_person_does_not_have_on_the_screen() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let card = |id: &str, x: i32| json!({"kind": "card", "id": id, "title": id, "at": [x, 0]});
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"}), card("a", 0), card("b", 2000)]).unwrap();
+    // Their page looks at the first card, and the second is far to the right of it.
+    let (page, _own) = Page::new();
+    let frame = json!({"x": -400, "y": -300, "w": 800, "h": 600});
+    let report = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "frame": frame});
+    hub.sight.keep(&page, serde_json::from_value(report).unwrap());
+
+    assistant.say(say("what is missing here"));
+    let prompt = actor.receive().await;
+    let message = prompt["message"].as_str().unwrap();
+    let seen = "\nThe person sees `s`.\nOn `s` the person sees #1 in full, and not #2.\n[/canvas]\n";
+    assert!(message.contains(seen), "{message}");
+    actor.finish(&prompt).await;
+
+    assistant.say(say("and now"));
+    let prompt = actor.receive().await;
+    let message = prompt["message"].as_str().unwrap();
+    assert!(!message.contains("On `s`"), "{message}");
+    actor.finish(&prompt).await;
+    // When it looks, it reads the same.
+    assert!(hub.look().ends_with("\nOn `s` the person sees #1 in full, and not #2."));
+}
+
+#[tokio::test]
 async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
     let (hub, assistant, mut actor, _viewport) = start();
     actor.greet().await;

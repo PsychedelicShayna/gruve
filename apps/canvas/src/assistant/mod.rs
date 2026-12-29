@@ -376,6 +376,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn context(&self, view: &[String], pointed: &[Pointed]) -> String {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
+        news.extend(self.hub.sight.news(&stage, view));
         for Pointed { surface, id, part } in pointed {
             let thing = stage.surface(surface).and_then(|s| s.thing(id));
             let known = |thing: &&Thing| match part {
