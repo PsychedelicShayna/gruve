@@ -25,7 +25,11 @@ function watch() {
 }
 
 test('a report says which part of the surface is on the screen, without what the conversation covers', () => {
-  expect(report(show())).toEqual({ type: 'viewport', surface: 's', frame: { x: 0, y: -25, w: 400, h: 250 }, zoom: 2, size: { w: 800, h: 500 } });
+  expect(report(show())).toEqual({ type: 'viewport', surface: 's', frame: { x: 0, y: -25, w: 400, h: 250 }, zoom: 2, size: { w: 800, h: 500 }, fitted: true });
+  // Once the person has moved it, it no longer follows what is painted.
+  const moved = show();
+  moved.pan(10, 0);
+  expect(report(moved).fitted).toBe(false);
   // Before a view has a place there is nothing to say.
   expect(report(new View('s'))).toBe(null);
 });

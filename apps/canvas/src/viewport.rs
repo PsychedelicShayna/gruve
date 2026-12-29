@@ -30,6 +30,10 @@ pub struct Report {
     pub size: Size,
     /// From where a scene in space is seen.
     pub camera: Option<Camera>,
+    /// The person has not moved the camera, so the page keeps everything in view by itself, whatever is painted. The
+    /// frame is then only where that was when it was reported.
+    #[serde(default)]
+    pub fitted: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -204,6 +208,8 @@ fn describe(surface: &Surface, report: &Report) -> Option<(String, bool)> {
     // A link is in view as far as its ends are, and says nothing more.
     let numbered = |id: &str| surface.thing(id).filter(|thing| !thing.is_link()).map(|thing| thing.n);
     let seen = |rect: &Rect| match geometry::share(rect, &frame) {
+        // A view that fits itself shows everything, also what was painted after it reported.
+        _ if report.fitted => Within::Full,
         share if share > 1.0 - EDGE => Within::Full,
         share if share < EDGE && geometry::cover(rect, &frame) < EDGE => Within::Not,
         _ => Within::Part,
@@ -219,6 +225,7 @@ fn describe(surface: &Surface, report: &Report) -> Option<(String, bool)> {
     let fitted =
         (report.size.w / scene.bounds.w.max(1.0)).min(report.size.h / scene.bounds.h.max(1.0)).min(LARGEST_FIT);
     let zoomed = match zoom / fitted {
+        _ if report.fitted => "",
         // At its natural size a large surface is only seen in part, which the numbers say already.
         scale if scale >= FAR && zoom > LARGEST_FIT => " They are zoomed far in.",
         scale if scale <= 1.0 / FAR => " They are zoomed far out, so everything is small.",
@@ -350,6 +357,24 @@ mod tests {
         assert_eq!(sight.tell(&stage, &view()), "\nOn `s` the person sees everything.");
         sight.keep(&page, looks_at([1000.0, 0.0], 1.0));
         assert_eq!(sight.news(&stage, &view()).len(), 1);
+    }
+
+    #[test]
+    fn a_view_that_fits_itself_shows_what_is_painted_after_its_report() {
+        let (sight, (page, _own)) = (Sight::default(), Page::new());
+        let mut report = looks_at([400.0, 0.0], 1.0);
+        report.fitted = true;
+        sight.keep(&page, report.clone());
+        let wider = stage(json!([
+            {"op": "open", "surface": "s", "module": "board", "title": "Sign-up"},
+            {"kind": "card", "id": "a", "title": "Form", "at": [0, 0]},
+            {"kind": "card", "id": "b", "title": "Confirm", "at": [5000, 0]},
+        ]));
+        assert_eq!(sight.look(&wider, &view()), "\nOn `s` the person sees everything.");
+        // Once the person has moved it, it stays where it is.
+        report.fitted = false;
+        sight.keep(&page, report);
+        assert_eq!(sight.look(&wider, &view()), "\nOn `s` the person sees #1 in full, and not #2.");
     }
 
     #[test]

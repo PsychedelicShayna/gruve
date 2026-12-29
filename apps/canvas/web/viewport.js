@@ -29,6 +29,8 @@ export function report(view) {
     frame: { x: round(x), y: round(y), w: round(size.w / zoom), h: round(size.h / zoom) },
     zoom: round(zoom, 4),
     size,
+    // Left alone, a view keeps everything in sight by itself, also what is painted later.
+    fitted: !view.free,
   };
 }
 
