@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::assistant::export::To;
+use crate::assistant::export::{Meant, To};
 use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
@@ -372,6 +372,14 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         return Ok(());
     }
     let message = serde_json::from_value(message).map_err(|e| e.to_string())?;
+    // A page says which document it shows. What it sends about one that was put away since must not land on another.
+    let meant = serde_json::from_str::<Value>(text).ok().and_then(|all| all["doc"].as_str().map(str::to_owned));
+    if let FromViewport::Exported { id, rev, ok, text } = message {
+        // A window answers an order by itself, so that is not the person using it. It is checked against the order,
+        // not against what is open now: the order says which canvas the picture is of.
+        app.hub.exports.done(back, id, meant.as_deref(), rev, if ok { Ok(text) } else { Err(text) });
+        return Ok(());
+    }
     if matches!(message, FromViewport::Say(_) | FromViewport::Call { .. }) {
         // Their words are about what this viewport shows.
         app.hub.sight.speaks(back);
@@ -384,8 +392,6 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
     }
     // The viewport has gone quiet for whatever was asked. This was nothing that ends what is being said.
     let goes_on = || app.voice.iter().for_each(|voice| voice.answer(ear, true));
-    // A page says which document it shows. What it sends about one that was put away since must not land on another.
-    let meant = serde_json::from_str::<Value>(text).ok().and_then(|all| all["doc"].as_str().map(str::to_owned));
     let acts = matches!(
         message,
         FromViewport::Say(_)
@@ -396,12 +402,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             | FromViewport::Point { .. }
             | FromViewport::Export { .. }
     );
-    if let FromViewport::Exported { id, rev, ok, text } = message {
-        // Checked against the order, not against what is open now: the order says which canvas the picture is of.
-        app.hub.exports.done(back, id, meant.as_deref(), rev, if ok { Ok(text) } else { Err(text) });
-        return Ok(());
-    }
-    if acts && meant.is_some_and(|doc| doc != app.hub.doc().0) {
+    if acts && meant.as_deref().is_some_and(|doc| doc != app.hub.doc().0) {
         if let FromViewport::Say(utterance) = &message {
             goes_on();
             assistant::give_back(&app.hub, utterance);
@@ -456,7 +457,8 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::Permit(request) => app.authority.request(request),
         // The person asked with their own hand, so nothing is asked of them. The window that asked paints.
         FromViewport::Export { surface, things, to } => {
-            drop(app.hub.exports.order(&app.hub, Some(&surface), &things, to, Some(back))?);
+            let meant = Meant { doc: meant.as_deref(), turn: None };
+            drop(app.hub.exports.order(&app.hub, Some(&surface), &things, to, Some(back), meant)?);
         }
         FromViewport::Exported { .. } => {}
         FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
@@ -590,7 +592,8 @@ mod tests {
         assert_eq!((told(&mut own), told(&mut other_own)), (None, None));
 
         // What the assistant orders goes to the window that was used last, and only that window can answer it.
-        let answered = app.hub.exports.order(&app.hub, None, &["#2".into()], To::Clipboard, None).unwrap();
+        let answered =
+            app.hub.exports.order(&app.hub, None, &["#2".into()], To::Clipboard, None, Meant::default()).unwrap();
         let order = told(&mut own).unwrap();
         assert_eq!((&order["id"], &order["keys"], told(&mut other_own)), (&json!(2), &json!(["count"]), None));
         send(&other, json!({"type": "exported", "id": 2, "rev": rev, "ok": true, "text": "Not mine.", "doc": doc}))
@@ -598,6 +601,11 @@ mod tests {
         send(&page, json!({"type": "exported", "id": 2, "rev": rev, "ok": true, "text": "Copied.", "doc": doc}))
             .unwrap();
         assert_eq!(answered.await, Ok(Ok("Copied.".into())));
+        // A window answers by itself, so its answer does not make it the one that was used last.
+        send(&other, json!({"type": "exported", "id": 9, "rev": rev, "ok": true, "text": "Late.", "doc": doc}))
+            .unwrap();
+        drop(app.hub.exports.order(&app.hub, None, &["#2".into()], To::Clipboard, None, Meant::default()).unwrap());
+        assert_eq!((told(&mut own).map(|order| order["id"].clone()), told(&mut other_own)), (Some(json!(3)), None));
     }
 
     #[test]

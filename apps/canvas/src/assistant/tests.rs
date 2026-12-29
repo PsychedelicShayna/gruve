@@ -2297,6 +2297,34 @@ async fn a_picture_for_the_person_is_asked_about_before_any_window_hears_of_it()
 }
 
 #[tokio::test]
+async fn a_yes_to_a_picture_of_one_canvas_does_not_export_the_canvas_opened_since() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[]).await;
+    let cards = serde_json::from_str::<Vec<Value>>(CARDS).unwrap();
+    hub.edit(&cards).unwrap();
+    let (page, mut own) = Page::new();
+    hub.exports.uses(&page);
+    assistant.say(say("save card one"));
+    actor.receive().await;
+    actor.call("one", "canvas_export", json!({"things": ["#1"]})).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 1);
+    // Another canvas is opened while the question still shows. It has a card one of its own.
+    let other =
+        crate::library::Opened { id: "other".into(), stage: Default::default(), file: None, lock: None, tag: None };
+    hub.switch(other).unwrap();
+    hub.edit(&cards).unwrap();
+    authority.request(permissions::Request::Answer { id: 1, answer: "once".into() });
+    let (id, text, is_error) = actor.answer().await;
+    assert!(id == "one" && is_error && text.contains("opened another canvas"), "{text}");
+    assert_eq!(ordered(&mut own), None);
+    // A picture that is simply allowed from now on does not carry the old words over to this canvas either.
+    authority.set(Kind::Export, Decision::Allow);
+    actor.call("two", "canvas_export", json!({"things": ["#1"]})).await;
+    let (id, text, is_error) = actor.answer_after_offers().await;
+    assert!(id == "two" && is_error && text.contains("opened another canvas"), "{text}");
+    assert_eq!(ordered(&mut own), None);
+}
+
+#[tokio::test]
 async fn a_picture_that_cannot_be_made_or_is_not_allowed_reaches_no_window() {
     let (hub, authority, assistant, mut actor, _viewport, _) = start_under(&[(Kind::Export, Decision::Allow)]).await;
     hub.edit(&serde_json::from_str::<Vec<Value>>(CARDS).unwrap()).unwrap();

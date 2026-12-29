@@ -128,6 +128,17 @@ pub fn resolve(stage: &Stage, surface: Option<&str>, things: &[String]) -> Resul
     }
 }
 
+const OTHER_CANVAS: &str = "The person opened another canvas since this was asked for. Nothing was exported.";
+
+/// The canvas that a picture was asked of, as far as whoever asked can say. What is left out is not checked.
+#[derive(Clone, Copy, Default)]
+pub struct Meant<'a> {
+    /// The document, as a window names it.
+    pub doc: Option<&'a str>,
+    /// The opening of a document, from `Hub::turn`.
+    pub turn: Option<u64>,
+}
+
 /// A picture that a window was asked for and has not answered yet.
 struct Open {
     id: u64,
@@ -140,8 +151,8 @@ struct Open {
 #[derive(Default)]
 struct State {
     orders: u64,
-    /// The window that was used last.
-    last: Option<Page>,
+    /// The windows that were used, the one that was used last at the end.
+    used: Vec<Page>,
     open: Vec<Open>,
 }
 
@@ -156,11 +167,14 @@ impl Exports {
 
     /// The person used this window, so it makes the pictures that the assistant asks for.
     pub fn uses(&self, page: &Page) {
-        self.state().last = Some(page.clone());
+        let mut state = self.state();
+        state.used.retain(|other| !other.is_gone() && !other.is(page));
+        state.used.push(page.clone());
     }
 
     /// Asks a window for a picture of these things and of what comes along with them: `page`, or else the window that
-    /// was used last. What comes back is what the window says of it, or what went wrong.
+    /// was used last and is still there. `meant` is the canvas that was asked about: if another one is open by now,
+    /// nothing is ordered. What comes back is what the window says of it, or what went wrong.
     pub fn order(
         &self,
         hub: &Hub,
@@ -168,19 +182,25 @@ impl Exports {
         things: &[String],
         to: To,
         page: Option<&Page>,
+        meant: Meant,
     ) -> Result<oneshot::Receiver<Result<String, String>>, String> {
         // The canvas as the windows were last told of it, with the number of that telling.
-        let (stage, doc, rev) = loop {
-            let (before, stage) = (hub.doc(), hub.picture());
-            if hub.doc() == before {
-                break (stage, before.0, before.1);
+        let (stage, doc, rev, turn) = loop {
+            let (before, stage) = ((hub.doc(), hub.turn()), hub.picture());
+            if (hub.doc(), hub.turn()) == before {
+                break (stage, before.0.0, before.0.1, before.1);
             }
         };
+        // The numbers and ids were about another canvas, and this one may have things of the same name.
+        if meant.turn.is_some_and(|said| said != turn) || meant.doc.is_some_and(|said| said != doc) {
+            return Err(OTHER_CANVAS.into());
+        }
         let (surface, things) = resolve(&stage, surface, things)?;
         let on = stage.surface(&surface).ok_or("That surface is gone.")?;
         let keys = expand(on, &things);
         let mut state = self.state();
-        let page = page.or(state.last.as_ref()).filter(|page| !page.is_gone()).cloned();
+        let last = state.used.iter().rev().find(|page| !page.is_gone());
+        let page = page.or(last).filter(|page| !page.is_gone()).cloned();
         let page = page.ok_or("There is no window that could make the picture. Nothing was exported.")?;
         // Whoever asked and went away waits for nothing.
         state.open.retain(|open| !open.answer.is_closed());
@@ -231,12 +251,18 @@ pub fn tool() -> ToolSpec {
 
 fn run(host: &Host, arguments: Value, finish: Finish) {
     let names = |value: &Value| value.as_str().map(str::to_owned).or_else(|| value.as_u64().map(|n| format!("#{n}")));
-    let things: Vec<String> = arguments["things"].as_array().into_iter().flatten().filter_map(names).collect();
+    // One thing that is no name makes the whole list wrong: a picture of the rest would not be what was asked for.
+    let things: Option<Vec<String>> = arguments["things"].as_array().into_iter().flatten().map(names).collect();
     if finish.cancelled() {
         return;
     }
-    let ordered =
-        host.hub.exports.order(&host.hub, arguments["surface"].as_str(), &things, To::asked(&arguments), None);
+    let Some(things) = things else {
+        return finish.done(Err("Every one of `things` must be an id or a #number.".into()));
+    };
+    // The words were said to one canvas. A yes that comes after another one was opened is not about that one.
+    let meant = Meant { doc: None, turn: finish.turn() };
+    let (surface, to) = (arguments["surface"].as_str(), To::asked(&arguments));
+    let ordered = host.hub.exports.order(&host.hub, surface, &things, to, None, meant);
     match ordered {
         Err(problem) => finish.done(Err(problem)),
         Ok(answered) => drop(tokio::spawn(async move {
@@ -350,7 +376,8 @@ mod tests {
     async fn one_window_is_asked_for_the_picture_and_only_its_answer_about_that_canvas_counts() {
         let hub = hub_with(cards());
         let (exports, (first, mut first_own), (last, mut last_own)) = (Exports::default(), Page::new(), Page::new());
-        let order = |page: Option<&Page>| exports.order(&hub, None, &ids(&["#1", "#2"]), To::Clipboard, page);
+        let order =
+            |page: Option<&Page>| exports.order(&hub, None, &ids(&["#1", "#2"]), To::Clipboard, page, Meant::default());
         // Without a window nobody can paint.
         assert!(order(None).unwrap_err().starts_with("There is no window"));
         exports.uses(&first);
@@ -388,16 +415,30 @@ mod tests {
         assert!(answered.await.unwrap().unwrap_err().starts_with("The canvas changed"));
 
         // What is not there is refused before any window hears of it.
-        assert!(exports.order(&hub, None, &ids(&["#9"]), To::File, None).is_err());
-        assert!(exports.order(&hub, Some("x"), &ids(&["#1"]), To::File, None).is_err());
+        assert!(exports.order(&hub, None, &ids(&["#9"]), To::File, None, Meant::default()).is_err());
+        assert!(exports.order(&hub, Some("x"), &ids(&["#1"]), To::File, None, Meant::default()).is_err());
         assert_eq!((told(&mut first_own).map(|m| m["id"].clone()), told(&mut last_own)), (Some(json!(3)), None));
         assert_eq!(told(&mut first_own).map(|m| m["id"].clone()), Some(json!(4)));
         assert_eq!(told(&mut first_own), None);
 
-        // A window that is gone is not asked.
+        // A window that is gone is not asked. The one that was used before it and is still there is.
         let (gone, own) = Page::new();
         exports.uses(&gone);
         drop(own);
+        drop(order(None).unwrap());
+        assert_eq!(told(&mut last_own).map(|m| m["id"].clone()), Some(json!(5)));
+        assert_eq!(told(&mut first_own), None);
+        // With no window left nobody can paint.
+        drop((first_own, last_own));
         assert!(order(None).unwrap_err().starts_with("There is no window"));
+
+        // A picture that was asked of another canvas is not ordered of this one.
+        let (page, mut own) = Page::new();
+        let of = |meant: Meant| exports.order(&hub, None, &ids(&["#1"]), To::File, Some(&page), meant);
+        assert!(of(Meant { doc: Some("another"), turn: None }).unwrap_err().contains("opened another canvas"));
+        assert!(of(Meant { doc: None, turn: Some(hub.turn() + 1) }).unwrap_err().contains("opened another canvas"));
+        assert_eq!(told(&mut own), None);
+        assert!(of(Meant { doc: Some(&doc), turn: Some(hub.turn()) }).is_ok());
+        assert_eq!(told(&mut own).map(|m| m["id"].clone()), Some(json!(6)));
     }
 }
