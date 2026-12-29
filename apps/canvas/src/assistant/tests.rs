@@ -5023,3 +5023,95 @@ async fn page_words_in_a_live_conversation_are_carried_out_once_and_not_answered
     actor.end().await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
 }
+
+// Browser lane: what the assistant can do about a page, and what it can come by of one. The experiment gives it no
+// tool: every act on a page is a window's, on the socket that takes the code.
+#[tokio::test]
+async fn pages_add_no_tool_and_nothing_a_page_shows_reaches_the_assistant_covered_or_revealed() {
+    use crate::browser::{Frame, SIZE, Setup, site};
+    // What only the page holds: where it is, what its caption says of it, and its picture, as bytes and as base64.
+    const SHOWN: [&str; 5] = ["docs.example", "https", "elsewhere", "kestrel", "a2VzdHJlbC1sYW50ZXJu"];
+    let silent = |words: &str, by: &str| {
+        for shown in SHOWN {
+            assert!(!words.contains(shown), "{by} tells `{shown}`: {words}");
+        }
+    };
+    let hub = Arc::new(Hub::open(None).unwrap());
+    hub.browser
+        .start(Setup { program: "unused".into(), sites: vec![site("docs=https://docs.example/start").unwrap()] })
+        .unwrap();
+    let grants = [(Kind::Pictures, Decision::Allow), (Kind::Export, Decision::Allow)];
+    let (hub, _authority, assistant, mut actor, _viewport, offered) = start_under_on(hub, &grants).await;
+    // The registry is the one of a canvas without pages.
+    assert_eq!(
+        offered,
+        ["canvas_paint", "canvas_look", "canvas_measure", "canvas_picture", "canvas_export", "canvas_session"]
+    );
+    hub.edit(&[
+        json!({"op": "open", "surface": "s", "module": "board", "title": "Sign-up"}),
+        json!({"kind": "card", "id": "form", "title": "Form"}),
+        json!({"kind": "page", "id": "p", "name": "docs"}),
+    ])
+    .unwrap();
+    let (page, mut own) = Page::new();
+    let shows = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "fitted": true,
+        "frame": {"x": 0, "y": 0, "w": 800, "h": 600}});
+    hub.sight.keep(&page, serde_json::from_value(shows).unwrap());
+    hub.exports.uses(&page);
+    assistant.say(say("what is on the page"));
+    let prompt = actor.receive().await;
+    silent(&prompt.to_string(), "the words of the person, as they reach the assistant");
+    // Nothing it could call reveals, uses, sends or even covers a page.
+    for tool in ["page_reveal", "page_hands", "page_navigate", "page_cover"] {
+        let (said, failed) = actor.call_tool(tool, json!({"page": "docs"})).await;
+        assert!(failed && said.contains("there is no tool"), "{tool}: {said}");
+    }
+    assert_eq!(hub.browser.see("docs", |p| (p.cover.covered, p.cover.generation)), Ok((true, 0)));
+    for revealed in [false, true] {
+        if revealed {
+            let change = |p: &mut crate::browser::Page| {
+                (p.cover.covered, p.note) = (false, Some("kept from https://elsewhere.example".into()));
+                p.cover.generation
+            };
+            let generation = hub.browser.change("docs", change).unwrap();
+            let (page, kind, bytes) = ("docs".to_owned(), "image/jpeg", b"kestrel-lantern-4417".to_vec());
+            let still = Frame { page, generation, document: 1, n: 0, size: SIZE, live: false, kind, bytes };
+            assert!(hub.browser.show(still).is_some());
+        }
+        let by = |tool: &str| format!("{tool} of a page that is {}", if revealed { "revealed" } else { "covered" });
+        // Read and measured, the tile is a thing of the kind `page`, with the name of its page at most.
+        for (tool, arguments) in [(tools::LOOK, json!({})), (eyes::MEASURE, json!({"surface": "s"}))] {
+            let (said, failed) = actor.call_tool(tool, arguments).await;
+            assert!(!failed && said.contains("page"), "{said}");
+            silent(&said, &by(tool));
+        }
+        // A picture is drawn by a window from the scene it is sent, and the tile is a frame with the name in it.
+        for arguments in [json!({"surface": "s"}), json!({"surface": "s", "view": true})] {
+            let call = json!({"type": "host_tool_call", "id": "p", "toolName": eyes::PICTURE, "arguments": arguments});
+            actor.send(call).await;
+            let asked = tokio::time::timeout(Duration::from_secs(5), own.recv()).await.unwrap().unwrap();
+            silent(&asked, &by(eyes::PICTURE));
+            let asked: Value = serde_json::from_str(&asked).unwrap();
+            assert_eq!(asked["type"], "render");
+            let nodes = asked["scene"]["nodes"].as_array().unwrap();
+            let tile = nodes.iter().find(|node| node["thing"] == "p").expect("the tile is in the picture");
+            let texts: Vec<&Value> =
+                tile["shapes"].as_array().unwrap().iter().filter(|s| !s["lines"].is_null()).collect();
+            assert_eq!(texts.len(), 1, "{tile}");
+            assert_eq!(texts[0]["lines"], json!(["docs"]));
+            let failed = json!({"id": asked["id"], "error": "no"});
+            eyes::rendered(&hub, &page, serde_json::from_value(failed).unwrap());
+            assert_eq!(actor.receive().await["isError"], true);
+        }
+        // A picture for the person is ordered by the names of things, and the window paints those from its scene.
+        actor.call("e", "canvas_export", json!({"things": ["p"]})).await;
+        actor.nothing_but_a_look().await;
+        let order = ordered(&mut own).expect("a window was asked");
+        silent(&order.to_string(), &by("canvas_export"));
+        assert_eq!((&order["type"], &order["keys"]), (&json!("export"), &json!(["p"])));
+        let (id, doc, rev) = (order["id"].as_u64().unwrap(), order["doc"].as_str(), order["rev"].as_u64().unwrap());
+        hub.exports.done(&page, id, doc, rev, Ok("Saved.".into()));
+        assert_eq!(actor.answer().await.0, "e");
+    }
+    actor.finish(&prompt).await;
+}
