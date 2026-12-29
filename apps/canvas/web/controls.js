@@ -1,19 +1,26 @@
 // The one place for settings: a sheet that opens from a small dock beside the words, by a glyph, a key or a word.
 //
 // Other parts add to it and never build chrome of their own:
-//   controls.section({ id, title, order, mount })           a part of the sheet; `mount(body, controls)` runs at the first
-//                                                           opening and may return `update(state)`
-//   controls.action({ id, label, glyph, run, state, order }) a round button in the dock
+//   controls.section({ id, title, order, mount, summary })  a part of the sheet; `mount(body, controls)` runs at the first
+//                                                           opening and may return `update(state)`; `summary(state)` is
+//                                                           the one line that says how things stand while it is folded
+//   controls.action({ id, label, glyph, run, state, order }) a round button in the dock, for what must be at hand at once
 //   controls.field({ kind, label, key, ... })               a row for a section: `choice`, `toggle`, `text` or `info`
 //   controls.configure(patch)                               asks the server, and resolves with the new settings
 //   controls.prefs                                          what only this browser cares about
 // The sheet never takes the focus from the words unless the person asks for the keyboard with Ctrl+comma, so dictation
 // goes on while it is open. A section may put inputs, areas for text, selects and links of its own into its body; the
 // sheet lets the pointer and Tab reach those. What `prefs` keeps is text: compare with `=== 'on'`, never by truth.
+//
+// The sheet is folded: every part is one row with its name and its line, and one part is open at a time, so that the
+// sheet never grows past the window however many parts there are. It opens with all of them folded, or with the one it
+// was opened for (`controls.open({ section })`). The arrows go from row to row, from the empty words too.
 
 const $ = id => document.getElementById(id);
 const sections = [], actions = [], followers = new Set(), pending = new Map(), prefWatchers = new Map();
 let state = null, link = null, dock = null, sheet = null, scroller = null, opened = false, asked = 0;
+/** The part that is open, by its name. */
+let unfolded = null;
 
 /** Three sliders, drawn like the microphone. */
 const SLIDERS = '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>';
@@ -95,17 +102,61 @@ function place(action) {
 function mountAll() {
   for (const section of sections) {
     if (section.element) continue;
-    const body = h('div', { class: 'controls-rows' });
-    section.element = h('section', { class: 'controls-section', 'data-section': section.id }, h('h2', { text: section.title }), body);
+    const name = `controls-${section.id}`, body = h('div', { class: 'controls-rows', id: name });
+    section.line = h('span', { class: 'controls-summary' });
+    // The whole row is the target, and a button, so that Enter and Space open and close it.
+    section.head = h('button', { type: 'button', class: 'controls-fold', 'aria-controls': name, onclick: () => unfold(unfolded === section.id ? null : section.id) }, h('span', { text: section.title }), section.line);
+    section.body = body;
+    section.element = h('section', { class: 'controls-section', 'data-section': section.id }, h('h2', {}, section.head), body);
     section.update = section.mount(body, controls) || null;
   }
   scroller.replaceChildren(...sections.map(section => section.element));
+  fold();
+}
+
+/** Shows the one part that is open and folds the others. */
+function fold() {
+  for (const section of sections) {
+    if (!section.element) continue;
+    const open = section.id === unfolded;
+    section.body.hidden = !open;
+    section.head.setAttribute('aria-expanded', String(open));
+    section.element.classList.toggle('open', open);
+  }
+}
+
+/** Opens a part, which folds the one that was open, or folds them all. */
+function unfold(id) {
+  const section = sections.find(one => one.id === id && one.element);
+  unfolded = section ? id : null;
+  // A focus in what folds away goes to the row of that part, and is not lost.
+  const from = sections.find(one => one.element && one.id !== unfolded && one.body.contains(document.activeElement));
+  fold();
+  from?.head.focus({ preventScroll: true });
+  reveal();
+}
+
+/** What is open begins at the top, so that a long part needs the least scrolling. */
+function reveal() {
+  const section = sections.find(one => one.id === unfolded);
+  if (section?.element) scroller.scrollTop = Math.max(0, section.element.offsetTop - 8);
+}
+
+/** The one line of every part, which says how things stand without opening it. */
+function lines() {
+  for (const section of sections) if (section.line) section.line.textContent = (state && section.summary?.(state)) || '';
 }
 
 function show() {
-  if (!opened || !state) return;
-  for (const section of sections) section.update?.(state);
+  if (!opened) return;
+  if (state) for (const section of sections) section.update?.(state);
+  lines();
 }
+
+/** What the arrows go through: the row of every part. */
+const steps = () => sections.filter(section => section.element).map(section => section.head);
+
+const above = () => [...document.querySelectorAll('[data-layer]')].some(node => Number(node.getAttribute('data-layer')) > LAYER);
 
 /** What Tab stops at: nothing that is switched off, taken out of the order, or not there to be seen. */
 export const STOPS = ['button', 'input:not([type="hidden"])', 'textarea', 'select', 'a[href]'].map(kind => `${kind}:not([disabled]):not([tabindex="-1"])`).join(', ');
@@ -136,7 +187,7 @@ function onKey(event) {
   if (!opened) return;
   if (event.key === 'Escape') {
     // Something that lies over the sheet, such as a question, closes first.
-    if ([...document.querySelectorAll('[data-layer]')].some(node => Number(node.getAttribute('data-layer')) > LAYER)) return;
+    if (above()) return;
     hold(event);
     swallow(event);
     controls.close();
@@ -149,6 +200,18 @@ function onKey(event) {
     if (at < 0 && active.getAttribute('role') === 'radio') at = all.findIndex(node => node.parentNode === active.parentNode);
     if (at < 0 && event.shiftKey) at = 0;
     (all[(at + (event.shiftKey ? all.length - 1 : 1)) % all.length] || scroller).focus();
+  } else if (['ArrowDown', 'ArrowUp'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    // From row to row. Inside a part the arrows belong to its controls, and in words that are written to the words. From
+    // the empty words they ask for the keyboard in the sheet, beginning at the part that is open.
+    const all = steps(), active = document.activeElement, words = $('words'), down = event.key === 'ArrowDown';
+    let at = all.indexOf(active);
+    if (!all.length || above() || (at < 0 && !(active === words && !words.value))) return;
+    swallow(event);
+    if (at < 0) {
+      const head = sections.find(section => section.id === unfolded)?.head;
+      at = head ? all.indexOf(head) + (down ? 0 : 1) : down ? -1 : 0;
+    }
+    all[(at + (down ? 1 : all.length - 1)) % all.length].focus();
   }
 }
 
@@ -211,8 +274,12 @@ export const controls = {
     });
   },
 
-  section({ id, title, order = 500, mount }) {
-    sections.push({ id, title, order, mount });
+  /**
+   * A part of the sheet. `summary(state)` returns the one line that stands in its row while it is folded; `refresh()`
+   * asks for it again when it tells of something other than the settings.
+   */
+  section({ id, title, order = 500, mount, summary = null }) {
+    sections.push({ id, title, order, mount, summary });
     sections.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
     if (opened) { mountAll(); show(); }
   },
@@ -238,22 +305,30 @@ export const controls = {
     return { refresh: action.refresh };
   },
 
-  /** Asks every button of the dock again how it looks. */
+  /** Asks every button of the dock and every line of a part again how it looks. */
   refresh() {
     for (const action of actions) action.refresh();
+    if (opened) lines();
   },
 
-  /** With `focus` the first control gets it, for whoever opens the sheet by a key. */
-  open({ focus = false } = {}) {
+  /**
+   * Opens the sheet with every part folded, or with the part `section` open. With `focus` a row gets the keyboard, for
+   * whoever opens the sheet by a key.
+   */
+  open({ focus = false, section = null } = {}) {
     build();
+    const fresh = !opened;
     opened = true;
     mountAll();
+    if (fresh || section !== null) unfold(section);
     show();
+    // Once more, now that the part is as long as what it shows makes it.
+    reveal();
     sheet.classList.add('on');
     sheet.setAttribute('data-layer', LAYER);
     this.refresh();
-    // With nothing to change, the sheet itself has the focus, so that Tab is not the canvas's and the arrows scroll.
-    if (focus) (focusable()[0] || scroller).focus({ preventScroll: true });
+    // With nothing in it, the sheet itself has the focus, so that Tab is not the canvas's and the arrows scroll.
+    if (focus) (sections.find(one => one.id === unfolded)?.head || focusable()[0] || scroller).focus({ preventScroll: true });
   },
 
   close() {

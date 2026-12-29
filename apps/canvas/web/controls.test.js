@@ -212,7 +212,7 @@ test('what is being typed stays through news, and a click elsewhere asks for it'
     body.append(...rows);
     return state => rows.forEach(row => row.show(state));
   } });
-  controls.open();
+  controls.open({ section: 'typed' });
   const part = (row, name) => find(row, node => node.classList.contains(name));
   const input = part(rows[0], 'controls-text'), quiet = part(rows[1], 'controls-switch');
   input.tell('pointerdown');
@@ -302,14 +302,10 @@ test('Escape is left to what lies over the sheet, and a key of the sheet holds d
   // What is being composed is not a key of the sheet's.
   expect(key({ key: ',', ctrlKey: true, isComposing: true })).toBe(false);
   controls.close();
-  // With nothing that can be changed, the sheet itself takes the focus, and Tab stays in it.
-  const fixed = settings();
-  fixed.capabilities.saves = false;
-  for (const name of Object.keys(fixed.capabilities.options)) fixed.capabilities.options[name] = option('fixed');
-  controls.hear(fixed);
+  // The key gives the keyboard to the first row, and Tab stays in the sheet.
   key({ key: ',', ctrlKey: true });
-  expect(document.activeElement).toBe(scroller);
-  expect([key({ key: 'Tab' }), document.activeElement]).toEqual([true, scroller]);
+  expect(document.activeElement).toBe(scroller.children[0].children[0].children[0]);
+  expect([key({ key: 'Tab' }), sheet.contains(document.activeElement)]).toEqual([true, true]);
 });
 
 test('a click on the canvas gives the focus back to the words, whatever of the sheet had it', () => {
@@ -410,4 +406,99 @@ test('a change that comes as its answer and as news is told once', () => {
   controls.hear(settings({ run: 9, revision: 2 }));
   end();
   expect(told).toEqual([1, 2]);
+});
+
+/** The row, the line and the body of a part of the sheet. */
+const part = id => {
+  const element = scroller.children.find(section => section.getAttribute('data-section') === id);
+  const head = find(element, node => node.classList.contains('controls-fold'));
+  return { element, head, line: find(head, node => node.classList.contains('controls-summary')), body: element.children[1] };
+};
+const open = () => scroller.children.filter(section => !section.children[1].hidden).map(section => section.getAttribute('data-section'));
+
+test('the sheet opens folded, one part is open at a time, and a folded part says how it stands', () => {
+  controls.section({ id: 'pace', title: 'Pace', order: 5, summary: state => `port ${state.values.port}`, mount(body, { field }) {
+    const row = field({ kind: 'text', label: 'Port', key: 'port' });
+    body.append(row);
+    return state => row.show(state);
+  } });
+  controls.section({ id: 'plain', title: 'Plain', order: 6, mount() {} });
+  controls.open();
+  expect(open()).toEqual([]);
+  const pace = part('pace'), plain = part('plain');
+  expect([pace.head.tagName, pace.head.getAttribute('aria-expanded'), pace.line.textContent, plain.line.textContent]).toEqual(['BUTTON', 'false', 'port 8790', '']);
+  // What is folded away is no stop for Tab.
+  const input = find(pace.body, node => node.tagName === 'INPUT');
+  key({ key: ',', ctrlKey: true });
+  key({ key: ',', ctrlKey: true });
+  const stops = () => { const seen = []; for (let i = 0; i < 40 && !seen.includes(document.activeElement); i++) { seen.push(document.activeElement); key({ key: 'Tab' }); } return seen; };
+  expect(stops().includes(input)).toBe(false);
+  pace.head.tell('click');
+  expect([open(), pace.head.getAttribute('aria-expanded'), pace.element.classList.contains('open')]).toEqual([['pace'], 'true', true]);
+  expect(stops().includes(input)).toBe(true);
+  // Opening another one folds this one, and a focus in it goes to its row.
+  input.focus();
+  plain.head.tell('click');
+  expect([open(), pace.head.getAttribute('aria-expanded'), document.activeElement]).toEqual([['plain'], 'false', pace.head]);
+  plain.head.tell('click');
+  expect(open()).toEqual([]);
+  // The line follows the news.
+  controls.hear(settings({ values: { port: 9000, thinking: 'low', quiet: false } }));
+  expect(pace.line.textContent).toBe('port 9000');
+  // Closed and opened again, it is folded again.
+  pace.head.tell('click');
+  controls.close();
+  controls.open();
+  expect(open()).toEqual([]);
+});
+
+test('opened for a part, the sheet shows that one, and the key gives its row the keyboard', () => {
+  controls.open({ section: 'pace' });
+  expect([open(), document.activeElement]).toEqual([['pace'], words]);
+  // Asked for another part while it is open, it changes to that; asked for nothing, it stays as it is.
+  controls.open({ section: 'plain' });
+  expect(open()).toEqual(['plain']);
+  controls.open();
+  expect(open()).toEqual(['plain']);
+  controls.close();
+  controls.open({ section: 'nowhere' });
+  expect(open()).toEqual([]);
+  controls.close();
+  controls.open({ section: 'pace', focus: true });
+  expect(document.activeElement).toBe(part('pace').head);
+  controls.close();
+  key({ key: ',', ctrlKey: true });
+  expect([open(), document.activeElement]).toEqual([[], scroller.children[0].children[0].children[0]]);
+});
+
+test('the arrows go from row to row, from the empty words too, and leave written words and choices alone', () => {
+  controls.open();
+  const heads = scroller.children.map(section => section.children[0].children[0]);
+  // Words that are being written keep their arrows.
+  words.value = 'two cards';
+  expect([key({ key: 'ArrowDown' }), document.activeElement]).toEqual([false, words]);
+  words.value = '';
+  expect([key({ key: 'ArrowDown' }), document.activeElement]).toEqual([true, heads[0]]);
+  expect([key({ key: 'ArrowDown' }), document.activeElement]).toEqual([true, heads[1]]);
+  expect([key({ key: 'ArrowUp' }), key({ key: 'ArrowUp' }), document.activeElement]).toEqual([true, true, heads.at(-1)]);
+  expect([key({ key: 'ArrowDown' }), document.activeElement]).toEqual([true, heads[0]]);
+  // With a modifier they are somebody else's.
+  expect(key({ key: 'ArrowDown', altKey: true })).toBe(false);
+  // Inside a part they belong to what is in it.
+  part('pace').head.tell('click');
+  const input = find(part('pace').body, node => node.tagName === 'INPUT');
+  input.focus();
+  expect([key({ key: 'ArrowDown' }), document.activeElement]).toEqual([false, input]);
+  // From the words they begin at the part that is open.
+  words.focus();
+  const at = heads.indexOf(part('pace').head);
+  expect([key({ key: 'ArrowUp' }), document.activeElement]).toEqual([true, heads[at]]);
+  words.focus();
+  expect([key({ key: 'ArrowDown' }), document.activeElement]).toEqual([true, heads[at + 1]]);
+  // What lies over the sheet keeps them, and so does a sheet that is closed.
+  layers = [{ getAttribute: () => '40' }];
+  expect(key({ key: 'ArrowDown' })).toBe(false);
+  layers = [];
+  controls.close();
+  expect(key({ key: 'ArrowDown' })).toBe(false);
 });
