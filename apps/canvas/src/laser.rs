@@ -101,20 +101,39 @@ fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-/// The area the closed line encloses.
+/// The area the closed line encloses. Measured from its first point, or a loop far from the origin would lose it.
 fn enclosed(points: &[[f32; 2]]) -> f32 {
+    let Some(&[x, y]) = points.first() else { return 0.0 };
     let next = points.iter().cycle().skip(1);
-    (points.iter().zip(next).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f32>() / 2.0).abs()
+    let twice = points.iter().zip(next).map(|(a, b)| (a[0] - x) * (b[1] - y) - (b[0] - x) * (a[1] - y));
+    (twice.sum::<f32>() / 2.0).abs()
 }
 
-/// Whether a place lies inside the closed line. Where the line crosses itself, what it passes twice is outside.
+/// Whether the closed line goes round a place. What it goes round twice is inside as well: that is emphasis.
 fn inside(points: &[[f32; 2]], [x, y]: [f32; 2]) -> bool {
     let next = points.iter().cycle().skip(1);
-    let crossings = points
-        .iter()
-        .zip(next)
-        .filter(|(a, b)| (a[1] > y) != (b[1] > y) && x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
-    crossings.count() % 2 == 1
+    let crossing = |(a, b): (&[f32; 2], &[f32; 2])| {
+        let right = (a[1] > y) != (b[1] > y) && x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+        if !right {
+            0
+        } else if b[1] > a[1] {
+            1
+        } else {
+            -1
+        }
+    };
+    points.iter().zip(next).map(crossing).sum::<i32>() != 0
+}
+
+/// How many times the line goes round a place.
+fn turns(points: &[[f32; 2]], [x, y]: [f32; 2]) -> f32 {
+    use std::f32::consts::TAU;
+    let angle = |at: &[f32; 2]| (at[1] - y).atan2(at[0] - x);
+    let step = |pair: &[[f32; 2]]| {
+        let turned = angle(&pair[1]) - angle(&pair[0]);
+        turned - TAU * (turned / TAU).round()
+    };
+    (points.windows(2).map(step).sum::<f32>() / TAU).abs()
 }
 
 /// How far the line runs inside a rectangle, and the first of its segments that does.
@@ -173,7 +192,10 @@ pub fn read(points: &[[f32; 2]], zoom: f32, targets: &[Target]) -> Reading {
         return Reading::Point(end(all.center(), NEAR_POINT));
     }
     let gap = apart(first, last);
-    if gap <= GAP * across && enclosed(points) >= ENCLOSED * area(&all) {
+    // A hand that goes round more than once stops anywhere, so its ends say nothing about whether it is a loop.
+    let closes = gap <= GAP * across || turns(points, all.center()) >= 1.0;
+    let held = enclosed(points);
+    if closes && held > 0.0 && held >= ENCLOSED * area(&all) {
         // Most of a thing has to be inside, and its middle: a loop drawn in a hurry cuts corners.
         let probes = |rect: &Rect| {
             let at = [1.0 / 6.0, 0.5, 5.0 / 6.0];
@@ -220,7 +242,7 @@ pub fn read(points: &[[f32; 2]], zoom: f32, targets: &[Target]) -> Reading {
         .filter(|target| !is_end(target) && under.is_none_or(|under| under.name != target.name))
         .filter_map(|target| {
             let (inside, first) = run(points, &target.rect);
-            (inside >= 0.5 * target.rect.w.min(target.rect.h)).then_some((first, target))
+            (inside > 0.0 && inside >= 0.5 * target.rect.w.min(target.rect.h)).then_some((first, target))
         })
         .collect();
     through.sort_by_key(|(first, _)| *first);
@@ -421,9 +443,8 @@ impl Marks {
         let pushed = |mark: &Mark| mark.colour == colour || mark.id == id;
         let gone = kept.marks.iter().filter(|mark| pushed(mark)).map(|mark| mark.id.clone()).collect();
         kept.marks.retain(|mark| !pushed(mark));
-        if let Some(bounds) = bounds {
-            kept.last = Some(Outline { surface: surface.clone(), bounds, closed });
-        }
+        // A stroke over a scene in space has no outline, and the one before it is no longer the last.
+        kept.last = bounds.map(|bounds| Outline { surface: surface.clone(), bounds, closed });
         kept.marks.push(Mark { id, surface, colour, reading, bounds, drawn: now, told: false, shown: shown.clone() });
         Ok((shown, gone))
     }
@@ -531,16 +552,33 @@ fn over(hub: &Hub, gone: Vec<String>, wiped: bool) {
     }
 }
 
-/// A page drew a stroke, or takes all of them back.
+/// Takes every stroke back, for a page or for a word. It happens here, once, and the pages hear what is gone.
+pub fn wipe(hub: &Hub) {
+    over(hub, hub.marks.wipe(), true);
+}
+
+/// A page drew a stroke, or takes all of them back. A stroke is read against what the person sees, which includes
+/// what the assistant is still writing.
 pub fn hear(hub: &Hub, sent: Sent) -> Result<(), String> {
     if sent.wipe {
-        over(hub, hub.marks.wipe(), true);
+        wipe(hub);
         return Ok(());
     }
-    let (shown, gone) = hub.marks.keep(&hub.stage(), sent, Instant::now())?;
-    over(hub, gone, false);
-    hub.tell(shown);
-    Ok(())
+    let id = sent.id.clone();
+    match hub.marks.keep(&hub.picture(), sent, Instant::now()) {
+        Ok((shown, gone)) => {
+            over(hub, gone, false);
+            hub.tell(shown);
+            Ok(())
+        }
+        Err(why) => {
+            // The page that drew it shows it already. Nobody is going to hear of it, so it must not go on glowing.
+            if !id.is_empty() && id.len() <= 40 {
+                over(hub, vec![id], false);
+            }
+            Err(why)
+        }
+    }
 }
 
 /// What the assistant is told about the strokes on these surfaces, along with the next words. The pages hear that it
@@ -613,6 +651,38 @@ mod tests {
         assert_eq!(read(&rough([300.0, 900.0], [90.0, 60.0]), 1.0, &cards()), Reading::Region { near: vec![] });
         let large = [target("g", None, [-400.0, -300.0, 800.0, 600.0])];
         assert_eq!(read(&rough([100.0, 50.0], [60.0, 40.0]), 1.0, &large), Reading::Spot(named("g")));
+    }
+
+    /// An ellipse that wobbles, drawn round this many times.
+    fn round(times: f32, [cx, cy]: [f32; 2], [rx, ry]: [f32; 2]) -> Vec<[f32; 2]> {
+        (0..40)
+            .map(|i| {
+                let angle = i as f32 / 39.0 * times * std::f32::consts::TAU + 0.3;
+                let wobble = 1.0 + 0.06 * (i as f32 * 1.3).sin();
+                [cx + rx * wobble * angle.cos(), cy + ry * wobble * angle.sin()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_loop_drawn_round_more_than_once_is_still_around_what_is_inside_it() {
+        // Twice for emphasis, or an overshoot that stops on the far side: the second card is inside all the same.
+        for times in [1.0, 1.25, 1.5, 1.75, 2.0, 2.2] {
+            let around = round(times, [300.0, 0.0], [130.0, 90.0]);
+            assert_eq!(read(&around, 1.0, &cards()), Reading::Around(vec![named("b")]), "{times}");
+        }
+    }
+
+    #[test]
+    fn a_loop_is_one_wherever_it_is_and_a_line_there_and_back_is_none() {
+        let far = [target("f", None, [500_020.0, 500_020.0, 60.0, 60.0])];
+        let square = [[5e5, 5e5], [500_100.0, 5e5], [500_100.0, 500_100.0], [5e5, 500_100.0], [5e5, 500_010.0]];
+        assert_eq!(read(&square, 1.0, &far), Reading::Around(vec![named("f")]));
+        // Exactly level, out and back: it has no area at all, and neither has the thing it misses.
+        let flat = [[0.0, 300.0], [100.0, 300.0], [0.0, 300.0]];
+        let thin = [target("t", None, [50.0, 900.0, 0.0, 40.0])];
+        let Reading::Stroke { through, .. } = read(&flat, 1.0, &thin) else { panic!("a loop") };
+        assert_eq!(through, vec![]);
     }
 
     #[test]
