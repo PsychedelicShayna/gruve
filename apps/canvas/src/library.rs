@@ -169,6 +169,18 @@ impl Library {
         self.grouped
     }
 
+    /// groups (store): the ids of all documents there are, the open one too if it has no file yet. Nothing is read
+    /// for this, so one that cannot be opened is among them.
+    #[allow(dead_code, reason = "skeleton: the groups ask which canvases there are")]
+    pub(crate) fn ids(&self, hub: &Hub) -> Vec<String> {
+        let mut ids: Vec<String> = self.files().into_iter().map(|(id, ..)| id).collect();
+        let active = hub.doc().0;
+        if !ids.contains(&active) {
+            ids.insert(0, active);
+        }
+        ids
+    }
+
     /// groups (tools): a document that is not open, prepared and locked as for opening, to be changed in its file.
     /// The lock is held for as long as the result lives; the file a person named is locked by the library itself for
     /// as long as it runs. The open document is refused: the hub changes that one.
