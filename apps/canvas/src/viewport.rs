@@ -63,7 +63,8 @@ pub struct Camera {
 }
 
 /// Less than this of a thing in the frame counts as out of view, and more than the rest of it as all of it. A shadow or
-/// a corner past the edge is not worth a word.
+/// a corner past the edge is not worth a word. A thing that fills at least this much of the frame is in view, however
+/// little of it that is: someone close to a large thing sees a part of it, and not nothing.
 const EDGE: f32 = 0.06;
 /// The painter never fits a surface larger than this.
 const LARGEST_FIT: f32 = 1.3;
@@ -175,6 +176,14 @@ impl Sight {
     }
 }
 
+/// How much of a thing a frame shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Within {
+    Full,
+    Part,
+    Not,
+}
+
 /// A sentence about what a page shows of a surface, and whether the assistant would guess wrong without it.
 fn describe(surface: &Surface, report: &Report) -> Option<(String, bool)> {
     let id = &surface.id;
@@ -194,18 +203,19 @@ fn describe(surface: &Surface, report: &Report) -> Option<(String, bool)> {
     let scene = surface.module().paint(surface);
     // A link is in view as far as its ends are, and says nothing more.
     let numbered = |id: &str| surface.thing(id).filter(|thing| !thing.is_link()).map(|thing| thing.n);
-    let mut things: Vec<(u32, f32)> = geometry::of_things(&scene)
-        .into_iter()
-        .filter_map(|(id, rect)| Some((numbered(id)?, geometry::share(&rect, &frame))))
-        .collect();
+    let seen = |rect: &Rect| match geometry::share(rect, &frame) {
+        share if share > 1.0 - EDGE => Within::Full,
+        share if share < EDGE && geometry::cover(rect, &frame) < EDGE => Within::Not,
+        _ => Within::Part,
+    };
+    let mut things: Vec<(u32, Within)> =
+        geometry::of_things(&scene).into_iter().filter_map(|(id, rect)| Some((numbered(id)?, seen(&rect)))).collect();
     if things.is_empty() {
         return None;
     }
     things.sort_by_key(|(n, _)| *n);
-    let numbers =
-        |which: fn(f32) -> bool| runs(&things.iter().map(|(n, share)| (*n, which(*share))).collect::<Vec<_>>());
-    let (full, part, out) =
-        (numbers(|s| s > 1.0 - EDGE), numbers(|s| (EDGE..=1.0 - EDGE).contains(&s)), numbers(|s| s < EDGE));
+    let numbers = |which: Within| runs(&things.iter().map(|(n, seen)| (*n, *seen == which)).collect::<Vec<_>>());
+    let (full, part, out) = (numbers(Within::Full), numbers(Within::Part), numbers(Within::Not));
     let fitted =
         (report.size.w / scene.bounds.w.max(1.0)).min(report.size.h / scene.bounds.h.max(1.0)).min(LARGEST_FIT);
     let zoomed = match zoom / fitted {
@@ -308,32 +318,16 @@ mod tests {
         assert_eq!(sight.news(&stage, &view()), [nothing]);
         sight.forget();
         assert_eq!(sight.news(&stage, &view()), [nothing]);
+        // So close that the card in the middle fills the screen: that is a part of it, and not nothing.
+        sight.keep(&page, looks_at([400.0, 0.0], 40.0));
+        let inside = "On `s` the person sees #2 in part, and not #1, #3. They are zoomed far in.";
+        assert_eq!(sight.news(&stage, &view()), [inside]);
         // Far away, everything is there and small.
         sight.keep(&page, looks_at([400.0, 0.0], 0.2));
         let small = "On `s` the person sees everything. They are zoomed far out, so everything is small.";
         assert_eq!(sight.news(&stage, &view()), [small]);
         // What is not in view is not described.
         assert_eq!(sight.news(&stage, &["other".to_owned()]), [""; 0]);
-    }
-
-    #[test]
-    fn of_several_pages_the_one_that_spoke_last_counts() {
-        let (sight, stage) = (Sight::default(), board());
-        let ((one, own), (other, _others)) = (Page::new(), Page::new());
-        sight.keep(&one, looks_at([400.0, 0.0], 4.0));
-        sight.keep(&other, looks_at([400.0, 0.0], 1.0));
-        // Nobody spoke yet, so the page that reported last is the best guess.
-        assert_eq!(sight.look(&stage, &view()), "\nOn `s` the person sees everything.");
-        sight.speaks(&one);
-        // Looking around in the other one changes nothing about that.
-        sight.keep(&other, looks_at([400.0, 0.0], 1.0));
-        assert!(sight.look(&stage, &view()).contains("zoomed far in"));
-        drop(own);
-        assert_eq!(sight.look(&stage, &view()), "\nOn `s` the person sees everything.");
-        // A page that speaks before it has said what it shows is not described by what another one shows.
-        let (new, _news) = Page::new();
-        sight.speaks(&new);
-        assert_eq!(sight.look(&stage, &view()), "");
     }
 
     #[test]
@@ -356,6 +350,26 @@ mod tests {
         assert_eq!(sight.tell(&stage, &view()), "\nOn `s` the person sees everything.");
         sight.keep(&page, looks_at([1000.0, 0.0], 1.0));
         assert_eq!(sight.news(&stage, &view()).len(), 1);
+    }
+
+    #[test]
+    fn of_several_pages_the_one_that_spoke_last_counts() {
+        let (sight, stage) = (Sight::default(), board());
+        let ((one, own), (other, _others)) = (Page::new(), Page::new());
+        sight.keep(&one, looks_at([400.0, 0.0], 4.0));
+        sight.keep(&other, looks_at([400.0, 0.0], 1.0));
+        // Nobody spoke yet, so the page that reported last is the best guess.
+        assert_eq!(sight.look(&stage, &view()), "\nOn `s` the person sees everything.");
+        sight.speaks(&one);
+        // Looking around in the other one changes nothing about that.
+        sight.keep(&other, looks_at([400.0, 0.0], 1.0));
+        assert!(sight.look(&stage, &view()).contains("zoomed far in"));
+        drop(own);
+        assert_eq!(sight.look(&stage, &view()), "\nOn `s` the person sees everything.");
+        // A page that speaks before it has said what it shows is not described by what another one shows.
+        let (new, _news) = Page::new();
+        sight.speaks(&new);
+        assert_eq!(sight.look(&stage, &view()), "");
     }
 
     #[test]

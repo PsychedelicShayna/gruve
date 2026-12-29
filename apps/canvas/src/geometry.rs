@@ -74,9 +74,20 @@ pub fn of_things(scene: &Scene) -> Vec<(&str, Rect)> {
 /// How much of a rectangle lies inside another, from 0 to 1. A line or a point has the area of a hair around it.
 pub fn share(of: &Rect, inside: &Rect) -> f32 {
     let of = Rect::new(of.x, of.y, of.w.max(1.0), of.h.max(1.0));
-    let wide = of.right().min(inside.right()) - of.x.max(inside.x);
-    let high = of.bottom().min(inside.bottom()) - of.y.max(inside.y);
-    if wide <= 0.0 || high <= 0.0 { 0.0 } else { (wide * high / (of.w * of.h)).min(1.0) }
+    (common(&of, inside) / (of.w * of.h)).min(1.0)
+}
+
+/// How much of a frame a rectangle fills, from 0 to 1. Something large can fill all of a frame that shows little of it.
+pub fn cover(of: &Rect, frame: &Rect) -> f32 {
+    let area = frame.w * frame.h;
+    if area <= 0.0 { 0.0 } else { (common(of, frame) / area).min(1.0) }
+}
+
+/// The area two rectangles have in common.
+fn common(a: &Rect, b: &Rect) -> f32 {
+    let wide = a.right().min(b.right()) - a.x.max(b.x);
+    let high = a.bottom().min(b.bottom()) - a.y.max(b.y);
+    if wide <= 0.0 || high <= 0.0 { 0.0 } else { wide * high }
 }
 
 #[cfg(test)]
