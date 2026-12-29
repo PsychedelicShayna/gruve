@@ -87,7 +87,6 @@ export const numbers = {
     controls.prefs.watch(KEY, become);
     // Another window of this browser has changed it.
     addEventListener('storage', event => { if (event.key === KEY || event.key === null) become(controls.prefs.get(KEY)); });
-    controls.section({ id: 'numbers', title: 'Numbers', order: 300, summary, mount });
     settle();
   },
 
@@ -126,10 +125,13 @@ export const numbers = {
 
 export const summary = () => MODES.find(({ value }) => value === rule.mode).summary;
 
-/** The part of the settings: one row, which is the page's own, so it does not wait for the server. */
-function mount(body, { field }) {
+/**
+ * The row of the settings, in the Voice part: one switch is no part of its own. It is the page's own, so it does not
+ * wait for the server. `field` makes a row as the sheet does; what comes back shows the row again.
+ */
+numbers.mount = function (body, { field }) {
   row = field({ kind: 'choice', label: 'Numbers while speaking', options: MODES, read: () => rule.mode, write: mode => controls.prefs.set(KEY, mode) });
   body.append(row);
   row.show(controls.settings);
-  return state => row.show(state);
-}
+  return () => row.show(controls.settings);
+};

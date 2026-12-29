@@ -63,7 +63,8 @@ export const voiceControls = {
 
   /**
    * `controls` gets the button and the section, `live` is the conversation and `voice` what reads aloud. `later(act,
-   * after)` is the clock. `worker.mount(body)` may add to the section what it says about the model that works.
+   * after)` is the clock. `worker.mount(body)` may add to the section what it says about the model that works, and
+   * `numbers.mount(body, { field })` the row that says when the numbers of the things show.
    */
   start(parts) {
     given = { ...given, ...parts };
@@ -88,6 +89,8 @@ export const voiceControls = {
         });
         const [unread, said] = [0, 1].map(() => Object.assign(document.createElement('p'), { className: 'controls-note' }));
         body.append(aloud, reader, unread, talk, said);
+        // When the numbers show, which are there to be said: see `numbers.js`.
+        const counted = given.numbers?.mount(body, { field });
         // Which model works and which speaks: see `live-model.js`.
         const worker = given.worker?.mount(body);
         redraw = () => {
@@ -98,6 +101,7 @@ export const voiceControls = {
           for (const control of talk.querySelectorAll('button')) control.disabled = !live.there;
           unread.textContent = name ? '' : 'No engine runs, so answers are only written. Voice under Runtime sets one.';
           said.textContent = conversation(phase, live.there);
+          counted?.();
           worker?.({ phase, there: live.there });
         };
         // The sheet may be opened before the server has said anything, and asks nobody then: nothing is left to press

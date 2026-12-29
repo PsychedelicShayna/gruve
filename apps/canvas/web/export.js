@@ -333,7 +333,7 @@ async function page(scene, o) {
  * renderer's own, so `padding` does not count either.
  */
 async function space(scene, o) {
-  const { SpaceView } = await import('./space.js');
+  const { SpaceView, drawingSize, shrink } = await import('./space.js');
   const [width, height] = sides(o, SIZES['1080p']);
   const pixels = Math.min(width / 1440, height / 900), [w, h] = [width / pixels, height / pixels];
   const keep = scene.nodes.map(o.keys ? asked(new Set(o.keys)) : () => true);
@@ -344,6 +344,8 @@ async function space(scene, o) {
   if (o.keys) Object.assign(still.space, room(still));
   const canvas = (o.canvas ?? makeCanvas)(width, height), ctx = canvas.getContext('2d'), back = tone(o.background);
   const view = new SpaceView('export');
+  // All views in space draw on one place, which a picture in 4K makes far larger than the window needs it.
+  const before = drawingSize();
   try {
     view.update(still, 0, false);
     // The page keeps the bottom free for the conversation. Here it is a margin like the ones at the sides.
@@ -359,6 +361,7 @@ async function space(scene, o) {
     paintTitle(ctx, heading(o.title, pixels, 64 * pixels, width, o.measure), o.title);
   } finally {
     view.close();
+    shrink(before);
   }
   return toBlob(canvas, KINDS[o.format] ?? KINDS.png);
 }
@@ -481,8 +484,10 @@ export function asTurned(scene, view) {
   return { ...scene, space: { ...scene.space, view: [aim.yaw, aim.pitch] } };
 }
 
+// The veil has no place of its own in the order of what is painted: it lies where it stands in the page, which is on
+// the picture and under the words. See `choose`.
 const STYLE = `
-#export { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; background: color-mix(in srgb, var(--canvas) 60%, transparent); opacity: 0; transition: opacity .2s; }
+#export { position: fixed; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--canvas) 60%, transparent); opacity: 0; transition: opacity .2s; }
 #export.on { opacity: 1; }
 #export section { display: grid; gap: 4px; min-width: 330px; padding: 20px 16px 16px; border-radius: 22px; background: var(--panel); box-shadow: 0 10px 40px #0005; }
 #export h2 { padding: 0 12px 10px; font: 420 24px/1.2 Newsreader, serif; letter-spacing: -.01em; }
@@ -558,7 +563,11 @@ function choose() {
   sheet.append(box);
   sheet.addEventListener('mousedown', event => event.preventDefault());
   sheet.addEventListener('click', event => { if (event.target === sheet) close(); });
-  document.body.append(sheet);
+  // On the picture and under the words, as Home lies: the veil fills the window, and the buttons of the dock beside the
+  // words must still be there to press while it does.
+  const talk = document.getElementById('talk');
+  if (talk) talk.before(sheet);
+  else document.body.append(sheet);
   // Lists of this layer do not share the page: when another one opens, this one makes way.
   watch = new MutationObserver(() => { if ([...document.querySelectorAll('[data-layer]')].some(other => other !== sheet && Number(other.dataset.layer) === LAYER)) close(); });
   watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-layer'] });

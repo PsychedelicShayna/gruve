@@ -149,13 +149,17 @@ test('what another window of this browser chose counts here as well', () => {
   expect([numbers.shown, numbers.mode]).toEqual([false, 'speaking']);
 });
 
-test('the settings have one row for it, and say the choice in a word when they are folded', () => {
-  const [section] = sections, shown = [], body = { append: row => shown.push(row) };
-  expect([sections.length, section.id, section.title, section.summary()]).toEqual([1, 'numbers', 'Numbers', 'While speaking']);
-  let given;
-  const row = { show() {} };
-  section.mount(body, { field: asked => { given = asked; return row; } });
+test('the settings have one row for it, which the Voice part takes in, and no part of their own', () => {
+  const shown = [], body = { append: row => shown.push(row) };
+  expect(sections).toEqual([]);
+  let given, drawn = 0;
+  const row = { show() { drawn++; } };
+  const again = numbers.mount(body, { field: asked => { given = asked; return row; } });
   expect([shown, given.label, given.options.map(option => option.label), given.read()]).toEqual([[row], 'Numbers while speaking', ['On', 'Always on', 'Off'], 'speaking']);
   given.write('off');
-  expect([given.read(), numbers.shown, section.summary()]).toEqual(['off', false, 'Off']);
+  expect([given.read(), numbers.shown, summary()]).toEqual(['off', false, 'Off']);
+  // The part that holds the row asks it to show itself again together with its own rows.
+  const before = drawn;
+  again();
+  expect(drawn).toBe(before + 1);
 });

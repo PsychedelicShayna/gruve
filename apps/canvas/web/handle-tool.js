@@ -20,6 +20,12 @@ function pointedNodes(view) {
 }
 
 /**
+ * What of a node has the size that a grip gives: all of it, and of a picture the picture itself. The title under a
+ * picture is no part of its size, so the grip stands on the corner of the picture and the middle of the picture stays.
+ */
+export const sizedPart = node => node.shapes?.find(shape => shape.shape === 'image')?.rect ?? node.area;
+
+/**
  * The grip of a view: there is one when exactly one thing is pointed at and that thing has a size. `at` is its place
  * on the screen, on the bottom right corner of the ring around the thing.
  */
@@ -28,7 +34,7 @@ export function grip(view) {
   if (nodes.length !== 1) return null;
   const [node] = nodes;
   if (node.part != null || view.handles?.[node.thing] !== 'size') return null;
-  const [ax, ay, w, h] = node.area, [fx, fy, fw, fh] = view.frame, { x, y, zoom } = view.camera;
+  const [ax, ay, w, h] = sizedPart(node), [fx, fy, fw, fh] = view.frame, { x, y, zoom } = view.camera;
   const corner = [node.at[0] + ax + w, node.at[1] + ay + h];
   return { node, at: [(corner[0] - x) * zoom + fx + fw / 2 + RING, (corner[1] - y) * zoom + fy + fh / 2 + RING] };
 }
@@ -73,7 +79,7 @@ export function handleTool(base, { send, views = () => [], cursor = () => {}, wa
       if (button !== 0) return;
       const held = near(view, screen, node);
       if (held) {
-        const [ax, ay, w, h] = held.node.area, { at } = held.node;
+        const [ax, ay, w, h] = sizedPart(held.node), { at } = held.node;
         const centre = [at[0] + ax + w / 2, at[1] + ay + h / 2];
         // Where the press was beside the corner of the thing itself, so that the corner does not jump to the pointer.
         const slack = [world[0] - (at[0] + ax + w), world[1] - (at[1] + ay + h)];
