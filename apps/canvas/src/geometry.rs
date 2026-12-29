@@ -151,6 +151,15 @@ mod tests {
     }
 
     #[test]
+    fn what_only_touches_a_frame_covers_none_of_it() {
+        let frame = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(cover(&Rect::new(100.0, 0.0, 500.0, 500.0), &frame), 0.0);
+        assert_eq!(cover(&Rect::new(-500.0, -500.0, 1000.0, 1000.0), &frame), 1.0);
+        assert!((cover(&Rect::new(94.0, -500.0, 1000.0, 1000.0), &frame) - 0.06).abs() < 1e-6);
+        assert_eq!(cover(&frame, &Rect::new(0.0, 0.0, 0.0, 100.0)), 0.0);
+    }
+
+    #[test]
     fn what_is_half_outside_has_half_a_share() {
         let frame = Rect::new(0.0, 0.0, 100.0, 100.0);
         assert_eq!(share(&Rect::new(10.0, 10.0, 20.0, 20.0), &frame), 1.0);
