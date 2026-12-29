@@ -12,7 +12,7 @@ use anyhow::Context;
 use tokio::process::{Child, Command};
 
 use super::cdp::Session;
-use super::{SIZE, keep};
+use super::{DENSITY, SIZE, keep};
 
 /// Moves the pipe to where the browser expects it, and then becomes the browser, so that its process is this child.
 const HAND_OVER: &str = r#"exec "$@" 3<&0 4>&1 0</dev/null 1>&2"#;
@@ -28,6 +28,9 @@ pub fn arguments(profile: &Path) -> Vec<String> {
         "--no-default-browser-check".to_owned(),
         "--password-store=basic".to_owned(),
         format!("--window-size={},{}", SIZE[0], SIZE[1]),
+        // The live pictures of a page in hands are as large as the browser draws, whatever the page is laid out as.
+        // Without this they are one pixel per point, and soft when the page fills a window.
+        format!("--force-device-scale-factor={DENSITY}"),
     ];
     arguments.extend(keep::flags());
     arguments.push("about:blank".to_owned());
@@ -86,6 +89,7 @@ mod tests {
         assert!(arguments.contains(&"--remote-debugging-pipe".to_owned()));
         assert!(arguments.contains(&"--user-data-dir=/tmp/fresh".to_owned()));
         assert!(arguments.iter().all(|a| !a.starts_with("--remote-debugging-port")));
+        assert!(arguments.contains(&"--force-device-scale-factor=2".to_owned()));
         assert_eq!(arguments.last().map(String::as_str), Some("about:blank"));
     }
 }
