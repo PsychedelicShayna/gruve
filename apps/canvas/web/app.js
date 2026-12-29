@@ -357,7 +357,7 @@ live.start({
     talk.wake();
   },
 });
-liveModel.start({ controls, works: modelLine, watch: follow => models.watch(follow) });
+liveModel.start({ controls, works: modelLine, later: () => models.later, watch: follow => models.watch(follow) });
 voiceControls.start({ controls, live, voice, worker: liveModel });
 
 talk.start({
