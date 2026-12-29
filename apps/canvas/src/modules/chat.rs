@@ -44,9 +44,9 @@ impl Module for Chat {
     fn guide(&self) -> &'static str {
         "A chat shows one feed, a page of six rows at a time. Open one chat for a feed, and put nothing else on it. Its \
          rows are messages and not things: you do not see them and cannot change them, and the numbers 1 to 6 written \
-         on it are rows of the page as the person sees it. While another surface is in view beside a chat, its rows \
+         on it are rows of the page as the person sees it. While a surface of things is in view beside a chat, its rows \
          are written and said as \"row 1\" to \"row 6\": \"row N\" then means a row of the chat, and a bare number \
-         means a thing on the other surface.\n\
+         means a thing on the other surface. Two chats alone keep bare numbers.\n\
          Example: [{\"op\":\"open\",\"surface\":\"team\",\"module\":\"chat\",\"title\":\"Team\"},\
          {\"kind\":\"feed\",\"id\":\"feed\",\"source\":\"team\"}]"
     }
