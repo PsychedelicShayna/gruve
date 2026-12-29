@@ -48,7 +48,8 @@ export const talk = {
         typed(false);
       }
     });
-    const focus = () => words.focus({ preventScroll: true });
+    // The words have the focus unless the person has moved it into something that may keep it, such as the settings.
+    const focus = () => document.activeElement?.closest?.('[data-keeps-focus]') || words.focus({ preventScroll: true });
     words.addEventListener('blur', () => setTimeout(focus));
     addEventListener('focus', focus);
     focus();
