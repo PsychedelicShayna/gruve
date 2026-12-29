@@ -80,12 +80,48 @@ test('dropped pictures go side by side from where they were dropped', () => {
   expect(images.placing(pictures.slice(1), { surface: 's' })).toEqual([{ kind: 'image', image: hash('b'), surface: 's' }]);
   // On an empty canvas there is nothing to put it on yet.
   expect(images.placing(pictures.slice(1), undefined)).toEqual([
-    { op: 'open', surface: 'pictures', module: 'board', title: 'Pictures' },
+    { op: 'open', surface: expect.stringMatching(/^pictures-[a-z0-9]{6}$/), module: 'board', title: 'Pictures' },
     { kind: 'image', image: hash('b') },
   ]);
+  // A board that was closed or undone cannot be opened again, so each time it is another.
+  expect(images.placing(pictures, undefined)[0].surface).not.toBe(images.placing(pictures, undefined)[0].surface);
+  // A title is as wide as it needs, also under a small picture.
+  const small = [{ asset: hash('a'), size: [24, 24], title: 'Budget' }, { asset: hash('b'), size: [24, 24], title: 'Form' }];
+  expect(images.placing(small, { surface: 's', at: [0, 0] })[1].at).toEqual([204, 0]);
+});
+
+test('pasted words stay words, and a pasted picture is taken and placed', async () => {
+  const heard = {};
+  const sent = [];
+  globalThis.addEventListener = (name, listener) => { heard[name] = listener; };
+  globalThis.fetch = async (address, { body }) => {
+    sent.push(address);
+    if (address === '/assets') return { ok: true, status: 200, json: async () => ({ asset: hash('d'), size: [100, 50] }) };
+    return { ok: false, status: 422, text: async () => typeof body === 'string' && 'Edit 1 is wrong: the surface `s` is full' };
+  };
+  const notices = [];
+  images.start({ front: () => 's', notice: words => notices.push(words), woke() {} });
+  const paste = text => {
+    const event = { prevented: false, preventDefault() { this.prevented = true; }, clipboardData: { files: [{ type: 'image/png', name: 'image.png' }], getData: () => text } };
+    heard.paste(event);
+    return event.prevented;
+  };
+  // A spreadsheet gives its cells as words and as a picture of them.
+  expect([paste('Budget\t12'), sent.length]).toEqual([false, 0]);
+  // The file of this picture was missing, and comes back with the paste.
+  images.picture(hash('d'));
+  asked.at(-1).onerror();
+  expect(images.picture(hash('d'))).toBe(false);
+  expect(paste('')).toBe(true);
+  await new Promise(done => setTimeout(done, 5));
+  expect(sent).toEqual(['/assets', '/edit']);
+  expect(images.picture(hash('d'))).toBe(null);
+  // Why it could not be placed is said as it is, not as if the canvas held no pictures.
+  expect(notices).toEqual(['The canvas could not place the picture. Edit 1 is wrong: the surface `s` is full']);
 });
 
 test('a file name becomes a title only if it says something', () => {
   expect(images.titleOf('budget-chart_final.png')).toBe('budget chart final');
+  expect(images.titleOf('Übersicht-Größen.png')).toBe('Übersicht Größen');
   for (const name of ['IMG_2034.jpeg', 'image.png', 'Screenshot 2031-01-02 at 10.00.00.png', 'a1.gif', '20310102_101500.jpg', '']) expect(images.titleOf(name)).toBe('');
 });

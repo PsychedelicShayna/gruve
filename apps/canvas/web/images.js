@@ -66,32 +66,42 @@ export async function upload(file) {
   }
   if (response.status === 413) throw new Error('That picture is too big for the canvas.');
   if (!response.ok) throw new Error(await response.text() || 'The canvas could not take the picture.');
-  return response.json();
+  const taken = await response.json();
+  // Its file may have been missing until now. Then what could not be had can be had again.
+  if (known.get(taken.asset)?.state === 'gone') {
+    known.delete(taken.asset);
+    wake();
+  }
+  return taken;
 }
 
 /** What a file's name says about its picture. Names that a camera or a clipboard gave say nothing. */
 export function titleOf(name = '') {
   const words = name.replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const says = /[a-z]{3}/i.test(words) && !/^(image|img|dsc|pxl|screenshot|screen shot|photo|picture|untitled|unknown|clipboard|pasted)\b/i.test(words) && !/\d{4,}/.test(words);
+  const says = /\p{L}{3}/u.test(words) && !/^(image|img|dsc|pxl|screenshot|screen shot|photo|picture|untitled|unknown|clipboard|pasted)\b/i.test(words) && !/\d{4,}/.test(words);
   return says ? words.slice(0, 60) : '';
 }
 
 const GAP = 44;
+/** How wide a picture is with its title, which is given this much even under a small picture. */
+const room = ({ size: [wide], title }) => title ? Math.max(wide, 160) : wide;
 
 /**
  * The edits that put pictures on a surface. Dropped ones go side by side from the point, the first centred on it.
- * Without a point the surface finds the room itself. Without a surface there is a board for them.
+ * Without a point the surface finds the room itself. Without a surface there is a board for them, a new one each
+ * time: the canvas does not open again under the same id what was closed or undone.
  */
 export function placing(pictures, { surface, at } = {}) {
   let x = at?.[0];
-  const edits = pictures.map(({ asset, size: [wide], title }, i) => {
-    if (at && i) x += (pictures[i - 1].size[0] + wide) / 2 + GAP;
+  const edits = pictures.map(({ asset, title }, i) => {
+    if (at && i) x += (room(pictures[i - 1]) + room(pictures[i])) / 2 + GAP;
     return { kind: 'image', image: asset, ...(title && { title }), ...(at && { at: [Math.round(x), Math.round(at[1])] }), ...(surface && { surface }) };
   });
-  return surface ? edits : [{ op: 'open', surface: 'pictures', module: 'board', title: 'Pictures' }, ...edits];
+  return surface ? edits : [{ op: 'open', surface: `pictures-${Math.random().toString(36).slice(2, 8).padEnd(6, '0')}`, module: 'board', title: 'Pictures' }, ...edits];
 }
 
-const isPicture = file => /^image\//.test(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+// A file that does not say what it is may be a picture. The canvas knows by its bytes.
+const isPicture = file => !file.type || /^image\//.test(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
 
 async function take(files, target, notice) {
   const taken = [];
@@ -105,8 +115,11 @@ async function take(files, target, notice) {
   }
   if (taken.length) {
     const response = await fetch('/edit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(placing(taken, target)) }).catch(() => null);
-    // The surface says in the assistant's words what it holds. A person needs to hear where pictures can go.
-    if (!response?.ok) problem = response?.status === 422 ? 'This canvas cannot hold pictures. A board or a sketch can.' : 'The canvas could not place the picture.';
+    if (!response?.ok) {
+      const said = response?.status === 422 ? await response.text().catch(() => '') : '';
+      // The surface says in the assistant's words what it holds. A person needs to hear where pictures can go.
+      problem = said.includes('has no kind `image`') ? 'This canvas cannot hold pictures. A board or a sketch can.' : `The canvas could not place the picture. ${said}`.trim();
+    }
   }
   if (problem) notice(problem, 7000);
 }
@@ -131,8 +144,9 @@ export function start({ where, front, notice, woke }) {
     if (!files.length) return notice('Only pictures can be dropped on the canvas.', 5000);
     take(files, where(event.clientX, event.clientY), notice);
   });
-  // Words that are pasted go where they always went.
+  // Words that are pasted go where they always went, also when a picture of them comes along, as from a spreadsheet.
   addEventListener('paste', event => {
+    if (event.clipboardData?.getData('text/plain')) return;
     const files = [...(event.clipboardData?.files || [])].filter(isPicture);
     if (!files.length) return;
     event.preventDefault();
