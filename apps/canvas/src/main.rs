@@ -53,10 +53,12 @@ usage: gruve-canvas [options]
                        $XDG_CONFIG_HOME/gruve/canvas-permissions.json, and nowhere with --no-file
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments, or `off`
   --eager MODE         an experiment: `measure` counts how dictated words come and how long answers take (see
-                       /early), `ready` also prepares the answer while they wait to be sent (default off)
+                       /early), `ready` also prepares the answer while they wait to be sent (default off). With
+                       `ready`, dictated words go to the assistant a moment after they stop coming, also if they are
+                       changed or erased before they are sent, and an answer that is dropped still uses quota
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
 
-The page's settings show all of these. What is changed there for the next start is kept in
+The page's settings show these, except --eager. What is changed there for the next start is kept in
 $XDG_CONFIG_HOME/gruve/canvas-settings.json, and an option given here comes before it for this run.
 With --no-file that file is neither read nor written.
 ";
