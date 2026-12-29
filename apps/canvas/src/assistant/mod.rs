@@ -44,6 +44,9 @@ pub struct Utterance {
     /// The surfaces they had in view. Only the viewport they used knows this for sure; without one it is what is in view
     /// when the words arrive.
     pub view: Option<Vec<String>>,
+    /// The question that was on the screen when these words began, if one was. Only that one can they answer.
+    #[serde(default)]
+    pub question: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -143,7 +146,7 @@ impl Assistant {
         }
         // A microphone that hears the canvas speak must not say yes for the person.
         let speaking = self.voice.as_ref().is_some_and(|voice| voice.busy());
-        if self.authority.hears(&utterance.text, speaking) != Heard::Other {
+        if self.authority.hears(&utterance.text, speaking, utterance.question) != Heard::Other {
             // The assistant does not get these words, so what is pointed at stays for the ones it does get.
             self.hub.tell(json!({"type": "heard", "text": utterance.text.trim()}));
             if let (Some(voice), Some(ear)) = (&self.voice, ear) {
@@ -253,7 +256,7 @@ pub fn is_call(text: &str) -> bool {
 }
 
 /// Gives words back to the viewport that nobody could take, so that they need not be said again.
-pub fn give_back(hub: &Hub, Utterance { text, pointed, view }: &Utterance) {
+pub fn give_back(hub: &Hub, Utterance { text, pointed, view, .. }: &Utterance) {
     hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed, "view": view}));
 }
 

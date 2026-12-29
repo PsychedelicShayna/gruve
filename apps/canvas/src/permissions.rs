@@ -519,11 +519,14 @@ impl Authority {
     }
 
     /// What these words came to. `speaking` is whether the canvas is saying something, which a microphone may hear.
-    pub fn hears(&self, text: &str, speaking: bool) -> Heard {
-        self.hears_at(text, speaking, Instant::now())
+    /// `question` is the question that was shown when the words began, as whoever sends them says. Words answer that
+    /// one and no other: those that began before the question appeared, or under an earlier one, are about something
+    /// else, however late they arrive.
+    pub fn hears(&self, text: &str, speaking: bool, question: Option<u64>) -> Heard {
+        self.hears_at(text, speaking, question, Instant::now())
     }
 
-    fn hears_at(&self, text: &str, speaking: bool, now: Instant) -> Heard {
+    fn hears_at(&self, text: &str, speaking: bool, question: Option<u64>, now: Instant) -> Heard {
         if self.state().damaged && is_reset(text) {
             if speaking {
                 // It writes over a file, so the canvas's own voice must not be what says it.
@@ -536,6 +539,9 @@ impl Authority {
         let shown =
             |first: &Question| first.since.filter(|since| now.duration_since(*since) >= self.settled).map(|_| first.id);
         let Some(id) = self.state().questions.front().and_then(shown) else { return Heard::Other };
+        if question != Some(id) {
+            return Heard::Other;
+        }
         if speaking && answer.allows() {
             return self.unsure();
         }
@@ -744,8 +750,13 @@ mod tests {
         folder.join("canvas-permissions.json")
     }
 
+    /// The question that is open, which is what a page names with words that began under it.
+    fn open(authority: &Authority) -> Option<u64> {
+        authority.state().questions.front().map(|first| first.id)
+    }
+
     fn yes(text: &str, authority: &Authority, now: Instant) -> bool {
-        authority.hears_at(text, false, now) == Heard::Taken
+        authority.hears_at(text, false, open(authority), now) == Heard::Taken
     }
 
     /// As if the question had been there for a while.
@@ -848,20 +859,20 @@ mod tests {
             // It is somebody's file. Whatever is changed now holds, but is not written over it.
             authority.set(Kind::Canvases, Decision::Ask);
             assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
-            assert_eq!(authority.hears("yes", false), Heard::Other);
-            assert_eq!(authority.hears("please reset my permissions", false), Heard::Other);
+            assert_eq!(authority.hears("yes", false, None), Heard::Other);
+            assert_eq!(authority.hears("please reset my permissions", false, None), Heard::Other);
             // Not from the canvas's own voice: nothing is written over, and what was set stays.
-            assert_eq!(authority.hears("reset permissions", true), Heard::Unsure);
+            assert_eq!(authority.hears("reset permissions", true, None), Heard::Unsure);
             assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
             assert_eq!(std::fs::read_to_string(&file).unwrap(), broken, "{name}");
             // Until the person resets: then it is the default again, and that is kept.
-            assert_eq!(authority.hears("Reset permissions.", false), Heard::Taken);
+            assert_eq!(authority.hears("Reset permissions.", false, None), Heard::Taken);
             assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Deny);
             assert_eq!(problems(&authority), 0);
             let kept: Policy = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
             assert_eq!(kept, Policy::default());
             // Only then do these words belong to the assistant again.
-            assert_eq!(authority.hears("reset permissions", false), Heard::Other);
+            assert_eq!(authority.hears("reset permissions", false, None), Heard::Other);
         }
     }
 
@@ -1143,7 +1154,7 @@ mod tests {
         authority.set(Kind::Paint, Decision::Ask);
         let mut answered = authority.ask(Operation::Paint, "");
         // Words that were on their way when it appeared may be about something else.
-        assert_eq!(authority.hears("yes", false), Heard::Other);
+        assert_eq!(authority.hears("yes", false, Some(1)), Heard::Other);
         assert!(!yes("yes", &authority, Instant::now() + SETTLED - Duration::from_millis(1)));
         assert!(!yes("yes, and make it red", &authority, later()));
         assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
@@ -1158,6 +1169,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn words_answer_only_the_question_that_was_shown_when_they_began() {
+        let (authority, _viewport) = fresh();
+        authority.set(Kind::Canvases, Decision::Ask);
+        let mut first = authority.ask(Operation::ReadCanvas, "budget");
+        let mut second = authority.ask(Operation::OpenCanvas, "plan");
+        let heard = |text: &str, question| authority.hears_at(text, false, question, later());
+        // Words that began with no question on the screen, or that do not say which, are for the assistant.
+        assert_eq!(heard("yes", None), Heard::Other);
+        // So are words for a question that is not there yet, or that waits behind the one that is shown.
+        assert_eq!(heard("always", Some(2)), Heard::Other);
+        assert_eq!(heard("never", Some(7)), Heard::Other);
+        assert_eq!(first.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(heard("yes", Some(1)), Heard::Taken);
+        assert_eq!(first.await, Ok(Verdict::Yes));
+        // The next question is another one. A yes that began under the first is not a yes to it, and neither is a no.
+        assert_eq!(heard("always", Some(1)), Heard::Other);
+        assert_eq!(heard("no", Some(1)), Heard::Other);
+        assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(authority.authorize(Operation::OpenCanvas, "plan"), Decision::Ask);
+        assert_eq!(heard("no", Some(2)), Heard::Taken);
+        assert_eq!(second.await, Ok(Verdict::No));
+    }
+
+    #[tokio::test]
     async fn while_the_canvas_speaks_a_no_counts_and_a_yes_does_not() {
         let (authority, mut viewport) = fresh();
         authority.set(Kind::Paint, Decision::Ask);
@@ -1165,14 +1200,14 @@ mod tests {
         told(&mut viewport);
         // It may be the canvas's own voice. The words are kept from the assistant, and the person is told.
         for words in ["yes", "always"] {
-            assert_eq!(authority.hears_at(words, true, later()), Heard::Unsure);
+            assert_eq!(authority.hears_at(words, true, Some(1), later()), Heard::Unsure);
             assert_eq!(told(&mut viewport)[0]["type"], "problem");
         }
         assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
         // Other words are for the assistant, as ever.
-        assert_eq!(authority.hears_at("make it red", true, later()), Heard::Other);
+        assert_eq!(authority.hears_at("make it red", true, Some(1), later()), Heard::Other);
         // A no is safe whoever says it, but then "never" is not kept.
-        assert_eq!(authority.hears_at("never", true, later()), Heard::Taken);
+        assert_eq!(authority.hears_at("never", true, Some(1), later()), Heard::Taken);
         assert_eq!(answered.await, Ok(Verdict::No));
         assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Ask);
     }
