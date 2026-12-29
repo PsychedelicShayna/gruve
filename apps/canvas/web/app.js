@@ -136,6 +136,8 @@ function arrange() {
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);
+    // Beside another surface a heading wraps inside its own frame, so that the kind at its end stays in view.
+    title.style.maxWidth = shown.length > 1 ? `${all[i][2]}px` : '';
   });
   wake();
 }
