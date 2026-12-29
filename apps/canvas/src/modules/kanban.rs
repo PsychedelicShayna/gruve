@@ -248,7 +248,8 @@ fn put_tasks(surface: &Surface, ids: &[&str], x: f32, down: f32) -> Vec<Value> {
         .map(|(_, pos)| pos[1])
         .collect();
     rest.sort_by(f32::total_cmp);
-    let first = rest.iter().filter(|y| **y < front).count();
+    // Exactly on a middle is not beyond it, whichever way the run goes.
+    let first = rest.iter().filter(|y| **y < front || (down < 0.0 && **y == front)).count();
     let places = between(first.checked_sub(1).map(|i| rest[i]), rest.get(first).copied(), run.len());
     let put = |(task, y): (&Thing, f32)| json!({"op": "set", "id": task.id, "column": column.id, "at": [x, y]});
     run.iter().map(|(task, _)| *task).zip(places).map(put).collect()
@@ -860,6 +861,9 @@ mod tests {
         assert_eq!(order(&carried(&["b", "a"], [0.0, row * 1.2]), "todo"), "cabe");
         // c and e, which are not neighbours, dragged to the top by the lower one.
         assert_eq!(order(&carried(&["e", "c"], [0.0, -row * 3.5]), "todo"), "ceab");
+        // Exactly on the middle of the next task is not past it, going down or going up.
+        assert_eq!(order(&carried(&["a", "b"], [0.0, y("c") - y("b")]), "todo"), "abce");
+        assert_eq!(order(&carried(&["c", "e"], [0.0, y("b") - y("c")]), "todo"), "abce");
         // Into another column, above and below what is there.
         let across = surface.thing("done").unwrap().pos.unwrap()[0] - surface.thing("todo").unwrap().pos.unwrap()[0];
         let over = carried(&["b", "c"], [across, -row * 2.0]);
