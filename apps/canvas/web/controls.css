@@ -21,6 +21,9 @@
 /* In a narrow window the colour alone says it, and the words keep their room. */
 @media (max-width: 560px) { .dock-button[data-says]:not([hidden]) { width: 56px; padding: 0; display: grid; } .dock-button[data-says]::after { content: none; } }
 @media (prefers-reduced-motion: reduce) { .dock-button[data-state="ringing"] { animation: none; } }
+/* The loudspeaker of the mute button has waves while it can be heard, and a cross while it cannot. */
+.dock-button .mute-none, .dock-button.on .mute-sound { display: none; }
+.dock-button.on .mute-none { display: inline; }
 
 /* The sheet is no window of its own: the picture stays, and so does the focus in the words. */
 #controls { position: fixed; left: 26px; bottom: 96px; width: min(560px, calc(100vw - 52px)); max-height: calc(100vh - 112px); display: flex; overflow: hidden; border-radius: 22px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }

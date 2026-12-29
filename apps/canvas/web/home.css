@@ -1,0 +1,20 @@
+/* Home: the canvases to choose from. It lies on the picture and under the words, so talking goes on as everywhere. */
+#home { position: fixed; inset: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; padding: 0 34px 220px; background: var(--canvas); opacity: 0; visibility: hidden; transition: opacity .25s, visibility 0s .25s; }
+#home.on { opacity: 1; visibility: visible; transition: opacity .25s; }
+#home header { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; padding: 26px 0 30px; }
+#home h2 { font: 420 27px/1.2 Newsreader, serif; letter-spacing: -.01em; }
+#home header p { font-size: 15px; color: var(--soft); text-align: right; }
+#home .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 24px; }
+/* All of a tile is the target, so that it takes no aiming. */
+#home .tile { display: grid; grid-template-rows: auto 1fr; gap: 12px; padding: 10px 10px 14px; border: 0; border-radius: 24px; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; outline: 2px solid transparent; transition: outline-color .15s; }
+#home .tile:hover, #home .tile:focus-visible, #home .tile.open { outline-color: color-mix(in srgb, var(--ink) 22%, transparent); }
+#home .tile:hover, #home .tile:focus-visible { outline-color: var(--ink); }
+#home .tile[disabled] { cursor: default; opacity: .55; outline-color: transparent; }
+#home .picture { display: grid; place-items: center; aspect-ratio: 16 / 10; width: 100%; border-radius: 18px; background: var(--panel); overflow: hidden; font: 360 30px/1.15 Newsreader, serif; color: var(--soft); text-align: center; }
+#home .picture canvas { width: 100%; height: 100%; }
+#home .about { display: flex; align-items: center; gap: 14px; padding: 0 8px; min-width: 0; }
+#home .n { flex: none; min-width: 30px; font: 400 34px/1 Newsreader, serif; color: var(--soft); text-align: center; }
+#home .what { display: grid; min-width: 0; }
+#home .what b { font-weight: 500; font-size: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#home .what small { font-size: 15px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#home .new .picture { background: none; border: 2px dashed color-mix(in srgb, var(--soft) 55%, transparent); font-size: 54px; }
