@@ -1,0 +1,65 @@
+// Run with `bun test web`.
+import { expect, test } from 'bun:test';
+
+// What the modules use of a browser.
+globalThis.matchMedia = () => ({ matches: true });
+globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
+const { hint, line, pressed, when } = await import('./home.js');
+const { framing } = await import('./preview.js');
+
+const at = (...date) => new Date(...date).getTime();
+const canvases = [{ id: 'a', n: 1 }, { id: 'b', n: 2 }, { id: 'broken', problem: 'damaged' }];
+
+test('the line under a title says when it changed and what it holds', () => {
+  const now = at(2026, 4, 20, 16, 0);
+  expect(line({ changed: at(2026, 4, 20, 14, 5), kinds: ['board', 'chart'] }, false, now)).toBe('today 14:05 · board, chart');
+  expect(line({ changed: at(2026, 4, 19, 23, 59), kinds: ['board'] }, true, now)).toBe('yesterday 23:59 · board · open now');
+  expect(line({ changed: at(2026, 4, 20, 9, 0), kinds: [] }, false, now)).toBe('today 09:00 · empty');
+  expect(line({ changed: 0, problem: 'damaged' }, false, now)).toBe('cannot be opened');
+});
+
+test('an older day is a date, with its year when that is another one', () => {
+  const now = at(2026, 4, 20, 0, 10);
+  expect(when(at(2026, 4, 19, 23, 50), now)).toBe('yesterday 23:50');
+  expect(when(at(2026, 2, 3, 12, 0), now)).toBe('3 Mar');
+  expect(when(at(2025, 11, 31, 12, 0), now)).toBe('31 Dec 2025');
+});
+
+test('a digit opens the canvas with that number only while nothing is typed', () => {
+  const state = { on: true, typed: '', canvases };
+  expect(pressed({ key: '2' }, state)).toEqual({ open: 'b' });
+  // In the middle of a sentence it is a word.
+  expect(pressed({ key: '2' }, { ...state, typed: 'add ' })).toBeUndefined();
+  expect(pressed({ key: '2' }, { ...state, on: false })).toBeUndefined();
+  expect(pressed({ key: '2', ctrlKey: true }, state)).toBeUndefined();
+  // A number that nothing has opens nothing, and is not typed into the words either.
+  expect(pressed({ key: '3' }, state)).toBe('nothing');
+  expect(pressed({ key: '0' }, state)).toBeUndefined();
+});
+
+test('the Home key shows it, and Escape and Tab stay with it while it is there', () => {
+  const off = { on: false, typed: '', canvases };
+  expect(pressed({ key: 'Home' }, off)).toBe('show');
+  // In words, the key moves the caret, unless Ctrl says otherwise.
+  expect(pressed({ key: 'Home' }, { ...off, typed: 'add a card' })).toBeUndefined();
+  expect(pressed({ key: 'Home', ctrlKey: true }, { ...off, typed: 'add a card' })).toBe('show');
+  expect(pressed({ key: 'Escape' }, off)).toBeUndefined();
+  expect(pressed({ key: 'Tab' }, off)).toBeUndefined();
+  const on = { ...off, on: true };
+  expect(pressed({ key: 'Escape' }, on)).toBe('hide');
+  expect(pressed({ key: 'Tab' }, on)).toBe('nothing');
+});
+
+test('the example to say names a number that is there', () => {
+  expect(hint(canvases, true)).toBe('Say “open two” or “new canvas”');
+  expect(hint([canvases[0]], true)).toBe('Say “open one” or “new canvas”');
+  expect(hint(canvases, false)).toBe('Say “open two”');
+  expect(hint([], false)).toBe('');
+});
+
+test('a small picture holds all of a scene, in the middle', () => {
+  expect(framing([0, 0, 600, 100], 320, 200)).toEqual({ x: 300, y: 50, zoom: 292 / 600 });
+  expect(framing([-50, -400, 100, 800], 320, 200)).toEqual({ x: 0, y: 0, zoom: 172 / 800 });
+  // A single small thing is not blown up to fill it.
+  expect(framing([0, 0, 10, 10], 320, 200).zoom).toBe(1.3);
+});

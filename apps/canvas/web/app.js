@@ -7,11 +7,12 @@ import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { live } from './live.js';
+import { home } from './home.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
-let shown = [], surfaces = [];
+let shown = [], surfaces = [], doc;
 let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
 /** What is talked about lights up at that moment. */
@@ -75,12 +76,15 @@ const DO = {
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+  home: () => home.show(),
+  'no-home': () => home.hide(),
 };
 
 /** Returns whether there is a connection to send it on. */
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
-  socket.send(JSON.stringify(message));
+  // Which canvas this is about, in case another one is opened before it arrives.
+  socket.send(JSON.stringify({ ...message, doc }));
   return true;
 }
 
@@ -95,6 +99,10 @@ function notice(text, duration) {
 // ---------- surfaces ----------
 function update(message) {
   const now = performance.now();
+  // Another canvas shares nothing with this one, not even where the same name stood.
+  if (message.doc !== doc) { views.forEach(view => view.close()); views.clear(); }
+  doc = message.doc;
+  home.stage(message);
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
   const drop = id => { views.get(id)?.close(); views.delete(id); };
@@ -342,6 +350,7 @@ addEventListener('keydown', event => {
   }
 });
 
+home.start({ notice });
 addEventListener('resize', arrange);
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);
