@@ -9,6 +9,7 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde_json::{Map, Value, json};
@@ -182,6 +183,8 @@ pub struct Settings {
     specs: Vec<&'static Spec>,
     state: Mutex<State>,
     changes: watch::Sender<Arc<Values>>,
+    /// Which run of the canvas this is. A page tells the pictures of one run apart by their `revision`.
+    run: u64,
 }
 
 #[derive(Clone, Default)]
@@ -198,6 +201,9 @@ struct State {
     broken: Option<String>,
     /// Settings that apply in another way than their `Spec` says, and the choices they have instead.
     promoted: HashMap<&'static str, (Applies, Option<Vec<String>>)>,
+    /// How many times the settings have changed in this run. Pages get news and answers by two ways, and tell by this
+    /// which is the newer.
+    revision: u64,
 }
 
 impl State {
@@ -238,7 +244,10 @@ impl Settings {
             state.from.insert(spec.key, from);
         }
         let changes = watch::Sender::new(Arc::new(state.running.clone()));
-        Self { hub, path, specs, state: Mutex::new(state), changes }
+        let run = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
+        Self { hub, path, specs, state: Mutex::new(state), changes, run }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -263,7 +272,9 @@ impl Settings {
     /// Something else runs than what was asked for, for example because a saved engine is not installed any more.
     pub fn runs(&self, key: &str, value: Value) {
         if let Some(spec) = self.spec(key) {
-            self.state().running.insert(spec.key.into(), value);
+            let mut state = self.state();
+            state.running.insert(spec.key.into(), value);
+            state.revision += 1;
         }
     }
 
@@ -275,6 +286,7 @@ impl Settings {
         let message = {
             let mut state = self.state();
             state.promoted.insert(spec.key, (applies, choices));
+            state.revision += 1;
             self.message_of(&state)
         };
         self.hub.tell(message);
@@ -288,6 +300,17 @@ impl Settings {
             return Err((String::new(), problem.clone()));
         }
         let mut next = state.clone();
+        // Every canvas of this person keeps its settings in the one file, so another may have written since it was read.
+        // Only what this patch names changes in it.
+        if let Some(path) = &self.path {
+            let file = read(path).map_err(|problem| (String::new(), format!("{problem} Nothing was changed.")))?;
+            if file != next.file {
+                next.saved = self.valid(&file);
+                next.file = file;
+            }
+        }
+        let before = next.file.clone();
+        next.revision += 1;
         for (key, value) in patch {
             let refuse = |problem: String| (key.clone(), problem);
             let spec = self.spec(key).ok_or_else(|| refuse(format!("There is no setting called `{key}`.")))?;
@@ -298,23 +321,29 @@ impl Settings {
                 _ => {}
             }
             let value = if value.is_null() { None } else { Some((spec.check)(value).map_err(refuse)?) };
+            // Without a file a change lasts for this run, and the next start knows nothing of it.
             match &value {
-                Some(value) => {
+                Some(value) if self.path.is_some() => {
                     next.saved.insert(key.clone(), value.clone());
                     next.file.insert(key.clone(), value.clone());
                 }
+                Some(_) => {}
                 None => {
                     next.saved.remove(key);
                     next.file.remove(key);
                 }
             }
             if applies == Applies::Live {
-                let from = if value.is_some() && self.path.is_some() { "saved" } else { "default" };
+                let from = match (&value, self.path.is_some()) {
+                    (Some(_), true) => "saved",
+                    (Some(_), false) => "this-run",
+                    (None, _) => "default",
+                };
                 next.from.insert(spec.key, from);
                 next.running.insert(key.clone(), value.unwrap_or_else(spec.default));
             }
         }
-        if let Some(path) = self.path.as_deref().filter(|_| next.file != state.file) {
+        if let Some(path) = self.path.as_deref().filter(|_| next.file != before) {
             write(path, &next.file)
                 .map_err(|problem| (String::new(), format!("The settings could not be saved: {problem:#}")))?;
         }
@@ -327,6 +356,12 @@ impl Settings {
         drop(state);
         self.hub.tell(message.clone());
         Ok(message)
+    }
+
+    /// What of a file's content is a setting that can be saved, and valid.
+    fn valid(&self, file: &Values) -> Values {
+        let known = self.specs.iter().filter(|spec| spec.applies != Applies::Fixed);
+        known.filter_map(|spec| Some((spec.key.to_owned(), (spec.check)(file.get(spec.key)?).ok()?))).collect()
     }
 
     /// What a page gets when it connects and after every change.
@@ -344,9 +379,10 @@ impl Settings {
                 "flag": spec.flag,
                 "command": command(spec, &running),
             });
-            // What the next start uses if its command line does not say otherwise.
+            // What the next start uses if its command line does not say otherwise. A setting that changes at once has
+            // only what runs.
             let next = state.saved.get(spec.key).cloned().unwrap_or_else(spec.default);
-            if next != running && state.applies(spec) != Applies::Fixed {
+            if next != running && state.applies(spec) == Applies::NextStart {
                 option["next"] = next;
             }
             let promoted = state.promoted.get(spec.key).and_then(|(_, choices)| choices.clone());
@@ -360,6 +396,8 @@ impl Settings {
         let file = self.path.as_ref().map(|path| path.display().to_string());
         json!({
             "type": "settings",
+            "run": self.run,
+            "revision": state.revision,
             "values": state.running,
             "capabilities": {"saves": saves, "file": file, "options": options},
         })
@@ -390,12 +428,13 @@ pub fn default_path() -> Option<PathBuf> {
 
 /// A file that is not there yet holds nothing.
 fn read(path: &Path) -> Result<Values, String> {
-    if !path.exists() {
-        return Ok(Values::new());
-    }
     let unreadable =
         |problem: String| format!("{} is not a settings file that can be read: {problem}.", path.display());
-    let text = std::fs::read_to_string(path).map_err(|e| unreadable(e.to_string()))?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => return Ok(Values::new()),
+        Err(problem) => return Err(unreadable(problem.to_string())),
+    };
     match serde_json::from_str(&text) {
         Ok(Value::Object(file)) => Ok(file),
         Ok(_) => Err(unreadable("it is not a list of settings".into())),
@@ -410,7 +449,8 @@ fn write(path: &Path, file: &Values) -> anyhow::Result<()> {
             std::fs::create_dir_all(folder)?;
         }
         let mut name = path.as_os_str().to_owned();
-        name.push(".partial");
+        // Two canvases that save at the same moment do not write into each other's file.
+        name.push(format!(".{}.partial", std::process::id()));
         let partial = PathBuf::from(name);
         let mode = std::fs::metadata(path).map_or(0o600, |file| file.permissions().mode() & 0o777);
         let mut new = File::options().create(true).truncate(true).write(true).mode(0o600).open(&partial)?;
@@ -628,6 +668,40 @@ mod tests {
         assert_eq!((&option["applies"], &option["choices"]), (&json!("live"), &json!(["one/a", "two/b"])));
         patch(&settings, json!({"model": "two/b"})).unwrap();
         assert_eq!(settings.get("model"), json!("two/b"));
+    }
+
+    #[test]
+    fn a_live_setting_of_the_command_line_shows_only_what_runs() {
+        let settings = open(None, json!({"pace": "brisk"}));
+        let pace = option(&settings, "pace");
+        assert_eq!(
+            (settings.get("pace"), &pace["from"], pace.get("next")),
+            (json!("brisk"), &json!("command-line"), None)
+        );
+        // A change without a file lasts for this run, and is neither saved nor the default.
+        let before = settings.message()["revision"].as_u64().unwrap();
+        patch(&settings, json!({"pace": "calm"})).unwrap();
+        patch(&settings, json!({"pace": "brisk"})).unwrap();
+        let pace = option(&settings, "pace");
+        assert_eq!((&pace["from"], pace.get("next")), (&json!("this-run"), None));
+        assert_eq!(settings.message()["revision"], json!(before + 2));
+    }
+
+    #[test]
+    fn what_another_canvas_saved_in_the_meantime_is_kept() {
+        let path = place("shared");
+        let (one, other) = (open(Some(&path), json!({})), open(Some(&path), json!({})));
+        patch(&other, json!({"model": "provider/model"})).unwrap();
+        patch(&one, json!({"port": 9001})).unwrap();
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file, json!({"model": "provider/model", "port": 9001}));
+        assert_eq!(option(&one, "model")["next"], json!("provider/model"));
+        // A file that has been broken since is not written over.
+        keep(&path, "{ not settings");
+        let (key, problem) = patch(&one, json!({"port": 9002})).unwrap_err();
+        assert!(key.is_empty() && problem.contains("Nothing was changed"), "{problem}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not settings");
+        tidy(&path);
     }
 
     #[test]

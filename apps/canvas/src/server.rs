@@ -273,7 +273,11 @@ async fn talk(
                 change = changes.recv() => match change {
                     Ok(message) => next.push(message),
                     // Every picture is a whole one, so a slow viewport can skip to the present.
-                    Err(RecvError::Lagged(_)) => (next, changes) = app.hub.watch(),
+                    Err(RecvError::Lagged(_)) => {
+                        (next, changes) = app.hub.watch();
+                        // The settings may have been among what was skipped.
+                        next.push(app.settings.message().to_string().into());
+                    }
                     Err(RecvError::Closed) => return,
                 },
                 Some(message) = own.recv() => next.push(message),
