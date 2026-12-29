@@ -29,9 +29,8 @@ pub fn find(text: &str) -> Option<Action> {
         "voice off" | "mute" => Action::Viewport("silent"),
         "voice on" | "unmute" => Action::Viewport("aloud"),
         "dark" | "dark mode" | "lights off" => Action::Viewport("dark"),
-        "connect" | "connect things" | "connect mode" | "link mode" | "draw links" | "draw a link"
-        | "draw connections" => Action::Viewport("connect"),
-        "stop connecting" | "done connecting" | "connect off" => Action::Viewport("no-connect"),
+        "connect" => Action::Viewport("connect"),
+        "connect off" | "done connecting" => Action::Viewport("no-connect"),
         "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
         "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
         _ => return None,
@@ -48,8 +47,10 @@ mod tests {
             assert_eq!(find(text), Some(Action::Undo), "{text}");
         }
         assert_eq!(find("Show the numbers."), Some(Action::Viewport("numbers")));
-        assert_eq!(find("Draw connections, please."), Some(Action::Viewport("connect")));
-        assert_eq!(find("Done connecting."), Some(Action::Viewport("no-connect")));
+        assert_eq!(find("Connect, please."), Some(Action::Viewport("connect")));
+        for text in ["Connect off.", "Done connecting."] {
+            assert_eq!(find(text), Some(Action::Viewport("no-connect")), "{text}");
+        }
     }
 
     #[test]
