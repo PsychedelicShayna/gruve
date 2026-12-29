@@ -36,8 +36,10 @@ export const talk = {
     });
     words.addEventListener('keydown', event => {
       if (MODIFIERS.includes(event.key)) return;
-      snuff(event.key === 'Tab' ? 'tab' : 'key');
-      if (event.key === 'Enter' && !event.isComposing) send();
+      // Enter sends the words as they are, which stops nothing.
+      const sends = event.key === 'Enter' && !event.isComposing;
+      snuff(sends ? undefined : event.key === 'Tab' ? 'tab' : 'key');
+      if (sends) send();
       if (event.key === 'Escape') {
         // Stopping comes first, and keeps what was dictated in the meantime.
         const stops = busy || Boolean(saying) || voice.busy || waits;
