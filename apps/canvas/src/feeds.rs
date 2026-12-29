@@ -13,10 +13,15 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use serde::Deserialize;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::Notify;
 
 use crate::hub::Hub;
 
@@ -132,7 +137,8 @@ pub struct Page {
     pub rev: u64,
     /// The feed's name.
     pub source: String,
-    /// The feed was started with the canvas, and its program runs.
+    /// The feed was started with the canvas, and its program runs or has finished. Not while a program that stopped
+    /// waits to be started again, and never for one that cannot run.
     pub connected: bool,
     /// The time of the oldest message that is kept.
     pub since: Option<String>,
@@ -185,6 +191,13 @@ pub const KEPT: usize = 1000;
 
 /// What the kept rows of a feed may weigh together, so that long messages go earlier than short ones.
 pub const KEPT_BYTES: usize = 4 * 1024 * 1024;
+
+/// The pause before a source that stopped is started again. It doubles with every stop, up to `LONGEST_PAUSE`.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+
+/// The windows hear of new messages at most this often, however fast a source prints.
+const BETWEEN_PICTURES: Duration = Duration::from_millis(100);
 
 fn weight(row: &Row) -> usize {
     row.id.len() + row.from.len() + row.text.len() + row.at.as_ref().map_or(0, String::len)
@@ -443,18 +456,158 @@ impl Feeds {
     }
 }
 
-/// Starts the feeds that were named at startup, each with its program. From then on the hub's store has them.
-// skeleton (store): the feeds are there, and no program is started yet. Each is to be a child that is read line by line,
-// started again with a growing pause unless it ended with 0, with a gap noted and `Hub::refresh` after what it printed.
+/// Starts the feeds that were named at startup, each with its program, inside the runtime. From then on the hub's store
+/// has them, whether or not their programs can run.
 pub fn start(hub: &Arc<Hub>, sources: Vec<Source>) {
-    let feeds = hub.feeds();
+    start_with(hub, sources, FIRST_PAUSE);
+}
+
+fn start_with(hub: &Arc<Hub>, sources: Vec<Source>, pause: Duration) {
+    let (feeds, news) = (hub.feeds(), Arc::new(Notify::new()));
+    let mut any = false;
     for source in sources {
-        feeds.add(&source.name);
+        if feeds.names().contains(&source.name) {
+            eprintln!("feed {}: named twice, and only the first is started", source.name);
+            continue;
+        }
+        feeds.connect(&source.name, false);
+        tokio::spawn(run(feeds.clone(), source, news.clone(), pause));
+        any = true;
+    }
+    if !any {
+        return;
+    }
+    // One picture for whatever came in the meantime, and never while the store is locked.
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        loop {
+            news.notified().await;
+            hub.refresh();
+            tokio::time::sleep(BETWEEN_PICTURES).await;
+        }
+    });
+}
+
+/// Runs the program of a feed for as long as the canvas does, and starts it again when it stops, unless it finished
+/// (0) or cannot run as it is set up (2, or a program that cannot be started).
+async fn run(feeds: Arc<Feeds>, source: Source, news: Arc<Notify>, first: Duration) {
+    let name = source.name.as_str();
+    let mut pause = first;
+    loop {
+        let began = Instant::now();
+        let ended = play(&feeds, &source, &news).await;
+        let again = match ended {
+            // What a finished source printed is whole, and stays as it is.
+            Ok(Some(0)) => return,
+            Ok(Some(2)) => {
+                eprintln!("feed {name}: cannot run as it is set up, and is not connected");
+                false
+            }
+            Err(error) => {
+                eprintln!("feed {name}: {} cannot be started: {error}", source.command[0]);
+                false
+            }
+            Ok(_) => {
+                eprintln!("feed {name}: stopped, and starts again in {pause:?}");
+                true
+            }
+        };
+        feeds.connect(name, false);
+        if again {
+            feeds.gap(name);
+        }
+        news.notify_one();
+        if !again {
+            return;
+        }
+        tokio::time::sleep(pause).await;
+        // A source that ran for a good while is not one that keeps falling over.
+        pause = if began.elapsed() > LONGEST_PAUSE + pause { first } else { (pause * 2).min(LONGEST_PAUSE) };
+    }
+}
+
+/// Runs the program once and takes in what it prints. Returns how it ended.
+async fn play(feeds: &Feeds, source: &Source, news: &Notify) -> std::io::Result<Option<i32>> {
+    let name = source.name.as_str();
+    let mut child = Command::new(&source.command[0])
+        .args(&source.command[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    feeds.connect(name, true);
+    news.notify_one();
+    if let Some(errors) = child.stderr.take() {
+        tokio::spawn(pass_on(name.to_owned(), BufReader::new(errors)));
+    }
+    let mut dropped = false;
+    if let Some(output) = child.stdout.take() {
+        let (mut output, mut line) = (BufReader::new(output), Vec::new());
+        // An output that cannot be read any more is one that ended.
+        while let Ok(Some(fits)) = read_line(&mut output, &mut line).await {
+            let decoded = if fits { std::str::from_utf8(&line).ok().and_then(parse) } else { None };
+            match decoded {
+                Some(line) => {
+                    feeds.take(name, line);
+                    news.notify_one();
+                }
+                // Said once, and without the line: it is somebody's message, or as long as it likes.
+                None if !dropped && (!fits || !line.iter().all(u8::is_ascii_whitespace)) => {
+                    dropped = true;
+                    eprintln!("feed {name}: a line that is no message was dropped (feeds/README.md)");
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(child.wait().await.ok().and_then(|status| status.code()))
+}
+
+/// What a source writes for the person goes to the canvas's own errors, with the feed's name. No model sees it.
+async fn pass_on(name: String, mut errors: impl AsyncBufRead + Unpin) {
+    let mut line = Vec::new();
+    while let Ok(Some(fits)) = read_line(&mut errors, &mut line).await {
+        if fits {
+            eprintln!("feed {name}: {}", String::from_utf8_lossy(&line).trim_end());
+        }
+    }
+}
+
+/// Reads the next line into `line`, without its end. `None` when nothing is left. `Some(false)` for a line that is
+/// longer than `LONGEST_LINE`: it is read past and not held, so `line` is empty then.
+async fn read_line(reader: &mut (impl AsyncBufRead + Unpin), line: &mut Vec<u8>) -> std::io::Result<Option<bool>> {
+    line.clear();
+    let (mut fits, mut any) = (true, false);
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(any.then_some(fits));
+        }
+        any = true;
+        let end = chunk.iter().position(|byte| *byte == b'\n');
+        let part = &chunk[..end.unwrap_or(chunk.len())];
+        if fits && line.len() + part.len() <= LONGEST_LINE {
+            line.extend_from_slice(part);
+        } else {
+            fits = false;
+            *line = Vec::new();
+        }
+        let read = end.map_or(chunk.len(), |end| end + 1);
+        reader.consume(read);
+        if end.is_some() {
+            return Ok(Some(fits));
+        }
     }
 }
 
 #[cfg(test)]
 pub mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+    use tokio::io::AsyncReadExt;
+
     use super::*;
 
     /// A store with one feed that holds these texts, from `Sam`, a minute apart from 09:00 on a Tuesday. The ids are
@@ -682,5 +835,143 @@ pub mod tests {
         assert!(!feeds.on());
         assert!(!feeds.page("s", "team").connected);
         assert_eq!(feeds.granted("team", Grant::Show), Err(Refusal::NoFeed("team".into())));
+    }
+
+    #[tokio::test]
+    async fn a_line_without_an_end_is_read_past_and_not_held() {
+        let mut text = vec![b'x'; 3 * LONGEST_LINE];
+        text.extend_from_slice(b"\nForm\n\nConfirm");
+        let (mut reader, mut line) = (BufReader::new(&text[..]), Vec::new());
+        assert_eq!(read_line(&mut reader, &mut line).await.unwrap(), Some(false));
+        assert_eq!(line.capacity(), 0);
+        for expected in ["Form", "", "Confirm"] {
+            assert_eq!(read_line(&mut reader, &mut line).await.unwrap(), Some(true));
+            assert_eq!(line, expected.as_bytes());
+        }
+        assert_eq!(read_line(&mut reader, &mut line).await.unwrap(), None);
+        // A line of exactly the longest length is still one.
+        let exact = vec![b'x'; LONGEST_LINE];
+        assert_eq!(read_line(&mut BufReader::new(&exact[..]), &mut line).await.unwrap(), Some(true));
+        assert_eq!(line.len(), LONGEST_LINE);
+        // A source that never ends its line costs no more than one that does.
+        let mut endless = BufReader::new(tokio::io::repeat(b'x').take(64 * 1024 * 1024));
+        assert_eq!(read_line(&mut endless, &mut line).await.unwrap(), Some(false));
+        assert_eq!(line.capacity(), 0);
+    }
+
+    /// A stand-in source of `feeds/fixtures/store`. The tests run in the folder of the canvas.
+    fn played(feed: &str, program: &str, arguments: &[&str]) -> Source {
+        let mut command = vec!["bun".to_owned(), format!("feeds/fixtures/store/{program}.js")];
+        command.extend(arguments.iter().map(|argument| (*argument).to_owned()));
+        Source { name: feed.to_owned(), command }
+    }
+
+    /// Waits for something a source brings about, and gives up after ten seconds.
+    async fn until(what: &str, mut holds: impl FnMut() -> bool) {
+        for _ in 0..1000 {
+            if holds() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("it never came to: {what}");
+    }
+
+    const SOON: Duration = Duration::from_millis(20);
+    /// Long enough for a source that is started again after `SOON` to have shown it many times over.
+    const A_WHILE: Duration = Duration::from_millis(400);
+
+    /// A folder of its own for a test, and the path of a file in it.
+    fn scratch(test: &str, file: &str) -> (PathBuf, String) {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-feeds-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(file).to_str().unwrap().to_owned();
+        (folder, path)
+    }
+
+    #[tokio::test]
+    async fn what_is_no_message_is_dropped_and_the_rest_arrives() {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        start_with(&hub, vec![played("team", "noise", &[])], SOON);
+        let feeds = hub.feeds();
+        until("both messages", || feeds.page("s", "team").kept == 2).await;
+        tokio::time::sleep(A_WHILE).await;
+        let page = feeds.page("s", "team");
+        assert_eq!((texts(&page), page.kept), (vec!["Form", "Confirm"], 2));
+    }
+
+    #[tokio::test]
+    async fn a_source_that_dies_comes_back_and_leaves_a_gap() {
+        let (folder, mark) = scratch("dies", "mark");
+        let hub = Arc::new(Hub::open(None).unwrap());
+        start_with(&hub, vec![played("team", "dies", &[&mark])], SOON);
+        let feeds = hub.feeds();
+        until("the message after the fall", || feeds.page("s", "team").kept == 2).await;
+        let page = feeds.page("s", "team");
+        let kinds: Vec<_> = page.rows.iter().map(|row| row.kind).collect();
+        assert_eq!(kinds, [RowKind::Message, RowKind::Gap, RowKind::Message]);
+        assert_eq!((texts(&page), page.connected), (vec!["Form", "", "Confirm"], true));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_source_that_finished_is_not_played_again() {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        start_with(&hub, vec![played("team", "ends", &[])], SOON);
+        let feeds = hub.feeds();
+        until("both messages", || feeds.page("s", "team").kept == 2).await;
+        tokio::time::sleep(A_WHILE).await;
+        let page = feeds.page("s", "team");
+        assert_eq!((texts(&page), page.kept, page.connected), (vec!["Form", "Confirm"], 2, true));
+    }
+
+    #[tokio::test]
+    async fn a_source_that_cannot_run_is_not_started_again_and_not_connected() {
+        let (folder, mark) = scratch("refuses", "mark");
+        let hub = Arc::new(Hub::open(None).unwrap());
+        let nowhere = Source { name: "nowhere".into(), command: vec![format!("{mark}-is-no-program")] };
+        // The same name twice is one feed, with the first program.
+        start_with(&hub, vec![played("team", "refuses", &[&mark]), nowhere, played("team", "ends", &[])], SOON);
+        let feeds = hub.feeds();
+        assert_eq!(feeds.names(), ["nowhere", "team"]);
+        let runs = || std::fs::read_to_string(&mark).unwrap_or_default().lines().count();
+        until("its one run", || runs() == 1).await;
+        until("not connected", || !feeds.page("s", "team").connected).await;
+        tokio::time::sleep(A_WHILE).await;
+        let page = feeds.page("s", "team");
+        assert_eq!((runs(), page.connected, page.rows.len()), (1, false, 0));
+        assert!(feeds.on() && !feeds.page("s", "nowhere").connected);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_message_is_a_new_picture_and_nothing_else() {
+        let (folder, file) = scratch("refresh", "canvas.json");
+        let hub = Arc::new(Hub::open(Some(PathBuf::from(&file))).unwrap());
+        hub.edit(&[json!({"op": "open", "surface": "s", "module": "board", "title": "Budget"})]).unwrap();
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board", "title": "Form"})]).unwrap();
+        let saved = std::fs::read(&file).unwrap();
+        let mut later = hub.watch().1;
+        assert!(later.try_recv().is_err());
+        hub.refresh();
+        assert!(later.try_recv().unwrap().contains("\"type\":\"stage\""));
+
+        start_with(&hub, vec![played("team", "ends", &[])], SOON);
+        let feeds = hub.feeds();
+        until("both messages", || feeds.page("s", "team").kept == 2).await;
+        let mut pictures = 0;
+        until("a picture for the windows", || {
+            pictures += usize::from(later.try_recv().is_ok_and(|message| message.contains("\"type\":\"stage\"")));
+            pictures > 0
+        })
+        .await;
+        tokio::time::sleep(A_WHILE).await;
+        assert_eq!(std::fs::read(&file).unwrap(), saved, "nothing of a feed is saved");
+        assert!(!String::from_utf8_lossy(&saved).contains("Confirm"));
+        // The history is the two steps the person made, and no more.
+        assert_eq!([hub.step(true), hub.step(true), hub.step(true)], [true, true, false]);
+        assert!(hub.news(&["s".to_owned(), "t".to_owned()]).iter().all(|line| !line.contains("Confirm")));
+        drop(hub);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }
