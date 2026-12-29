@@ -43,6 +43,8 @@ usage: gruve-canvas [options]
 struct Options {
     port: u16,
     file: Option<PathBuf>,
+    /// `--file` was given, so that file is the canvas to begin with.
+    named: bool,
     web: Option<PathBuf>,
     assistant: Option<PathBuf>,
     model: Option<String>,
@@ -56,6 +58,7 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
     let mut options = Options {
         port: 8790,
         file: default_file(),
+        named: false,
         web: None,
         assistant: Launch::find_program(),
         model: None,
@@ -66,7 +69,7 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--port" => options.port = value()?.parse().context("--port needs a number")?,
-            "--file" => options.file = Some(value()?.into()),
+            "--file" => (options.file, options.named) = (Some(value()?.into()), true),
             "--no-file" => options.file = None,
             "--assistant" => options.assistant = Some(value()?.into()),
             "--no-assistant" => options.assistant = None,
@@ -97,8 +100,8 @@ async fn main() -> anyhow::Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
-    let library = Arc::new(library::Library::beside(options.file)?);
-    // The canvas that was changed last, and Home offers the others.
+    let library = Arc::new(library::Library::beside(options.file)?.named(options.named));
+    // The file that was named, or else the canvas that was changed last. Home offers the others.
     let opened = library.resume()?;
     let hub = Arc::new(hub::Hub::with(library, opened));
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));

@@ -28,6 +28,8 @@ const PREVIEW: usize = 200_000;
 
 pub struct Library {
     main: Option<PathBuf>,
+    /// The person named the file, so the canvas begins with that document and with no other.
+    named: bool,
     /// Keeps a second canvas away from the same file, as long as this one runs.
     _lock: Option<File>,
     /// The documents in the order of the list that was given out last, which is what a spoken number means.
@@ -123,7 +125,18 @@ impl Library {
     /// The library around the file a person named. Without a file there is one document, which is never saved.
     pub fn beside(main: Option<PathBuf>) -> anyhow::Result<Self> {
         let lock = main.as_deref().map(hub::lock).transpose()?;
-        Ok(Self { main, _lock: lock, listed: Mutex::default(), chosen: AtomicBool::new(false) })
+        Ok(Self {
+            main,
+            named: false,
+            _lock: lock,
+            listed: Mutex::default(),
+            chosen: AtomicBool::new(false),
+        })
+    }
+
+    /// The person named the file (`--file`), which is then the document to begin with, as it always was.
+    pub fn named(self, named: bool) -> Self {
+        Self { named, ..self }
     }
 
     fn folder(&self) -> Option<PathBuf> {
@@ -182,8 +195,13 @@ impl Library {
         Ok(Opened { id: id.into(), stage, file: Some(path), lock: Some(lock), tagged: true })
     }
 
-    /// The document to begin with: the one that was changed last, as long as it can be opened.
+    /// The document to begin with: the file the person named, or else the one that was changed last, as long as it can
+    /// be opened.
     pub fn resume(&self) -> anyhow::Result<Opened> {
+        if self.named {
+            // A new file is an empty canvas and a damaged one stops here, whatever else lies beside it.
+            return self.main();
+        }
         for (id, ..) in self.files() {
             match self.prepare(&id) {
                 Ok(opened) => return Ok(opened),
@@ -405,6 +423,30 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&main).unwrap(), saved);
         assert_eq!(hub.library().open(&hub, MAIN).unwrap(), "Kept");
         assert_eq!(std::fs::read_to_string(&main).unwrap(), saved);
+        done(&main);
+    }
+
+    #[test]
+    fn a_file_the_person_names_is_the_canvas_to_begin_with() {
+        let main = scratch("named");
+        let hub = start(&main);
+        hub.edit(&board("Main")).unwrap();
+        later();
+        hub.library().create(&hub).unwrap();
+        hub.edit(&board("Newer")).unwrap();
+        drop(hub);
+        let begin = |file: &Path| {
+            let library = Library::beside(Some(file.to_owned())).unwrap().named(true);
+            library.resume().map(|opened| (opened.id, title(&opened.stage).to_owned()))
+        };
+        // Without a name it goes on with the one changed last, and with a name with that file.
+        assert_eq!(title(&start(&main).stage()), "Newer");
+        assert_eq!(begin(&main).unwrap(), (MAIN.to_owned(), "Main".to_owned()));
+        // A file that is not there yet is an empty canvas, and a damaged one is no reason to open another.
+        let fresh = main.with_file_name("work.json");
+        assert_eq!(begin(&fresh).unwrap(), (MAIN.to_owned(), "Untitled".to_owned()));
+        std::fs::write(&fresh, "{").unwrap();
+        assert!(begin(&fresh).is_err());
         done(&main);
     }
 

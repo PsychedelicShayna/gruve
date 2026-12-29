@@ -92,7 +92,7 @@ For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in word
 
 ## Several canvases
 
-Say *home*, or press `Home` (`Ctrl+Home` while you type), to see every canvas you have: the one changed last first, each with a small picture, its title, when it changed and which kinds of surfaces it holds. Every canvas has a number. Say *open three*, press `3`, or click anywhere on its tile. *New canvas* makes an empty one. `Escape` or *close home* goes back. Home comes up by itself when the page loads, there are several canvases, and nobody has chosen one since the canvas was started. Until then the canvas that was changed last is open.
+Say *home*, or press `Home` (`Ctrl+Home` while you type), to see every canvas you have: the one changed last first, each with a small picture, its title, when it changed and which kinds of surfaces it holds. Every canvas has a number. Say *open three*, press `3`, or click anywhere on its tile. *New canvas* makes an empty one. `Escape` or *close home* goes back. Home comes up by itself when the page loads, there are several canvases, and nobody has chosen one since the canvas was started. Until then the canvas that was changed last is open, or with `--file PATH` the one in that file. Going on with the open canvas, by speaking to the assistant for example, is a choice of it, and Home steps aside.
 
 One canvas is open at a time, in every window. Opening another puts away the undo history of the one before. The conversation with the assistant goes on, and the assistant is told which canvas it now sees. A canvas does not remember its own conversation.
 
