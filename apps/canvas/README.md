@@ -14,13 +14,15 @@ Then just type, or dictate into the page: the place for words always has the foc
 gruve-canvas --model anthropic/claude-sonnet-5-6
 ```
 
-Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*, *voice on*, *voice off*, *talk to me*, *hang up*, *settings*.
+Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*, *voice on*, *voice off*, *talk to me*, *hang up*, *settings*, and the few about the model below.
 
 ## Settings
 
 The glyph beside the words, `Ctrl+,` or the word *settings* opens a sheet with everything the command line sets. Opened by the glyph or the word, it leaves the focus in the words, so you can go on dictating; opened by the key, the focus is inside, `Tab` goes round its controls and the arrows go through a row of choices. `Escape` or *close settings* closes it. A click anywhere but in a field of the sheet asks for what was typed there and gives the focus back to the words.
 
 The model, how long it thinks, the voice and the port are kept for the next start in `$XDG_CONFIG_HOME/gruve/canvas-settings.json`. An option on the command line comes before what is kept, for that run, and the sheet says so. Where the canvas is saved, which assistant runs and where the page comes from are only ever set on the command line; the sheet shows them with the option that sets them, and a click on it copies the command line. With `--no-file` nothing is kept, the settings neither. Several canvases share the one file, and each changes only the setting it was asked to; of two changes made in the same instant, the later one is kept. A saved port that cannot be used does not keep the canvas from starting: it says so and listens on the usual one.
+
+**Model.** The sheet's first part offers a short list and nothing else: GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra and GPT-6 Luna, and Claude Sonnet 5.6, Opus 5.6, Opus 5.5, Haiku 5.5 and Fable 5.2; of these only what the account lists, and of the faster or longer servings (fast, ultra-fast, 900K) only those it has for that model. One click changes the running conversation: the request under way ends on the old model, the next one uses the new. The filled choice moves when NeoPi has confirmed it, a line says what runs now, and the choice is kept for the next start. Another model starts at its usual thinking, low for OpenAI and medium for Claude, and at its standard serving. The same works in words, when they are all you say: *use Sol*, *switch to Opus*, *use Claude*, *use Terra fast*, *think harder*, *think less*, *think high*, *fast mode*, *fast mode off*, *which model*. `--model` and `--thinking` still decide what a run starts with; a choice made during it holds for that run. ([`src/assistant/models.rs`](src/assistant/models.rs), [`web/models.js`](web/models.js))
 
 Other parts of the page add their own sections and dock buttons through [`web/controls.js`](web/controls.js), and their own settings through [`src/settings.rs`](src/settings.rs).
 
