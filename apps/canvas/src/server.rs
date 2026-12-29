@@ -216,13 +216,14 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     if let Some(voice) = &app.voice {
         voice.leave(&ear);
     }
-    if let Some((_, _, hand)) = held {
+    if let Some((_, _, hand, _)) = held {
         app.hub.let_go(&hand);
     }
 }
 
 /// What the pointer of a viewport still drags: the surface, the thing, and the hand that has it.
-type Held = Option<(String, String, Hand)>;
+/// What a viewport drags: the surface, the thing, the hand, and the opening of the document it is on.
+type Held = Option<(String, String, Hand, u64)>;
 
 /// Runs until the viewport goes away. Listening never waits for sending, so that it can be heard while it is behind.
 /// `back` leads to this viewport alone, and out at `own`.
@@ -326,6 +327,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             | FromViewport::Undo
             | FromViewport::Redo
             | FromViewport::Show { .. }
+            | FromViewport::Point { .. }
     );
     if acts && meant.is_some_and(|doc| doc != app.hub.doc().0) {
         if let FromViewport::Say(utterance) = &message {
@@ -355,10 +357,12 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             }
         },
         FromViewport::Move { surface, id, to, live } => {
-            let same = held.take_if(|(on, what, _)| *on == surface && *what == id);
-            let hand = same.map(|(.., hand)| hand).unwrap_or_default();
+            // A thing of the same name on another document is another thing, and takes a new hand.
+            let turn = app.hub.turn();
+            let same = held.take_if(|(on, what, _, at)| *on == surface && *what == id && *at == turn);
+            let hand = same.map(|(_, _, hand, _)| hand).unwrap_or_default();
             // Also if this step is refused, the hand may still have something in it.
-            *held = live.then(|| (surface.clone(), id.clone(), hand.clone()));
+            *held = live.then(|| (surface.clone(), id.clone(), hand.clone(), turn));
             app.hub.gesture(&hand, &surface, &id, Gesture::Move(to), live)?;
         }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,

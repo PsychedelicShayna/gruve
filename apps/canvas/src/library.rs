@@ -47,8 +47,8 @@ pub struct Opened {
     pub file: Option<PathBuf>,
     /// Held for as long as the document is open.
     pub lock: Option<File>,
-    /// Whether its file says which document it is.
-    pub tagged: bool,
+    /// The name its file gives the document, if it gives one.
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -60,13 +60,15 @@ pub enum Problem {
     Unreadable(String),
     /// Nothing is saved, so there is only the one document.
     Unsaved,
+    /// The open document could not be saved, so it is not put away.
+    Unkept(String),
 }
 
 impl Problem {
     fn status(&self) -> StatusCode {
         match self {
             Problem::Unknown => StatusCode::NOT_FOUND,
-            Problem::Busy(_) | Problem::Unsaved => StatusCode::CONFLICT,
+            Problem::Busy(_) | Problem::Unsaved | Problem::Unkept(_) => StatusCode::CONFLICT,
             Problem::Unreadable(_) => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
@@ -77,6 +79,7 @@ impl Problem {
             Problem::Busy(why) => format!("That canvas is open somewhere else: {why}"),
             Problem::Unreadable(why) => format!("That canvas cannot be opened: {why}"),
             Problem::Unsaved => "This canvas saves nothing, so it cannot keep a second one.".into(),
+            Problem::Unkept(why) => format!("{why}. It stays open, so that nothing of it is lost."),
         }
     }
 }
@@ -184,7 +187,10 @@ impl Library {
             }
             _ => Stage::default(),
         };
-        Ok(Opened { id: MAIN.into(), stage, file: self.main.clone(), lock: None, tagged: false })
+        // A file of a library that is named as the main file goes on saying which document it is.
+        let text = self.main.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+        let tag = text.and_then(|text| serde_json::from_str::<Value>(&text).ok()?["id"].as_str().map(str::to_owned));
+        Ok(Opened { id: MAIN.into(), stage, file: self.main.clone(), lock: None, tag })
     }
 
     /// Everything that can fail about opening a document, before anything else is put away for it.
@@ -195,7 +201,7 @@ impl Library {
         let path = self.path(id).filter(|path| path.exists()).ok_or(Problem::Unknown)?;
         let lock = hub::lock(&path).map_err(|error| Problem::Busy(format!("{error:#}")))?;
         let stage = read(&path).map_err(Problem::Unreadable)?;
-        Ok(Opened { id: id.into(), stage, file: Some(path), lock: Some(lock), tagged: true })
+        Ok(Opened { id: id.into(), stage, file: Some(path), lock: Some(lock), tag: Some(id.into()) })
     }
 
     /// The document to begin with: the file the person named, or else the one that was changed last, as long as it can
@@ -252,7 +258,7 @@ impl Library {
         let _turn = self.turning.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if hub.doc().0 != id {
             let opened = self.prepare(id)?;
-            hub.switch(opened);
+            hub.switch(opened).map_err(Problem::Unkept)?;
         }
         self.chosen.store(true, Relaxed);
         Ok(title(&hub.stage()).to_owned())
@@ -268,17 +274,22 @@ impl Library {
             return Ok(hub.doc().0);
         }
         let mut n = millis(SystemTime::now());
-        let (id, file) = loop {
+        let (id, file, lock) = loop {
             let id = base36(n);
-            let file = folder.join(format!("{id}.json"));
-            if is_id(&id) && !file.exists() {
-                break (id, file);
-            }
             n += 1;
+            let file = folder.join(format!("{id}.json"));
+            if !is_id(&id) || file.exists() {
+                continue;
+            }
+            let lock = hub::lock(&file).map_err(|error| Problem::Busy(format!("{error:#}")))?;
+            // Another canvas beside this library may have made and saved it before the lock was had.
+            if !file.exists() {
+                break (id, file, lock);
+            }
         };
-        let lock = hub::lock(&file).map_err(|error| Problem::Busy(format!("{error:#}")))?;
-        let new = Opened { id: id.clone(), stage: Stage::default(), file: Some(file), lock: Some(lock), tagged: true };
-        hub.switch(new);
+        let tag = Some(id.clone());
+        let new = Opened { id: id.clone(), stage: Stage::default(), file: Some(file), lock: Some(lock), tag };
+        hub.switch(new).map_err(Problem::Unkept)?;
         Ok(id)
     }
 }
@@ -620,6 +631,23 @@ mod tests {
         assert_eq!(hub.doc().0, two);
         assert_eq!(hub.library().numbered(&hub, 0), None);
         assert_eq!(hub.library().numbered(&hub, 3), None);
+        done(&main);
+    }
+
+    #[test]
+    fn a_file_of_the_library_that_is_named_as_the_main_file_keeps_saying_which_it_is() {
+        let main = scratch("tag");
+        let hub = start(&main);
+        hub.edit(&board("One")).unwrap();
+        hub.library().create(&hub).unwrap();
+        hub.edit(&board("Two")).unwrap();
+        let id = hub.doc().0;
+        let file = main.parent().unwrap().join("canvases").join(format!("{id}.json"));
+        drop(hub);
+        let hub = Hub::open(Some(file.clone())).unwrap();
+        hub.edit(&[json!({"kind": "note", "id": "b", "text": "b"})]).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((hub.doc().0.as_str(), &saved["id"]), (MAIN, &json!(id)));
         done(&main);
     }
 

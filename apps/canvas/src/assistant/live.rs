@@ -284,6 +284,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if idle {
             self.asked = self.hub.begin();
         }
+        if idle || begins {
+            // Live words come without the document they were said to, so they count for the one that is open now.
+            self.bound = self.hub.turn();
+        }
         if begins {
             self.open += 1;
         }
