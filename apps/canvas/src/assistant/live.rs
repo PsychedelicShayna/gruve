@@ -246,6 +246,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     // Its words make way for those of the person.
                     *saying = None;
                 }
+                self.put_off();
                 let text = text.trim();
                 if !text.is_empty() {
                     // Every conversation counts its turns from the start.
@@ -288,6 +289,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.open += 1;
         }
         self.spoken = true;
+        self.put_off();
         let mut words = text.split("\n\n").peekable();
         if idle && words.peek().is_some() && words.all(|said| instant::find(said).is_some()) {
             // That has been done already, and there is nothing to say about it.

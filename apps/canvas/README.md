@@ -66,7 +66,7 @@ Clicking something and saying "this" works here, too. The words then reach the a
 
 ## Modules
 
-**`board`** is for ideas and how they relate: cards, notes, groups and links. It arranges them along their links, folds long chains into rows, and leads links around what is in the way.
+**`board`** is for ideas and how they relate: cards, notes, groups and links. It arranges them along their links, folds long chains into rows, and leads links around what is in the way. A board can also show another surface in a frame, such as a chart among the cards: say "put the spending chart on the plan". The frame follows the chart when its numbers change, has one number of its own, and opens the chart on a double click.
 
 **`chart`** is for numbers: bars, lines, areas and donuts, with goals and remarks. "March was forty" changes one bar. Click a bar or a slice and say "this" to mean that one value.
 
@@ -86,12 +86,14 @@ Clicking something and saying "this" works here, too. The words then reach the a
 
 ## In the viewport
 
-Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant.
+Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view, or opens what an embed shows. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant. On a board, `Alt+L` or the word "connect" lets you draw a link yourself: drag from one thing to another, or click the first and then the second. `Escape`, `Alt+L` again or "connect off" leaves, and that `Escape` does nothing else.
 
 Say or type *export*, or press `Ctrl+E`, and choose with a number, a click or a word what the surface in view becomes: a picture in 1080p (1920 × 1080), 2K (2560 × 1440) or 4K (3840 × 2160), a web page, or a vector drawing. *Export 4K*, *export HTML* and *export SVG* do it right away. A picture is painted for its own size and not copied from the window, so it does not matter where the camera is. The web page is one file with its fonts inside and no script: it looks like the canvas and does nothing. Flat surfaces become real shapes in the web page and the SVG. A surface in three dimensions is the picture its renderer makes, also inside those two.
 
-For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `POST /edit` applies edits, and `POST /say` speaks to the assistant. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
+Drop a picture on a board or a sketch, or paste one, and it becomes a thing like any other, with a number and a place. PNG, JPEG, WebP and GIF are taken, up to 12 MB each, and told by their bytes; anything else is refused, SVG too, because it can carry script. The assistant can show a picture again or move and size it, but it cannot bring one in.
 
-The server listens on this machine only and refuses requests from other websites. The canvas is saved in `~/.local/share/gruve/canvas.json` after every change.
+For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `GET /session` the assistant's model and what else it offers, `POST /edit` applies edits, and `POST /say` speaks to the assistant. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
+
+The server listens on this machine only and refuses requests from other websites. The canvas is saved in `~/.local/share/gruve/canvas.json` after every change. Pictures are not part of that file: they are kept beside it in `canvas.json.assets`, each as a file named by the SHA-256 of its bytes, and a thing names its picture by that hash. `POST /assets` takes the bytes of a picture and answers with its hash, `GET /assets/HASH` gives them back.
 
 The fonts in `web/fonts` are Figtree, Newsreader and Patrick Hand, under the SIL Open Font License.
