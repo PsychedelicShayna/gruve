@@ -11,6 +11,7 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import { mute } from './mute.js';
 import { pictures } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
@@ -83,7 +84,10 @@ const DO = {
   'no-numbers': () => { numbersKept = false; look(); },
   fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
   light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
-  aloud: () => { voice.turn(true); notice('Voice on', 1500); },
+  // Whoever asks for the voice wants to hear it, so the mute of the button goes as well.
+  aloud: () => { voice.turn(true); mute.set(false); notice('Voice on', 1500); },
+  // "Unmute", said in a live conversation: only the mute of the button goes, and reading aloud stays as it is set.
+  hear: () => { if (mute.on) { mute.set(false); notice('Voice on', 1500); } },
   // Whoever says "mute" to the live voice wants it to be quiet, and not to go on listening.
   silent: () => { if (live.state !== 'off') return live.hangUp(); voice.turn(false); notice('Voice off', 1500); },
   // A page that nobody looks at must not open the microphone.
@@ -335,6 +339,7 @@ live.start({
     button.lastElementChild.textContent = { off: '', calling: 'Connecting', on: 'Listening' }[state];
     button.setAttribute('aria-label', state === 'off' ? 'Talk' : 'Stop listening');
     button.setAttribute('aria-pressed', String(state !== 'off'));
+    controls.refresh();
     if (state === 'off') talk.ended();
     talk.wake();
   },
@@ -384,6 +389,7 @@ addEventListener('keydown', event => {
   }
 });
 
+mute.start();
 home.start({ notice, wait: talk.wait });
 controls.start({ send, notice, hold: () => talk.hold() });
 

@@ -42,6 +42,8 @@ The canvas then says what the assistant writes, sentence by sentence. It sounds 
 
 Click the microphone, press `Ctrl+Space` or say *talk to me*, and you can just talk, without sending anything. A second voice, NeoPi's live voice, listens and answers right away. It hands what there is to do to the assistant and tells you what comes of it. You can interrupt it. The button is filled for as long as the microphone is open, and swells with your voice. Another click, *hang up*, *mute* or *stop listening* closes the microphone.
 
+The loudspeaker in the dock mutes what you hear in this window, the reading voice and the live voice, and nothing else: the words are still written, a conversation stays open and the microphone keeps listening. The browser remembers it. The word *mute* does more: it ends a live conversation, or turns reading aloud off when there is none. *Unmute* and *voice on* bring the sound back either way.
+
 ![The board fills while the live voice speaks](docs/live.png)
 
 It needs a NeoPi with `live_connect` and an account that has a live voice. That voice, and who it is, are set in NeoPi (`live.voice`, `live.persona`). What the microphone hears goes from the browser straight to the voice service that NeoPi uses, and not through the canvas. A page has to be opened as `127.0.0.1` or `localhost`, or browsers refuse the microphone. Only one page can talk at a time, and `--voice` is silent meanwhile.

@@ -1056,8 +1056,9 @@ async fn mute_ends_a_live_conversation() {
     let (_hub, assistant, mut actor, mut viewport) = start();
     actor.greet().await;
     let (_page, mut own) = call_up(&assistant, &mut actor).await;
-    // It is unmuted already.
+    // The voice is on already. Only the window that talks is told to be heard again, in case its button muted it.
     actor.transcript("user", 1, "Unmute.", true).await;
+    assert_eq!(told(&mut own).await, json!({"type": "do", "what": "hear"}));
     actor.transcript("user", 2, "Mute.", true).await;
     assert_eq!(told(&mut own).await["is"], "over");
     assert_eq!(actor.receive().await["type"], "live_stop");
