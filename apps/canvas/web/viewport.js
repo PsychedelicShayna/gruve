@@ -14,8 +14,9 @@ export function report(view) {
   if (!(size.w > 0 && size.h > 0)) return null;
   if (camera.target) {
     // A scene that turns by itself never rests, and from where it is seen means nothing. Saying only that it is there
-    // takes back what was said of it before. `turning` stays set after a scene was told to stop, so the scene decides.
-    if (view.turning && (view.space?.turn ?? true)) return { type: 'viewport', surface: view.id, size };
+    // takes back what was said of it before. `turning` stays set after a scene was told to stop or a person held it by
+    // zooming, so it counts only as long as the scene would still turn it.
+    if (view.turning && !view.free && (view.space?.turn ?? true)) return { type: 'viewport', surface: view.id, size };
     const { target, yaw, pitch, far } = camera;
     if (![...target, yaw, pitch, far].every(Number.isFinite)) return null;
     const seen = { target: target.map(v => round(v, 3)), yaw: round(yaw, 3), pitch: round(pitch, 3), far: round(far, 3), moved: Boolean(view.free) };
