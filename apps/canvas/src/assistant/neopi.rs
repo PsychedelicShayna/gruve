@@ -398,6 +398,8 @@ fn understand(frame: &Value) -> Option<Event> {
             let [id, call, tool] = ["id", "toolCallId", "toolName"].map(|field| text(&frame[field]));
             Some(Event::Call { id, call, tool, arguments })
         }
+        // Part gate: `host_tool_cancel` names a call by `targetId` that the assistant takes back. A held call that is
+        // taken back must never be carried out.
         _ => None,
     }
 }

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
+use crate::assistant::early::{self, Early};
 use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
@@ -30,6 +31,8 @@ pub struct App {
     /// Serves the viewport's files from here instead of from the binary, to work on them without rebuilding.
     pub web: Option<PathBuf>,
     pub pages: Pages,
+    /// The switch for preparing early, and its tally.
+    pub early: Arc<Early>,
 }
 
 /// The open viewports, the one that was used last at the end.
@@ -64,6 +67,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/edit", post(edit))
         .route("/look", get(look))
         .route("/say", post(say))
+        .route("/early", get(tally))
         .route("/guide", get(async || modules::guide()))
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
@@ -118,6 +122,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "mentions.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
+    "early.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
     "space.js" "text/javascript; charset=utf-8"
     "surface-title.js" "text/javascript; charset=utf-8"
@@ -158,6 +163,11 @@ async fn say(State(app): State<Arc<App>>, Json(utterance): Json<Utterance>) -> R
     }
 }
 
+/// The tally of preparing early (part tally writes it). There is none while that is off.
+async fn tally(State(app): State<Arc<App>>) -> Result<String, StatusCode> {
+    app.early.report().ok_or(StatusCode::NOT_FOUND)
+}
+
 const NO_ASSISTANT: &str = "There is no assistant. Install NeoPi and start the canvas again.";
 
 /// What a viewport sends.
@@ -196,6 +206,8 @@ enum FromViewport {
     Point {
         pointed: Vec<Pointed>,
     },
+    /// What it reports about words before it sends them. Only a viewport that was told to does.
+    Early(early::Report),
 }
 
 async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
@@ -245,6 +257,8 @@ async fn talk(
         if app.assistant.is_some() {
             next.push(json!({"type": "live", "is": "there"}).to_string().into());
         }
+        // Preparing early: a viewport reports only if it hears this.
+        next.extend(app.early.hello());
         loop {
             for message in next.drain(..) {
                 if sink.send(Message::Text(message.to_string().into())).await.is_err() {
@@ -307,6 +321,12 @@ fn sound_message(sound: Sound) -> Message {
 fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or(NO_ASSISTANT);
     let message = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    // Preparing early: a report is not the person turning to this viewport, so neither the voice nor the order of the
+    // viewports follows it.
+    if let FromViewport::Early(report) = message {
+        app.early.hear(report, app.assistant.as_ref(), back, ear);
+        return Ok(());
+    }
     app.pages.uses(back);
     if let Some(voice) = &app.voice {
         // The voice follows the person to the viewport they use. If they only look at another one, it finishes first.
@@ -357,6 +377,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         }
         FromViewport::HangUp { call } => assistant()?.hang_up(back.clone(), Some(call)),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
+        FromViewport::Early(_) => {} // Answered above.
     }
     Ok(())
 }
@@ -393,6 +414,7 @@ mod tests {
             voice: None,
             web: None,
             pages: Pages::default(),
+            early: Arc::default(),
         };
         let ((one, mut own), (other, _own)) = (Page::new(), Page::new());
         let call = json!({"type": "ring", "call": 3}).to_string();
@@ -407,6 +429,29 @@ mod tests {
         assert!(last_used(&one));
         drop(own);
         assert!(last_used(&other));
+    }
+
+    #[test]
+    fn a_report_about_unsent_words_is_not_the_person_turning_to_a_window() {
+        let app = App {
+            hub: Arc::new(Hub::open(None).unwrap()),
+            assistant: None,
+            voice: None,
+            web: None,
+            pages: Pages::default(),
+            early: Arc::default(),
+        };
+        let ((one, _own), (other, _others)) = (Page::new(), Page::new());
+        for page in [&one, &other] {
+            app.pages.uses(page);
+        }
+        let armed = json!({"type": "early", "is": "armed", "request": 1, "revision": 1, "text": "Draw", "view": []});
+        handle(&app, &armed.to_string(), &mut None, &Arc::default(), &one).unwrap();
+        assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&other)));
+        // Words that say which report they were are still words.
+        let say = json!({"type": "say", "text": "Draw", "early": {"request": 1, "revision": 1}});
+        handle(&app, &say.to_string(), &mut None, &Arc::default(), &one).unwrap_err();
+        assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&one)));
     }
 
     #[test]

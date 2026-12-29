@@ -1,9 +1,11 @@
 //! The conversation: what a person says goes to the assistant, and what the assistant says and paints comes back.
 
 mod draft;
+pub mod early;
 mod instant;
 mod live;
 mod neopi;
+pub mod tally;
 
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -18,6 +20,7 @@ use crate::modules;
 use crate::stage::Thing;
 use crate::voice::{Ear, Sentences, Voice};
 use draft::Draft;
+use early::{Early, Gate, Why};
 use instant::Action;
 use live::Phone;
 pub use live::{Caller, Page, refuse};
@@ -33,6 +36,9 @@ pub struct Utterance {
     /// The surfaces they had in view. Only the viewport they used knows this for sure; without one it is what is in view
     /// when the words arrive.
     pub view: Option<Vec<String>>,
+    /// Which words these are, if their viewport reported them before it sent them. See `early`.
+    #[serde(default)]
+    pub early: Option<early::Stamp>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -55,6 +61,8 @@ enum Ask {
     HangUp(Page, Option<u64>),
     /// What the person points at while they talk live. That replaces what they pointed at before.
     Point(Vec<Pointed>, Page),
+    /// A viewport reports about words that it has not sent yet, and whose ear it has.
+    Early(early::Report, Page, Arc<Ear>),
 }
 
 /// The way into the conversation. It runs until this is dropped.
@@ -66,17 +74,28 @@ pub struct Assistant {
 impl Assistant {
     /// Starts the conversation. The assistant itself starts right away, so that the first words do not wait for it.
     /// With a voice, what it says can also be heard.
-    pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, launch: Launch) -> Self {
-        Self::with(hub, voice, move || NeoPi::launch(&launch))
+    pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, launch: Launch, early: Arc<Early>) -> Self {
+        Self::with_early(hub, voice, early, move || NeoPi::launch(&launch))
     }
 
+    /// With preparing early switched off.
+    #[cfg(test)]
     fn with(
         hub: Arc<Hub>,
         voice: Option<Arc<Voice>>,
         connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
     ) -> Self {
+        Self::with_early(hub, voice, Arc::default(), connect)
+    }
+
+    fn with_early(
+        hub: Arc<Hub>,
+        voice: Option<Arc<Voice>>,
+        early: Arc<Early>,
+        connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
+    ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
-        tokio::spawn(Conversation::new(hub.clone(), voice, connect).run(heard));
+        tokio::spawn(Conversation::new(hub.clone(), voice, early, connect).run(heard));
         Self { hub, asks }
     }
 
@@ -118,6 +137,11 @@ impl Assistant {
 
     pub fn point(&self, pointed: Vec<Pointed>, page: Page) {
         let _ = self.asks.send(Ask::Point(pointed, page));
+    }
+
+    /// Passes on what a viewport reports about words that it has not sent yet. `Early::hear` decides what comes here.
+    pub fn early(&self, report: early::Report, page: Page, ear: Arc<Ear>) {
+        let _ = self.asks.send(Ask::Early(report, page, ear));
     }
 }
 
@@ -166,7 +190,7 @@ pub fn is_call(text: &str) -> bool {
 }
 
 /// Gives words back to the viewport that nobody could take, so that they need not be said again.
-pub fn give_back(hub: &Hub, Utterance { text, pointed, view }: &Utterance) {
+pub fn give_back(hub: &Hub, Utterance { text, pointed, view, .. }: &Utterance) {
     hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed, "view": view}));
 }
 
@@ -248,10 +272,14 @@ struct Conversation<C> {
     /// Such words came without what they are about: the surfaces in view and what was pointed at. It is told when it looks
     /// at the canvas or changes it.
     untold: Option<(Vec<String>, Vec<Pointed>)>,
+    /// The switch for preparing early, and its tally.
+    early: Arc<Early>,
+    /// What an early turn has produced and that is held back until the final words. Part gate.
+    gate: Gate,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
-    fn new(hub: Arc<Hub>, voice: Option<Arc<Voice>>, connect: C) -> Self {
+    fn new(hub: Arc<Hub>, voice: Option<Arc<Voice>>, early: Arc<Early>, connect: C) -> Self {
         Self {
             hub,
             voice,
@@ -272,6 +300,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             calls: 0,
             spoken: false,
             untold: None,
+            early,
+            gate: Gate::default(),
         }
     }
 
@@ -286,8 +316,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
                     Some(Ask::HangUp(page, call)) => self.hang_up(&page, call),
                     Some(Ask::Point(pointed, page)) => self.phone.point(pointed, &page),
+                    // Part gate: an early turn starts or is withdrawn.
+                    Some(Ask::Early(report, page, ear)) => self.early_report(report, page, ear).await,
                     None => return,
                 },
+                // Part gate: an early turn does not wait for ever for its final words.
+                () = self.gate.expired() => self.drop_early(Why::Expired),
                 event = next_event(&mut self.neopi) => match event {
                     Some(Event::Live(event)) => self.live(event).await,
                     Some(event) => self.hear(event),
@@ -344,6 +378,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if instant::find(text) == Some(Action::Stop) {
             return self.stop(ear);
         }
+        // Part gate: the final words meet what was prepared for them. If that answers them, nothing more goes out.
+        let Some(utterance) = self.meet(utterance, &view, ear.as_ref()) else { return };
         self.hush();
         self.phone.outdone();
         self.answer(ear);
@@ -366,6 +402,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.prompts += 1;
         self.unheard.push((self.prompts, utterance));
         self.feel(Mood::Thinking);
+        // Part tally (the call is the gate's): times are counted from here.
+        self.early.tally.said();
         if let Some(neopi) = &mut self.neopi {
             let sent = neopi.prompt(self.prompts, message);
             self.check(sent);
@@ -444,6 +482,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let voice = self.voice.as_ref().filter(|_| !line.interrupted && !self.phone.busy());
         let heard = voice.is_some_and(|voice| voice.busy());
         self.hub.say(&line.block, &line.text, done, voice.is_some(), heard);
+        // Part tally (the call is the gate's): the first sentence of the answer is there.
+        if done || line.text.contains(['.', '!', '?']) {
+            self.early.tally.spoke();
+        }
         self.phone.outdone();
         if let Some(voice) = voice {
             line.sentences.next(&line.block, &line.text, done).into_iter().for_each(|sentence| voice.say(sentence));
@@ -477,6 +519,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     fn hear(&mut self, event: Event) {
+        // Part gate: what the assistant does for an early turn is held back until the final words.
+        let Some(event) = self.withhold(event) else { return };
         match event {
             Event::Call { id, .. } if self.stopped > 0 => {
                 if let Some(neopi) = &mut self.neopi {
@@ -612,6 +656,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     ));
                 }
                 let report = self.hub.paint(&Written { call: begun, edits }, self.written())?;
+                // Part tally (the call is the gate's): a change was carried out.
+                self.early.tally.changed();
                 Ok(match self.catch_up() {
                     Some(context) => format!("{report}\n{context}"),
                     None => report,

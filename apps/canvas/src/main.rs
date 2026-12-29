@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 
+use assistant::early::{Eager, Early};
 use assistant::{Assistant, Launch};
 use voice::Voice;
 
@@ -35,6 +36,8 @@ usage: gruve-canvas [options]
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments
+  --eager MODE         an experiment: `measure` counts how dictated words come and how long answers take (see
+                       /early), `ready` also prepares the answer while they wait to be sent (default off)
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
 ";
 
@@ -47,6 +50,7 @@ struct Options {
     thinking: String,
     /// The speech engine's command line.
     voice: Option<Vec<String>>,
+    eager: Eager,
 }
 
 /// `None` when help was asked for.
@@ -59,6 +63,7 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
         model: None,
         thinking: "low".into(),
         voice: None,
+        eager: Eager::Off,
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -72,6 +77,8 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
             "--thinking" => options.thinking = value()?,
             "--voice" => options.voice = Some(voice::command(&value()?)?),
             "--web" => options.web = Some(value()?.into()),
+            // Part tally: the switch.
+            "--eager" => options.eager = value()?.parse()?,
             "-h" | "--help" => return Ok(None),
             _ => bail!("unknown option {arg}\n\n{USAGE}"),
         }
@@ -107,8 +114,10 @@ async fn main() -> anyhow::Result<()> {
         instructions,
     });
     let voice = options.voice.map(|command| Arc::new(Voice::start(hub.clone(), command)));
-    let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), launch));
-    let app = Arc::new(server::App { hub, assistant, voice, web: options.web, pages: server::Pages::default() });
+    let early = Arc::new(Early::new(options.eager));
+    let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), launch, early.clone()));
+    let pages = server::Pages::default();
+    let app = Arc::new(server::App { hub, assistant, voice, web: options.web, pages, early });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);
     let stop = async {
         let _ = tokio::signal::ctrl_c().await;
