@@ -437,5 +437,17 @@ mod tests {
             assert!(FILES.iter().any(|(served, ..)| *served == &name[1..]), "{name} is not served");
         }
     }
+
+    #[test]
+    fn the_scripts_import_only_scripts_that_are_served() {
+        for (script, _, bytes) in FILES.iter().filter(|(name, ..)| name.ends_with(".js")) {
+            let text = std::str::from_utf8(bytes).unwrap();
+            for name in text.split("from './").skip(1).filter_map(|rest| rest.split('\'').next()) {
+                assert!(
+                    FILES.iter().any(|(served, ..)| *served == name),
+                    "{script} imports {name}, which is not served"
+                );
+            }
+        }
     }
 }
