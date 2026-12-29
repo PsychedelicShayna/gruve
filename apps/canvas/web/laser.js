@@ -196,6 +196,14 @@ export class Laser {
     return waiting.length > 0;
   }
 
+  /** Another canvas was opened: what was drawn on the one before is gone with it, also what was still fading. */
+  forget() {
+    this.strokes = [];
+    this.held = null;
+    this.latest = null;
+    this.wake();
+  }
+
   newest() { return Math.max(...this.strokes.map(stroke => stroke.born)); }
 
   /** Paints the strokes over the picture, in screen pixels. Returns whether something is changing right now. */

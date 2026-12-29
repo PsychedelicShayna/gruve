@@ -17,6 +17,9 @@ export const returned = {
   /** Whether they still stand as they were at the beginning of a text. */
   isIn(text) { return this.any && (text === this.text || text.startsWith(`${this.text} `)); },
 
+  /** Another canvas was opened. The words stay, and what they pointed at and had in view is gone with the other one. */
+  moved() { parts = parts.map(({ text }) => ({ text, pointed: [] })); },
+
   /** The person has changed them, or has turned to something else, so they are words like any others. */
   forget() { parts = []; },
 

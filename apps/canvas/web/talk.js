@@ -48,7 +48,8 @@ export const talk = {
         typed(false);
       }
     });
-    const focus = () => words.focus({ preventScroll: true });
+    // The words have the focus unless the person has moved it into something that may keep it, such as the settings.
+    const focus = () => document.activeElement?.closest?.('[data-keeps-focus]') || words.focus({ preventScroll: true });
     words.addEventListener('blur', () => setTimeout(focus));
     addEventListener('focus', focus);
     focus();
@@ -64,11 +65,16 @@ export const talk = {
    * Keeps dictated words from being sent while the person is in the middle of a gesture, however long it takes. They
    * get their time again when it is over, so what the gesture was about is sent before them.
    */
-  hold(on) {
+  gesture(on) {
     if (on === held) return;
     held = on;
     if (on && fuse) burn();
     else if (!on && pending) burn();
+  },
+
+  /** Keeps dictated words from being sent by themselves, as any key in them does. */
+  hold() {
+    snuff();
   },
 
   /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still. */
@@ -139,6 +145,9 @@ export const talk = {
     if (over) fadeAfter(5000);
   },
 
+  /** Dictated words are not sent by themselves after all. They stay for the person to send. */
+  wait: () => snuff(),
+
   /** Lets the line move again, for example because the voice begins. */
   wake() {
     if (asleep) { asleep = false; requestAnimationFrame(wave); }
@@ -149,8 +158,10 @@ function send() {
   snuff();
   const words = $('words'), text = words.value.trim();
   // Without a connection the words stay, so that nobody has to repeat them.
-  if (text && !handlers.say(text)) return;
-  if (text) voice.hold();
+  const sent = text && handlers.say(text);
+  if (text && !sent) return;
+  // Words that the page carried out itself never reach the server, which would have to answer for the voice to go on.
+  if (sent && sent !== 'here') voice.hold();
   words.value = '';
   typed(false);
 }

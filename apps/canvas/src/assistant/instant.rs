@@ -10,6 +10,8 @@ pub enum Action {
     /// Begins or ends a live conversation, in the viewport where that was said.
     Call,
     HangUp,
+    /// Opens or makes a canvas.
+    Library(crate::library::Ask),
 }
 
 pub fn find(text: &str) -> Option<Action> {
@@ -18,7 +20,12 @@ pub fn find(text: &str) -> Option<Action> {
         .filter(|w| !w.is_empty() && !w.eq_ignore_ascii_case("please"))
         .map(str::to_lowercase)
         .collect();
+    if let Some(ask) = crate::library::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
+        return Some(Action::Library(ask));
+    }
     Some(match words.join(" ").as_str() {
+        "home" => Action::Viewport("home"),
+        "close home" => Action::Viewport("no-home"),
         "stop" | "stop it" | "quiet" | "be quiet" => Action::Stop,
         "undo" | "undo that" | "undo it" => Action::Undo,
         "redo" | "redo that" | "redo it" => Action::Redo,
@@ -29,6 +36,8 @@ pub fn find(text: &str) -> Option<Action> {
         "voice off" | "mute" => Action::Viewport("silent"),
         "voice on" | "unmute" => Action::Viewport("aloud"),
         "dark" | "dark mode" | "lights off" => Action::Viewport("dark"),
+        "settings" => Action::Viewport("settings"),
+        "close settings" => Action::Viewport("no-settings"),
         "connect" => Action::Viewport("connect"),
         "connect off" | "done connecting" => Action::Viewport("no-connect"),
         "laser" => Action::Viewport("laser"),
@@ -36,6 +45,23 @@ pub fn find(text: &str) -> Option<Action> {
         "wipe the laser" | "clear the laser" => Action::Viewport("wipe-laser"),
         "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
         "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
+        // The last of them: whoever adds words after these goes on from here with `or_else`.
+        other => return export(other).map(Action::Viewport),
+    })
+}
+
+/// Which export is asked for: "export" alone opens the choice, "export" and a format exports the whole surface right
+/// away. Every other sentence about exporting is for the assistant.
+fn export(words: &str) -> Option<&'static str> {
+    if words == "export" {
+        return Some("export");
+    }
+    Some(match words.strip_prefix("export ")? {
+        "1080p" | "1080 p" | "png" => "export-1080p",
+        "2k" | "2 k" => "export-2k",
+        "4k" | "4 k" => "export-4k",
+        "html" => "export-html",
+        "svg" => "export-svg",
         _ => return None,
     })
 }
@@ -50,6 +76,8 @@ mod tests {
             assert_eq!(find(text), Some(Action::Undo), "{text}");
         }
         assert_eq!(find("Show the numbers."), Some(Action::Viewport("numbers")));
+        assert_eq!(find("Settings."), Some(Action::Viewport("settings")));
+        assert_eq!(find("Close settings."), Some(Action::Viewport("no-settings")));
         assert_eq!(find("Connect, please."), Some(Action::Viewport("connect")));
         for text in ["Connect off.", "Done connecting."] {
             assert_eq!(find(text), Some(Action::Viewport("no-connect")), "{text}");
@@ -70,10 +98,46 @@ mod tests {
     }
 
     #[test]
+    fn an_export_is_asked_for_by_its_format_or_left_to_choose() {
+        for (text, what) in [
+            ("Export.", "export"),
+            ("Export, please", "export"),
+            ("Export 4K.", "export-4k"),
+            ("Export 2 K", "export-2k"),
+            ("export 1080p", "export-1080p"),
+            ("Export PNG", "export-1080p"),
+            ("export HTML", "export-html"),
+            ("Export SVG.", "export-svg"),
+        ] {
+            assert_eq!(find(text), Some(Action::Viewport(what)), "{text}");
+        }
+        // Ordinary words about exporting are not taken away from the assistant.
+        for text in [
+            "export the cards to a list",
+            "exported",
+            "exports",
+            "can you export this",
+            "export this",
+            "export 8k",
+            "export this as a picture",
+            "export as an image",
+            "export the page",
+            "export a vector",
+            "export this image to the canvas",
+            "export it as SVG",
+            "export 4k 2k",
+        ] {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn the_same_word_inside_a_sentence_is_for_the_assistant() {
         for text in [
             "undo the last two links but keep the card",
             "stop using red",
+            "open the settings for the model",
+            "show settings",
             "connect the form to the mail",
             "please",
             "",
