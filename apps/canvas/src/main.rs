@@ -6,6 +6,7 @@ mod modules;
 mod names;
 mod news;
 mod path;
+mod permissions;
 mod scene;
 mod schema;
 mod server;
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 
 use assistant::{Assistant, Launch};
+use permissions::{Authority, Decision, Kind};
 use voice::Voice;
 
 const USAGE: &str = "\
@@ -34,6 +36,8 @@ usage: gruve-canvas [options]
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
+  --grant KIND=LEVEL   what the assistant may do: allow, ask or deny for paint, canvases, external, shell and messages
+                       (default: it paints on this canvas and nothing else). Kept beside the canvas file
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
 ";
@@ -45,6 +49,7 @@ struct Options {
     assistant: Option<PathBuf>,
     model: Option<String>,
     thinking: String,
+    grants: Vec<(Kind, Decision)>,
     /// The speech engine's command line.
     voice: Option<Vec<String>>,
 }
@@ -58,6 +63,7 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
         assistant: Launch::find_program(),
         model: None,
         thinking: "low".into(),
+        grants: vec![],
         voice: None,
     };
     while let Some(arg) = args.next() {
@@ -70,6 +76,7 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
             "--no-assistant" => options.assistant = None,
             "--model" => options.model = Some(value()?),
             "--thinking" => options.thinking = value()?,
+            "--grant" => options.grants.push(permissions::grant(&value()?)?),
             "--voice" => options.voice = Some(voice::command(&value()?)?),
             "--web" => options.web = Some(value()?.into()),
             "-h" | "--help" => return Ok(None),
@@ -95,7 +102,10 @@ async fn main() -> anyhow::Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
+    let permissions = options.file.as_ref().map(|file| file.with_file_name("canvas-permissions.json"));
     let hub = Arc::new(hub::Hub::open(options.file)?);
+    let authority = Authority::open(permissions, hub.clone());
+    options.grants.into_iter().for_each(|(kind, level)| authority.set(kind, level));
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
     let listener =
         tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
@@ -107,8 +117,9 @@ async fn main() -> anyhow::Result<()> {
         instructions,
     });
     let voice = options.voice.map(|command| Arc::new(Voice::start(hub.clone(), command)));
-    let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), launch));
-    let app = Arc::new(server::App { hub, assistant, voice, web: options.web, pages: server::Pages::default() });
+    let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), authority.clone(), launch));
+    let (web, pages) = (options.web, server::Pages::default());
+    let app = Arc::new(server::App { hub, assistant, voice, authority, web, pages });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);
     let stop = async {
         let _ = tokio::signal::ctrl_c().await;

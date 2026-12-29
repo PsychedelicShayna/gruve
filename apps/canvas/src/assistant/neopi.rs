@@ -13,6 +13,8 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use super::tools::{Reply, ToolSpec};
+
 /// Programs to look for, best first.
 const PROGRAMS: &[&str] = &["npi-nightly", "npi", "neopi", "omp"];
 
@@ -52,13 +54,6 @@ impl Launch {
     }
 }
 
-/// A tool the assistant can call. The canvas carries it out.
-pub struct Tool {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub parameters: Value,
-}
-
 /// What the assistant does. A block is one piece of text or one call within its answer.
 #[derive(Debug, PartialEq)]
 pub enum Event {
@@ -87,6 +82,10 @@ pub enum Event {
         call: String,
         tool: String,
         arguments: Value,
+    },
+    /// It no longer waits for the answer to this call.
+    Cancel {
+        id: String,
     },
     /// Words of the person have reached the assistant. If it was busy, that takes until its next message.
     Heard,
@@ -178,18 +177,16 @@ impl NeoPi {
     }
 
     /// Waits until the assistant is ready, then hands it the tools.
-    pub async fn greet(&mut self, tools: &[Tool]) -> anyhow::Result<()> {
+    pub async fn greet(&mut self, tools: &[&ToolSpec]) -> anyhow::Result<()> {
         while self.read().await?["type"] != "ready" {}
-        let tools: Vec<_> = tools
-            .iter()
-            .map(|t| {
-                // `essential` keeps a tool in every request; others may have to be discovered first.
-                json!({"name": t.name, "label": t.name, "description": t.description, "parameters": t.parameters, "loadMode": "essential"})
-            })
-            .collect();
-        self.request(json!({"id": "tools", "type": "set_host_tools", "tools": tools})).await?;
+        self.request(host_tools(tools)).await?;
         let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update", "turn_end", "agent_end"], "messageUpdates": "delta"});
         self.request(events).await
+    }
+
+    /// Replaces the tools it has, from its next request on. Calls to one that is gone are cancelled.
+    pub fn offer(&mut self, tools: &[&ToolSpec]) -> anyhow::Result<()> {
+        self.write(&host_tools(tools))
     }
 
     /// Sends a command and waits for its response. Only for the time before the first prompt.
@@ -231,11 +228,13 @@ impl NeoPi {
         self.write(&json!({"id": HANG_UP, "type": "live_stop"}))
     }
 
-    pub fn answer(&mut self, call: String, result: Result<String, String>) -> anyhow::Result<()> {
+    pub fn answer(&mut self, call: String, result: Result<Reply, String>) -> anyhow::Result<()> {
         let is_error = result.is_err();
-        let text = result.unwrap_or_else(|error| error);
-        let content = json!({"content": [{"type": "text", "text": text}]});
-        self.write(&json!({"type": "host_tool_result", "id": call, "result": content, "isError": is_error}))
+        let Reply { text, pictures } = result.unwrap_or_else(Reply::from);
+        let mut content = vec![json!({"type": "text", "text": text})];
+        content.extend(pictures.iter().map(|p| json!({"type": "image", "data": p.base64, "mimeType": p.mime})));
+        let result = json!({"content": content});
+        self.write(&json!({"type": "host_tool_result", "id": call, "result": result, "isError": is_error}))
     }
 
     /// Whether it is busy with words from a live conversation.
@@ -309,6 +308,14 @@ impl NeoPi {
     }
 }
 
+/// The command that gives it these tools and no others.
+fn host_tools(tools: &[&ToolSpec]) -> Value {
+    // `essential` keeps a tool in every request; others may have to be discovered first.
+    let tool = |t: &&ToolSpec| json!({"name": t.name, "label": t.name, "description": t.description, "parameters": t.parameters, "loadMode": "essential"});
+    json!({"id": TOOLS, "type": "set_host_tools", "tools": tools.iter().map(tool).collect::<Vec<_>>()})
+}
+
+const TOOLS: &str = "tools";
 const PROMPT: &str = "prompt-";
 const CALL: &str = "live-";
 const HANG_UP: &str = "hang-up";
@@ -398,6 +405,7 @@ fn understand(frame: &Value) -> Option<Event> {
             let [id, call, tool] = ["id", "toolCallId", "toolName"].map(|field| text(&frame[field]));
             Some(Event::Call { id, call, tool, arguments })
         }
+        "host_tool_cancel" => Some(Event::Cancel { id: text(&frame["targetId"]) }),
         _ => None,
     }
 }

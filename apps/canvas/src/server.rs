@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
+use crate::permissions::{self, Authority};
 use crate::voice::{Ear, Sentence, Sound, Voice};
 
 pub struct App {
@@ -27,6 +28,7 @@ pub struct App {
     /// Without one, the canvas can still be used by hand.
     pub assistant: Option<Assistant>,
     pub voice: Option<Arc<Voice>>,
+    pub authority: Arc<Authority>,
     /// Serves the viewport's files from here instead of from the binary, to work on them without rebuilding.
     pub web: Option<PathBuf>,
     pub pages: Pages,
@@ -195,6 +197,8 @@ enum FromViewport {
     Point {
         pointed: Vec<Pointed>,
     },
+    /// An answer to the question that is shown, or a change of what the assistant may do.
+    Permit(permissions::Request),
 }
 
 async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
@@ -233,6 +237,7 @@ async fn talk(
     let (mut sink, mut stream) = socket.split();
     let send = async {
         let (mut next, mut changes) = app.hub.watch();
+        next.extend(app.authority.greeting());
         if let Some(voice) = &app.voice {
             voice.stand_by(ear);
             next.push(json!({"type": "voice", "is": "there"}).to_string().into());
@@ -356,6 +361,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         }
         FromViewport::HangUp { call } => assistant()?.hang_up(back.clone(), Some(call)),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
+        FromViewport::Permit(request) => app.authority.request(request),
     }
     Ok(())
 }
@@ -384,15 +390,50 @@ mod tests {
         assert!(!local("rebound.example.com:8790", None));
     }
 
+    fn app() -> App {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        let authority = Authority::open(None, hub.clone());
+        App { hub, assistant: None, voice: None, authority, web: None, pages: Pages::default() }
+    }
+
+    #[tokio::test]
+    async fn a_page_answers_the_question_and_changes_the_policy_only_in_the_words_the_server_knows() {
+        use crate::permissions::{Decision, Kind, Operation};
+        let (app, (page, _own)) = (app(), Page::new());
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        let read = || app.authority.authorize(Operation::ReadCanvas, "budget");
+        assert_eq!(read(), Decision::Deny);
+        send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "ask"})).unwrap();
+        assert_eq!(read(), Decision::Ask);
+
+        // Whatever a page sends as its answer, only `once` and `always` are a yes.
+        for (id, answer, allowed) in [(1, "yes", false), (2, "ALWAYS", false), (3, "once", true)] {
+            let answered = app.authority.ask(Operation::ReadCanvas, "budget");
+            send(json!({"type": "permit", "do": "answer", "id": id, "answer": answer})).unwrap();
+            assert_eq!(answered.await, Ok(allowed), "{answer}");
+            assert_eq!(read(), Decision::Ask, "{answer}");
+        }
+        let answered = app.authority.ask(Operation::ReadCanvas, "budget");
+        send(json!({"type": "permit", "do": "answer", "id": 4, "answer": "always"})).unwrap();
+        assert_eq!((answered.await, read()), (Ok(true), Decision::Allow));
+        send(json!({"type": "permit", "do": "forget", "kind": "canvases", "resource": "budget"})).unwrap();
+        assert_eq!(read(), Decision::Ask);
+
+        // A level that is not known is a no, and a kind that is not known changes nothing.
+        send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "everything"})).unwrap();
+        assert_eq!(read(), Decision::Deny);
+        send(json!({"type": "permit", "do": "grant", "kind": "everything", "level": "allow"})).unwrap_err();
+        send(json!({"type": "permit", "do": "open", "kind": "shell"})).unwrap_err();
+        for operation in Operation::ALL {
+            let expected =
+                if operation.kind().is_some_and(|kind| kind != Kind::Paint) { Decision::Deny } else { Decision::Allow };
+            assert_eq!(app.authority.authorize(operation, "x"), expected, "{operation:?}");
+        }
+    }
+
     #[test]
     fn a_page_whose_call_is_refused_hears_that_it_is_over() {
-        let app = App {
-            hub: Arc::new(Hub::open(None).unwrap()),
-            assistant: None,
-            voice: None,
-            web: None,
-            pages: Pages::default(),
-        };
+        let app = app();
         let ((one, mut own), (other, _own)) = (Page::new(), Page::new());
         let call = json!({"type": "ring", "call": 3}).to_string();
         handle(&app, &call, &mut None, &Arc::default(), &one).unwrap();

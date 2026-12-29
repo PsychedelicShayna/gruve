@@ -4,17 +4,23 @@ mod draft;
 mod instant;
 mod live;
 mod neopi;
+pub mod tools;
 
 use std::cmp::Reverse;
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::hub::{Hub, Written};
 use crate::modules;
+use crate::permissions::{Authority, Decision, Operation};
 use crate::stage::Thing;
 use crate::voice::{Ear, Sentences, Voice};
 use draft::Draft;
@@ -22,7 +28,8 @@ use instant::Action;
 use live::Phone;
 pub use live::{Caller, Page, refuse};
 pub use neopi::Launch;
-use neopi::{Event, NeoPi, Tool};
+use neopi::{Event, NeoPi};
+use tools::{Finish, Finished, Host, LOOK, PAINT, Reply, Run, ToolSpec};
 
 /// What a person says, and what they point at while saying it.
 #[derive(Debug, Deserialize)]
@@ -60,24 +67,43 @@ enum Ask {
 /// The way into the conversation. It runs until this is dropped.
 pub struct Assistant {
     hub: Arc<Hub>,
+    voice: Option<Arc<Voice>>,
+    authority: Arc<Authority>,
     asks: mpsc::UnboundedSender<Ask>,
 }
 
 impl Assistant {
     /// Starts the conversation. The assistant itself starts right away, so that the first words do not wait for it.
     /// With a voice, what it says can also be heard.
-    pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, launch: Launch) -> Self {
-        Self::with(hub, voice, move || NeoPi::launch(&launch))
+    ///
+    /// However the policy is set, NeoPi is started without any tool of its own. Whatever the assistant can do is a tool
+    /// of the canvas, and `authority` decides about each call.
+    pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, authority: Arc<Authority>, launch: Launch) -> Self {
+        Self::over(hub, voice, authority, tools::all(), move || NeoPi::launch(&launch))
     }
 
+    /// With the policy and the tools it has out of the box.
+    #[cfg(test)]
     fn with(
         hub: Arc<Hub>,
         voice: Option<Arc<Voice>>,
         connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
     ) -> Self {
+        let authority = Authority::open(None, hub.clone());
+        Self::over(hub, voice, authority, tools::all(), connect)
+    }
+
+    fn over(
+        hub: Arc<Hub>,
+        voice: Option<Arc<Voice>>,
+        authority: Arc<Authority>,
+        tools: Vec<ToolSpec>,
+        connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
+    ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
-        tokio::spawn(Conversation::new(hub.clone(), voice, connect).run(heard));
-        Self { hub, asks }
+        let host = Host { hub: hub.clone(), authority: authority.clone() };
+        tokio::spawn(Conversation::new(host, voice.clone(), tools, connect).run(heard));
+        Self { hub, voice, authority, asks }
     }
 
     pub fn say(&self, utterance: Utterance) {
@@ -87,6 +113,15 @@ impl Assistant {
     /// `ear` is told when the voice has fallen silent for these words.
     pub fn say_from(&self, mut utterance: Utterance, ear: Option<Arc<Ear>>) {
         if utterance.text.trim().is_empty() {
+            return;
+        }
+        // Not while the canvas speaks: a microphone that hears its voice must not answer for the person.
+        if !self.voice.as_ref().is_some_and(|voice| voice.busy()) && self.authority.hears(&utterance.text) {
+            // The assistant does not get these words, so what is pointed at stays for the ones it does get.
+            self.hub.tell(json!({"type": "heard", "text": utterance.text.trim()}));
+            if let (Some(voice), Some(ear)) = (&self.voice, ear) {
+                voice.answer(&ear, true);
+            }
             return;
         }
         // At once, because the conversation may still be waiting for the assistant to start.
@@ -214,8 +249,33 @@ struct Writing {
     draft: Draft,
 }
 
+/// A call that waits for the person's answer.
+struct Asked {
+    id: String,
+    tool: String,
+    arguments: Value,
+    /// When it was begun, from `Hub::begin`.
+    begun: u64,
+    allowed: oneshot::Receiver<bool>,
+}
+
+/// A call that a tool is still carrying out.
+struct Running {
+    id: String,
+    cancelled: Arc<AtomicBool>,
+}
+
 struct Conversation<C> {
     hub: Arc<Hub>,
+    /// What tools can reach, and who decides whether they may.
+    host: Host,
+    tools: Vec<ToolSpec>,
+    /// The names of the tools the assistant has been given.
+    offered: Vec<&'static str>,
+    policy: watch::Receiver<u64>,
+    pending: Vec<Asked>,
+    running: Vec<Running>,
+    finished: (mpsc::UnboundedSender<Finished>, mpsc::UnboundedReceiver<Finished>),
     voice: Option<Arc<Voice>>,
     connect: C,
     neopi: Option<NeoPi>,
@@ -251,9 +311,16 @@ struct Conversation<C> {
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
-    fn new(hub: Arc<Hub>, voice: Option<Arc<Voice>>, connect: C) -> Self {
+    fn new(host: Host, voice: Option<Arc<Voice>>, tools: Vec<ToolSpec>, connect: C) -> Self {
         Self {
-            hub,
+            hub: host.hub.clone(),
+            policy: host.authority.changes(),
+            host,
+            tools,
+            offered: vec![],
+            pending: vec![],
+            running: vec![],
+            finished: mpsc::unbounded_channel(),
             voice,
             connect,
             neopi: None,
@@ -293,6 +360,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(event) => self.hear(event),
                     None => self.lost("The assistant stopped. It starts again when you speak."),
                 },
+                (i, allowed) = next_answer(&mut self.pending) => self.decided(i, allowed),
+                Some((id, result)) = self.finished.1.recv() => self.finish(&id, result),
+                Ok(()) = self.policy.changed() => self.offer(),
             }
         }
     }
@@ -302,13 +372,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if self.neopi.is_some() {
             return true;
         }
+        let offered = offered(&self.tools, &self.host.authority);
         let started = async {
             let mut neopi = (self.connect)()?;
-            neopi.greet(&tools()).await?;
+            neopi.greet(&offered).await?;
             anyhow::Ok(neopi)
         };
         match tokio::time::timeout(Duration::from_secs(60), started).await {
             Ok(Ok(neopi)) => {
+                self.offered = offered.iter().map(|tool| tool.name).collect();
                 self.neopi = Some(neopi);
                 self.hub.forget_known();
                 self.feel(Mood::Idle);
@@ -330,6 +402,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
         (self.spoken, self.untold) = (false, None);
+        self.give_up();
         self.cut_off();
         self.settle();
         self.feel(Mood::Away);
@@ -399,6 +472,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hush();
         self.phone.quiet();
         self.answer(ear);
+        // Whatever still waited for the person or for a tool is not done, and the assistant hears that now.
+        let waiting = self.pending.drain(..).map(|asked| asked.id).collect::<Vec<_>>();
+        let waiting = waiting.into_iter().chain(self.running.iter().map(|running| running.id.clone()));
+        for id in waiting.collect::<Vec<_>>() {
+            self.reply(id, Err(STOPPED.into()));
+        }
+        self.give_up();
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
         {
@@ -479,9 +559,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn hear(&mut self, event: Event) {
         match event {
             Event::Call { id, .. } if self.stopped > 0 => {
-                if let Some(neopi) = &mut self.neopi {
-                    let sent = neopi.answer(id, Err("The person said stop. Nothing was changed.".into()));
-                    self.check(sent);
+                self.reply(id, Err(STOPPED.into()));
+            }
+            // Also for a call that was stopped: whatever it comes to is thrown away.
+            Event::Cancel { id } => {
+                self.pending.retain(|asked| asked.id != id);
+                self.host.authority.withdraw();
+                if let Some(i) = self.running.iter().position(|running| running.id == id) {
+                    self.running.remove(i).cancelled.store(true, Ordering::Relaxed);
                 }
             }
             Event::Answered { prompt, problem, dropped } => self.answered(prompt, problem, dropped),
@@ -505,8 +590,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, call, tool } => {
-                // Not every model tells the tool before the arguments.
-                if tool == PAINT || tool.is_empty() {
+                // Not every model tells the tool before the arguments. And nothing shows before the person has allowed
+                // it, not even as a draft.
+                let may = || self.host.authority.authorize(Operation::Paint, "") == Decision::Allow;
+                if (tool == PAINT || tool.is_empty()) && may() {
                     self.feel(Mood::Painting);
                     // What is left of an earlier message was never called.
                     let message = |block: &str| block.rsplit_once(':').map(|(message, _)| message.to_owned());
@@ -527,14 +614,95 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Call { id, call, tool, arguments } => {
                 let i = self.beginning(&call, &tool, &arguments);
                 let begun = i.map_or(self.asked, |i| self.drafts.remove(i).begun);
-                let result = self.call(&tool, &arguments, begun);
                 self.feel(Mood::Thinking);
-                if let Some(neopi) = &mut self.neopi {
-                    let sent = neopi.answer(id, result);
-                    self.check(sent);
-                }
+                self.called(id, tool, arguments, begun);
             }
         }
+    }
+
+    /// A complete call. Nothing is carried out before `Authority` has allowed it, and what it denies is refused whether
+    /// or not the assistant was ever offered the tool.
+    fn called(&mut self, id: String, tool: String, arguments: Value, begun: u64) {
+        let Some(spec) = self.tools.iter().find(|spec| spec.name == tool) else {
+            return self.reply(id, Err(format!("there is no tool `{tool}`")));
+        };
+        let (operation, resource) = (spec.needs)(&arguments);
+        match self.host.authority.authorize(operation, &resource) {
+            Decision::Allow => self.carry_out(id, &tool, arguments, begun),
+            Decision::Deny => self.reply(id, Err(refusal(operation))),
+            Decision::Ask => {
+                let allowed = self.host.authority.ask(operation, &resource);
+                self.pending.push(Asked { id, tool, arguments, begun, allowed });
+            }
+        }
+    }
+
+    /// The person has answered for the call at this place.
+    fn decided(&mut self, i: usize, allowed: bool) {
+        let Asked { id, tool, arguments, begun, .. } = self.pending.remove(i);
+        if allowed {
+            self.carry_out(id, &tool, arguments, begun);
+        } else {
+            self.reply(id, Err(DECLINED.into()));
+        }
+    }
+
+    /// Only for a call that is allowed.
+    fn carry_out(&mut self, id: String, tool: &str, arguments: Value, begun: u64) {
+        let run = self.tools.iter().find(|spec| spec.name == tool).and_then(|spec| match spec.run {
+            Run::Inside => None,
+            Run::Host(run) => Some(run),
+        });
+        let Some(run) = run else {
+            let result = self.call(tool, &arguments, begun).map(Reply::from);
+            return self.reply(id, result);
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.running.push(Running { id: id.clone(), cancelled: cancelled.clone() });
+        // The assistant waits for an answer as long as it takes, so there has to be one.
+        let (late, call) = (self.finished.0.clone(), id.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(TOOL_LIMIT).await;
+            let _ = late.send((call, Err("The tool took too long. Nothing came of it.".into())));
+        });
+        run(&self.host, arguments, Finish::new(id, self.finished.0.clone(), cancelled));
+    }
+
+    /// A tool has its answer. If nobody waits for it any more, it is thrown away.
+    fn finish(&mut self, id: &str, result: Result<Reply, String>) {
+        if let Some(i) = self.running.iter().position(|running| running.id == id) {
+            self.running.remove(i);
+            self.reply(id.to_owned(), result);
+        }
+    }
+
+    fn reply(&mut self, id: String, result: Result<Reply, String>) {
+        if let Some(neopi) = &mut self.neopi {
+            let sent = neopi.answer(id, result);
+            self.check(sent);
+        }
+    }
+
+    /// Nobody waits for the calls that are open any more, and their question leaves the page.
+    fn give_up(&mut self) {
+        self.pending.clear();
+        self.host.authority.withdraw();
+        for running in self.running.drain(..) {
+            running.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Gives the assistant the tools that the policy leaves it, if those are others than it has.
+    fn offer(&mut self) {
+        let offered = offered(&self.tools, &self.host.authority);
+        let names: Vec<_> = offered.iter().map(|tool| tool.name).collect();
+        if names == self.offered {
+            return;
+        }
+        let Some(neopi) = &mut self.neopi else { return };
+        let sent = neopi.offer(&offered);
+        self.offered = names;
+        self.check(sent);
     }
 
     /// Finds the beginning of a call that is complete now. That may have had no name yet, or another one.
@@ -584,6 +752,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.hub.forget_known();
             }
             self.settle();
+            // It waits for nothing any more, so a yes that comes now must not paint behind its back.
+            self.give_up();
             self.feel(Mood::Idle);
         }
         if let Some(problem) = problem {
@@ -671,33 +841,36 @@ async fn next_event(neopi: &mut Option<NeoPi>) -> Option<Event> {
     }
 }
 
-const PAINT: &str = "canvas_paint";
-const LOOK: &str = "canvas_look";
-
-fn tools() -> [Tool; 2] {
-    [
-        Tool {
-            name: PAINT,
-            description: "Change the canvas. The person sees each edit as soon as you have written it.",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "surface": {"type": "string", "description": "The surface these edits are for. Leave it out only if the first edit opens one"},
-                    "edits": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "description": "Edits, in order"},
-                },
-                "required": ["edits"],
-            }),
-        },
-        Tool {
-            name: LOOK,
-            description: "Read the canvas: every thing in view with its number, content and position.",
-            parameters: json!({
-                "type": "object",
-                "properties": {"surface": {"type": "string", "description": "A surface that is not in view"}},
-            }),
-        },
-    ]
+/// The answer of the person to one of the calls that wait for it, with the place of that call. Never resolves while
+/// there is none. An asker that is gone has said no.
+async fn next_answer(asked: &mut [Asked]) -> (usize, bool) {
+    poll_fn(|context| {
+        let answered = |(i, asked): (usize, &mut Asked)| match Pin::new(&mut asked.allowed).poll(context) {
+            Poll::Ready(allowed) => Some((i, allowed.unwrap_or(false))),
+            Poll::Pending => None,
+        };
+        asked.iter_mut().enumerate().find_map(answered).map_or(Poll::Pending, Poll::Ready)
+    })
+    .await
 }
+
+/// The tools whose kind is not switched off. The others are not even offered, and refused all the same.
+fn offered<'a>(tools: &'a [ToolSpec], authority: &Authority) -> Vec<&'a ToolSpec> {
+    tools.iter().filter(|tool| authority.offers((tool.needs)(&Value::Null).0)).collect()
+}
+
+/// What the assistant hears instead of a result.
+fn refusal(operation: Operation) -> String {
+    let kind = operation.kind().map_or("this", |kind| kind.name());
+    format!(
+        "Not allowed: the person has not granted {kind}. Nothing was done. Say so in one sentence and do not try another way."
+    )
+}
+
+const DECLINED: &str = "The person said no. Nothing was done. Say so in one sentence and do not try another way.";
+const STOPPED: &str = "The person said stop. Nothing was changed.";
+/// How long a tool may take.
+const TOOL_LIMIT: Duration = Duration::from_secs(60);
 
 /// The assistant's instructions.
 pub fn instructions() -> String {
