@@ -6,14 +6,26 @@ import { returned } from './returned.js';
 import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
+import { Reporter } from './viewport.js';
 import { live } from './live.js';
 import { early } from './early.js';
+import { asking } from './asking.js';
+import { controls } from './controls.js';
+import './runtime.js';
+import { mute } from './mute.js';
+import { pictures } from './export.js';
+import * as images from './images.js';
+import { LAYER, tools } from './tools.js';
+import { moveTool } from './move-tool.js';
+import { connectTool } from './connect-tool.js';
 import { heading } from './surface-title.js';
+import { sourceAt } from './embed.js';
+import { home } from './home.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
-let shown = [], surfaces = [];
+let shown = [], surfaces = [], doc;
 let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
 /** What is talked about lights up at that moment. */
@@ -29,7 +41,7 @@ let socket, retry = 400;
 function connect() {
   socket = new WebSocket(`ws://${location.host}/live`);
   socket.binaryType = 'arraybuffer';
-  socket.onopen = () => { retry = 400; notice(''); };
+  socket.onopen = () => { retry = 400; notice(''); sight.forget(); };
   // Preparing early (early.js): only a canvas that asks on this connection is told anything.
   socket.addEventListener('open', () => early.hear({}));
   socket.onmessage = ({ data }) => {
@@ -38,6 +50,7 @@ function connect() {
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
     if (message.type === 'early') return early.hear(message);
+    if (controls.hear(message)) return;
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
@@ -46,11 +59,13 @@ function connect() {
     if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
+    asking.hear(message, send);
     talk.hear(message);
   };
   socket.onclose = () => {
     voice.lost();
     live.lost();
+    asking.hear({ type: 'ask', done: true });
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -73,21 +88,36 @@ const DO = {
   'no-numbers': () => { numbersKept = false; look(); },
   fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
   light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
-  aloud: () => { voice.turn(true); notice('Voice on', 1500); },
+  // Whoever asks for the voice wants to hear it, so the mute of the button goes as well.
+  aloud: () => { voice.turn(true); mute.set(false); notice('Voice on', 1500); },
+  // "Unmute", said in a live conversation: only the mute of the button goes, and reading aloud stays as it is set.
+  hear: () => { if (mute.on) { mute.set(false); notice('Voice on', 1500); } },
   // Whoever says "mute" to the live voice wants it to be quiet, and not to go on listening.
   silent: () => { if (live.state !== 'off') return live.hangUp(); voice.turn(false); notice('Voice off', 1500); },
   // A page that nobody looks at must not open the microphone.
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+  home: () => home.show(),
+  'no-home': () => home.leave(),
+  // Words from elsewhere reach every page, and only the one the person looks at opens.
+  settings: () => { if (document.visibilityState === 'visible') controls.open(); },
+  'no-settings': () => controls.close(),
+  ...pictures.words,
+  connect: () => tools.activate('connect'),
+  'no-connect': () => tools.activate(),
 };
 
-/** Returns whether there is a connection to send it on. */
+/** Returns whether there is a connection to send it on, and `'here'` for words that the page carried out itself. */
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
-  socket.send(JSON.stringify(message));
+  if (message.type === 'say' && home.said(message.text)) return 'here';
+  // Which canvas this is about, in case another one is opened before it arrives.
+  socket.send(JSON.stringify({ ...message, doc }));
   return true;
 }
+/** Tells the server what is on the screen, whenever that has come to rest. */
+const sight = new Reporter(send);
 
 let noticeTimer;
 function notice(text, duration) {
@@ -100,16 +130,28 @@ function notice(text, duration) {
 // ---------- surfaces ----------
 function update(message) {
   const now = performance.now();
+  // Another canvas shares nothing with this one, not even where the same name stood.
+  if (message.doc !== doc) {
+    // A drag or dictated words that were under way were for the canvas that is gone, and the words stay to be sent.
+    tools.drop();
+    views.forEach(view => view.close());
+    views.clear();
+    if (doc !== undefined) { talk.wait(); returned.moved(); }
+  }
+  doc = message.doc;
+  home.stage(message);
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
+  pictures.see(message, views);
+  images.saw(shown);
   const drop = id => { views.get(id)?.close(); views.delete(id); };
   for (const id of views.keys()) if (!shown.includes(id)) drop(id);
-  for (const { id, scene, names } of message.shown) {
+  for (const { id, scene, names, module, embeds } of message.shown) {
     // The same name can come back as something else.
     const Kind = scene.space ? SpaceView : View;
     if (views.get(id)?.constructor !== Kind) { drop(id); views.set(id, new Kind(id)); }
     views.get(id).update(scene, now, message.live);
-    views.get(id).names = names;
+    Object.assign(views.get(id), { names, module, embeds });
   }
   listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(surface => heading(surface)));
@@ -136,7 +178,9 @@ function arrange() {
     const [, y, , h] = all[i];
     const view = views.get(id);
     // At least half of a frame stays for the picture. A caption that comes or goes during a drag must not move it.
-    view.place(all[i], held?.moved ? view.floor : y + h < innerHeight ? 44 : Math.min(h / 2, talk.height()));
+    const covered = y + h < innerHeight ? 44 : talk.height();
+    view.place(all[i], tools.dragging ? view.floor : Math.min(h / 2, covered));
+    view.covered = covered;   // all of it, for what is told of the view
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);
@@ -170,6 +214,8 @@ function draw() {
   let moving = Math.abs(numbersAim - numbers) > 0.01;
   for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers, pixels }) || moving;
   if (shown.length > 1) divide();
+  tools.draw(ctx, { pixels });
+  sight.seen(shown.map(id => views.get(id)));
   drawing = moving;
   if (moving) requestAnimationFrame(draw);
 }
@@ -188,56 +234,36 @@ function divide() {
 
 // ---------- pointer ----------
 const viewAt = (x, y) => shown.map(id => views.get(id)).find(({ frame: [fx, fy, w, h] }) => x >= fx && y >= fy && x < fx + w && y < fy + h);
-let held = null;
+const cursor = (name, on) => canvas.classList.toggle(name, on);
+/** Makes one edit, like a script does. Resolves to what went wrong, or to nothing. */
+const edit = body => fetch('/edit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  .then(async reply => (reply.ok ? '' : await reply.text()), () => 'The canvas is not running.');
+Object.assign(tools, {
+  viewAt,
+  capture: id => canvas.setPointerCapture(id),
+  release: id => canvas.hasPointerCapture(id) && canvas.releasePointerCapture(id),
+  settled: () => arrange(),
+  wake: () => wake(),
+  // The canvas says that a tool is on, so that Escape goes to whatever is open on top.
+  changed: () => (tools.special ? canvas.dataset.layer = LAYER : delete canvas.dataset.layer),
+});
+tools.register('move', moveTool({ send, point: held => point(held), cursor, wake }));
+tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
 canvas.addEventListener('mousedown', event => event.preventDefault());
-canvas.addEventListener('pointerdown', event => {
-  const view = viewAt(event.clientX, event.clientY);
-  // The right button opens a menu, which can swallow its release.
-  if (!view || held || event.button === 2) return;
-  canvas.setPointerCapture(event.pointerId);
-  const node = event.button === 0 ? view.hit(event.clientX, event.clientY) : null;
-  const [x, y] = view.toSurface(event.clientX, event.clientY);
-  held = { pointer: event.pointerId, view, x: event.clientX, y: event.clientY, moved: false, key: node?.key, node: node?.drag ? node : null, grip: node && [x - node.at[0], y - node.at[1]] };
-});
-
-canvas.addEventListener('pointermove', event => {
-  if (!held) {
-    const node = viewAt(event.clientX, event.clientY)?.hit(event.clientX, event.clientY);
-    canvas.classList.toggle('grab', Boolean(node?.drag));
-    return;
-  }
-  if (event.pointerId !== held.pointer) return;
-  const [dx, dy] = [event.clientX - held.x, event.clientY - held.y];
-  // A trembling hand is not a drag.
-  if (!held.moved && Math.hypot(dx, dy) < 6) return;
-  held.moved = true;
-  canvas.classList.add('grabbing');
-  if (held.node) {
-    moveHeld(event, true);
-  } else {
-    held.view.pan(dx, dy);
-    Object.assign(held, { x: event.clientX, y: event.clientY });
-    wake();
-  }
-});
-
-function moveHeld(event, live) {
-  const [x, y] = held.view.toSurface(event.clientX, event.clientY);
-  send({ type: 'move', surface: held.view.id, id: held.node.thing, to: [x - held.grip[0], y - held.grip[1]], live });
-}
-
-for (const name of ['pointerup', 'pointercancel']) {
-  canvas.addEventListener(name, event => {
-    if (event.pointerId !== held?.pointer) return;
-    if (held.moved && held.node) moveHeld(event, false);
-    else if (!held.moved && event.type === 'pointerup') point(held);
-    held = null;
-    arrange();
-    canvas.classList.remove('grabbing');
-  });
-}
+canvas.addEventListener('pointerdown', event => tools.down(event));
+canvas.addEventListener('pointermove', event => tools.move(event));
+canvas.addEventListener('pointerup', event => tools.up(event));
+canvas.addEventListener('pointercancel', event => tools.cancel(event));
+canvas.addEventListener('contextmenu', event => tools.context(event));
+// Escape leaves a tool and does nothing else then, unless something is open over the canvas, which it closes first.
+addEventListener('keydown', event => {
+  const above = () => [...document.querySelectorAll('[data-layer]')].some(open => Number(open.dataset.layer) > LAYER);
+  if (event.key !== 'Escape' || !tools.special || above() || !tools.activate()) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 
 /** A click points at a thing, so that "this" has a meaning. Another click takes it back. */
 function point({ view, key }) {
@@ -269,8 +295,19 @@ canvas.addEventListener('wheel', event => {
 }, { passive: false });
 
 canvas.addEventListener('dblclick', event => {
-  viewAt(event.clientX, event.clientY)?.fit();
+  const view = viewAt(event.clientX, event.clientY), source = sourceAt(view, event.clientX, event.clientY);
+  // On an embed it opens what the embed shows, like Tab would. Anywhere else it brings everything into view.
+  if (source) { if (send({ type: 'show', surfaces: [source] })) edited(''); }
+  else view?.fit();
   wake();
+});
+
+// ---------- pictures ----------
+images.start({
+  where(x, y) { const view = viewAt(x, y); return view && { surface: view.id, at: view.toSurface(x, y) }; },
+  front: () => shown[0],
+  notice,
+  woke: wake,
 });
 
 // ---------- words ----------
@@ -306,6 +343,7 @@ live.start({
     button.lastElementChild.textContent = { off: '', calling: 'Connecting', on: 'Listening' }[state];
     button.setAttribute('aria-label', state === 'off' ? 'Talk' : 'Stop listening');
     button.setAttribute('aria-pressed', String(state !== 'off'));
+    controls.refresh();
     if (state === 'off') talk.ended();
     talk.wake();
   },
@@ -323,10 +361,11 @@ talk.start({
   resized: arrange,
   say(text) {
     const all = returned.again(text, { pointed: pointed(), view: shown });
-    const stamp = early.sending(all);
-    if (!all.every(words => send({ type: 'say', ...words, ...stamp }))) return false;
+    const sent = [], stamp = early.sending(all);
+    if (!all.every(words => sent.push(send({ type: 'say', ...words, ...stamp })) && sent.at(-1))) return false;
     returned.forget();
-    return true;
+    // The server answers only what reached it.
+    return sent.every(how => how === 'here') ? 'here' : true;
   },
   edited,
   /** Escape stops the assistant, or else takes back what was pointed at. */
@@ -345,6 +384,10 @@ addEventListener('keydown', event => {
     event.preventDefault();
     send({ type: event.shiftKey ? 'redo' : 'undo' });
   }
+  if (event.altKey && event.code === 'KeyL' && !event.repeat) {
+    event.preventDefault();
+    tools.toggle('connect');
+  }
   if (event.key === 'Tab') {
     event.preventDefault();
     if (surfaces.length < 2) return;
@@ -355,6 +398,11 @@ addEventListener('keydown', event => {
   }
 });
 
+mute.start();
+home.start({ notice, wait: talk.wait });
+controls.start({ send, notice, hold: () => talk.hold() });
+
 addEventListener('resize', arrange);
+pictures.start({ notice });
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);

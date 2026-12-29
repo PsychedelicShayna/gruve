@@ -21,6 +21,9 @@ use crate::assistant::early::{self, Early};
 use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
+use crate::permissions::{self, Authority};
+use crate::settings::{Settings, Values};
+use crate::viewport::Report;
 use crate::voice::{Ear, Sentence, Sound, Voice};
 
 pub struct App {
@@ -28,8 +31,10 @@ pub struct App {
     /// Without one, the canvas can still be used by hand.
     pub assistant: Option<Assistant>,
     pub voice: Option<Arc<Voice>>,
+    pub authority: Arc<Authority>,
     /// Serves the viewport's files from here instead of from the binary, to work on them without rebuilding.
     pub web: Option<PathBuf>,
+    pub settings: Arc<Settings>,
     pub pages: Pages,
     /// The switch for preparing early, and its tally.
     pub early: Arc<Early>,
@@ -66,9 +71,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/live", get(live))
         .route("/edit", post(edit))
         .route("/look", get(look))
+        .route("/session", get(async |State(app): State<Arc<App>>| Json(app.hub.session())))
         .route("/say", post(say))
         .route("/early", get(tally))
         .route("/guide", get(async || modules::guide()))
+        .merge(crate::library::routes())
+        .merge(crate::assets::routes())
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
         .with_state(app)
@@ -118,15 +126,31 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "index.html" "text/html; charset=utf-8"
     "style.css" "text/css; charset=utf-8"
     "app.js" "text/javascript; charset=utf-8"
+    "asking.js" "text/javascript; charset=utf-8"
+    "controls.css" "text/css; charset=utf-8"
+    "controls.js" "text/javascript; charset=utf-8"
+    "connect-tool.js" "text/javascript; charset=utf-8"
+    "embed.js" "text/javascript; charset=utf-8"
+    "export.js" "text/javascript; charset=utf-8"
+    "images.js" "text/javascript; charset=utf-8"
+    "home.css" "text/css; charset=utf-8"
+    "home.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
+    "move-tool.js" "text/javascript; charset=utf-8"
+    "mute.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
+    "preview.js" "text/javascript; charset=utf-8"
     "early.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
+    "runtime.js" "text/javascript; charset=utf-8"
     "space.js" "text/javascript; charset=utf-8"
     "surface-title.js" "text/javascript; charset=utf-8"
+    "svg.js" "text/javascript; charset=utf-8"
     "talk.js" "text/javascript; charset=utf-8"
+    "tools.js" "text/javascript; charset=utf-8"
+    "viewport.js" "text/javascript; charset=utf-8"
     "voice.js" "text/javascript; charset=utf-8"
     "fonts/Figtree.ttf" "font/ttf"
     "fonts/Newsreader.ttf" "font/ttf"
@@ -147,7 +171,8 @@ async fn edit(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
 
 /// The canvas in the words the assistant gets.
 async fn look(State(app): State<Arc<App>>) -> String {
-    app.hub.stage().describe()
+    let stage = app.hub.stage();
+    stage.describe() + &app.hub.sight.look(&stage, &stage.shown)
 }
 
 /// Words from somewhere else than a viewport, such as a dictation program.
@@ -208,6 +233,13 @@ enum FromViewport {
     },
     /// What it reports about words before it sends them. Only a viewport that was told to does.
     Early(early::Report),
+    /// An answer to the question that is shown, or a change of what the assistant may do.
+    Permit(permissions::Request),
+    /// It changes settings. With an `id` it is told what came of it, in a message of its own that names the `id`.
+    Configure {
+        id: Option<u64>,
+        patch: Values,
+    },
 }
 
 async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
@@ -225,13 +257,14 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     if let Some(voice) = &app.voice {
         voice.leave(&ear);
     }
-    if let Some((_, _, hand)) = held {
+    if let Some((_, _, hand, _)) = held {
         app.hub.let_go(&hand);
     }
 }
 
 /// What the pointer of a viewport still drags: the surface, the thing, and the hand that has it.
-type Held = Option<(String, String, Hand)>;
+/// What a viewport drags: the surface, the thing, the hand, and the opening of the document it is on.
+type Held = Option<(String, String, Hand, u64)>;
 
 /// Runs until the viewport goes away. Listening never waits for sending, so that it can be heard while it is behind.
 /// `back` leads to this viewport alone, and out at `own`.
@@ -246,6 +279,8 @@ async fn talk(
     let (mut sink, mut stream) = socket.split();
     let send = async {
         let (mut next, mut changes) = app.hub.watch();
+        next.extend(app.authority.greeting());
+        next.push(app.settings.message().to_string().into());
         if let Some(voice) = &app.voice {
             voice.stand_by(ear);
             next.push(json!({"type": "voice", "is": "there"}).to_string().into());
@@ -277,7 +312,13 @@ async fn talk(
                 change = changes.recv() => match change {
                     Ok(message) => next.push(message),
                     // Every picture is a whole one, so a slow viewport can skip to the present.
-                    Err(RecvError::Lagged(_)) => (next, changes) = app.hub.watch(),
+                    // A question is not a picture: it is told again as it is now, so that none is missed or left over.
+                    Err(RecvError::Lagged(_)) => {
+                        (next, changes) = app.hub.watch();
+                        next.extend(app.authority.greeting());
+                        // The settings may have been among what was skipped.
+                        next.push(app.settings.message().to_string().into());
+                    }
                     Err(RecvError::Closed) => return,
                 },
                 Some(message) = own.recv() => next.push(message),
@@ -320,12 +361,22 @@ fn sound_message(sound: Sound) -> Message {
 
 fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or(NO_ASSISTANT);
-    let message = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    // Preparing early: a report is not the person turning to this viewport, so neither the voice nor the order of the
-    // viewports follows it.
+    let message: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if message["type"] == "viewport" {
+        // Where its camera has come to rest. That happens by itself, too, so it is not the person using this viewport.
+        let report: Report = serde_json::from_value(message).map_err(|e| e.to_string())?;
+        app.hub.sight.keep(back, report);
+        return Ok(());
+    }
+    let message = serde_json::from_value(message).map_err(|e| e.to_string())?;
+    // Preparing early: a report is not the person turning to this viewport either.
     if let FromViewport::Early(report) = message {
         app.early.hear(report, app.assistant.as_ref(), back, ear);
         return Ok(());
+    }
+    if matches!(message, FromViewport::Say(_) | FromViewport::Call { .. }) {
+        // Their words are about what this viewport shows.
+        app.hub.sight.speaks(back);
     }
     app.pages.uses(back);
     if let Some(voice) = &app.voice {
@@ -334,6 +385,24 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
     }
     // The viewport has gone quiet for whatever was asked. This was nothing that ends what is being said.
     let goes_on = || app.voice.iter().for_each(|voice| voice.answer(ear, true));
+    // A page says which document it shows. What it sends about one that was put away since must not land on another.
+    let meant = serde_json::from_str::<Value>(text).ok().and_then(|all| all["doc"].as_str().map(str::to_owned));
+    let acts = matches!(
+        message,
+        FromViewport::Say(_)
+            | FromViewport::Move { .. }
+            | FromViewport::Undo
+            | FromViewport::Redo
+            | FromViewport::Show { .. }
+            | FromViewport::Point { .. }
+    );
+    if acts && meant.is_some_and(|doc| doc != app.hub.doc().0) {
+        if let FromViewport::Say(utterance) = &message {
+            goes_on();
+            assistant::give_back(&app.hub, utterance);
+        }
+        return Err("Another canvas was opened in the meantime, so that was not done.".into());
+    }
     match message {
         FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text, slice::from_ref(back)) => {
             goes_on()
@@ -355,10 +424,12 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             }
         },
         FromViewport::Move { surface, id, to, live } => {
-            let same = held.take_if(|(on, what, _)| *on == surface && *what == id);
-            let hand = same.map(|(.., hand)| hand).unwrap_or_default();
+            // A thing of the same name on another document is another thing, and takes a new hand.
+            let turn = app.hub.turn();
+            let same = held.take_if(|(on, what, _, at)| *on == surface && *what == id && *at == turn);
+            let hand = same.map(|(_, _, hand, _)| hand).unwrap_or_default();
             // Also if this step is refused, the hand may still have something in it.
-            *held = live.then(|| (surface.clone(), id.clone(), hand.clone()));
+            *held = live.then(|| (surface.clone(), id.clone(), hand.clone(), turn));
             app.hub.gesture(&hand, &surface, &id, Gesture::Move(to), live)?;
         }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
@@ -378,6 +449,18 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::HangUp { call } => assistant()?.hang_up(back.clone(), Some(call)),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
         FromViewport::Early(_) => {} // Answered above.
+        FromViewport::Permit(request) => app.authority.request(request),
+        FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
+            (Ok(mut settings), Some(id)) => {
+                settings["reply"] = json!(id);
+                back.tell(&settings);
+            }
+            (Ok(_), None) => {}
+            (Err((key, text)), Some(id)) => {
+                back.tell(&json!({"type": "settings", "reply": id, "error": {"key": key, "text": text}}));
+            }
+            (Err((_, text)), None) => return Err(text),
+        },
     }
     Ok(())
 }
@@ -406,16 +489,60 @@ mod tests {
         assert!(!local("rebound.example.com:8790", None));
     }
 
+    fn app() -> App {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        let authority = Authority::open(None, hub.clone());
+        let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
+        let (pages, early) = (Pages::default(), Arc::default());
+        App { hub, assistant: None, voice: None, authority, web: None, settings, pages, early }
+    }
+
+    #[tokio::test]
+    async fn a_page_answers_the_question_and_changes_the_policy_only_in_the_words_the_server_knows() {
+        use crate::permissions::{Decision, Kind, Operation, Verdict};
+        let (app, (page, _own)) = (app(), Page::new());
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        let read = || app.authority.authorize(Operation::ReadCanvas, "budget");
+        assert_eq!(read(), Decision::Deny);
+        send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "ask"})).unwrap();
+        assert_eq!(read(), Decision::Ask);
+
+        // Whatever a page sends as its answer, only `once` and `always` are a yes.
+        for (id, answer, allowed) in [(1, "yes", false), (2, "ALWAYS", false), (3, "once", true)] {
+            let answered = app.authority.ask(Operation::ReadCanvas, "budget");
+            send(json!({"type": "permit", "do": "answer", "id": id, "answer": answer})).unwrap();
+            let verdict = if allowed { Verdict::Yes } else { Verdict::No };
+            assert_eq!(answered.await, Ok(verdict), "{answer}");
+            assert_eq!(read(), Decision::Ask, "{answer}");
+        }
+        let answered = app.authority.ask(Operation::ReadCanvas, "budget");
+        send(json!({"type": "permit", "do": "answer", "id": 4, "answer": "always"})).unwrap();
+        assert_eq!((answered.await, read()), (Ok(Verdict::Yes), Decision::Allow));
+        send(json!({"type": "permit", "do": "forget", "operation": "open_canvas", "resource": "budget"})).unwrap();
+        assert_eq!(read(), Decision::Allow);
+        send(json!({"type": "permit", "do": "forget", "operation": "read_canvas", "resource": "budget"})).unwrap();
+        assert_eq!(read(), Decision::Ask);
+        send(json!({"type": "permit", "do": "forget", "operation": "everything", "resource": "budget"})).unwrap_err();
+        send(json!({"type": "permit", "do": "grant", "kind": "shell", "level": "allow"})).unwrap();
+        send(json!({"type": "permit", "do": "reset"})).unwrap();
+        assert_eq!(app.authority.authorize(Operation::Run, "ls"), Decision::Deny);
+        send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "ask"})).unwrap();
+
+        // A level that is not known is a no, and a kind that is not known changes nothing.
+        send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "everything"})).unwrap();
+        assert_eq!(read(), Decision::Deny);
+        send(json!({"type": "permit", "do": "grant", "kind": "everything", "level": "allow"})).unwrap_err();
+        send(json!({"type": "permit", "do": "open", "kind": "shell"})).unwrap_err();
+        for operation in Operation::ALL {
+            let expected =
+                if operation.kind().is_some_and(|kind| kind != Kind::Paint) { Decision::Deny } else { Decision::Allow };
+            assert_eq!(app.authority.authorize(operation, "x"), expected, "{operation:?}");
+        }
+    }
+
     #[test]
     fn a_page_whose_call_is_refused_hears_that_it_is_over() {
-        let app = App {
-            hub: Arc::new(Hub::open(None).unwrap()),
-            assistant: None,
-            voice: None,
-            web: None,
-            pages: Pages::default(),
-            early: Arc::default(),
-        };
+        let app = app();
         let ((one, mut own), (other, _own)) = (Page::new(), Page::new());
         let call = json!({"type": "ring", "call": 3}).to_string();
         handle(&app, &call, &mut None, &Arc::default(), &one).unwrap();
@@ -433,14 +560,7 @@ mod tests {
 
     #[test]
     fn a_report_about_unsent_words_is_not_the_person_turning_to_a_window() {
-        let app = App {
-            hub: Arc::new(Hub::open(None).unwrap()),
-            assistant: None,
-            voice: None,
-            web: None,
-            pages: Pages::default(),
-            early: Arc::default(),
-        };
+        let app = app();
         let ((one, _own), (other, _others)) = (Page::new(), Page::new());
         for page in [&one, &other] {
             app.pages.uses(page);
@@ -452,6 +572,59 @@ mod tests {
         let say = json!({"type": "say", "text": "Draw", "early": {"request": 1, "revision": 1}});
         handle(&app, &say.to_string(), &mut None, &Arc::default(), &one).unwrap_err();
         assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&one)));
+    }
+
+    #[test]
+    fn a_page_that_changes_settings_hears_what_came_of_it() {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
+        let app = App { settings, ..app() };
+        let (page, mut own) = Page::new();
+        let mut answer = |message: Value| {
+            let result = handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+            (result, own.try_recv().ok().map(|told| serde_json::from_str::<Value>(&told).unwrap()))
+        };
+        // Nothing is saved here, and where the canvas is kept is never a page's to say.
+        let (result, told) = answer(json!({"type": "configure", "id": 7, "patch": {"file": "elsewhere.json"}}));
+        let told = told.unwrap();
+        assert!(result.is_ok());
+        assert_eq!(
+            (&told["type"], &told["reply"], &told["error"]["key"]),
+            (&json!("settings"), &json!(7), &json!("file"))
+        );
+        // Without a number there is nobody to answer, so the page is told as about any other problem.
+        let (result, told) = answer(json!({"type": "configure", "patch": {"port": 9000}}));
+        assert!(result.unwrap_err().contains("Nothing is saved") && told.is_none());
+        let (result, told) = answer(json!({"type": "configure", "id": 8, "patch": {}}));
+        let told = told.unwrap();
+        assert!(result.is_ok());
+        assert_eq!((&told["reply"], &told["values"]["port"], told.get("error")), (&json!(8), &json!(8790), None));
+    }
+
+    #[test]
+    fn a_page_that_says_where_it_looks_is_not_used_by_that() {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
+        let app = App { settings, ..app() };
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+        let ((one, _own), (other, _others)) = (Page::new(), Page::new());
+        for page in [&one, &other] {
+            app.pages.uses(page);
+        }
+        let report = json!({
+            "type": "viewport", "surface": "s", "zoom": 1, "size": {"w": 800, "h": 600},
+            "frame": {"x": 2000, "y": 0, "w": 800, "h": 600},
+        });
+        handle(&app, &report.to_string(), &mut None, &Arc::default(), &one).unwrap();
+        // The other one was used last, and still is.
+        assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&other)));
+        // What it said is kept for whoever looks.
+        let seen = app.hub.look();
+        assert!(
+            seen.ends_with("\nOn `s` the person sees none of its things, only an empty part of it. Out of view: #1."),
+            "{seen}"
+        );
     }
 
     #[test]
@@ -476,8 +649,34 @@ mod tests {
     }
 
     #[test]
+    fn what_a_page_sends_for_a_canvas_that_was_put_away_does_not_land() {
+        let app = app();
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]})]).unwrap();
+        let (page, _own) = Page::new();
+        let mut later = app.hub.watch().1;
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        let at = || app.hub.stage().current().unwrap().things[0].pos;
+        let drag =
+            |doc: &str| json!({"type": "move", "doc": doc, "surface": "s", "id": "a", "to": [90, 0], "live": false});
+        send(drag("gone")).unwrap_err();
+        assert_eq!(at(), Some([0.0, 0.0]));
+        // Words are kept for the person, who may want to say them to this canvas.
+        send(json!({"type": "say", "doc": "gone", "text": "make it red"})).unwrap_err();
+        let back: Value = serde_json::from_str(&later.try_recv().unwrap()).unwrap();
+        assert_eq!((&back["type"], &back["text"]), (&json!("unsaid"), &json!("make it red")));
+        send(drag("main")).unwrap();
+        assert_eq!(at(), Some([90.0, 0.0]));
+        // A page that says nothing about it means the canvas that is open, as before there was more than one.
+        send(json!({"type": "undo"})).unwrap();
+        assert_eq!(at(), Some([0.0, 0.0]));
+    }
+
+    #[test]
     fn the_page_asks_only_for_files_that_are_served() {
-        let page = include_str!("../web/index.html").to_owned() + include_str!("../web/style.css");
+        let page =
+            [include_str!("../web/index.html"), include_str!("../web/style.css"), include_str!("../web/controls.css")]
+                .concat();
         for name in page.split('"').filter(|part| part.starts_with('/') && part.contains('.')) {
             assert!(FILES.iter().any(|(served, ..)| *served == &name[1..]), "{name} is not served");
         }

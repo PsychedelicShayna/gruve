@@ -128,7 +128,7 @@ function solid({ form, size, axis, detail }) {
 const straight = (a, b) => Array.from({ length: 17 }, (_, i) => a.map((v, k) => lerp(v, b[k], i / 16)));
 
 /** A smooth course through the points, close enough together to look round. */
-function smooth(points, closed) {
+export function smooth(points, closed) {
   if (points.length < 3) return points;
   const at = i => (closed ? points[(i + points.length) % points.length] : points[Math.min(Math.max(i, 0), points.length - 1)]);
   const spans = closed ? points.length : points.length - 1, steps = Math.max(2, Math.min(14, Math.ceil(480 / spans)));
