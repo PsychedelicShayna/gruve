@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use super::layered::{self, Flow};
 use super::{Module, picture};
+use crate::embed;
 use crate::scene::{Align, Enter, Node, Rect, Scene, Shape};
 use crate::schema::{Field, Kind, Place, Type};
 use crate::stage::{Surface, Thing};
@@ -69,6 +70,7 @@ const KINDS: &[Kind] = &[
         about: "a titled area around things that belong together",
         fields: &[Field::new("title", Type::Text), Field::new("of", Type::Refs).required(), COLOR],
     },
+    embed::KIND,
 ];
 
 pub struct Board;
@@ -95,6 +97,14 @@ impl Module for Board {
         "Leave out `at` and `flow` unless the person asks for a place or a direction: linked things are arranged along their \
          links so that everything stays readable, and the rest is fitted in. Links and groups may name \
          things from the same batch. `tidy` arranges everything again.\n\
+         A board can also show another surface, such as a chart, among its cards: an `embed` names it as `source` and \
+         stays up to date with it. One batch can make both: [{\"op\":\"open\",\"surface\":\"spend\",\"module\":\"chart\",\
+         \"title\":\"Spending\"},{\"kind\":\"series\",\"id\":\"costs\",\"as\":\"donut\",\"values\":{\"Rent\":900,\"Food\":400}},\
+         {\"op\":\"open\",\"surface\":\"plan\",\"module\":\"board\"},\
+         {\"kind\":\"embed\",\"id\":\"spend-chart\",\"source\":\"spend\"}]. \
+         Change the chart later with \"surface\":\"spend\"; `show` opens it by itself. A chart with many bars or \
+         a line needs a larger `size`, about [1000,520], to stay readable. An embed that was made larger may cover \
+         its neighbours: move them, or `tidy`.\n\
          Example: [{\"op\":\"open\",\"surface\":\"signup\",\"module\":\"board\",\"title\":\"Sign-up\"},\
          {\"kind\":\"card\",\"id\":\"form\",\"title\":\"Form\",\"text\":\"Email only\",\"color\":\"sky\"},\
          {\"kind\":\"card\",\"id\":\"mail\",\"title\":\"Confirm\"},\
@@ -119,7 +129,7 @@ impl Module for Board {
             }
             if let Some(id) = thing.list("of").find(|id| surface.thing(id).is_some_and(|t| !is_box(t))) {
                 return Err(format!(
-                    "group `{}` cannot hold `{id}`; groups hold cards, notes, headings and images",
+                    "group `{}` cannot hold `{id}`; groups hold cards, notes, headings, images and embeds",
                     thing.id
                 ));
             }
@@ -170,7 +180,7 @@ fn is_link(thing: &Thing) -> bool {
 
 /// Whether a thing takes up room of its own.
 fn is_box(thing: &Thing) -> bool {
-    matches!(thing.kind.as_str(), "card" | "note" | "heading" | picture::NAME)
+    matches!(thing.kind.as_str(), "card" | "note" | "heading" | picture::NAME | "embed")
 }
 
 /// Titles and texts broken into lines, and the size they need.
@@ -194,6 +204,7 @@ fn measure(thing: &Thing) -> (Vec<String>, Vec<String>, [f32; 2]) {
             let size = [widest(&title, HEADING).ceil(), (title.len() as f32 * HEADING.size * 1.15).ceil()];
             (title, vec![], size)
         }
+        "embed" => (vec![], vec![], embed::size(thing)),
         _ => {
             let body = text::wrap(thing.text("text"), NOTE, 176.0);
             let size = [212.0, (height(&body, NOTE) + 2.0 * PAD).max(120.0).ceil()];
@@ -690,6 +701,18 @@ fn boxed(thing: &Thing, area: Rect) -> Node {
         }
         picture::NAME => picture::shapes(thing, LABEL, LEADING, Some("panel"), "ink/76"),
         "heading" => vec![Shape::text([r.x, r.y], title, HEADING, 1.15, heading_color(thing))],
+        // Only the frame. What it shows is on another surface, which `embed::scene` composes into it.
+        "embed" => vec![
+            Shape::Rect { rect: r, r: 16.0, fill: Some("panel".into()), stroke: None, width: 0.0, lift: true },
+            Shape::Rect {
+                rect: r,
+                r: 16.0,
+                fill: Some("ink/3".into()),
+                stroke: Some("ink/16".into()),
+                width: 1.5,
+                lift: false,
+            },
+        ],
         _ => {
             let hue = color(thing, "amber");
             let sheet = Shape::Rect { rect: r, r: 5.0, fill: Some(hue.into()), stroke: None, width: 0.0, lift: true };
