@@ -134,7 +134,9 @@ function arrange() {
     const [, y, , h] = all[i];
     const view = views.get(id);
     // At least half of a frame stays for the picture. A caption that comes or goes during a drag must not move it.
-    view.place(all[i], held?.moved ? view.floor : y + h < innerHeight ? 44 : Math.min(h / 2, talk.height()));
+    const covered = y + h < innerHeight ? 44 : talk.height();
+    view.place(all[i], held?.moved ? view.floor : Math.min(h / 2, covered));
+    view.covered = covered;   // all of it, for what is told of the view
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);

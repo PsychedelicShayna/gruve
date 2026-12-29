@@ -10,7 +10,10 @@ const round = (value, digits = 1) => Math.round(value * 10 ** digits) / 10 ** di
 export function report(view) {
   const { camera, frame, floor = 0 } = view;
   if (!camera || !frame) return null;
-  const [fx, fy, fw, fh] = frame, size = { w: Math.round(fw), h: Math.round(fh - floor) };
+  // A low frame keeps half of itself for the picture, so the conversation can cover more than the floor it was given.
+  // One pixel stays, so that a frame it covers whole still says that nothing is in sight.
+  const [fx, fy, fw, fh] = frame, under = Math.min(Math.max(floor, view.covered ?? 0), fh - 1);
+  const size = { w: Math.round(fw), h: Math.round(fh - under) };
   if (!(size.w > 0 && size.h > 0)) return null;
   if (camera.target) {
     // A scene that turns by itself never rests, and from where it is seen means nothing. Saying only that it is there
@@ -25,7 +28,7 @@ export function report(view) {
   const [x, y] = view.toSurface(fx, fy), { zoom } = camera;
   if (![x, y, zoom].every(Number.isFinite) || !(zoom > 0)) return null;
   const shown = { x: round(x), y: round(y), w: round(size.w / zoom), h: round(size.h / zoom) };
-  // In a small frame the fit leaves less room for the conversation than it covers, so it has to be looked at: a pixel
+  // In a small frame the fit can put things behind the conversation, so it has to be looked at: a pixel
   // of slack, and everything painted has to be inside what is not covered.
   const [bx, by, bw, bh] = view.bounds ?? [x, y, 0, 0], slack = 1 / zoom + 0.1;
   const holds = bx >= shown.x - slack && by >= shown.y - slack && bx + bw <= shown.x + shown.w + slack && by + bh <= shown.y + shown.h + slack;

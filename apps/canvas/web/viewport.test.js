@@ -48,6 +48,15 @@ test('a view counts as fitted only while everything painted is in the part that 
   expect(low.free).toBe(false);
   expect(shows.frame.y + shows.frame.h).toBeLessThan(250);
   expect(shows.fitted).toBe(false);
+  // The conversation can cover more of a frame than the half the fit leaves it. Then two things far apart fit in the
+  // strip above the floor, and are behind the conversation all the same.
+  const strip = fit([-2075, -31, 4150, 62], [744, 400, 456, 200]);
+  expect(report(strip).fitted).toBe(true);
+  strip.covered = 160;
+  expect(report(strip)).toMatchObject({ size: { w: 456, h: 40 }, fitted: false });
+  // Covered whole, a frame still says so instead of leaving the last report standing.
+  strip.covered = 222;
+  expect(report(strip)).toMatchObject({ size: { w: 456, h: 1 }, fitted: false });
 });
 
 test('a scene in space says from where it is seen, unless it turns by itself', () => {
