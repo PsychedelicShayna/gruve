@@ -35,10 +35,12 @@ pub enum Kind {
     Shell,
     /// Messages to other agent sessions.
     Messages,
+    /// Pictures of this canvas for the person: a file in their downloads, or their clipboard.
+    Export,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages];
+    pub const ALL: [Kind; 6] = [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages, Kind::Export];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -47,6 +49,17 @@ impl Kind {
             Kind::External => "external",
             Kind::Shell => "shell",
             Kind::Messages => "messages",
+            Kind::Export => "export",
+        }
+    }
+
+    /// The level out of the box. Only painting is allowed without a word, and only a picture for the person is asked
+    /// about: it changes nothing on the canvas, and nothing reaches their clipboard or downloads without a yes.
+    fn unset(self) -> Decision {
+        match self {
+            Kind::Paint => Decision::Allow,
+            Kind::Export => Decision::Ask,
+            _ => Decision::Deny,
         }
     }
 }
@@ -67,11 +80,13 @@ pub enum Operation {
     ReadFile,
     WriteFile,
     Message,
+    /// Putting a picture of this canvas into the person's downloads or onto their clipboard.
+    Export,
 }
 
 impl Operation {
     #[allow(dead_code, reason = "for whoever lists them, such as the menu")]
-    pub const ALL: [Operation; 9] = [
+    pub const ALL: [Operation; 10] = [
         Operation::Look,
         Operation::Paint,
         Operation::ReadCanvas,
@@ -81,6 +96,7 @@ impl Operation {
         Operation::ReadFile,
         Operation::WriteFile,
         Operation::Message,
+        Operation::Export,
     ];
 
     /// The grant it takes. `None` is always allowed.
@@ -92,6 +108,7 @@ impl Operation {
             Operation::Fetch => Kind::External,
             Operation::Run | Operation::ReadFile | Operation::WriteFile => Kind::Shell,
             Operation::Message => Kind::Messages,
+            Operation::Export => Kind::Export,
         })
     }
 
@@ -108,6 +125,7 @@ impl Operation {
             Operation::ReadFile => ("read a file", "read the file"),
             Operation::WriteFile => ("write a file", "write the file"),
             Operation::Message => ("send a message to another session", "send a message to"),
+            Operation::Export => ("export a picture of the canvas", "put a picture of the canvas into"),
         };
         let resource = shown(resource);
         if resource.is_empty() {
@@ -204,8 +222,7 @@ fn once_each<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Deci
 
 impl Default for Policy {
     fn default() -> Self {
-        let level = |kind| if kind == Kind::Paint { Decision::Allow } else { Decision::Deny };
-        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), level(kind))).collect();
+        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), kind.unset())).collect();
         Self { version: 1, grants, remembered: vec![] }
     }
 }
@@ -759,6 +776,8 @@ mod tests {
         for operation in Operation::ALL {
             let expected = match operation {
                 Operation::Look | Operation::Paint => Decision::Allow,
+                // A picture for the person is asked about, and never made without a yes.
+                Operation::Export => Decision::Ask,
                 _ => Decision::Deny,
             };
             for resource in ["", "budget", "https://example.com/", "rm -rf /"] {
