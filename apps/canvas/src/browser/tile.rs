@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::scene::{Rect, Shape};
 use crate::schema::{Field, Kind, Type};
-use crate::stage::{Surface, Thing};
+use crate::stage::{Stage, Surface, Thing};
 use crate::text::{self, Style};
 
 /// The module whose surfaces hold pages.
@@ -116,13 +116,18 @@ pub fn among(surface: &Surface, names: &mut Map<String, Value>) -> Map<String, V
     pages
 }
 
+/// Whether a board of this canvas has a tile of the page with this name.
+pub fn holds(stage: &Stage, name: &str) -> bool {
+    let tiles = stage.surfaces.iter().filter(|s| s.module == HOST).flat_map(|s| &s.things);
+    tiles.filter(|t| t.kind == KIND.name).any(|t| t.text("name") == name)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
     use crate::modules;
-    use crate::stage::Stage;
     use crate::stage::tests::stage;
 
     const BOARD: &str = r#"[{"op":"open","surface":"s","module":"board"},{"kind":"page","id":"p","name":"docs"}]"#;

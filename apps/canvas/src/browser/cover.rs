@@ -61,6 +61,28 @@ pub fn cover(browser: &Browser, page: Option<&str>) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The canvas has changed, by an edit, an undo or anything else. A page that is revealed and has no tile on it any more
+/// is covered, with its still dropped and the hands taken away: nobody sees it any more, and a tile that is made for
+/// it later starts covered like every other, not with what was shown before.
+pub fn kept(browser: &Browser, stage: &crate::stage::Stage) {
+    if !browser.on() {
+        return;
+    }
+    let revealed: Vec<String> =
+        browser.state().pages.iter().filter(|p| !p.cover.covered).map(|p| p.site.name.clone()).collect();
+    for name in revealed.iter().filter(|name| !super::tile::holds(stage, name)) {
+        let _ = cover(browser, Some(name));
+    }
+}
+
+/// Another canvas was opened. Whatever was revealed was revealed on the one that is put away, so every page is covered,
+/// also a page that has a tile on the canvas that comes.
+pub fn put_away(browser: &Browser) {
+    if browser.on() {
+        let _ = cover(browser, None);
+    }
+}
+
 /// A window has enrolled, for the first time or again after it lost its connection. It starts with every page covered,
 /// and so do the others: whoever opens a window may not be who was looking before, and a page that stayed revealed for
 /// one window would be shown in the new one at its next picture.
