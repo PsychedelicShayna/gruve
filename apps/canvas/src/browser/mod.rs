@@ -482,12 +482,18 @@ impl Browser {
     pub async fn reveal(&self, who: Who<'_>, page: &str, since: Option<u64>) -> Result<(), Refusal> {
         self.may(Act::Reveal, who)?;
         let generation = self.uncover(who, page, since)?;
-        let tab = self.tab(page).await?;
-        let shown = self.shoot(page, &tab, generation).await;
-        if let Some(used) = self.hands.front().filter(|used| used.id() != tab.id()) {
-            // A page that is being used draws its live pictures only in front, so it comes back there.
+        let tab = self.tab(page).await;
+        let shown = match &tab {
+            Ok(tab) => self.shoot(page, tab, generation).await,
+            Err(refusal) => Err(refusal.clone()),
+        };
+        let ours = tab.as_ref().ok().map(Tab::id);
+        if let Some(used) = self.hands.front().filter(|used| Some(used.id()) != ours) {
+            // A page that is being used draws its live pictures only in front, so it comes back there, also when the
+            // other page's new tab could not be loaded.
             let _ = used.call_within("Page.bringToFront", json!({}), Duration::from_secs(3)).await;
         }
+        let tab = tab?;
         if let Err(refusal @ Refusal::Browser(_)) = &shown {
             // A tab that does not answer is not asked again: the next reveal opens a new one.
             self.retire(page, &tab, &refusal.to_string());
@@ -574,6 +580,7 @@ impl Browser {
         let shot = tab.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 82})).await?;
         let bytes = shot["data"].as_str().and_then(unbase64).ok_or(Refusal::Browser("it sent no picture".into()))?;
         let document = self.see(page, |p| p.document)?;
+        let from = Some(tab.id().to_owned());
         let frame = Frame {
             page: page.to_owned(),
             generation,
@@ -584,18 +591,25 @@ impl Browser {
             kind: "image/jpeg",
             bytes,
         };
-        self.show(frame).map(|_| ()).ok_or(Refusal::Covered)
+        self.publish(frame, from.as_deref()).map(|_| ()).ok_or(Refusal::Covered)
     }
 
     /// Numbers a picture and hands it back if it may be shown: `None` if its page has been covered since it was taken.
     /// A still is also kept and sent to every window. A live one is only handed back, and whoever streams sends it to
     /// the window that has the hands.
-    pub fn show(&self, mut frame: Frame) -> Option<Arc<Frame>> {
+    pub fn show(&self, frame: Frame) -> Option<Arc<Frame>> {
+        self.publish(frame, None)
+    }
+
+    /// As [`Browser::show`]. A picture that says which tab it is `from` is shown only while that is the page's tab
+    /// still: a still that comes after its tab was given up never takes the place of what the next tab showed.
+    fn publish(&self, mut frame: Frame, from: Option<&str>) -> Option<Arc<Frame>> {
         let mut state = self.state();
         state.frames += 1;
         frame.n = state.frames;
         let page = state.pages.iter_mut().find(|p| p.site.name == frame.page)?;
-        if !page.cover.shows(frame.generation) {
+        let left = from.is_some_and(|from| page.tab.as_ref().is_none_or(|tab| tab.id() != from));
+        if left || !page.cover.shows(frame.generation) {
             return None;
         }
         let frame = Arc::new(frame);
@@ -919,6 +933,27 @@ pub mod tests {
         let (again, ()) =
             tokio::join!(browser.reveal(Who::Viewer(&viewer), "docs", None), shoots(&mut peer, "cGFnZTI="));
         assert_eq!(again, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_still_that_comes_after_its_tab_was_given_up_is_not_shown() {
+        let (browser, mut peer) = on();
+        let (viewer, _own) = window(&browser);
+        let (revealed, ()) =
+            tokio::join!(browser.reveal(Who::Viewer(&viewer), "docs", None), opens(&mut peer, "cGFnZQ=="));
+        assert_eq!(revealed, Ok(()));
+        let (tab, first) = browser.see("docs", |p| (p.tab.clone().unwrap(), p.still.clone().unwrap().n)).unwrap();
+        let given_up_meanwhile = async {
+            let (id, _) = peer.expect("Page.bringToFront").await;
+            peer.reply(id, json!({})).await;
+            let (id, _) = peer.expect("Page.captureScreenshot").await;
+            // The page has another tab by the time the picture of this one comes.
+            browser.quietly("docs", |p| p.tab = None);
+            peer.reply(id, json!({"data": "bGF0ZQ=="})).await;
+        };
+        let (late, ()) = tokio::join!(browser.still("docs", &tab), given_up_meanwhile);
+        assert_eq!(late, Err(Refusal::Covered));
+        assert_eq!(browser.see("docs", |p| p.still.clone().unwrap().n), Ok(first));
     }
 
     #[tokio::test]
