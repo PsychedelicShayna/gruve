@@ -107,6 +107,7 @@ impl Module for Sketch {
 
     /// A path is where its data says. Drawn anew, it goes there, wherever else the things around it go.
     fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>, before: Option<&Thing>) {
+        picture::edited(surface, id, given, before);
         if (given.contains_key("d") || given.contains_key("at"))
             // `null` clears where it was, which is just what drawing it anew does.
             && given.get("at").is_none_or(Value::is_null)

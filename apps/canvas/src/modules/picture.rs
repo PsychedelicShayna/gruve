@@ -3,7 +3,7 @@
 //! A module adds [`kind`]'s fields to its vocabulary, calls [`settle`] when it settles, takes the room from [`layout`]
 //! and the shapes from [`shapes`]. The picture itself is kept elsewhere, see [`crate::assets`]; a thing only names it.
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::assets;
 use crate::scene::{Fit, Rect, Shape};
@@ -53,6 +53,20 @@ pub fn settle(surface: &mut Surface) {
     }
 }
 
+/// Called when a thing was edited. A thing that is given another picture and no size takes that picture's shape, unless
+/// its size was asked for: the one it had fitted the picture it showed.
+pub fn edited(surface: &mut Surface, id: &str, given: &Map<String, Value>, before: Option<&Thing>) {
+    let Some(before) = before.filter(|before| is(before)) else { return };
+    let Some(thing) = surface.things.iter_mut().find(|t| t.id == id && is(t)) else { return };
+    if given.contains_key(SIZE.name) || thing.text(IMAGE.name) == before.text(IMAGE.name) {
+        return;
+    }
+    let fitted = assets::store().picture(before.text(IMAGE.name)).map(|picture| json!(fitting(picture.size)));
+    if fitted.is_some() && thing.props.get(SIZE.name) == fitted.as_ref() {
+        thing.props.remove(SIZE.name);
+    }
+}
+
 /// Where the parts of a picture are, around the centre of the whole.
 pub struct Layout {
     /// The room for all of it.
@@ -93,7 +107,7 @@ pub fn shapes(thing: &Thing, style: Style, leading: f32, ground: Option<&str>, i
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::*;
     use crate::assets::samples;
@@ -153,6 +167,22 @@ mod tests {
         let stage = stage.apply(&[json!({"op": "set", "id": "a", "size": null})]).unwrap().stage;
         let frame = image(&stage, "a").1;
         assert_eq!([frame.w, frame.h], [270.0, 270.0]);
+    }
+
+    #[test]
+    fn another_picture_in_the_same_thing_takes_its_own_shape_unless_a_size_was_asked_for() {
+        let (lying, upright) = (kept(1440, 720), kept(500, 1000));
+        for module in ["board", "sketch"] {
+            let stage = stage(json!([
+                {"op": "open", "surface": "s", "module": module, "title": "Trip"},
+                {"kind": "image", "id": "own", "image": lying, "at": [0, 0]},
+                {"kind": "image", "id": "asked", "image": lying, "size": [200, 200], "at": [500, 0]},
+            ]));
+            let swap = |id: &str| json!({"op": "set", "id": id, "image": upright});
+            let stage = stage.apply(&[swap("own"), swap("asked")]).unwrap().stage;
+            let sizes = ["own", "asked"].map(|id| image(&stage, id).1).map(|frame| [frame.w, frame.h]);
+            assert_eq!(sizes, [[135.0, 270.0], [200.0, 200.0]], "{module}");
+        }
     }
 
     #[test]

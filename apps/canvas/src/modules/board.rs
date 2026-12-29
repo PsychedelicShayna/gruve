@@ -3,6 +3,8 @@
 //! The assistant says what belongs together and the board finds the room. Once placed, a thing stays where it is until
 //! someone moves it or asks for a tidy-up, because people remember where they left things.
 
+use serde_json::{Map, Value};
+
 use super::layered::{self, Flow};
 use super::{Module, picture};
 use crate::scene::{Align, Enter, Node, Rect, Scene, Shape};
@@ -97,6 +99,10 @@ impl Module for Board {
          {\"kind\":\"card\",\"id\":\"form\",\"title\":\"Form\",\"text\":\"Email only\",\"color\":\"sky\"},\
          {\"kind\":\"card\",\"id\":\"mail\",\"title\":\"Confirm\"},\
          {\"kind\":\"link\",\"id\":\"form-mail\",\"from\":\"form\",\"to\":\"mail\",\"label\":\"sends\"}]"
+    }
+
+    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>, before: Option<&Thing>) {
+        picture::edited(surface, id, given, before);
     }
 
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
