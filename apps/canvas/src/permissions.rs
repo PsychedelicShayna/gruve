@@ -94,6 +94,10 @@ pub enum Operation {
     Paint,
     ReadCanvas,
     OpenCanvas,
+    /// groups (tools): changing a canvas that is not open, by putting things on it or taking them from it.
+    WriteCanvas,
+    /// groups (tools): making, renaming and deleting groups of canvases, and saying which canvas is in which.
+    OrganizeCanvases,
     Fetch,
     Run,
     ReadFile,
@@ -107,11 +111,13 @@ pub enum Operation {
 
 impl Operation {
     #[allow(dead_code, reason = "for whoever lists them, such as the menu")]
-    pub const ALL: [Operation; 11] = [
+    pub const ALL: [Operation; 13] = [
         Operation::Look,
         Operation::Paint,
         Operation::ReadCanvas,
         Operation::OpenCanvas,
+        Operation::WriteCanvas,
+        Operation::OrganizeCanvases,
         Operation::Fetch,
         Operation::Run,
         Operation::ReadFile,
@@ -127,6 +133,7 @@ impl Operation {
             Operation::Look => return None,
             Operation::Paint => Kind::Paint,
             Operation::ReadCanvas | Operation::OpenCanvas => Kind::Canvases,
+            Operation::WriteCanvas | Operation::OrganizeCanvases => Kind::Canvases, // groups (tools)
             Operation::Fetch => Kind::External,
             Operation::Run | Operation::ReadFile | Operation::WriteFile => Kind::Shell,
             Operation::Message | Operation::CopyMessages => Kind::Messages,
@@ -147,6 +154,9 @@ impl Operation {
             Operation::Paint => ("paint on the canvas", "paint on"),
             Operation::ReadCanvas => ("read another canvas", "read the canvas"),
             Operation::OpenCanvas => ("open another canvas", "open the canvas"),
+            // groups (tools): skeleton wording, for the tools part to settle.
+            Operation::WriteCanvas => ("change another canvas", "change the canvas"),
+            Operation::OrganizeCanvases => ("organize the canvases into groups", "organize the canvases in"),
             Operation::Fetch => ("fetch something from outside", "fetch"),
             Operation::Run => ("run a command", "run"),
             Operation::ReadFile => ("read a file", "read the file"),
