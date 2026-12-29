@@ -20,6 +20,8 @@ use tokio::sync::mpsc;
 use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
+use crate::settings::{Settings, Values};
+use crate::viewport::Report;
 use crate::voice::{Ear, Sentence, Sound, Voice};
 
 pub struct App {
@@ -29,6 +31,7 @@ pub struct App {
     pub voice: Option<Arc<Voice>>,
     /// Serves the viewport's files from here instead of from the binary, to work on them without rebuilding.
     pub web: Option<PathBuf>,
+    pub settings: Arc<Settings>,
     pub pages: Pages,
 }
 
@@ -63,9 +66,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/live", get(live))
         .route("/edit", post(edit))
         .route("/look", get(look))
+        .route("/session", get(async |State(app): State<Arc<App>>| Json(app.hub.session())))
         .route("/say", post(say))
         .route("/guide", get(async || modules::guide()))
         .merge(crate::library::routes())
+        .merge(crate::assets::routes())
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
         .with_state(app)
@@ -115,16 +120,28 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "index.html" "text/html; charset=utf-8"
     "style.css" "text/css; charset=utf-8"
     "app.js" "text/javascript; charset=utf-8"
+    "controls.css" "text/css; charset=utf-8"
+    "controls.js" "text/javascript; charset=utf-8"
+    "connect-tool.js" "text/javascript; charset=utf-8"
+    "embed.js" "text/javascript; charset=utf-8"
+    "export.js" "text/javascript; charset=utf-8"
+    "images.js" "text/javascript; charset=utf-8"
     "home.css" "text/css; charset=utf-8"
     "home.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
+    "move-tool.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
     "preview.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
+    "runtime.js" "text/javascript; charset=utf-8"
     "space.js" "text/javascript; charset=utf-8"
+    "surface-title.js" "text/javascript; charset=utf-8"
+    "svg.js" "text/javascript; charset=utf-8"
     "talk.js" "text/javascript; charset=utf-8"
+    "tools.js" "text/javascript; charset=utf-8"
+    "viewport.js" "text/javascript; charset=utf-8"
     "voice.js" "text/javascript; charset=utf-8"
     "fonts/Figtree.ttf" "font/ttf"
     "fonts/Newsreader.ttf" "font/ttf"
@@ -145,7 +162,8 @@ async fn edit(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
 
 /// The canvas in the words the assistant gets.
 async fn look(State(app): State<Arc<App>>) -> String {
-    app.hub.stage().describe()
+    let stage = app.hub.stage();
+    stage.describe() + &app.hub.sight.look(&stage, &stage.shown)
 }
 
 /// Words from somewhere else than a viewport, such as a dictation program.
@@ -199,6 +217,11 @@ enum FromViewport {
     Point {
         pointed: Vec<Pointed>,
     },
+    /// It changes settings. With an `id` it is told what came of it, in a message of its own that names the `id`.
+    Configure {
+        id: Option<u64>,
+        patch: Values,
+    },
 }
 
 async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
@@ -238,6 +261,7 @@ async fn talk(
     let (mut sink, mut stream) = socket.split();
     let send = async {
         let (mut next, mut changes) = app.hub.watch();
+        next.push(app.settings.message().to_string().into());
         if let Some(voice) = &app.voice {
             voice.stand_by(ear);
             next.push(json!({"type": "voice", "is": "there"}).to_string().into());
@@ -267,7 +291,11 @@ async fn talk(
                 change = changes.recv() => match change {
                     Ok(message) => next.push(message),
                     // Every picture is a whole one, so a slow viewport can skip to the present.
-                    Err(RecvError::Lagged(_)) => (next, changes) = app.hub.watch(),
+                    Err(RecvError::Lagged(_)) => {
+                        (next, changes) = app.hub.watch();
+                        // The settings may have been among what was skipped.
+                        next.push(app.settings.message().to_string().into());
+                    }
                     Err(RecvError::Closed) => return,
                 },
                 Some(message) = own.recv() => next.push(message),
@@ -310,7 +338,18 @@ fn sound_message(sound: Sound) -> Message {
 
 fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or(NO_ASSISTANT);
-    let message = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let message: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if message["type"] == "viewport" {
+        // Where its camera has come to rest. That happens by itself, too, so it is not the person using this viewport.
+        let report: Report = serde_json::from_value(message).map_err(|e| e.to_string())?;
+        app.hub.sight.keep(back, report);
+        return Ok(());
+    }
+    let message = serde_json::from_value(message).map_err(|e| e.to_string())?;
+    if matches!(message, FromViewport::Say(_) | FromViewport::Call { .. }) {
+        // Their words are about what this viewport shows.
+        app.hub.sight.speaks(back);
+    }
     app.pages.uses(back);
     if let Some(voice) = &app.voice {
         // The voice follows the person to the viewport they use. If they only look at another one, it finishes first.
@@ -381,6 +420,17 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         }
         FromViewport::HangUp { call } => assistant()?.hang_up(back.clone(), Some(call)),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
+        FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
+            (Ok(mut settings), Some(id)) => {
+                settings["reply"] = json!(id);
+                back.tell(&settings);
+            }
+            (Ok(_), None) => {}
+            (Err((key, text)), Some(id)) => {
+                back.tell(&json!({"type": "settings", "reply": id, "error": {"key": key, "text": text}}));
+            }
+            (Err((_, text)), None) => return Err(text),
+        },
     }
     Ok(())
 }
@@ -416,6 +466,7 @@ mod tests {
             assistant: None,
             voice: None,
             web: None,
+            settings: Arc::new(Settings::open(Arc::new(Hub::open(None).unwrap()), None, &Values::new())),
             pages: Pages::default(),
         };
         let ((one, mut own), (other, _own)) = (Page::new(), Page::new());
@@ -431,6 +482,59 @@ mod tests {
         assert!(last_used(&one));
         drop(own);
         assert!(last_used(&other));
+    }
+
+    #[test]
+    fn a_page_that_changes_settings_hears_what_came_of_it() {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
+        let app = App { hub, assistant: None, voice: None, web: None, settings, pages: Pages::default() };
+        let (page, mut own) = Page::new();
+        let mut answer = |message: Value| {
+            let result = handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+            (result, own.try_recv().ok().map(|told| serde_json::from_str::<Value>(&told).unwrap()))
+        };
+        // Nothing is saved here, and where the canvas is kept is never a page's to say.
+        let (result, told) = answer(json!({"type": "configure", "id": 7, "patch": {"file": "elsewhere.json"}}));
+        let told = told.unwrap();
+        assert!(result.is_ok());
+        assert_eq!(
+            (&told["type"], &told["reply"], &told["error"]["key"]),
+            (&json!("settings"), &json!(7), &json!("file"))
+        );
+        // Without a number there is nobody to answer, so the page is told as about any other problem.
+        let (result, told) = answer(json!({"type": "configure", "patch": {"port": 9000}}));
+        assert!(result.unwrap_err().contains("Nothing is saved") && told.is_none());
+        let (result, told) = answer(json!({"type": "configure", "id": 8, "patch": {}}));
+        let told = told.unwrap();
+        assert!(result.is_ok());
+        assert_eq!((&told["reply"], &told["values"]["port"], told.get("error")), (&json!(8), &json!(8790), None));
+    }
+
+    #[test]
+    fn a_page_that_says_where_it_looks_is_not_used_by_that() {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
+        let app = App { hub, assistant: None, voice: None, web: None, settings, pages: Pages::default() };
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+        let ((one, _own), (other, _others)) = (Page::new(), Page::new());
+        for page in [&one, &other] {
+            app.pages.uses(page);
+        }
+        let report = json!({
+            "type": "viewport", "surface": "s", "zoom": 1, "size": {"w": 800, "h": 600},
+            "frame": {"x": 2000, "y": 0, "w": 800, "h": 600},
+        });
+        handle(&app, &report.to_string(), &mut None, &Arc::default(), &one).unwrap();
+        // The other one was used last, and still is.
+        assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&other)));
+        // What it said is kept for whoever looks.
+        let seen = app.hub.look();
+        assert!(
+            seen.ends_with("\nOn `s` the person sees none of its things, only an empty part of it. Out of view: #1."),
+            "{seen}"
+        );
     }
 
     #[test]
@@ -461,6 +565,7 @@ mod tests {
             assistant: None,
             voice: None,
             web: None,
+            settings: Arc::new(Settings::open(Arc::new(Hub::open(None).unwrap()), None, &Values::new())),
             pages: Pages::default(),
         };
         app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
@@ -486,9 +591,24 @@ mod tests {
 
     #[test]
     fn the_page_asks_only_for_files_that_are_served() {
-        let page = include_str!("../web/index.html").to_owned() + include_str!("../web/style.css");
+        let page =
+            [include_str!("../web/index.html"), include_str!("../web/style.css"), include_str!("../web/controls.css")]
+                .concat();
         for name in page.split('"').filter(|part| part.starts_with('/') && part.contains('.')) {
             assert!(FILES.iter().any(|(served, ..)| *served == &name[1..]), "{name} is not served");
+        }
+    }
+
+    #[test]
+    fn the_scripts_import_only_scripts_that_are_served() {
+        for (script, _, bytes) in FILES.iter().filter(|(name, ..)| name.ends_with(".js")) {
+            let text = std::str::from_utf8(bytes).unwrap();
+            for name in text.split("from './").skip(1).filter_map(|rest| rest.split('\'').next()) {
+                assert!(
+                    FILES.iter().any(|(served, ..)| *served == name),
+                    "{script} imports {name}, which is not served"
+                );
+            }
         }
     }
 }

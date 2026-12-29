@@ -1,5 +1,6 @@
 //! The whole conversation against an assistant that is played by the test, over the real protocol.
 
+use std::collections::HashMap;
 use std::slice;
 use std::sync::Mutex;
 
@@ -13,6 +14,8 @@ use crate::voice::{Ear, Sound};
 struct Actor {
     input: Lines<BufReader<ReadHalf<DuplexStream>>>,
     output: WriteHalf<DuplexStream>,
+    /// How it answers a command, by the `type` of the command: with this data, or refusing with this error. See `plays`.
+    script: HashMap<String, Result<Value, String>>,
 }
 
 impl Actor {
@@ -20,20 +23,78 @@ impl Actor {
         self.output.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
     }
 
+    /// The next thing the canvas sent that a test is about. Being asked for the models is not: that comes at a quiet
+    /// moment, whenever that is, and is answered by the script. `take` is for a test that is about it.
     async fn receive(&mut self) -> Value {
+        loop {
+            let frame = self.take().await;
+            if frame["type"] != "get_available_models" {
+                return frame;
+            }
+            self.respond(&frame).await;
+        }
+    }
+
+    /// The next thing the canvas sent, whatever it is.
+    async fn take(&mut self) -> Value {
         let line =
             tokio::time::timeout(Duration::from_secs(5), self.input.next_line()).await.expect("nothing was sent");
         serde_json::from_str(&line.unwrap().expect("the canvas hung up")).unwrap()
     }
 
+    /// Whether the canvas sends nothing for this long.
+    async fn hears_nothing(&mut self, long: Duration) -> bool {
+        tokio::time::timeout(long, self.input.next_line()).await.is_err()
+    }
+
     /// Gets ready the way NeoPi does.
     async fn greet(&mut self) {
         self.send(json!({"type": "ready"})).await;
-        for expected in ["set_host_tools", "set_event_filter"] {
+        self.agree(&["set_host_tools", "set_event_filter"]).await;
+        // Then the canvas asks about the session.
+        for expected in ["get_state", "get_available_thinking_levels"] {
+            assert_eq!(self.answer_command().await["type"], expected);
+        }
+    }
+
+    /// Says yes to what the canvas sets up before anything else.
+    async fn agree(&mut self, commands: &[&str]) {
+        for expected in commands {
             let command = self.receive().await;
-            assert_eq!(command["type"], expected);
+            assert_eq!(command["type"], *expected);
             self.send(json!({"type": "response", "id": command["id"], "success": true})).await;
         }
+    }
+
+    /// From now on it answers this command this way. Without that it has the three commands that ask about the session
+    /// and no other.
+    fn plays(&mut self, command: &str, answer: Result<Value, &str>) {
+        self.script.insert(command.into(), answer.map_err(str::to_owned));
+    }
+
+    /// Takes a command that the canvas sent with `NeoPi::command` and answers it by the script. Returns the command.
+    async fn answer_command(&mut self) -> Value {
+        let command = self.receive().await;
+        self.respond(&command).await;
+        command
+    }
+
+    /// Takes the question for the models, which comes when nothing was said for a while, and answers it by the script.
+    async fn answer_models(&mut self) {
+        let command = self.take().await;
+        assert_eq!(command["type"], "get_available_models");
+        self.respond(&command).await;
+    }
+
+    async fn respond(&mut self, command: &Value) {
+        let name = command["type"].as_str().expect("no command");
+        assert!(command["id"].as_str().is_some_and(|id| id.starts_with("command-")), "{command}");
+        let mut response = json!({"type": "response", "id": command["id"], "command": name});
+        match self.script.get(name).cloned().unwrap_or_else(|| Err(format!("Unknown command: {name}"))) {
+            Ok(data) => (response["success"], response["data"]) = (json!(true), data),
+            Err(error) => (response["success"], response["error"]) = (json!(false), json!(error)),
+        }
+        self.send(response).await;
     }
 
     async fn update(&mut self, block: usize, update: Value) {
@@ -52,13 +113,29 @@ fn start() -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
 }
 
 fn start_with(voice: impl FnOnce(&Arc<Hub>) -> Option<Arc<Voice>>) -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
-    let hub = Arc::new(Hub::open(None).unwrap());
     let (neopi, actor) = connection();
+    let (hub, assistant, viewport) = start_on(neopi, voice, QUIET);
+    (hub, assistant, actor, viewport)
+}
+
+/// With an assistant that is asked for its models as soon as nothing was said for a moment.
+fn start_quiet() -> (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>) {
+    let (neopi, actor) = connection();
+    let (hub, assistant, viewport) = start_on(neopi, |_| None, Duration::from_millis(60));
+    (hub, assistant, actor, viewport)
+}
+
+fn start_on(
+    neopi: NeoPi,
+    voice: impl FnOnce(&Arc<Hub>) -> Option<Arc<Voice>>,
+    quiet: Duration,
+) -> (Arc<Hub>, Assistant, Receiver<Arc<str>>) {
+    let hub = Arc::new(Hub::open(None).unwrap());
     let connection = Mutex::new(Some(neopi));
     let viewport = hub.watch().1;
     let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
-    let assistant = Assistant::with(hub.clone(), voice(&hub), connect);
-    (hub, assistant, actor, viewport)
+    let assistant = Assistant::with(hub.clone(), voice(&hub), connect, quiet);
+    (hub, assistant, viewport)
 }
 
 /// The two ends of a connection.
@@ -67,7 +144,14 @@ fn connection() -> (NeoPi, Actor) {
     let (read, write) = split(canvas);
     let neopi = NeoPi::over(BufReader::new(read), write);
     let (read, output) = split(actor);
-    (neopi, Actor { input: BufReader::new(read).lines(), output })
+    let model = |n: u8| json!({"provider": "stage", "id": format!("actor-{n}"), "name": format!("Actor {n}"), "reasoning": n > 1});
+    let script = [
+        ("get_state", json!({"model": model(1), "thinkingLevel": "low", "isStreaming": false})),
+        ("get_available_thinking_levels", json!({"levels": ["off", "low", "high"]})),
+        ("get_available_models", json!({"models": [model(1), model(2)]})),
+    ];
+    let script = script.into_iter().map(|(command, data)| (command.to_owned(), Ok(data))).collect();
+    (neopi, Actor { input: BufReader::new(read).lines(), output, script })
 }
 
 fn say(text: &str) -> Utterance {
@@ -121,6 +205,62 @@ async fn words_become_speech_and_paint() {
     assert_eq!(hub.stage().current().unwrap().things.len(), 1);
     actor.finish(&prompt).await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+/// The batch the board's guide gives for it is what the assistant copies.
+#[tokio::test]
+async fn one_call_makes_a_chart_and_shows_it_on_a_board() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("Put our spending on the plan"));
+    let prompt = actor.receive().await;
+    let guide = crate::modules::guide();
+    let (_, batch) = guide.split_once("One batch can make both: ").expect("the guide shows how");
+    let (batch, _) = batch.split_once("]. ").unwrap();
+    let edits: Value = serde_json::from_str(&format!("{batch}]")).unwrap();
+    let call = json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": {"edits": edits}});
+    actor.send(call).await;
+    let answer = actor.receive().await;
+    assert_eq!(answer["result"]["content"][0]["text"], "Done. New: #1 costs on `spend`, #1 spend-chart on `plan`.");
+    assert_eq!(hub.stage().shown, ["plan"]);
+    let stage = see(&mut viewport, "stage").await;
+    assert_eq!(stage["shown"][0]["embeds"]["spend-chart"], "spend");
+
+    // What it reads back has the chart's numbers, although only the board is in view.
+    actor.send(json!({"type": "host_tool_call", "id": "l", "toolName": "canvas_look", "arguments": {}})).await;
+    let seen = actor.receive().await["result"]["content"][0]["text"].as_str().unwrap().to_owned();
+    assert!(seen.contains("Inside `plan` as #1: Surface `spend`: chart \"Spending\""), "{seen}");
+    assert!(seen.contains("\"Rent\":900") && !seen.contains("Not in view"), "{seen}");
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn the_assistant_hears_once_what_the_person_does_not_have_on_the_screen() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let card = |id: &str, x: i32| json!({"kind": "card", "id": id, "title": id, "at": [x, 0]});
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"}), card("a", 0), card("b", 2000)]).unwrap();
+    // Their page looks at the first card, and the second is far to the right of it.
+    let (page, _own) = Page::new();
+    let frame = json!({"x": -400, "y": -300, "w": 800, "h": 600});
+    let report = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "frame": frame});
+    hub.sight.keep(&page, serde_json::from_value(report).unwrap());
+
+    assistant.say(say("what is missing here"));
+    let prompt = actor.receive().await;
+    let message = prompt["message"].as_str().unwrap();
+    let seen = "\nThe person sees `s`.\nOn `s` the person sees #1 in full, and not #2.\n[/canvas]\n";
+    assert!(message.contains(seen), "{message}");
+    actor.finish(&prompt).await;
+
+    assistant.say(say("and now"));
+    let prompt = actor.receive().await;
+    let message = prompt["message"].as_str().unwrap();
+    assert!(!message.contains("On `s`"), "{message}");
+    actor.finish(&prompt).await;
+    // When it looks, it reads the same.
+    assert!(hub.look().ends_with("\nOn `s` the person sees #1 in full, and not #2."));
 }
 
 #[tokio::test]
@@ -232,7 +372,7 @@ async fn an_assistant_that_cannot_be_written_to_is_lost_at_once() {
     let ((output, mut says), (input, hears)) = (duplex(1 << 16), duplex(1 << 16));
     let connection = Mutex::new(Some(NeoPi::over(BufReader::new(output), input)));
     let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
-    let assistant = Assistant::with(hub, None, connect);
+    let assistant = Assistant::with(hub, None, connect, QUIET);
     let mut hears = BufReader::new(hears).lines();
     says.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
     for id in ["tools", "events"] {
@@ -1220,7 +1360,7 @@ async fn calls_are_told_apart_across_two_assistants() {
     let (connections, mut actors): (Vec<_>, Vec<_>) = [connection(), connection()].into_iter().unzip();
     let connections = Mutex::new(connections);
     let connect = move || connections.lock().unwrap().pop().ok_or_else(|| anyhow::anyhow!("it is gone"));
-    let assistant = Assistant::with(hub.clone(), None, connect);
+    let assistant = Assistant::with(hub.clone(), None, connect, QUIET);
     let mut viewport = hub.watch().1;
     for nth in 1..=2 {
         let mut actor = actors.pop().unwrap();
@@ -1258,4 +1398,254 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     assert_eq!(broadcast()["type"], "heard");
     assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
     assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
+}
+
+/// Waits until the conversation has taken in what the assistant sent.
+async fn eventually(what: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if what() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it never came to that");
+}
+
+#[tokio::test]
+async fn after_it_started_the_canvas_knows_the_model_and_what_else_there_is() {
+    let (hub, _assistant, mut actor, _viewport) = start_quiet();
+    assert_eq!(hub.session(), Session::default());
+    actor.send(json!({"type": "ready", "capabilities": ["get_usage"]})).await;
+    actor.agree(&["set_host_tools", "set_event_filter"]).await;
+    assert_eq!(actor.answer_command().await, json!({"id": "command-1", "type": "get_state", "includeDump": false}));
+    actor.plays("get_available_models", Err("Unknown command: get_available_models"));
+    actor.answer_command().await;
+    actor.answer_models().await;
+    eventually(|| hub.session().has("get_available_models").is_some()).await;
+    let session = hub.session();
+    let model = session.model.as_ref().unwrap();
+    assert_eq!((model.provider.as_str(), model.id.as_str(), model.reasoning), ("stage", "actor-1", false));
+    assert_eq!(
+        (session.thinking.as_deref(), &session.levels[..]),
+        (Some("low"), &["off", "low", "high"].map(String::from)[..])
+    );
+    assert_eq!(session.capabilities, ["get_usage"]);
+    // An assistant without a command is no problem: the canvas knows that it is missing.
+    assert!(session.models.is_empty());
+    assert_eq!(["get_state", "get_available_models"].map(|name| session.has(name)), [Some(true), Some(false)]);
+}
+
+#[tokio::test]
+async fn a_command_is_answered_in_the_middle_of_an_answer_and_nothing_of_that_is_lost() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    actor.update(0, json!({"type": "text_delta", "delta": "One "})).await;
+
+    let chosen = json!({"provider": "stage", "id": "actor-2", "name": "Actor 2", "reasoning": true});
+    actor.plays("set_model", Ok(chosen.clone()));
+    let set = tokio::spawn(assistant.command(json!({"type": "set_model", "provider": "stage", "modelId": "actor-2"})));
+    let command = actor.receive().await;
+    assert_eq!((&command["type"], &command["modelId"]), (&json!("set_model"), &json!("actor-2")));
+    // The assistant goes on talking before it gets to the command.
+    actor.update(0, json!({"type": "text_delta", "delta": "two"})).await;
+    actor
+        .send(json!({"type": "response", "id": command["id"], "command": "set_model", "success": true, "data": chosen}))
+        .await;
+    // What was set is read back, because the assistant may have settled on something else.
+    actor.plays("get_state", Ok(json!({"model": chosen, "thinkingLevel": "high"})));
+    actor.plays("get_available_thinking_levels", Ok(json!({"levels": ["off", "high"]})));
+    assert_eq!(actor.answer_command().await["type"], "get_state");
+    assert!(!set.is_finished());
+    assert_eq!(actor.answer_command().await["type"], "get_available_thinking_levels");
+    assert_eq!(set.await.unwrap(), Ok(chosen));
+    let session = hub.session();
+    assert_eq!(session.model.map(|model| model.id).as_deref(), Some("actor-2"));
+    assert_eq!((session.thinking.as_deref(), session.levels.len()), (Some("high"), 2));
+
+    actor.update(0, json!({"type": "text_end", "content": "One two"})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "One ");
+    assert_eq!(see(&mut viewport, "say").await["text"], "One two");
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn a_command_the_assistant_lacks_or_refuses_says_so() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let lacking = tokio::spawn(assistant.command(json!({"type": "set_fast_mode", "enabled": true})));
+    actor.answer_command().await;
+    assert_eq!(lacking.await.unwrap(), Err(Refusal::Unknown));
+    actor.plays("set_model", Err("Model not found: stage/actor-9"));
+    let refused =
+        tokio::spawn(assistant.command(json!({"type": "set_model", "provider": "stage", "modelId": "actor-9"})));
+    actor.answer_command().await;
+    assert_eq!(refused.await.unwrap(), Err(Refusal::Refused("Model not found: stage/actor-9".into())));
+    assert_eq!(
+        assistant.command(json!({"provider": "stage"})).await,
+        Err(Refusal::Refused("A command needs a `type`.".into()))
+    );
+    let session = hub.session();
+    assert_eq!(["set_fast_mode", "set_model"].map(|name| session.has(name)), [Some(false), Some(true)]);
+    // Nothing was set, so nothing is asked again.
+    assistant.say(say("hello"));
+    assert_eq!(actor.receive().await["type"], "prompt");
+}
+
+#[tokio::test]
+async fn whoever_waits_for_a_command_hears_that_the_assistant_is_gone() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    eventually(|| hub.session().model.is_some()).await;
+    let waiting = tokio::spawn(assistant.command(json!({"type": "get_messages"})));
+    assert_eq!(actor.receive().await["type"], "get_messages");
+    drop(actor);
+    assert_eq!(waiting.await.unwrap(), Err(Refusal::Away));
+    while see(&mut viewport, "mood").await["mood"] != "away" {}
+    // What it told is no longer true of the one that starts next.
+    assert_eq!(hub.session(), Session::default());
+    assert_eq!(assistant.command(json!({"type": "get_state"})).await, Err(Refusal::Away));
+}
+
+#[tokio::test]
+async fn a_command_that_gets_no_answer_is_given_up_and_its_answer_still_counts_if_it_comes() {
+    let (mut neopi, mut actor) = connection();
+    neopi.patience = Duration::from_millis(30);
+    let late = neopi.command(json!({"type": "set_model"})).unwrap();
+    let first = actor.receive().await;
+    assert_eq!(
+        neopi.next().await,
+        Some(Event::Reply { id: late, command: "set_model".into(), result: Err(Refusal::Late) })
+    );
+
+    neopi.patience = Duration::from_secs(5);
+    let kept = neopi.command(json!({"type": "get_state"})).unwrap();
+    actor.send(json!({"type": "response", "id": first["id"], "success": true, "data": {"late": true}})).await;
+    actor.answer_command().await;
+    assert_eq!(
+        neopi.next().await,
+        Some(Event::Reply { id: late, command: "set_model".into(), result: Ok(json!({"late": true})) })
+    );
+    // Only once, and it is not given up a second time.
+    actor.send(json!({"type": "response", "id": first["id"], "success": true})).await;
+    let Some(Event::Reply { id, command, result }) = neopi.next().await else { panic!("no reply") };
+    assert_eq!((id, command.as_str()), (kept, "get_state"));
+    assert_eq!(result.unwrap()["thinkingLevel"], "low");
+    assert!(neopi.command(json!({"no": "type"})).is_err());
+}
+
+#[tokio::test]
+async fn words_do_not_wait_for_the_models() {
+    let (hub, assistant, mut actor, mut viewport) = start_quiet();
+    // Said before it is ready, as after a start or when it starts again for these words.
+    assistant.say(say("hello"));
+    actor.greet().await;
+    let prompt = actor.take().await;
+    assert_eq!(prompt["type"], "prompt");
+    // While it answers, it is not asked, however long that takes.
+    assert!(actor.hears_nothing(Duration::from_millis(200)).await);
+    assert!(hub.session().models.is_empty() && hub.session().model.is_some());
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    actor.answer_models().await;
+    eventually(|| hub.session().models.len() == 2).await;
+}
+
+#[tokio::test]
+async fn live_words_put_off_the_models_too() {
+    let (neopi, mut actor) = connection();
+    let (_hub, assistant, _viewport) = start_on(neopi, |_| None, Duration::from_millis(300));
+    actor.greet().await;
+    let _call = call_up(&assistant, &mut actor).await;
+    // The person goes on talking for longer than it has to be quiet.
+    for _ in 0..5 {
+        actor.transcript("user", 1, "Put hello", false).await;
+        assert!(actor.hears_nothing(Duration::from_millis(100)).await);
+    }
+    actor.answer_models().await;
+}
+
+#[tokio::test]
+async fn a_question_that_fails_takes_nothing_away_unless_it_follows_a_change() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    eventually(|| !hub.session().levels.is_empty()).await;
+    actor.plays("get_state", Err("Not now"));
+    let asked = tokio::spawn(assistant.command(json!({"type": "get_state"})));
+    actor.answer_command().await;
+    assert_eq!(asked.await.unwrap(), Err(Refusal::Refused("Not now".into())));
+    assert_eq!(hub.session().model.map(|model| model.id).as_deref(), Some("actor-1"));
+    // After a change the same failure leaves the model unknown, because the old one may no longer be true.
+    actor.plays("set_thinking_level", Ok(json!({})));
+    let set = tokio::spawn(assistant.command(json!({"type": "set_thinking_level", "level": "high"})));
+    for expected in ["set_thinking_level", "get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    set.await.unwrap().unwrap();
+    let session = hub.session();
+    assert_eq!((session.model, session.thinking, session.levels.len()), (None, None, 3));
+}
+
+#[tokio::test]
+async fn a_change_that_nobody_waits_for_any_more_is_still_read_back() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let chosen = json!({"provider": "stage", "id": "actor-2", "name": "Actor 2", "reasoning": true});
+    let set = tokio::spawn(assistant.command(json!({"type": "set_model", "provider": "stage", "modelId": "actor-2"})));
+    let command = actor.receive().await;
+    set.abort();
+    assert!(set.await.unwrap_err().is_cancelled());
+    // Another command follows before the assistant gets to the first.
+    let other = tokio::spawn(assistant.command(json!({"type": "get_messages"})));
+    actor.plays("get_messages", Ok(json!({"messages": []})));
+    actor.answer_command().await;
+    other.await.unwrap().unwrap();
+    actor.plays("get_state", Ok(json!({"model": chosen, "thinkingLevel": "high"})));
+    actor.send(json!({"type": "response", "id": command["id"], "success": true, "data": chosen})).await;
+    assert_eq!(actor.answer_command().await["type"], "get_state");
+    assert_eq!(actor.answer_command().await["type"], "get_available_thinking_levels");
+    eventually(|| hub.session().model.is_some_and(|model| model.id == "actor-2")).await;
+}
+
+#[tokio::test]
+async fn a_change_that_the_assistant_made_too_late_is_still_read_back() {
+    let (mut neopi, mut actor) = connection();
+    neopi.patience = Duration::from_millis(300);
+    let (hub, assistant, _viewport) = start_on(neopi, |_| None, QUIET);
+    actor.greet().await;
+    let chosen = json!({"provider": "stage", "id": "actor-2", "name": "Actor 2", "reasoning": true});
+    let set = assistant.command(json!({"type": "set_model", "provider": "stage", "modelId": "actor-2"}));
+    let command = actor.receive().await;
+    assert_eq!(set.await, Err(Refusal::Late));
+    assert_eq!(hub.session().model.map(|model| model.id).as_deref(), Some("actor-1"));
+    actor.plays("get_state", Ok(json!({"model": chosen, "thinkingLevel": "high"})));
+    actor.send(json!({"type": "response", "id": command["id"], "success": true, "data": chosen})).await;
+    assert_eq!(actor.answer_command().await["type"], "get_state");
+    assert_eq!(actor.answer_command().await["type"], "get_available_thinking_levels");
+    eventually(|| hub.session().model.is_some_and(|model| model.id == "actor-2")).await;
+}
+
+#[tokio::test]
+async fn an_answer_too_long_for_one_line_comes_in_pieces() {
+    let (hub, assistant, mut actor, mut viewport) = start_quiet();
+    actor.send(json!({"type": "ready", "supportedProtocolVersions": [1, 2]})).await;
+    actor.agree(&["negotiate_protocol", "set_host_tools", "set_event_filter"]).await;
+    actor.answer_command().await;
+    actor.answer_command().await;
+    let command = actor.take().await;
+    assert_eq!(command["type"], "get_available_models");
+    let models: Vec<_> = (0..40).map(|n| json!({"provider": "stage", "id": format!("actor-{n}")})).collect();
+    let response = json!({"type": "response", "id": command["id"], "success": true, "data": {"models": models}});
+    for piece in chunks::tests::pieces(&response, 100) {
+        actor.send(piece).await;
+    }
+    eventually(|| hub.session().models.len() == 40).await;
+    // What follows the pieces is read as before.
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    actor.update(0, json!({"type": "text_end", "content": "Hello."})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "Hello.");
+    actor.finish(&prompt).await;
 }

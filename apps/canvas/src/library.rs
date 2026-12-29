@@ -680,6 +680,37 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_kept_beside_the_canvas_that_is_open() {
+        use crate::assets::{Assets, folder_of, samples};
+        let main = scratch("pictures");
+        let hub = start(&main);
+        // A store of its own, as the one of the process belongs to every test at once.
+        let pictures: &'static Assets = Box::leak(Box::default());
+        hub.keeps_pictures(pictures);
+        hub.edit(&board("First")).unwrap();
+        let first = pictures.put(&samples::png(4, 3)).unwrap().hash;
+        assert!(folder_of(&main).join(&first).is_file());
+        let id = hub.library().create(&hub).unwrap();
+        let file = main.parent().unwrap().join("canvases").join(format!("{id}.json"));
+        // The new canvas has no pictures, and the one it is given is written beside its own file.
+        assert_eq!((pictures.picture(&first), pictures.get(&first).is_some()), (None, false));
+        let second = pictures.put(&samples::gif(2, 2)).unwrap().hash;
+        assert!(folder_of(&file).join(&second).is_file());
+        assert!(!folder_of(&main).join(&second).exists());
+        hub.edit(&board("Second")).unwrap();
+        // Opened again, each shows its own and not the other's.
+        hub.library().open(&hub, MAIN).unwrap();
+        assert_eq!(pictures.picture(&first).map(|picture| picture.size), Some([4, 3]));
+        assert_eq!(pictures.picture(&second), None);
+        hub.library().open(&hub, &id).unwrap();
+        assert_eq!(pictures.picture(&second).map(|picture| picture.size), Some([2, 2]));
+        assert_eq!(pictures.picture(&first), None);
+        // A folder of pictures in the library is no canvas.
+        assert_eq!(list(&hub).len(), 2);
+        done(&main);
+    }
+
+    #[test]
     fn without_a_file_there_is_one_canvas_and_no_second() {
         let hub = Hub::open(None).unwrap();
         hub.edit(&board("Only")).unwrap();
