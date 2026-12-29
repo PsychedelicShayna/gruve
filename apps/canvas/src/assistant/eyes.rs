@@ -588,6 +588,26 @@ mod tests {
         assert_eq!(answered.await.unwrap().unwrap().theme, "");
     }
 
+    #[test]
+    fn what_a_window_showed_of_a_canvas_that_was_put_away_says_nothing_about_the_next() {
+        let hub = canvas();
+        let (page, _own) = window(&hub);
+        let showed = hub.sight.report("s").unwrap();
+        // The next canvas has a surface of the same name, in view as well.
+        let other =
+            crate::library::Opened { id: "other".into(), stage: hub.stage(), file: None, lock: None, tag: None };
+        hub.switch(other).unwrap();
+        let stage = hub.stage();
+        assert_eq!(shown(&hub, &stage, "s"), None);
+        assert!(measured(&hub, &json!({})).unwrap().contains("View: unknown"));
+        // The window is still there to draw, and a report that was on its way for the other canvas is dropped.
+        assert!(super::window(&hub));
+        hub.sees(&page, Some("main"), showed.clone());
+        assert_eq!(shown(&hub, &stage, "s"), None);
+        hub.sees(&page, Some("other"), showed.clone());
+        assert_eq!(shown(&hub, &stage, "s"), Some(showed));
+    }
+
     #[tokio::test]
     async fn a_picture_of_a_canvas_that_was_put_away_does_not_arrive() {
         let hub = canvas();

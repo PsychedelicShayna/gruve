@@ -314,7 +314,7 @@ impl Hub {
         if let Some(pictures) = self.pictures.get() {
             pictures.turn_to(state.file.as_deref().map(assets::folder_of));
         }
-        self.sight.forget();
+        self.sight.put_away();
         self.tell_stage(&mut state);
         Ok(())
     }
@@ -387,6 +387,15 @@ impl Hub {
 
     pub fn stage(&self) -> Stage {
         self.state().stage.clone()
+    }
+
+    /// What a page says it shows of a surface of the document `doc`. A report that was on its way when another document
+    /// was opened says nothing about this one, so it is dropped. A page that names none means the open one.
+    pub fn sees(&self, page: &crate::assistant::Page, doc: Option<&str>, report: crate::viewport::Report) {
+        let state = self.state();
+        if doc.is_none_or(|doc| doc == state.doc) {
+            self.sight.keep(page, report);
+        }
     }
 
     /// What the person sees: the stage with the edits that are still being written.

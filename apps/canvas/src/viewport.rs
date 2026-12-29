@@ -207,6 +207,14 @@ impl Sight {
     pub fn forget(&self) {
         self.seen().told.clear();
     }
+
+    /// Another document was opened. What the pages showed of the one before says nothing about this one, also where a
+    /// surface has the same name. The pages stay, and say anew what they show.
+    pub fn put_away(&self) {
+        let mut seen = self.seen();
+        seen.told.clear();
+        seen.pages.iter_mut().for_each(|(_, reports)| reports.clear());
+    }
 }
 
 /// How much of a thing a frame shows.

@@ -351,8 +351,9 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
     let message: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if message["type"] == "viewport" {
         // Where its camera has come to rest. That happens by itself, too, so it is not the person using this viewport.
+        let doc = message["doc"].as_str().map(str::to_owned);
         let report: Report = serde_json::from_value(message).map_err(|e| e.to_string())?;
-        app.hub.sight.keep(back, report);
+        app.hub.sees(back, doc.as_deref(), report);
         return Ok(());
     }
     if message["type"] == "rendered" {

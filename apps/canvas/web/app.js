@@ -131,6 +131,8 @@ function update(message) {
     views.forEach(view => view.close());
     views.clear();
     if (doc !== undefined) { talk.wait(); returned.moved(); }
+    // The server has dropped what this page showed of the other canvas, so it is told anew.
+    sight.forget();
   }
   doc = message.doc;
   home.stage(message);
