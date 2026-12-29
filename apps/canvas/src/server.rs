@@ -613,7 +613,7 @@ mod tests {
         // Without an assistant the words go nowhere, but they were said at this page.
         send(&one, json!({"type": "say", "text": "how does it look"})).unwrap_err();
         app.pages.uses(&other);
-        let answered = assistant::eyes::picture(&app.hub, "s", &Region::All, 512);
+        let answered = assistant::eyes::picture(&app.hub, app.hub.stage_at(), "s", &Region::All, 512);
         let asked: Value = serde_json::from_str(&own.try_recv().unwrap()).unwrap();
         assert_eq!(asked["type"], "render");
         let picture = json!({"type": "rendered", "id": asked["id"], "mime": "image/png",

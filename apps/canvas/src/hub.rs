@@ -389,6 +389,13 @@ impl Hub {
         self.state().stage.clone()
     }
 
+    /// The stage and which opening of a document it is of, read at once: whoever reads them one after the other can get
+    /// the count of one canvas and the stage of the next.
+    pub fn stage_at(&self) -> (u64, Stage) {
+        let state = self.state();
+        (state.turn, state.stage.clone())
+    }
+
     /// What a page says it shows of a surface of the document `doc`. A report that was on its way when another document
     /// was opened says nothing about this one, so it is dropped. A page that names none means the open one.
     pub fn sees(&self, page: &crate::assistant::Page, doc: Option<&str>, report: crate::viewport::Report) {

@@ -111,14 +111,23 @@ fn take(id: u64) -> Option<Waiting> {
     Some(waiting.swap_remove(at))
 }
 
-/// Asks the page whose view counts for a picture of a region of a surface of the open canvas, `width` pixels wide. The
-/// answer comes within `WAIT`, whatever happens. Other lanes can use this for pictures of their own.
-pub fn picture(hub: &Hub, surface: &str, of: &Region, width: u32) -> oneshot::Receiver<Result<Shot, String>> {
-    picture_within(hub, surface, of, width, WAIT)
+/// Asks the page whose view counts for a picture of a region of a surface, `width` pixels wide. `open` is the stage
+/// with its opening, from `Hub::stage_at`: whoever chose the surface and the region from a stage gets the picture of
+/// that very stage, or none. The answer comes within `WAIT`, whatever happens. Other lanes can use this for pictures
+/// of their own.
+pub fn picture(
+    hub: &Hub,
+    open: (u64, Stage),
+    surface: &str,
+    of: &Region,
+    width: u32,
+) -> oneshot::Receiver<Result<Shot, String>> {
+    picture_within(hub, open, surface, of, width, WAIT)
 }
 
 fn picture_within(
     hub: &Hub,
+    (turn, stage): (u64, Stage),
     surface: &str,
     of: &Region,
     width: u32,
@@ -126,8 +135,7 @@ fn picture_within(
 ) -> oneshot::Receiver<Result<Shot, String>> {
     let (answer, answered) = oneshot::channel();
     let request = |answer| -> Result<u64, (String, oneshot::Sender<Result<Shot, String>>)> {
-        // The opening first: if another canvas is opened from here on, the answer is refused.
-        let (turn, stage) = (hub.turn(), hub.stage());
+        // If another canvas is opened from here on, the answer is refused.
         let ready = || -> Result<_, String> {
             let found = stage.surface(surface).ok_or_else(|| format!("there is no surface `{surface}`"))?;
             let region = measure::region(&stage, found, of, shown(hub, &stage, surface).as_ref())?;
@@ -182,12 +190,13 @@ pub fn no_window() -> String {
 }
 
 /// The answer to a call that was made for another opening of a document than the one that is open now.
-fn put_away(hub: &Hub, finish: &Finish) -> Option<String> {
-    (finish.turn() != hub.turn()).then(|| {
-        "The person opened another canvas since you asked, so nothing was read from it. What you asked was about the \
-         canvas that was put away: ask again only if the person wants it of this one."
-            .to_owned()
-    })
+pub const PUT_AWAY: &str = "The person opened another canvas since you asked, so nothing was read from it. What you \
+                            asked was about the canvas that was put away: ask again only if the person wants it of this one.";
+
+/// The stage a call reads, with its opening, if that is the opening the call was made for. Both are read at once, so
+/// that a canvas opened in between is never read in place of the one that was meant.
+fn open_for(hub: &Hub, finish: &Finish) -> Result<(u64, Stage), String> {
+    Some(hub.stage_at()).filter(|(turn, _)| *turn == finish.turn()).ok_or_else(|| PUT_AWAY.to_owned())
 }
 
 /// The bytes that strict base64 stands for: the usual letters, padded to fours, nothing after the padding.
@@ -273,21 +282,19 @@ fn things(arguments: &Value) -> Result<Vec<String>, String> {
     given.as_array().ok_or_else(wrong)?.iter().map(name).collect()
 }
 
-fn measured(hub: &Hub, arguments: &Value) -> Result<String, String> {
-    let stage = hub.stage();
-    let surface = meant(&stage, arguments)?;
+fn measured(hub: &Hub, stage: &Stage, arguments: &Value) -> Result<String, String> {
+    let surface = meant(stage, arguments)?;
     let gap = match arguments.get("gap").filter(|gap| !gap.is_null()) {
         Some(gap) => gap.as_f64().ok_or("`gap` is a number of surface units")? as f32,
         None => GAP,
     };
-    let report = shown(hub, &stage, &surface.id);
-    Ok(measure::measure(&stage, surface, &things(arguments)?, gap, report)?.words())
+    let report = shown(hub, stage, &surface.id);
+    Ok(measure::measure(stage, surface, &things(arguments)?, gap, report)?.words())
 }
 
 /// What a call for a picture asks for: the surface, what of it, and how wide.
-fn wanted(hub: &Hub, arguments: &Value) -> Result<(String, Region, u32), String> {
-    let stage = hub.stage();
-    let surface = meant(&stage, arguments)?.id.clone();
+fn wanted(stage: &Stage, arguments: &Value) -> Result<(String, Region, u32), String> {
+    let surface = meant(stage, arguments)?.id.clone();
     let things = things(arguments)?;
     let rect = match arguments.get("region").filter(|region| !region.is_null()) {
         Some(region) => {
@@ -332,10 +339,8 @@ pub fn measure_tool() -> ToolSpec {
         }),
         needs: |_| (Operation::Look, String::new()),
         run: Run::Host(|host: &Host, arguments: Value, finish: Finish| {
-            if let Some(gone) = put_away(&host.hub, &finish) {
-                return finish.done(Err(gone));
-            }
-            finish.done(measured(&host.hub, &arguments).map(Reply::from));
+            let read = open_for(&host.hub, &finish).and_then(|(_, stage)| measured(&host.hub, &stage, &arguments));
+            finish.done(read.map(Reply::from));
         }),
     }
 }
@@ -356,14 +361,12 @@ pub fn picture_tool() -> ToolSpec {
         }),
         needs: |_| (Operation::Picture, String::new()),
         run: Run::Host(|host: &Host, arguments: Value, finish: Finish| {
-            if let Some(gone) = put_away(&host.hub, &finish) {
-                return finish.done(Err(gone));
-            }
-            let (surface, region, width) = match wanted(&host.hub, &arguments) {
-                Ok(wanted) => wanted,
+            let open = open_for(&host.hub, &finish).and_then(|open| Ok((wanted(&open.1, &arguments)?, open)));
+            let ((surface, region, width), open) = match open {
+                Ok(open) => open,
                 Err(problem) => return finish.done(Err(problem)),
             };
-            let answered = picture(&host.hub, &surface, &region, width);
+            let answered = picture(&host.hub, open, &surface, &region, width);
             tokio::spawn(async move {
                 finish.done(match answered.await {
                     Ok(Ok(shot)) => Ok(Reply { text: shot.words(), pictures: vec![shot.picture] }),
@@ -385,14 +388,16 @@ pub fn routes() -> Router<Arc<crate::server::App>> {
         .route(
             "/measure",
             get(async move |State(app): App, uri: Uri| -> Response {
-                measured(&app.hub, &asked(&uri)).map_or_else(refused, IntoResponse::into_response)
+                let read = measured(&app.hub, &app.hub.stage(), &asked(&uri));
+                read.map_or_else(refused, IntoResponse::into_response)
             }),
         )
         .route(
             "/picture",
             get(async move |State(app): App, uri: Uri| -> Response {
-                let answered = match wanted(&app.hub, &asked(&uri)) {
-                    Ok((surface, region, width)) => picture(&app.hub, &surface, &region, width),
+                let open = app.hub.stage_at();
+                let answered = match wanted(&open.1, &asked(&uri)) {
+                    Ok((surface, region, width)) => picture(&app.hub, open, &surface, &region, width),
                     Err(problem) => return refused(problem),
                 };
                 match answered.await {
@@ -503,7 +508,7 @@ mod tests {
     async fn a_page_is_sent_the_scene_and_the_frame_and_its_picture_comes_back() {
         let hub = canvas();
         let (page, mut own) = window(&hub);
-        let answered = picture(&hub, "s", &Region::Rect(Rect::new(0.0, 0.0, 200.0, 100.0)), 1024);
+        let answered = picture(&hub, hub.stage_at(), "s", &Region::Rect(Rect::new(0.0, 0.0, 200.0, 100.0)), 1024);
         let asked = told(&mut own);
         assert_eq!((&asked["type"], &asked["surface"]), (&json!("render"), &json!("s")));
         assert_eq!(
@@ -528,20 +533,23 @@ mod tests {
     #[tokio::test]
     async fn without_a_window_there_is_no_picture_and_nobody_waits() {
         let hub = canvas();
-        let answered = picture(&hub, "s", &Region::All, 1024);
+        let answered = picture(&hub, hub.stage_at(), "s", &Region::All, 1024);
         assert_eq!(answered.await.unwrap(), Err(NO_WINDOW.to_owned()));
         // A window that has gone is none.
         let (page, own) = window(&hub);
         drop((page, own));
-        assert_eq!(picture(&hub, "s", &Region::All, 1024).await.unwrap(), Err(NO_WINDOW.to_owned()));
-        assert_eq!(picture(&hub, "z", &Region::All, 1024).await.unwrap(), Err("there is no surface `z`".to_owned()));
+        assert_eq!(picture(&hub, hub.stage_at(), "s", &Region::All, 1024).await.unwrap(), Err(NO_WINDOW.to_owned()));
+        assert_eq!(
+            picture(&hub, hub.stage_at(), "z", &Region::All, 1024).await.unwrap(),
+            Err("there is no surface `z`".to_owned())
+        );
     }
 
     #[tokio::test]
     async fn a_window_that_does_not_answer_is_not_waited_for() {
         let hub = canvas();
         let (page, mut own) = window(&hub);
-        let answered = picture_within(&hub, "s", &Region::All, 1024, Duration::from_millis(40));
+        let answered = picture_within(&hub, hub.stage_at(), "s", &Region::All, 1024, Duration::from_millis(40));
         let asked = told(&mut own);
         assert_eq!(answered.await.unwrap(), Err("the window did not answer in time".to_owned()));
         // A turn waits a few seconds at most.
@@ -571,14 +579,14 @@ mod tests {
             (json!({"height": 5000}), "the window sent a picture without a size"),
         ];
         for (wrong, why) in refused {
-            let answered = picture(&hub, "s", &Region::All, 1024);
+            let answered = picture(&hub, hub.stage_at(), "s", &Region::All, 1024);
             let asked = told(&mut own);
             rendered(&hub, &page, reply(&asked["id"], wrong));
             assert_eq!(answered.await.unwrap(), Err(why.to_owned()));
         }
         // Another page cannot answer for the one that was asked, and a number nobody asked with means nothing.
         let (other, _others) = Page::new();
-        let mut answered = picture(&hub, "s", &Region::All, 1024);
+        let mut answered = picture(&hub, hub.stage_at(), "s", &Region::All, 1024);
         let asked = told(&mut own);
         rendered(&hub, &other, reply(&asked["id"], json!({})));
         rendered(&hub, &page, reply(&json!(u64::MAX), json!({})));
@@ -599,7 +607,7 @@ mod tests {
         hub.switch(other).unwrap();
         let stage = hub.stage();
         assert_eq!(shown(&hub, &stage, "s"), None);
-        assert!(measured(&hub, &json!({})).unwrap().contains("View: unknown"));
+        assert!(measured(&hub, &stage, &json!({})).unwrap().contains("View: unknown"));
         // The window is still there to draw, and a report that was on its way for the other canvas is dropped.
         assert!(super::window(&hub));
         hub.sees(&page, Some("main"), showed.clone());
@@ -612,7 +620,7 @@ mod tests {
     async fn a_picture_of_a_canvas_that_was_put_away_does_not_arrive() {
         let hub = canvas();
         let (page, mut own) = window(&hub);
-        let answered = picture(&hub, "s", &Region::All, 1024);
+        let answered = picture(&hub, hub.stage_at(), "s", &Region::All, 1024);
         let asked = told(&mut own);
         let other =
             crate::library::Opened { id: "other".into(), stage: Stage::default(), file: None, lock: None, tag: None };
@@ -624,7 +632,7 @@ mod tests {
     #[test]
     fn a_call_names_at_most_one_way_to_say_what_the_picture_shows() {
         let hub = canvas();
-        let wanted = |arguments: Value| wanted(&hub, &arguments);
+        let wanted = |arguments: Value| wanted(&hub.stage(), &arguments);
         assert_eq!(wanted(json!({})), Ok(("s".into(), Region::All, 1024)));
         assert_eq!(
             wanted(json!({"things": [1, "b"]})),
@@ -658,17 +666,20 @@ mod tests {
     fn measuring_answers_about_the_surface_in_view_with_what_its_window_shows() {
         let hub = canvas();
         let (_page, _own) = window(&hub);
-        let words = measured(&hub, &json!({})).unwrap();
+        let words = measured(&hub, &hub.stage(), &json!({})).unwrap();
         assert!(words.starts_with("Surface `s`: board \"Sign-up\", 2 things."), "{words}");
         assert!(words.contains("\nView: frame [-100,-100,800,600], zoom 1.00, size 800x600 pixels."), "{words}");
         assert!(words.contains("\nOverlaps: #1 and #2 by "), "{words}");
-        assert_eq!(measured(&hub, &json!({"things": [7]})).unwrap_err(), "there is no `#7` on surface `s`");
-        assert_eq!(measured(&hub, &json!({"surface": "z"})).unwrap_err(), "there is no surface `z`");
-        assert!(measured(&hub, &json!({"gap": "wide"})).is_err());
+        assert_eq!(
+            measured(&hub, &hub.stage(), &json!({"things": [7]})).unwrap_err(),
+            "there is no `#7` on surface `s`"
+        );
+        assert_eq!(measured(&hub, &hub.stage(), &json!({"surface": "z"})).unwrap_err(), "there is no surface `z`");
+        assert!(measured(&hub, &hub.stage(), &json!({"gap": "wide"})).is_err());
         // Of a surface that is no longer in view, what the window said last is not what the person sees.
         hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
         assert!(!hub.stage().shown.contains(&"s".to_owned()), "{:?}", hub.stage().shown);
-        let words = measured(&hub, &json!({"surface": "s"})).unwrap();
+        let words = measured(&hub, &hub.stage(), &json!({"surface": "s"})).unwrap();
         assert!(words.contains("\nView: unknown, no window has said what it shows."), "{words}");
     }
 }
