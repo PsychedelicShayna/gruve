@@ -1153,6 +1153,15 @@ async fn live_commands_are_carried_out_once() {
     assert!(actor.call_tool(PAINT, json!({"surface": "s", "edits": [{"kind": "note", "text": "late"}]})).await.1);
     actor.end().await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
+
+    // A number that the window was handed stays done when other words are said before the live voice hands it over.
+    for words in ["Open one.", "Show the numbers"] {
+        actor.transcript("user", 5, words, true).await;
+        while told(&mut own).await["type"] != "do" {}
+    }
+    actor.delegate("Open one.").await;
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    actor.end().await;
 }
 
 #[tokio::test]

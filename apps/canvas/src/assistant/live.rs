@@ -265,9 +265,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     self.hub.tell(json!({"type": "heard", "text": text, "live": format!("{nth}-{turn}")}));
                 }
                 // A bare number is for the window that owns this call, while that shows a list the number can mean.
-                let handed = done && crate::windows::hand(text, &caller.page);
-                if done {
-                    self.handed = crate::windows::bare_open(text).filter(|_| handed);
+                // They stay handed until the live voice hands them on, whatever else is said before that.
+                if done && crate::windows::hand(text, &caller.page) {
+                    self.handed.extend(crate::windows::bare_open(text));
                 }
                 match instant::find(text).filter(|_| done) {
                     Some(Action::Stop) => self.stop(None),
@@ -320,9 +320,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.put_off();
         let mut words = text.split("\n\n").peekable();
         // A bare number that the window of this call was handed is done, too.
-        let handed = self.handed.take();
+        let handed = std::mem::take(&mut self.handed);
         let done = |said: &str| {
-            instant::find(said).is_some() || handed.is_some_and(|n| crate::windows::bare_open(said) == Some(n))
+            instant::find(said).is_some() || crate::windows::bare_open(said).is_some_and(|n| handed.contains(&n))
         };
         if idle && words.peek().is_some() && words.all(done) {
             // That has been done already, and there is nothing to say about it.

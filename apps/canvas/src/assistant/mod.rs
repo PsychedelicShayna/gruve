@@ -553,7 +553,7 @@ struct Conversation<C> {
     /// chats (tools): the chat pages the person saw when they last spoke.
     seen: chat_tools::Seen,
     /// The number in live words that were handed to the window of the call, until the live voice hands them on.
-    handed: Option<usize>,
+    handed: Vec<usize>,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
@@ -597,7 +597,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             told: Told::default(),
             keeping: None,
             seen: chat_tools::Seen::default(),
-            handed: None,
+            handed: vec![],
         }
     }
 
