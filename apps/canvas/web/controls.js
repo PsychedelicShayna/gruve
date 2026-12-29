@@ -22,10 +22,10 @@ const sections = [], actions = [], rows = [], followers = new Set(), pending = n
 let state = null, link = null, dock = null, sheet = null, scroller = null, opened = false, asked = 0;
 /** The part that is open, by its name, and where the rows of the Canvas part go once that is built. */
 let unfolded = null, canvasRows = null;
-/** When a click of the pointer last opened or folded a part, by the clock of its event. */
-let moved = -Infinity;
-/** How long after that a click is taken for the second of a double one. */
-const SETTLE = 500;
+/** When a click of the pointer last opened or folded a part, by the clock of its event, and where the pointer was. */
+let moved = -Infinity, movedAt = [0, 0];
+/** How long after that, and how near to it, a click is taken for the second of a double one. */
+const SETTLE = 500, NEAR = 12;
 /** The Canvas part: what this page can do that has no button of its own. */
 const CANVAS = 'canvas';
 
@@ -83,7 +83,7 @@ function build() {
   scroller = h('div', { class: 'controls-scroll', tabindex: -1 });
   sheet = h('aside', { id: 'controls', role: 'dialog', 'aria-label': 'Settings', 'data-keeps-focus': true }, scroller);
   // A click never takes the focus from the words, in which dictated ones would be lost. A field for text is asked for.
-  for (const part of [dock, sheet]) part.addEventListener('mousedown', event => { if (!edits(event.target)) event.preventDefault(); });
+  for (const part of [dock, sheet]) part.addEventListener('mousedown', event => { if (stray(event) || !edits(event.target)) event.preventDefault(); });
   // Keys that are pressed inside mean the sheet, and not the canvas behind it. The microphone's key still works.
   sheet.addEventListener('keydown', event => { if (!(event.ctrlKey && event.code === 'Space')) event.stopPropagation(); });
   sheet.addEventListener('click', event => { if (stray(event)) { event.stopPropagation(); event.preventDefault(); } }, true);
@@ -97,9 +97,10 @@ function build() {
 /**
  * A click that was not meant for what it lands on. The sheet stands on its lower edge, so a part that opens or folds puts
  * other rows under a pointer that has not moved, and a sheet that closes is seen for a moment longer: the second click of
- * a double one would do something else there, or undo the first. Keys are always meant.
+ * a double one would do something else there, or undo the first. Keys are always meant, and so is a click for which the
+ * pointer went somewhere else. The press that begins such a click is asked too, since it is what moves the focus.
  */
-const stray = event => !opened || (event.detail > 0 && event.timeStamp - moved < SETTLE);
+const stray = event => !opened || (event.detail > 0 && event.timeStamp - moved < SETTLE && Math.hypot((event.clientX ?? 0) - movedAt[0], (event.clientY ?? 0) - movedAt[1]) < NEAR);
 
 const toWords = () => { if (!document.activeElement?.closest?.('[data-keeps-focus]')) $('words')?.focus({ preventScroll: true }); };
 
@@ -124,7 +125,7 @@ function mountAll() {
       // A click does not move the focus in here. One that a row had goes along, or Enter would mean a row out of sight.
       if (steps().includes(document.activeElement)) section.head.focus({ preventScroll: true });
       unfold(unfolded === section.id ? null : section.id);
-      if (event.detail) moved = event.timeStamp;
+      if (event.detail) { moved = event.timeStamp; movedAt = [event.clientX ?? 0, event.clientY ?? 0]; }
     } }, h('span', { text: section.title }), section.line);
     section.body = body;
     section.element = h('section', { class: 'controls-section', 'data-section': section.id }, h('h2', {}, section.head), body);

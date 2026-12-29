@@ -548,12 +548,18 @@ test('the second click of a double one does nothing in a sheet that has just mov
   // Another row lies under the pointer now: the click that follows at once is not for it.
   expect(passes({ detail: 2, timeStamp: 1200 })).toBe(false);
   expect(passes({ detail: 1, timeStamp: 1600 })).toBe(true);
+  // A pointer that went to another row meant it, however soon. One that only trembled did not.
+  still.head.tell('click', { detail: 1, timeStamp: 3000, clientX: 200, clientY: 300 });
+  expect([passes({ detail: 1, timeStamp: 3350, clientX: 204, clientY: 360 }), passes({ detail: 2, timeStamp: 3350, clientX: 204, clientY: 305 })]).toEqual([true, false]);
+  // The press of a stray click does not take the focus into a field, there or in a sheet that has closed.
+  const pressed = event => { let kept = true; sheet.tell('mousedown', { target: { tagName: 'INPUT' }, preventDefault() { kept = false; }, ...event }); return kept; };
+  expect([pressed({ detail: 2, timeStamp: 3400, clientX: 201, clientY: 301 }), pressed({ detail: 1, timeStamp: 3400, clientX: 201, clientY: 380 })]).toEqual([false, true]);
   // A key is always meant, and what it folds puts nothing under a pointer.
   still.head.tell('click', { detail: 0, timeStamp: 2000 });
   expect([passes({ detail: 0, timeStamp: 2001 }), passes({ detail: 1, timeStamp: 2100 })]).toEqual([true, true]);
   // The sheet is seen for a moment after it has closed, and takes no click then.
   controls.close();
-  expect(passes({ detail: 2, timeStamp: 9000 })).toBe(false);
+  expect([passes({ detail: 2, timeStamp: 9000 }), pressed({ detail: 1, timeStamp: 9000 })]).toEqual([false, false]);
 });
 
 test('a click on another row takes the keyboard along from the row that had it', () => {
