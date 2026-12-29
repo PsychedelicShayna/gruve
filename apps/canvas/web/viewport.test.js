@@ -1,0 +1,87 @@
+// Run with `bun test web`.
+import { expect, test } from 'bun:test';
+
+// What the modules use of a browser.
+globalThis.matchMedia = () => ({ matches: true });
+globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
+const { View } = await import('./painter.js');
+const { Reporter, report } = await import('./viewport.js');
+
+/** A surface 400 wide in a frame of 800 by 600 pixels, of which the conversation covers the lowest 100. */
+function show(id = 's') {
+  const view = new View(id);
+  view.update({ nodes: [], bounds: [0, 0, 400, 250] }, 0);
+  view.place([0, 0, 800, 600], 100);
+  Object.assign(view.camera, { x: 200, y: 125, zoom: 2 });
+  view.aim = { ...view.camera };
+  return view;
+}
+
+/** A reporter whose moment of rest passes when the test says so. */
+function watch() {
+  const sent = [], timers = [];
+  const reporter = new Reporter(message => sent.push(message) > 0, { later: run => timers.push(run) - 1, never: timer => { timers[timer] = null; } });
+  return { reporter, sent, rest: () => timers.splice(0).forEach(run => run?.()) };
+}
+
+test('a report says which part of the surface is on the screen, without what the conversation covers', () => {
+  expect(report(show())).toEqual({ type: 'viewport', surface: 's', frame: { x: 0, y: -25, w: 400, h: 250 }, zoom: 2, size: { w: 800, h: 500 } });
+  // Before a view has a place there is nothing to say.
+  expect(report(new View('s'))).toBe(null);
+});
+
+test('a scene in space says from where it is seen, unless it turns by itself', () => {
+  const view = { id: 's', frame: [0, 0, 800, 600], floor: 0, free: true, camera: { target: [0, 1, 0], yaw: 0.5, pitch: 0.25, far: 4, shift: [0, 0] } };
+  expect(report(view)).toEqual({ type: 'viewport', surface: 's', size: { w: 800, h: 600 }, camera: { target: [0, 1, 0], yaw: 0.5, pitch: 0.25, far: 4, moved: true } });
+  expect(report({ ...view, turning: true })).toBe(null);
+});
+
+test('the camera is told when it rests, and not on its way', () => {
+  const { reporter, sent, rest } = watch(), view = show();
+  reporter.seen([view]);
+  rest();
+  expect(sent.map(s => s.frame.x)).toEqual([0]);
+  // A drag draws many times, and every one of them puts the moment of rest off.
+  for (let step = 0; step < 5; step++) {
+    view.pan(-20, 0);
+    reporter.seen([view]);
+  }
+  expect(sent.length).toBe(1);
+  rest();
+  expect(sent.map(s => s.frame.x)).toEqual([0, 50]);
+  // Drawing again without moving, as for a light on a thing, tells nothing.
+  reporter.seen([view]);
+  rest();
+  expect(sent.length).toBe(2);
+});
+
+test('every surface in view has its own report', () => {
+  const { reporter, sent, rest } = watch(), [one, other] = [show('one'), show('other')];
+  reporter.seen([one, other]);
+  rest();
+  expect(sent.map(s => s.surface)).toEqual(['one', 'other']);
+  other.zoom(2, 400, 250);
+  other.camera = { ...other.aim };
+  reporter.seen([one, other]);
+  rest();
+  expect(sent.slice(2).map(s => [s.surface, s.zoom])).toEqual([['other', 4]]);
+});
+
+test('what could not be sent, or was sent to a server that is gone, is told again', () => {
+  const sent = [], timers = [];
+  let open = false;
+  const reporter = new Reporter(message => open && sent.push(message) > 0, { later: run => timers.push(run) - 1, never() {} });
+  const rest = () => timers.splice(0).forEach(run => run());
+  const view = show();
+  reporter.seen([view]);
+  rest();
+  expect(sent.length).toBe(0);
+  open = true;
+  reporter.seen([view]);
+  rest();
+  expect(sent.length).toBe(1);
+  reporter.forget();
+  reporter.seen([view]);
+  rest();
+  expect(sent.length).toBe(2);
+});

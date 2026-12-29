@@ -1,0 +1,70 @@
+// What this page shows of each surface, told to the server once the camera has come to rest.
+//
+// The words, which the server shares (src/viewport.rs): a `frame` is the rectangle of a surface that is on the screen, in
+// surface units and without what the conversation covers. `zoom` is screen pixels per surface unit, and `size` is the
+// same rectangle in pixels.
+
+const round = (value, digits = 1) => Math.round(value * 10 ** digits) / 10 ** digits;
+
+/** What a view shows as it is drawn right now, or nothing as long as that cannot be said. */
+export function report(view) {
+  const { camera, frame, floor = 0 } = view;
+  if (!camera || !frame) return null;
+  const [fx, fy, fw, fh] = frame, size = { w: Math.round(fw), h: Math.round(fh - floor) };
+  if (!(size.w > 0 && size.h > 0)) return null;
+  if (camera.target) {
+    // A scene that turns by itself never rests, and from where it is seen means nothing.
+    if (view.turning) return null;
+    const { target, yaw, pitch, far } = camera;
+    if (![...target, yaw, pitch, far].every(Number.isFinite)) return null;
+    const seen = { target: target.map(v => round(v, 3)), yaw: round(yaw, 3), pitch: round(pitch, 3), far: round(far, 3), moved: Boolean(view.free) };
+    return { type: 'viewport', surface: view.id, size, camera: seen };
+  }
+  const [x, y] = view.toSurface(fx, fy), { zoom } = camera;
+  if (![x, y, zoom].every(Number.isFinite) || !(zoom > 0)) return null;
+  return {
+    type: 'viewport',
+    surface: view.id,
+    frame: { x: round(x), y: round(y), w: round(size.w / zoom), h: round(size.h / zoom) },
+    zoom: round(zoom, 4),
+    size,
+  };
+}
+
+/** Watches the views as they are drawn, and sends what each shows when it has stayed the same for a moment. */
+export class Reporter {
+  /** `send` returns whether the report went out. */
+  constructor(send, { rest = 250, later = (run, after) => setTimeout(run, after), never = timer => clearTimeout(timer) } = {}) {
+    Object.assign(this, { send, rest, later, never });
+    this.now = new Map();    // what each view in sight shows, as text, by its surface
+    this.sent = new Map();   // what the server knows
+    this.timer = null;
+  }
+
+  /** After every drawing, with the views in sight. This sends nothing itself, so a camera on its way is never told. */
+  seen(views) {
+    const now = new Map();
+    for (const view of views) {
+      const shows = report(view);
+      if (shows) now.set(view.id, JSON.stringify(shows));
+    }
+    const moved = now.size !== this.now.size || [...now].some(([id, text]) => this.now.get(id) !== text);
+    this.now = now;
+    const owed = [...now].some(([id, text]) => this.sent.get(id) !== text);
+    if (!moved && (!owed || this.timer !== null)) return;
+    if (this.timer !== null) this.never(this.timer);
+    this.timer = owed ? this.later(() => this.tell(), this.rest) : null;
+  }
+
+  tell() {
+    this.timer = null;
+    for (const [id, text] of this.now) {
+      if (this.sent.get(id) !== text && this.send(JSON.parse(text))) this.sent.set(id, text);
+    }
+  }
+
+  /** The server knows nothing any more, as after a new connection. The next drawing tells it again. */
+  forget() {
+    this.sent.clear();
+  }
+}

@@ -6,6 +6,7 @@ import { returned } from './returned.js';
 import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
+import { Reporter } from './viewport.js';
 import { live } from './live.js';
 
 const $ = id => document.getElementById(id);
@@ -27,7 +28,7 @@ let socket, retry = 400;
 function connect() {
   socket = new WebSocket(`ws://${location.host}/live`);
   socket.binaryType = 'arraybuffer';
-  socket.onopen = () => { retry = 400; notice(''); };
+  socket.onopen = () => { retry = 400; notice(''); sight.forget(); };
   socket.onmessage = ({ data }) => {
     if (data instanceof ArrayBuffer) return voice.play(data);
     const message = JSON.parse(data);
@@ -83,6 +84,8 @@ function send(message) {
   socket.send(JSON.stringify(message));
   return true;
 }
+/** Tells the server what is on the screen, whenever that has come to rest. */
+const sight = new Reporter(send);
 
 let noticeTimer;
 function notice(text, duration) {
@@ -163,6 +166,7 @@ function draw() {
   let moving = Math.abs(numbersAim - numbers) > 0.01;
   for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers, pixels }) || moving;
   if (shown.length > 1) divide();
+  sight.seen(shown.map(id => views.get(id)));
   drawing = moving;
   if (moving) requestAnimationFrame(draw);
 }
