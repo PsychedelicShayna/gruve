@@ -162,6 +162,8 @@ function mark() {
 function pick(place) {
   const row = walk[place];
   picked = row && { id: row.id, section: row.key };
+  // Another tile was chosen, so the group that is being named is no longer for the one before.
+  pending = undefined;
   mark();
   shown[place]?.button.scrollIntoView?.({ block: 'nearest' });
 }

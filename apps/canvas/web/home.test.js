@@ -322,6 +322,13 @@ test('a new group is named in the words, and the chosen canvas goes into it when
   groups.hear({ type: 'groups', changed: true, made: 'g-4' });
   await settle();
   expect(asked.filter(([method]) => method === 'POST').length).toBe(1);
+  // Nor is it the tile's that was chosen before another one: whoever makes the next group, that canvas stays out.
+  made.tiles()[0].click();
+  made.chips().at(-1).click();
+  made.tiles()[1].click();
+  groups.hear({ type: 'groups', changed: true, made: 'g-5' });
+  await settle();
+  expect(asked.filter(([method]) => method === 'POST').length).toBe(1);
   home.hide();
 });
 
