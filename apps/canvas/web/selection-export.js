@@ -74,7 +74,7 @@ export function nodeKeys(shown, keys) {
   return [...keys, ...inside];
 }
 
-let stage = null, held = null, ready = null;
+let stage = null, held = null, ready = null, framing = null;
 // Orders are counted as they come, so that a picture that is late does not take the place of a later one that waits.
 let turns = 0;
 let on = {
@@ -100,10 +100,13 @@ async function picture(order) {
   const view = on.views().get(order.surface), scene = asTurned(shown.scene, view);
   const keys = nodeKeys(shown, order.keys);
   let options = { keys };
+  // A frame is a flat rectangle. A picture in some other shape than the one asked for would be no answer.
+  if (scene.space && order.frame) throw new Error('A scene in space has no flat picture to frame. Ask without a proportion or a margin.');
   // A scene in space has no flat size: its own renderer frames what is left of it.
   if (!scene.space) {
     const [, , w, h] = on.plan(scene, { keys }).crop, { width, padding } = sizeFor(w, h);
-    options = { keys, width, padding };
+    // A frame that was asked for says what the picture shows and how large it is.
+    options = order.frame && framing ? framing.options(scene, keys, order.frame) : { keys, width, padding };
   }
   // The name of the canvas as Home has it, and as it is now: painting takes a moment, in which it can change.
   const titled = list => list?.find(surface => surface.title)?.title;
@@ -236,8 +239,35 @@ export const selectionExport = {
       held = null;
       if (waiting) make(waiting);
     }
-    if (message.type === 'export') return make(message);
+    // An order that is to be framed first makes no picture yet: the frame view shows it.
+    if (message.type === 'export') return message.to === 'frame' ? framing?.ordered(message) : make(message);
     return undefined;
+  },
+
+  /**
+   * The frame view takes part: `ordered(order)` gets every order that is to be framed first, and `options(scene, keys,
+   * frame)` says what `render` is asked for when an order names a proportion or a margin.
+   */
+  frames(hook) { framing = hook; },
+
+  /**
+   * Saves or copies a picture that was painted elsewhere, `{ blob, name, doc }`, with the notices of a picture that was
+   * ordered here. One that the browser does not let onto the clipboard waits for a key in the same line.
+   */
+  async give(made, to) {
+    if (to !== 'clipboard') {
+      on.save(made.blob, made.name);
+      on.notice(`Saved ${made.name}`, 2500);
+      return;
+    }
+    // Its turn is taken before the copy, like that of an order: a later picture that already waits is not replaced.
+    const turn = ++turns;
+    try {
+      await on.copy(made.blob);
+      on.notice('Copied as a picture', 2500);
+    } catch {
+      if (!(ready?.turn > turn)) offer({ ...made, turn });
+    }
   },
 
   /** What is pointed at, as [{ surface, id }], each thing once. */
