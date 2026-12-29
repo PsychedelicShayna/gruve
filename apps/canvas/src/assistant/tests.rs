@@ -5146,14 +5146,16 @@ async fn a_surface_is_brought_from_another_canvas_and_a_move_takes_it_away_there
     assert!(text.contains("A copy of `confirm` came along") && text.contains("It is gone from `main`"), "{text}");
     assert_eq!(things_of(&hub, &hub.doc().0, "s-3"), ["form", "confirm", "l1"]);
     assert_eq!(things_of(&hub, "main", "s"), ["confirm"]);
-    // All of it came in one step, which undo takes back here. The other canvas is not this one's to undo.
-    assert!(hub.step(true));
-    assert!(hub.stage().surface("s-3").is_none() && hub.stage().surface("s-2").is_some());
+    // The other canvas has given it up, so undo here does not take it away: it would be on neither then.
+    assert!(text.contains("Undo here does not take it away again"), "{text}");
+    assert!(!hub.step(true));
+    assert_eq!(things_of(&hub, &hub.doc().0, "s-3"), ["form", "confirm", "l1"]);
 
     // The whole surface, and the canvas it came from is left with nothing.
     let whole = json!({"from": "main", "surface": "s", "move": true});
     let (text, failed) = actor.call_tool(canvases::TRANSFER, whole).await;
     assert!(!failed && text.starts_with("Moved. The surface `s` of `main`"), "{text}");
+    assert_eq!(things_of(&hub, &hub.doc().0, "s-3"), ["form", "confirm", "l1"]);
     assert_eq!(things_of(&hub, &hub.doc().0, "s-4"), ["confirm"]);
     assert!(hub.library().peek(&hub, "main").unwrap().surfaces.is_empty());
     std::fs::remove_dir_all(folder).unwrap();

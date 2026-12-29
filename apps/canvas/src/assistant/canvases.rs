@@ -301,7 +301,8 @@ fn carried_over(host: &Host, arguments: &Value, turn: Option<u64>) -> Result<Str
         // Before anything is written: what that canvas would be without it, and that nothing else would go with it.
         let rest = if moves { Some(transfer::without(&there.stage, &carried, whole).map_err(nothing)?) } else { None };
         transfer::bring_pictures(&there_file, &here_file, &carried.pictures).map_err(nothing)?;
-        let adopted = match hub.adopt(turn, &carried) {
+        // What a move brings is the only one there is in a moment, so undo here must not be able to take it away.
+        let adopted = match hub.adopt(turn, &carried, moves) {
             Ok(adopted) => adopted,
             Err(None) => return Err(ELSEWHERE.into()),
             Err(Some(why)) => return Err(nothing(why)),
@@ -323,10 +324,10 @@ fn carried_over(host: &Host, arguments: &Value, turn: Option<u64>) -> Result<Str
             (Err(why), None) => format!("Copied. {came} {why}"),
             (Err(why), Some(_)) => format!("Copied, not moved. {came} {why} So it stays on `{other}` as well."),
             (Ok(()), Some(rest)) => match crate::hub::keep(&there_file, there.tag.as_deref(), &rest) {
-                // Undo is this canvas's own: it takes away what came and puts nothing back into the other file.
+                // Undo is this canvas's own and puts nothing back into the other file, so it stops at this arrival.
                 Ok(()) => format!(
-                    "Moved. {came} It is gone from `{other}`, so an undo here would not bring it back there: move it \
-                     back instead, if the person wants that."
+                    "Moved. {came} It is gone from `{other}`. Undo here does not take it away again, and neither \
+                     what was done before it: move it back instead, if the person wants that."
                 ),
                 Err(error) => format!(
                     "Copied, not moved. {came} It stays on `{other}` as well, because that canvas could not be saved: \

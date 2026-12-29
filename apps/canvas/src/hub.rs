@@ -648,7 +648,16 @@ impl Hub {
     /// undone, and tells every viewport. It answers words said to the opening `turn`, and does nothing if another
     /// document was opened since: `Err(None)` then. What is in view stays in view, and what came joins it: the person
     /// asked for it here, and must not have to ask again to see it.
-    pub fn adopt(&self, turn: u64, carried: &crate::transfer::Carried) -> Result<Adopted, Option<String>> {
+    ///
+    /// `for_good` is for a move, which takes the original away from the other canvas right after this. What came is
+    /// then the only one there is, and no undo may take it away: the steps before it are forgotten, so that undo
+    /// stops where it arrived. Things can still be removed here, and that can be undone.
+    pub fn adopt(
+        &self,
+        turn: u64,
+        carried: &crate::transfer::Carried,
+        for_good: bool,
+    ) -> Result<Adopted, Option<String>> {
         let state = &mut *self.state();
         if state.turn != turn {
             return Err(None);
@@ -665,6 +674,9 @@ impl Hub {
             state.names.close(&surface.id);
         }
         state.advance(landed.stage);
+        if for_good {
+            state.past.clear();
+        }
         let unsaved = self.publish(state).err();
         Ok(Adopted { surface: landed.surface, renamed: landed.renamed, unsaved })
     }
@@ -1822,7 +1834,7 @@ mod tests {
         let hub = Hub::open(Some(file.clone())).unwrap();
         hub.edit(&[open("s"), note("s", "a")]).unwrap();
         // This canvas has an `s` of its own, so what comes is called otherwise. It comes into view beside what is there.
-        let adopted = hub.adopt(hub.turn(), &carried()).unwrap();
+        let adopted = hub.adopt(hub.turn(), &carried(), false).unwrap();
         let renamed = vec![("s".to_owned(), "s-2".to_owned())];
         assert_eq!(adopted, Adopted { surface: "s-2".into(), renamed, unsaved: None });
         assert_eq!(hub.stage().shown, ["s", "s-2"]);
@@ -1838,13 +1850,29 @@ mod tests {
         assert_eq!(hub.stage().surface("s").unwrap().things.len(), 1);
         assert!(!std::fs::read_to_string(&file).unwrap().contains("\"Confirm\""));
         // What was said about `s-2` must not come to mean something else.
-        assert_eq!(hub.adopt(hub.turn(), &carried()).unwrap().surface, "s-3");
+        assert_eq!(hub.adopt(hub.turn(), &carried(), false).unwrap().surface, "s-3");
         // Words that were said to this canvas bring nothing to the next one.
         let before = hub.turn();
         hub.switch(another("Other")).unwrap();
-        assert_eq!(hub.adopt(before, &carried()), Err(None));
+        assert_eq!(hub.adopt(before, &carried(), false), Err(None));
         assert_eq!(hub.stage().surfaces.len(), 1);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_a_move_brought_is_not_taken_away_by_undo_and_what_is_done_after_it_still_is() {
+        let hub = Hub::open(None).unwrap();
+        hub.edit(&[open("s"), note("s", "a")]).unwrap();
+        // The other canvas gives it up right after this, so it is the only one there is.
+        let adopted = hub.adopt(hub.turn(), &carried(), true).unwrap();
+        assert_eq!(adopted.surface, "s-2");
+        assert!(!hub.step(true));
+        assert_eq!(hub.stage().surface("s-2").unwrap().things.len(), 2);
+        // A person can still take a card away here, and have it back.
+        hub.edit(&[json!({"op": "remove", "surface": "s-2", "id": "form"})]).unwrap();
+        assert_eq!(hub.stage().surface("s-2").unwrap().things.len(), 1);
+        assert!(hub.step(true) && !hub.step(true));
+        assert_eq!(hub.stage().surface("s-2").unwrap().things.len(), 2);
     }
 
     #[test]
@@ -1854,7 +1882,7 @@ mod tests {
         let hub = Hub::open(Some(folder.join("canvas.json"))).unwrap();
         // A folder in the place of the file makes saving fail, whoever runs the test.
         std::fs::create_dir_all(folder.join("canvas.json")).unwrap();
-        let adopted = hub.adopt(hub.turn(), &carried()).unwrap();
+        let adopted = hub.adopt(hub.turn(), &carried(), false).unwrap();
         assert!(adopted.unsaved.is_some_and(|why| why.starts_with("The canvas could not be saved")));
         assert_eq!(hub.stage().surface("s").unwrap().things.len(), 2);
         std::fs::remove_dir_all(folder).unwrap();
