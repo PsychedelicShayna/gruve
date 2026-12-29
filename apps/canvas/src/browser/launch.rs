@@ -2,8 +2,8 @@
 //!
 //! A browser started with `--remote-debugging-pipe` reads commands from descriptor 3 and writes to descriptor 4. The
 //! standard library hands a child only 0, 1 and 2, so a shell line moves them: what this process writes becomes 3, what
-//! it reads becomes 4, and whatever the program or a wrapper around it prints goes to the canvas's own error output,
-//! where it cannot be taken for the protocol.
+//! it reads becomes 4, and whatever the program or a wrapper around it prints goes nowhere: it cannot be taken for the
+//! protocol, and a browser's own chatter, which may name the addresses it visits, is in no output of the canvas.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -48,7 +48,7 @@ pub fn spawn(program: &Path, arguments: &[String]) -> anyhow::Result<(Session, C
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("cannot start {}", program.display()))?;
