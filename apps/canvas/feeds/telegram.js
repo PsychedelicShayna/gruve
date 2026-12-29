@@ -6,6 +6,8 @@
 // The token comes from the environment only, never from an argument, and is never printed. With CHAT_ID only that group
 // is printed. The bot listens (long polling of `getUpdates`) and never sends. See README.md beside this file.
 
+import { endWithInput } from './input.js';
+
 const POLL = 50; // seconds one poll is held open by the API
 const PAUSE = 1000; // ms before a failed poll is tried again; doubles up to LONGEST_PAUSE
 const LONGEST_PAUSE = 60_000;
@@ -53,6 +55,7 @@ function leave(code, sentence) {
 }
 
 async function main() {
+  endWithInput();
   const [only, ...more] = process.argv.slice(2);
   // Checked before anything else, and never echoed: a token pasted here by mistake must not reach a log.
   if (more.length || (only !== undefined && !/^-?\d+$/.test(only)))

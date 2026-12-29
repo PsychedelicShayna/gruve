@@ -4,7 +4,7 @@ An experiment, switched off unless the canvas is started with `--feed NAME=PROGR
 
 A feed is what other people or programs wrote: a group chat, the answers of an agent. The canvas shows it beside the
 boards, one still page at a time, and rows of it can be copied to a board. A source is the program that prints the
-messages. Each source here is a single file that needs nothing but [bun](https://bun.sh).
+messages. Each source here is a single file that needs nothing but [bun](https://bun.sh) and `input.js` beside it.
 
 
 ## What the canvas keeps, and what it tells the assistant
@@ -38,8 +38,12 @@ A source is any program that prints one JSON object per line on its standard out
   is longer than 200 bytes. Cut a long text
   in the source and end it with "…", so that the message arrives at all.
 
-The canvas starts the program without a shell, with its input closed, as `--feed NAME=PROGRAM ARGS`. The arguments
-are split at spaces, so none of them can contain one. How the program ends tells the canvas what to do:
+The canvas starts the program without a shell, as `--feed NAME=PROGRAM ARGS`. The arguments are split at spaces, so
+none of them can contain one. Its standard input is a pipe that the canvas keeps open and never writes to. **A source
+must end when its standard input ends**: that is the only sign that reaches it when the canvas was killed or
+crashed, and without it a source would go on reading somebody's messages for nobody. The sources here call
+`endWithInput()` of `input.js` first thing, which ends the program with 0 then and leaves a source alone that was
+started by hand from a terminal. How the program ends tells the canvas what to do:
 
 | Exit code | Meaning | The canvas |
 | --- | --- | --- |
@@ -51,7 +55,7 @@ What a source writes to its standard error goes to the log of the canvas, for th
 one sentence there when ending with 2, and never a token or the text of a message. A source that is started again
 may print what it printed before: under the same ids nothing appears twice.
 
-Keep a source a single file that imports nothing but what bun brings, and guard the program with
+Keep a source a single file that imports nothing but `input.js` and what bun brings, and guard the program with
 `if (import.meta.main)`, so that a test can import its functions. `check.js` is for those tests: `wrong(line)` is the
 rule of the canvas for one line, and `run(file, args, { env, until })` runs a source with no environment but `PATH`
 and what the test gives, and returns its `lines`, the `problems` (lines the canvas would drop), its exit `code` and

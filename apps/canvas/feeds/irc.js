@@ -5,6 +5,8 @@
 //
 // It registers under NICK, joins CHANNEL, answers PING and listens. It never says anything. See README.md beside this file.
 
+import { endWithInput } from './input.js';
+
 const USAGE = 'usage: irc.js SERVER[:PORT] NICK CHANNEL [--tls]';
 const LONGEST_LINE = 16 * 1024; // IRC lines are 512 bytes, 8191 with tags; more than this is no line
 const QUIET = 120_000; // ms without a word from the server before it is asked whether it is there
@@ -78,6 +80,7 @@ export function setup(args) {
 }
 
 async function main() {
+  endWithInput();
   const wanted = setup(process.argv.slice(2));
   if (!wanted) leave(2, `${USAGE}. For example: irc.js irc.example.org:6697 canvas '#team' --tls`);
   const { hostname, port, tls, nick, channel } = wanted;

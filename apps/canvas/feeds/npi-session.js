@@ -10,6 +10,9 @@
 // there and ends with 0. It ends with 2 when it cannot run as set up: no session named, no `npi`, a journal that
 // cannot be read. A reading that fails later is tried again at the next turn.
 
+
+import { endWithInput } from './input.js';
+
 const LONGEST_LINE = 60 * 1024; // the canvas drops a line over 64 KB; this leaves room for the ending
 const usage = 'usage: bun npi-session.js SESSION [--once] [--every MS] [--last N] [--from NAME]';
 
@@ -111,6 +114,7 @@ async function read(session, last) {
 }
 
 async function main() {
+  endWithInput();
   const wish = asked(process.argv.slice(2));
   if (wish.error) {
     console.error(`npi-session: ${wish.error}`);

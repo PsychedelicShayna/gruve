@@ -4,6 +4,9 @@
 // is printed as it is written, so a file can also hold what the canvas must drop. Empty lines are left out.
 // Ends with 0 after the last line (the canvas does not start it again), with 2 when it cannot run as set up.
 
+
+import { endWithInput } from './input.js';
+
 const usage = 'usage: bun played.js FILE [--pace MS]';
 
 /** What the arguments ask for: `{file, pace}`, or `{error}` in a sentence. */
@@ -20,6 +23,7 @@ export function asked(args) {
 }
 
 async function main() {
+  endWithInput();
   const { file, pace, error } = asked(process.argv.slice(2));
   let text;
   try {

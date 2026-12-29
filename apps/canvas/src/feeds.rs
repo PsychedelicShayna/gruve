@@ -562,13 +562,9 @@ async fn run(feeds: Arc<Feeds>, source: Source, news: Arc<Notify>, first: Durati
 /// Runs the program once and takes in what it prints. Returns how it ended.
 async fn play(feeds: &Feeds, source: &Source, news: &Notify) -> std::io::Result<Option<i32>> {
     let name = source.name.as_str();
-    let mut child = Command::new(&source.command[0])
-        .args(&source.command[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
+    let mut child = launch(source)?;
+    // Held until the program has ended, and never written to.
+    let _input = child.stdin.take();
     feeds.connect(name, true);
     news.notify_one();
     if let Some(errors) = child.stderr.take() {
@@ -595,6 +591,19 @@ async fn play(feeds: &Feeds, source: &Source, news: &Notify) -> std::io::Result<
         }
     }
     Ok(child.wait().await.ok().and_then(|status| status.code()))
+}
+
+/// Starts the program of a source. Its standard input is a pipe that the canvas keeps open and writes nothing to. When
+/// the canvas is gone, however it went, the pipe ends, and a source ends with it (`feeds/input.js`): after a kill or a
+/// crash nothing here could stop it any more.
+fn launch(source: &Source) -> std::io::Result<tokio::process::Child> {
+    Command::new(&source.command[0])
+        .args(&source.command[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
 }
 
 /// What a source writes for the person goes to the canvas's own errors, with the feed's name. No model sees it.
@@ -997,6 +1006,28 @@ pub mod tests {
         assert_eq!((runs(), page.connected, page.rows.len()), (1, false, 0));
         assert!(feeds.on() && !feeds.page("s", "nowhere").connected);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// What is left of the canvas when it is killed is only that its end of the pipe closes. The played source would go
+    /// on for ten minutes, and nothing here stops it.
+    #[tokio::test]
+    async fn a_source_ends_when_the_canvas_lets_go_of_its_input() {
+        let command = ["bun", "feeds/played.js", "feeds/fixtures/standup.jsonl", "--pace", "60000"];
+        let source = Source { name: "team".into(), command: command.map(str::to_owned).to_vec() };
+        let mut child = launch(&source).unwrap();
+        // Taken out, as `play` does: waiting for a program closes an input that is still with it.
+        let input = child.stdin.take().expect("its input is a pipe");
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = Vec::new();
+        assert_eq!(read_line(&mut output, &mut line).await.unwrap(), Some(true));
+        assert!(parse(std::str::from_utf8(&line).unwrap()).is_some());
+        // It runs for as long as the input is held.
+        let early = tokio::time::timeout(A_WHILE, child.wait()).await;
+        assert!(early.is_err(), "it ended while its input was held: {early:?}");
+        drop(input);
+        let ended = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+        let status = ended.expect("the source went on without the canvas").unwrap();
+        assert_eq!(status.code(), Some(0), "it ended by itself, and was not killed");
     }
 
     /// Another document has surfaces of its own, and may call one as the document before it did.
