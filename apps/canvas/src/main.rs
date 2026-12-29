@@ -8,6 +8,7 @@ mod hub;
 mod library;
 mod modules;
 mod names;
+mod navigation;
 mod news;
 mod path;
 mod permissions;
