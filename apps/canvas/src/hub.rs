@@ -30,6 +30,8 @@ pub struct Hub {
     library: Arc<Library>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// The pictures of chosen things that windows are making.
+    pub exports: crate::assistant::export::Exports,
     /// Where pictures are kept, once someone said so. They follow the document that is open.
     pictures: OnceLock<&'static Assets>,
 }
@@ -257,6 +259,7 @@ impl Hub {
             viewports: broadcast::channel(64).0,
             library,
             sight: Default::default(),
+            exports: Default::default(),
             pictures: OnceLock::new(),
         }
     }

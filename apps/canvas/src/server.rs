@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
+use crate::assistant::export::To;
 use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
@@ -222,6 +223,19 @@ enum FromViewport {
     },
     /// An answer to the question that is shown, or a change of what the assistant may do.
     Permit(permissions::Request),
+    /// It wants a picture of these things, by id or call number, and is told what belongs in it.
+    Export {
+        surface: String,
+        things: Vec<String>,
+        to: To,
+    },
+    /// What came of a picture it was asked for, and which telling of the canvas it painted.
+    Exported {
+        id: u64,
+        rev: u64,
+        ok: bool,
+        text: String,
+    },
     /// It changes settings. With an `id` it is told what came of it, in a message of its own that names the `id`.
     Configure {
         id: Option<u64>,
@@ -359,6 +373,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         app.hub.sight.speaks(back);
     }
     app.pages.uses(back);
+    app.hub.exports.uses(back);
     if let Some(voice) = &app.voice {
         // The voice follows the person to the viewport they use. If they only look at another one, it finishes first.
         voice.listen(ear, matches!(message, FromViewport::Say(_) | FromViewport::Stop));
@@ -375,7 +390,13 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             | FromViewport::Redo
             | FromViewport::Show { .. }
             | FromViewport::Point { .. }
+            | FromViewport::Export { .. }
     );
+    if let FromViewport::Exported { id, rev, ok, text } = message {
+        // Checked against the order, not against what is open now: the order says which canvas the picture is of.
+        app.hub.exports.done(back, id, meant.as_deref(), rev, if ok { Ok(text) } else { Err(text) });
+        return Ok(());
+    }
     if acts && meant.is_some_and(|doc| doc != app.hub.doc().0) {
         if let FromViewport::Say(utterance) = &message {
             goes_on();
@@ -429,6 +450,11 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::HangUp { call } => assistant()?.hang_up(back.clone(), Some(call)),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
         FromViewport::Permit(request) => app.authority.request(request),
+        // The person asked with their own hand, so nothing is asked of them. The window that asked paints.
+        FromViewport::Export { surface, things, to } => {
+            drop(app.hub.exports.order(&app.hub, Some(&surface), &things, to, Some(back))?);
+        }
+        FromViewport::Exported { .. } => {}
         FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
             (Ok(mut settings), Some(id)) => {
                 settings["reply"] = json!(id);
@@ -519,6 +545,55 @@ mod tests {
             };
             assert_eq!(app.authority.authorize(operation, "x"), expected, "{operation:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_page_that_asks_for_a_picture_is_told_what_belongs_in_it_and_only_its_answer_counts() {
+        let (app, (page, mut own), (other, mut other_own)) = (app(), Page::new(), Page::new());
+        app.hub
+            .edit(&[
+                json!({"op": "open", "surface": "k", "module": "kanban", "title": "Budget"}),
+                json!({"kind": "column", "id": "todo", "title": "To do"}),
+                json!({"kind": "task", "id": "count", "title": "Count", "column": "todo"}),
+            ])
+            .unwrap();
+        let (doc, rev) = app.hub.doc();
+        let send = |from: &Page, message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), from);
+        let told = |own: &mut mpsc::Receiver<Arc<str>>| {
+            own.try_recv().ok().map(|text| serde_json::from_str::<Value>(&text).unwrap())
+        };
+
+        // The page that asked paints, and the column brings its task.
+        send(&page, json!({"type": "export", "surface": "k", "things": ["#1"], "to": "file", "doc": doc})).unwrap();
+        assert_eq!(
+            told(&mut own).unwrap(),
+            json!({"type": "export", "id": 1, "doc": doc, "rev": rev, "surface": "k",
+                "things": ["todo"], "keys": ["todo", "count"], "to": "file"})
+        );
+        assert_eq!(told(&mut other_own), None);
+        // What it says came of it is taken, whatever it was, and is nothing a page is told about.
+        send(&page, json!({"type": "exported", "id": 1, "rev": rev, "ok": true, "text": "Saved.", "doc": doc}))
+            .unwrap();
+        send(&other, json!({"type": "exported", "id": 9, "rev": rev, "ok": false, "text": "No.", "doc": doc})).unwrap();
+
+        // What is not there, a place that is none, and a page that shows another canvas: nothing is ordered.
+        send(&page, json!({"type": "export", "surface": "k", "things": ["#9"], "to": "file", "doc": doc})).unwrap_err();
+        send(&page, json!({"type": "export", "surface": "x", "things": ["#1"], "to": "file", "doc": doc})).unwrap_err();
+        send(&page, json!({"type": "export", "surface": "k", "things": ["#1"], "to": "printer", "doc": doc}))
+            .unwrap_err();
+        send(&page, json!({"type": "export", "surface": "k", "things": ["#1"], "to": "file", "doc": "another"}))
+            .unwrap_err();
+        assert_eq!((told(&mut own), told(&mut other_own)), (None, None));
+
+        // What the assistant orders goes to the window that was used last, and only that window can answer it.
+        let answered = app.hub.exports.order(&app.hub, None, &["#2".into()], To::Clipboard, None).unwrap();
+        let order = told(&mut own).unwrap();
+        assert_eq!((&order["id"], &order["keys"], told(&mut other_own)), (&json!(2), &json!(["count"]), None));
+        send(&other, json!({"type": "exported", "id": 2, "rev": rev, "ok": true, "text": "Not mine.", "doc": doc}))
+            .unwrap();
+        send(&page, json!({"type": "exported", "id": 2, "rev": rev, "ok": true, "text": "Copied.", "doc": doc}))
+            .unwrap();
+        assert_eq!(answered.await, Ok(Ok("Copied.".into())));
     }
 
     #[test]
