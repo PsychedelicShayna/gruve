@@ -17,8 +17,9 @@
 // sheet never grows past the window however many parts there are. It opens with all of them folded, or with the one it
 // was opened for (`controls.open({ section })`). The arrows go from row to row, from the empty words too.
 //
-// The sheet holds still: it is as tall open as folded, its rows begin at the top, and the part that is open scrolls in
-// itself (see `controls.css`). So the row that was clicked stays under the pointer, and a second click folds it again.
+// The sheet holds still: it is as tall open as folded, its rows stand together at the top, and what the open part
+// holds stands under the last row and scrolls in itself (see `controls.css`). So no row moves when a part opens or
+// folds, whichever was open before: the row that was clicked stays under the pointer, and a second click folds it.
 
 const $ = id => document.getElementById(id);
 const sections = [], actions = [], rows = [], followers = new Set(), pending = new Map(), prefWatchers = new Map();
@@ -103,8 +104,7 @@ function build() {
 
 /**
  * A click that was not meant for what it lands on. The row that was clicked stays where it is, so the second click of a
- * double one would fold again what the first one opened. A row from the foot of the sheet goes up to its place when it
- * opens and leaves what it holds under the pointer, and a sheet that closes is seen for a moment longer: there the
+ * double one would fold again what the first one opened, and a sheet that closes is seen for a moment longer: there the
  * second click would do something else. Keys are always meant, and so is a click for which the pointer went somewhere
  * else. The press that begins such a click is asked too, since it is what moves the focus.
  */
@@ -405,6 +405,10 @@ export const controls = {
     opened = true;
     mountAll();
     if (fresh || section !== null) unfold(section);
+    // A sheet that opens anew is read from its top. A part that was asked for from elsewhere is brought into view where
+    // a low window makes the sheet scroll; a click on a part's own row never scrolls it.
+    if (section !== null) sections.find(one => one.id === unfolded)?.body.scrollIntoView?.({ block: 'nearest' });
+    else if (fresh) scroller.scrollTop = 0;
     show();
     sheet.classList.add('on');
     sheet.setAttribute('data-layer', LAYER);

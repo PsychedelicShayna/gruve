@@ -26,20 +26,23 @@
 .dock-button.on .mute-none { display: inline; }
 
 /* The sheet is no window of its own: the picture stays, and so does the focus in the words. A question that is asked
-   above the words raises `--floor`, and the sheet stands on it. It is as tall open as folded, so that its upper edge
-   and the rows under it never move: a row that was clicked is still under the pointer, to be clicked again. */
+   above the words raises `--floor`, and the sheet stands on it. It is as tall open as folded, and its rows
+   stand together at its top, so that none of them ever moves: a row that was clicked is still under the pointer. */
 #controls { position: fixed; left: 26px; bottom: var(--floor, 96px); width: min(560px, calc(100vw - 52px)); height: min(680px, calc(100vh - 16px - var(--floor, 96px))); z-index: 30; display: flex; overflow: hidden; border-radius: 22px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }
 #controls.on { opacity: 1; visibility: visible; transform: none; transition: opacity .25s, transform .25s; }
 .controls-scroll { position: relative; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; padding: 8px 10px; }
 
-/* The rows begin at the top in their order. The part that is open takes all the room that is left and scrolls in itself,
-   so the rows above it stay where they are and the rows below it stand at the foot of the sheet, all of them in view.
-   Only in a window too low for the rows and a little of an open part does the sheet itself scroll. */
+/* The rows stand together at the top in their order, all of them always, and what the open part holds stands under the
+   last of them. It takes all the room that is left and scrolls in itself. So no row ever moves, whichever part opens or
+   folds: the part that was clicked is under the pointer, and so is every other. Only in a window too low for the rows
+   and a little of an open part does the sheet itself scroll. */
 .controls-scroll { display: flex; flex-direction: column; }
-.controls-section { flex: none; }
-.controls-section.open { flex: 1 0 200px; min-height: 0; display: flex; flex-direction: column; }
-/* What is longer than its room fades out towards the rows at the foot, and is not cut off by them. */
-.controls-section.open .controls-rows { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; padding-bottom: 24px; mask-image: linear-gradient(#000 calc(100% - 20px), transparent); }
+.controls-section { display: contents; }
+.controls-section h2 { flex: none; }
+/* What is longer than its room fades out towards the foot of the sheet. */
+.controls-section .controls-rows { order: 1; flex: 1 0 160px; min-height: 0; margin-top: 8px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--ink) 10%, transparent); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; padding-bottom: 24px; mask-image: linear-gradient(#000 calc(100% - 20px), transparent); }
+/* Its row says which part that is, since the two no longer touch. */
+.controls-section.open .controls-fold { background: color-mix(in srgb, var(--ink) 10%, transparent); }
 /* Folded, a part is one row: its name, and quietly how it stands. The whole row is the target. */
 .controls-section h2 { font: inherit; }
 .controls-fold, .controls-act { width: 100%; display: flex; align-items: center; gap: 2px 16px; padding: 6px 14px; border: 0; border-radius: 14px; background: none; color: var(--ink); text-align: left; cursor: pointer; transition: background .25s; }

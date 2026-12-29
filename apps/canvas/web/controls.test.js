@@ -608,6 +608,27 @@ test('the sheet holds still: a part that opens is read from its beginning, and t
   controls.close();
   controls.open({ section: 'calm' });
   expect([open(), scroller.scrollTop]).toEqual([['calm'], 0]);
+  // In a low window the sheet scrolls. Asked for from elsewhere, what the part holds is brought into view; its own row
+  // never does that. A sheet that opens anew is read from its top.
+  let brought = 0;
+  calm.body.scrollIntoView = () => { brought += 1; };
+  calm.head.tell('click', { detail: 1, timeStamp: 30000 });
+  calm.head.tell('click', { detail: 1, timeStamp: 40000 });
+  expect(brought).toBe(0);
+  controls.open({ section: 'calm' });
+  expect(brought).toBe(1);
+  controls.close();
+  scroller.scrollTop = 90;
+  controls.open();
+  expect([open(), scroller.scrollTop]).toEqual([[], 0]);
+});
+
+test('the rows of the sheet stand together above what the open part holds, so that none moves when another opens', async () => {
+  const css = await Bun.file(new URL('./controls.css', import.meta.url)).text();
+  // A part is no box of its own: its row and what it holds are laid out by the sheet, the rows first.
+  expect(css).toMatch(/\.controls-section \{ display: contents; \}/);
+  expect(css).toMatch(/\.controls-section \.controls-rows \{ order: 1; flex: 1 0 /);
+  expect(css).not.toMatch(/\.controls-section\.open \{[^}]*flex/);
 });
 
 test('a press that the sheet turned away does not count as having come to a field with the pointer', async () => {
