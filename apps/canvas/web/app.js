@@ -19,6 +19,7 @@ import { connectTool } from './connect-tool.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
 import { home } from './home.js';
+import { selectionExport } from './selection-export.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -55,6 +56,7 @@ function connect() {
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
     asking.hear(message, send);
+    selectionExport.hear(message);
     talk.hear(message);
   };
   socket.onclose = () => {
@@ -389,5 +391,6 @@ controls.start({ send, notice, hold: () => talk.hold() });
 
 addEventListener('resize', arrange);
 pictures.start({ notice });
+selectionExport.start({ send, notice, tools, views: () => views });
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);

@@ -141,6 +141,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "preview.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
     "runtime.js" "text/javascript; charset=utf-8"
+    "selection-export.js" "text/javascript; charset=utf-8"
     "space.js" "text/javascript; charset=utf-8"
     "surface-title.js" "text/javascript; charset=utf-8"
     "svg.js" "text/javascript; charset=utf-8"
