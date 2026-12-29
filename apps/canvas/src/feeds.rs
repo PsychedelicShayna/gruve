@@ -27,6 +27,8 @@ pub const ROWS: usize = 6;
 
 /// A longer line is dropped before it is decoded.
 pub const LONGEST_LINE: usize = 64 * 1024;
+/// An id is sent to the page with its row and comes back with a click, so a line whose id is longer is dropped.
+pub const LONGEST_ID: usize = 200;
 
 /// A feed named at startup, and the program that prints it.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,7 +84,7 @@ pub fn parse(line: &str) -> Option<Line> {
         return None;
     }
     let Raw { gone, message } = serde_json::from_str(line).ok()?;
-    if message.id.is_empty() {
+    if message.id.is_empty() || message.id.len() > LONGEST_ID {
         return None;
     }
     Some(if gone { Line::Gone(message.id) } else { Line::Message(message) })
@@ -651,6 +653,8 @@ pub mod tests {
         for wrong in ["", "Budget", r#"{"from":"Sam"}"#, r#"{"id":""}"#] {
             assert_eq!(parse(wrong), None, "{wrong}");
         }
+        let long = format!(r#"{{"id":"{}","from":"Sam","text":"x"}}"#, "x".repeat(LONGEST_ID + 1));
+        assert_eq!(parse(&long), None);
     }
 
     #[test]

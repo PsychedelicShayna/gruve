@@ -2,6 +2,7 @@
 // prints. A source itself stays a single file that needs nothing but bun; this file is only for proving them.
 
 export const LONGEST_LINE = 64 * 1024;
+export const LONGEST_ID = 200;
 
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/;
 
@@ -16,6 +17,7 @@ export function wrong(line) {
   }
   if (message === null || typeof message !== 'object' || Array.isArray(message)) return 'not an object';
   if (typeof message.id !== 'string' || !message.id) return 'no id';
+  if (new TextEncoder().encode(message.id).length > LONGEST_ID) return 'an id longer than 200 bytes';
   if (message.gone === true) return null;
   for (const field of ['from', 'text']) if (typeof message[field] !== 'string') return `no ${field}`;
   if (message.at !== undefined && !TIME.test(message.at)) return 'a time that is not written like 2026-01-27T09:14:00+01:00';

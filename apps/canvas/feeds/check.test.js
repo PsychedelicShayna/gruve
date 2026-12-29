@@ -15,6 +15,7 @@ test('anything else is named for what it lacks', () => {
   expect(wrong('Budget')).toBe('not JSON');
   expect(wrong('[]')).toBe('not an object');
   expect(wrong('{"from":"Sam","text":"x"}')).toBe('no id');
+  expect(wrong(JSON.stringify({ id: 'x'.repeat(201), from: 'Sam', text: 'x' }))).toBe('an id longer than 200 bytes');
   expect(wrong('{"id":"1","text":"x"}')).toBe('no from');
   expect(wrong('{"id":"1","from":"Sam","text":"x","at":"Tuesday"}')).toContain('a time');
   expect(wrong(JSON.stringify({ id: '1', from: 'Sam', text: 'x'.repeat(70000) }))).toBe('longer than 64 KB');

@@ -34,7 +34,8 @@ A source is any program that prints one JSON object per line on its standard out
 - `from` is who wrote it and `text` what was written, both as plain text. Line breaks in `text` are kept.
 - `at` is the wall time where the source runs, with its offset. The canvas shows it as written and converts nothing,
   so write the time of the machine and not UTC. Leave it out when it is not known; never invent one.
-- A line longer than 64 KB is dropped before it is read, and so is a line that is none of the above. Cut a long text
+- A line longer than 64 KB is dropped before it is read, and so is a line that is none of the above or whose `id`
+  is longer than 200 bytes. Cut a long text
   in the source and end it with "…", so that the message arrives at all.
 
 The canvas starts the program without a shell, with its input closed, as `--feed NAME=PROGRAM ARGS`. The arguments
