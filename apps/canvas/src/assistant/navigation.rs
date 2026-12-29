@@ -11,11 +11,19 @@ use crate::permissions::Operation;
 pub const LIST: &str = "canvas_list";
 pub const OPEN: &str = "canvas_open";
 
-/// What follows an opening. The words that are being answered were said to the canvas that was put away, so nothing
-/// more is painted in the same answer: neither there nor on the one that came.
-const AFTER: &str = "Nothing more is painted in this answer: `canvas_paint` is refused until the person speaks again, \
-                     because their words were said to the canvas that was put away. Tell them in one sentence that \
-                     it is open.";
+/// What follows an opening that the assistant made itself: the rest of that answer is for the canvas that came, so
+/// "open the budget and add a note" works in one sentence. What it wrote before the canvas was there is not.
+const AFTER: &str = "What you paint from here on in this answer goes on this canvas, if the person asked for that. \
+                     A call you wrote before it was open is refused: write it again. Tell them in one sentence \
+                     that it is open.";
+
+/// The same when the person has opened yet another canvas since: then nothing of this answer is for it.
+const LEFT: &str = "Nothing more is painted in this answer: `canvas_paint` is refused until the person speaks again, \
+                    because their words were said to a canvas that was put away.";
+
+/// What a paint call hears that was written before the canvas was open which its own answer opened since.
+pub const EARLY: &str = "This was written before the canvas you opened was there, so nothing was painted. Write it \
+                         again now: it is painted on the canvas that is open.";
 
 /// The answer to an opening that comes too late.
 pub const OVERTAKEN: &str = "The person has opened a canvas themselves since they said that, so nothing was opened. \
@@ -34,8 +42,9 @@ pub fn list() -> ToolSpec {
 pub fn open() -> ToolSpec {
     ToolSpec {
         name: OPEN,
-        description: "Open another of the person's canvases in place of this one, for the person too. Call it alone, \
-                      and only when the person asks for another canvas. It answers with what is on that canvas.",
+        description: "Open another of the person's canvases in place of this one, for the person too. Call it only \
+                      when the person asks for another canvas, and before anything you paint there, never in one \
+                      step with it. It answers with what is on that canvas.",
         parameters: json!({
             "type": "object",
             "properties": {"canvas": {"type": "string", "description": "The name of the canvas, from `canvas_list`"}},
@@ -92,7 +101,7 @@ pub fn opened(host: &Host, arguments: &Value, may: impl FnOnce(u64) -> bool) -> 
             // Openings only count up, so what was read is of this one if it is still the one that is there.
             if host.hub.turn() != turn {
                 return (
-                    Ok(format!("Opened {title:?}, and the person has opened another canvas since. {AFTER}")),
+                    Ok(format!("Opened {title:?}, and the person has opened another canvas since. {LEFT}")),
                     Some(turn),
                 );
             }

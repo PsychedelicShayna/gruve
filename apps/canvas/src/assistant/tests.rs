@@ -2848,7 +2848,7 @@ async fn the_other_canvases_are_out_of_reach_until_they_are_granted() {
 }
 
 #[tokio::test]
-async fn an_assistant_that_may_lists_the_canvases_and_opens_one_but_paints_no_more_in_that_answer() {
+async fn an_assistant_that_may_lists_the_canvases_and_opens_one_and_paints_there_in_the_same_answer() {
     let (hub, trip, folder) = two_canvases("allowed");
     let (hub, _authority, assistant, mut actor, _viewport, offered) =
         start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
@@ -2874,20 +2874,23 @@ async fn an_assistant_that_may_lists_the_canvases_and_opens_one_but_paints_no_mo
         assert_eq!(hub.doc().0, trip);
     }
 
-    // It writes a note for the canvas that is open, opens the other one, and then finishes the note. That note is for
-    // neither: not for the one that was put away, and not for the one that came.
+    // It begins a note while the first canvas is open, opens the other one, and then finishes that note. What was
+    // begun before the canvas was there is for neither, and the assistant hears to write it again.
     actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
     actor.call("open", "canvas_open", json!({"canvas": "main"})).await;
     let (_, text, is_error) = actor.answer().await;
-    assert!(!is_error && text.starts_with("Opened \"Budget\". Nothing more is painted in this answer"), "{text}");
+    assert!(!is_error && text.starts_with("Opened \"Budget\". What you paint from here on in this answer"), "{text}");
     assert!(text.contains("Rent"), "{text}");
     assert_eq!(hub.doc().0, "main");
-    for call in ["begun-before", "begun-after"] {
-        actor.call(call, "canvas_paint", paint(call)).await;
-        let (_, text, is_error) = actor.answer().await;
-        assert!(is_error && text.contains("nothing was painted"), "{text}");
-        assert_eq!(notes(&hub), 1, "{call}");
-    }
+    actor.call("begun-before", "canvas_paint", paint("begun-before")).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert_eq!((text.as_str(), is_error), (super::navigation::EARLY, true));
+    assert_eq!(notes(&hub), 1);
+    // The rest of the answer that opened the canvas is for that canvas: the note is added in the same sentence.
+    actor.call("begun-after", "canvas_paint", paint("begun-after")).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error, "{text}");
+    assert_eq!((hub.doc().0.as_str(), notes(&hub)), ("main", 2));
     // Looking is still possible, and so is going on to yet another canvas.
     actor.call("look", "canvas_look", json!({})).await;
     assert!(!actor.answer().await.2);
@@ -2904,10 +2907,61 @@ async fn an_assistant_that_may_lists_the_canvases_and_opens_one_but_paints_no_mo
     actor.call("next", "canvas_paint", paint("next")).await;
     let (_, text, is_error) = actor.answer().await;
     assert!(!is_error, "{text}");
-    assert_eq!((hub.doc().0.as_str(), notes(&hub)), ("main", 2));
+    assert_eq!((hub.doc().0.as_str(), notes(&hub)), ("main", 3));
     // The canvas that was left is as it was.
     hub.library().open(&hub, &trip).unwrap();
     assert_eq!(notes(&hub), 0);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_follows_only_a_canvas_it_opened_itself_and_still_needs_leave_to_paint() {
+    let (hub, trip, folder) = two_canvases("follows");
+    let (hub, authority, assistant, mut actor, _viewport, _) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    let heard = json!({"type": "message_start", "message": {"role": "user"}});
+    // The person opens the other canvas themselves while their words are being answered. That answer did not open
+    // it, so it paints nowhere, as before.
+    assistant.say(say("add a note"));
+    let first = actor.receive().await;
+    hub.library().open(&hub, "main").unwrap();
+    actor.call("theirs", "canvas_paint", paint("theirs")).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(is_error && text.contains("nothing was painted"), "{text}");
+    assert_eq!(notes(&hub), 1);
+    actor.finish(&first).await;
+
+    // An answer opens a canvas itself and may paint there. Then the person opens another one: the answer was bound
+    // to the canvas it opened, and not to whatever is open.
+    assistant.say(say("open the trip and add a note"));
+    let second = actor.receive().await;
+    actor.send(heard.clone()).await;
+    actor.call("open", "canvas_open", json!({"canvas": trip})).await;
+    assert!(!actor.answer().await.2);
+    actor.call("there", "canvas_paint", paint("there")).await;
+    assert!(!actor.answer().await.2);
+    assert_eq!((hub.doc().0.as_str(), notes(&hub)), (trip.as_str(), 1));
+    hub.library().open(&hub, "main").unwrap();
+    actor.call("late", "canvas_paint", paint("late")).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(is_error && text.contains("nothing was painted"), "{text}");
+    assert_eq!(notes(&hub), 1);
+    actor.finish(&second).await;
+
+    // Opening a canvas is no leave to paint on it: without that grant the note is refused there as anywhere.
+    authority.set(Kind::Paint, Decision::Deny);
+    // It is offered other tools then, which it hears first.
+    assert_eq!(actor.receive().await["type"], "set_host_tools");
+    hub.library().open(&hub, "main").unwrap();
+    assistant.say(say("open the trip and add a note"));
+    actor.receive().await;
+    actor.send(heard).await;
+    actor.call("open", "canvas_open", json!({"canvas": trip})).await;
+    assert!(!actor.answer().await.2);
+    actor.call("refused", "canvas_paint", paint("refused")).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(is_error && text.starts_with("Not allowed: the person has not granted paint."), "{text}");
+    assert_eq!((hub.doc().0.as_str(), notes(&hub)), (trip.as_str(), 1));
     std::fs::remove_dir_all(folder).unwrap();
 }
 

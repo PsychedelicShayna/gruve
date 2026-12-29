@@ -409,6 +409,8 @@ struct Writing {
     begun: u64,
     /// The document that the words it answers were said to, from `Hub::turn`.
     turn: u64,
+    /// Its beginning said that it is a paint call. Then no other tool's call is the end of it.
+    paint: bool,
     draft: Draft,
 }
 
@@ -471,6 +473,7 @@ struct Conversation<C> {
     /// The opening that the assistant's own `canvas_open` led to, after the opening that the words were said to which
     /// it answered then. From there it may open another one for the same words, but not from an opening that the
     /// person made since they spoke, and not for words that were said to another opening.
+    /// The rest of that answer is bound to it, too: `bound` moves there with the opening.
     led: Option<(u64, u64)>,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
@@ -1018,8 +1021,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     if self.drafts.len() < before {
                         self.hub.draft(self.written());
                     }
-                    let (begun, turn) = (self.hub.begin(), self.bound);
-                    self.drafts.push(Writing { block, call, begun, turn, draft: Draft::default() });
+                    let (begun, turn, paint) = (self.hub.begin(), self.bound, tool == PAINT);
+                    self.drafts.push(Writing { block, call, begun, turn, paint, draft: Draft::default() });
                 }
             }
             Event::CallGrows { block, delta } => {
@@ -1170,7 +1173,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             let all = self.drafts.iter().enumerate().filter_map(|(i, writing)| Some((edits(writing)?, Reverse(i))));
             all.max().map(|(_, Reverse(i))| i)
         };
-        let blank = || self.drafts.iter().position(|w| w.call.is_empty() && w.draft.edits().is_empty());
+        // A paint call that is still being written is not ended by another tool's call, such as the opening of a
+        // canvas that comes while it is written: it stays begun when it was.
+        let fits = |w: &Writing| tool == PAINT || !w.paint;
+        let blank = || self.drafts.iter().position(|w| w.call.is_empty() && w.draft.edits().is_empty() && fits(w));
         named.or_else(alike).or_else(blank)
     }
 
@@ -1241,6 +1247,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 let edits = edits.and_then(|edits| addressed(arguments["surface"].as_str(), edits).collect());
                 // What it showed so far is still in view.
                 let edits: Vec<Value> = edits.inspect_err(|_| self.hub.draft(self.written()))?;
+                // Written before the canvas was there that this answer opened itself: to be written again, and not
+                // given up as words for a canvas that the person left.
+                if self.led == Some((turn, self.hub.turn())) {
+                    self.hub.draft(self.written());
+                    return Err(navigation::EARLY.into());
+                }
                 if self.new_ones(&edits) < edits.len()
                     && let Some(context) = self.catch_up()
                 {
@@ -1261,6 +1273,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 let led = self.led;
                 let (answer, came) = navigation::opened(&self.host, arguments, |now| navigation::may(turn, led, now));
                 self.led = came.map(|came| (turn, came)).or(self.led);
+                // The rest of the answer that opened it is for the canvas that came. An answer to other words, and
+                // a call that was begun before this one was carried out, keep the opening they have.
+                if let Some(came) = came.filter(|_| self.bound == turn) {
+                    self.bound = came;
+                }
                 answer
             }
             LOOK => {
