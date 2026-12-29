@@ -502,3 +502,36 @@ test('the arrows go from row to row, from the empty words too, and leave written
   controls.close();
   expect(key({ key: 'ArrowDown' })).toBe(false);
 });
+
+test('a row of the Canvas part does its thing at one click, and the sheet makes way for it', () => {
+  let linking = false, wasOpen = null, exported = 0;
+  const link = controls.row({ id: 'link', label: 'Connect', detail: 'Alt+L', order: 100, run: () => { wasOpen = controls.isOpen; linking = !linking; }, state: () => ({ on: linking, detail: linking ? 'On' : 'Alt+L' }) });
+  controls.row({ id: 'save', label: 'Export', detail: 'Ctrl+E', order: 200, stays: true, run: () => exported++ });
+  controls.row({ id: 'first', label: 'Home', order: 50, run() {}, state: () => ({ hidden: linking }) });
+  controls.open({ section: 'canvas' });
+  const canvas = part('canvas');
+  expect(scroller.children.filter(section => section.getAttribute('data-section') === 'canvas')).toHaveLength(1);
+  expect(canvas.body.children.map(row => [row.getAttribute('data-row'), row.tagName, row.children.map(text => text.textContent)])).toEqual([['first', 'BUTTON', ['Home', '']], ['link', 'BUTTON', ['Connect', 'Alt+L']], ['save', 'BUTTON', ['Export', 'Ctrl+E']]]);
+  expect(canvas.line.textContent).toBe('Home · Connect · Export');
+  const [home, connect, save] = canvas.body.children;
+  // The arrows go through the rows of the open part as well.
+  canvas.head.focus();
+  key({ key: 'ArrowDown' });
+  key({ key: 'ArrowDown' });
+  expect(document.activeElement).toBe(connect);
+  connect.tell('click');
+  expect([wasOpen, controls.isOpen, linking, document.activeElement]).toEqual([false, false, true, words]);
+  controls.open({ section: 'canvas' });
+  expect([canvas.line.textContent, connect.getAttribute('aria-pressed'), connect.classList.contains('on'), connect.children[1].textContent, home.hidden, save.getAttribute('aria-pressed')]).toEqual(['Connect on', 'true', true, 'On', true, null]);
+  // A row that is not there is no step for the arrows.
+  canvas.head.focus();
+  key({ key: 'ArrowDown' });
+  expect(document.activeElement).toBe(connect);
+  // A row may keep the sheet open, and what changed elsewhere shows when the page says so.
+  save.tell('click');
+  expect([exported, controls.isOpen]).toEqual([1, true]);
+  linking = false;
+  link.refresh();
+  controls.refresh();
+  expect([canvas.line.textContent, connect.classList.contains('on'), home.hidden]).toEqual(['Home · Connect · Export', false, false]);
+});

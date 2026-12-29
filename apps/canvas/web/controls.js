@@ -4,6 +4,7 @@
 //   controls.section({ id, title, order, mount, summary })  a part of the sheet; `mount(body, controls)` runs at the first
 //                                                           opening and may return `update(state)`; `summary(state)` is
 //                                                           the one line that says how things stand while it is folded
+//   controls.row({ id, label, detail, run, state, order })  a large row of the Canvas part that does one thing at a click
 //   controls.action({ id, label, glyph, run, state, order }) a round button in the dock, for what must be at hand at once
 //   controls.field({ kind, label, key, ... })               a row for a section: `choice`, `toggle`, `text` or `info`
 //   controls.configure(patch)                               asks the server, and resolves with the new settings
@@ -17,10 +18,12 @@
 // was opened for (`controls.open({ section })`). The arrows go from row to row, from the empty words too.
 
 const $ = id => document.getElementById(id);
-const sections = [], actions = [], followers = new Set(), pending = new Map(), prefWatchers = new Map();
+const sections = [], actions = [], rows = [], followers = new Set(), pending = new Map(), prefWatchers = new Map();
 let state = null, link = null, dock = null, sheet = null, scroller = null, opened = false, asked = 0;
-/** The part that is open, by its name. */
-let unfolded = null;
+/** The part that is open, by its name, and where the rows of the Canvas part go once that is built. */
+let unfolded = null, canvasRows = null;
+/** The Canvas part: what this page can do that has no button of its own. */
+const CANVAS = 'canvas';
 
 /** Three sliders, drawn like the microphone. */
 const SLIDERS = '<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>';
@@ -153,10 +156,14 @@ function show() {
   lines();
 }
 
-/** What the arrows go through: the row of every part. */
-const steps = () => sections.filter(section => section.element).map(section => section.head);
+/** What the arrows go through: the row of every part, and in the open Canvas part its rows. */
+const steps = () => sections.filter(section => section.element).flatMap(section => [section.head, ...(section.id === CANVAS && unfolded === CANVAS ? rows.filter(row => !row.button.hidden).map(row => row.button) : [])]);
 
 const above = () => [...document.querySelectorAll('[data-layer]')].some(node => Number(node.getAttribute('data-layer')) > LAYER);
+
+function layRows() {
+  canvasRows?.replaceChildren(...rows.map(row => row.button));
+}
 
 /** What Tab stops at: nothing that is switched off, taken out of the order, or not there to be seen. */
 export const STOPS = ['button', 'input:not([type="hidden"])', 'textarea', 'select', 'a[href]'].map(kind => `${kind}:not([disabled]):not([tabindex="-1"])`).join(', ');
@@ -305,9 +312,51 @@ export const controls = {
     return { refresh: action.refresh };
   },
 
-  /** Asks every button of the dock and every line of a part again how it looks. */
+  /**
+   * A row of the Canvas part: something this page does at one click, which has no button of its own. The sheet makes way
+   * for what it does, unless `stays`. `state()` may return `{ on, hidden, label, detail }`, and is asked again by
+   * `refresh()`. The part is there as soon as it has a row.
+   */
+  row({ id, label, detail = '', run, state: tell, order = 500, stays = false }) {
+    const name = h('span', { text: label }), more = h('small', { text: detail });
+    const row = { id, label, order, on: false };
+    row.button = h('button', { type: 'button', class: 'controls-act', 'data-row': id, onclick: () => {
+      // First out of the way: what a row opens may not open under the sheet.
+      if (!stays) controls.close();
+      run();
+      controls.refresh();
+    } }, name, more);
+    row.refresh = () => {
+      const { on = false, hidden = false, label: now = label, detail: said = detail } = tell?.() || {};
+      row.on = on && !hidden;
+      row.button.hidden = hidden;
+      row.button.classList.toggle('on', on);
+      if (tell) row.button.setAttribute('aria-pressed', String(on));
+      name.textContent = now;
+      more.textContent = said;
+    };
+    rows.push(row);
+    rows.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
+    row.refresh();
+    if (rows.length > 1) layRows();
+    else {
+      controls.section({
+        id: CANVAS, title: 'Canvas', order: 300,
+        mount(body) { canvasRows = body; layRows(); },
+        // What is on, or else what is in there.
+        summary: () => {
+          const there = rows.filter(one => !one.button.hidden), on = there.filter(one => one.on);
+          return (on.length ? on.map(one => `${one.label} on`) : there.map(one => one.label)).join(' · ');
+        },
+      });
+    }
+    return { refresh: row.refresh };
+  },
+
+  /** Asks every button of the dock, every row and every line of a part again how it looks. */
   refresh() {
     for (const action of actions) action.refresh();
+    for (const row of rows) row.refresh();
     if (opened) lines();
   },
 
