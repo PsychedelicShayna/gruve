@@ -106,8 +106,8 @@ const DO = {
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
   if (message.type === 'say' && home.said(message.text)) return 'here';
-  // Which canvas this is about, in case another one is opened before it arrives.
-  socket.send(JSON.stringify({ ...message, doc }));
+  // Which canvas this is about, in case another one is opened before it arrives. An answer to an order names its own.
+  socket.send(JSON.stringify({ doc, ...message }));
   return true;
 }
 /** Tells the server what is on the screen, whenever that has come to rest. */

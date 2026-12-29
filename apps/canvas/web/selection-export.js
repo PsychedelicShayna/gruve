@@ -122,13 +122,15 @@ function fits(order) {
 }
 
 async function make(order) {
-  const answer = (ok, text) => on.send({ type: 'exported', id: order.id, rev: order.rev, ok, text });
+  // It names the canvas of the order itself: by the time a copy is through, this window can show another one, and the
+  // picture is still of that one.
+  const answer = (ok, text) => on.send({ type: 'exported', id: order.id, doc: order.doc, rev: order.rev, ok, text });
   // The person hears why nothing came, too: whoever asked from the menu has no other way to learn it.
   const refuse = text => { on.notice(text, 5000); return answer(false, text); };
   const fit = fits(order);
   if (fit === 'wait') {
     // Only one waits. An older one is for a telling that this one has passed.
-    if (held) on.send({ type: 'exported', id: held.id, rev: held.rev, ok: false, text: 'Another picture was asked for before this one was made.' });
+    if (held) on.send({ type: 'exported', id: held.id, doc: held.doc, rev: held.rev, ok: false, text: 'Another picture was asked for before this one was made.' });
     held = order;
     return;
   }
@@ -163,9 +165,9 @@ async function make(order) {
 const READY = [['copy', 'Copy', 'enter'], ['save', 'Save', 'shift enter'], ['leave', 'Leave it', 'esc']];
 
 function offer(made) {
-  leave();
-  // A picture of a canvas that was put away is not offered on the one that is open.
+  // A picture of a canvas that was put away is not offered on the one that is open, and takes nothing from it.
   if (stage?.doc !== made.doc) return;
+  leave();
   if (!document.getElementById('ready-style')) document.head.append(Object.assign(document.createElement('style'), { id: 'ready-style', textContent: STYLE }));
   const box = Object.assign(document.createElement('div'), { id: 'ready' });
   box.setAttribute('role', 'status');
@@ -292,6 +294,8 @@ export const selectionExport = {
       await on.copy(made.blob);
       on.notice('Copied as a picture', 2500);
     } catch {
+      // Late, another canvas can be open, or a newer picture can wait: that one stays.
+      if (stage?.doc !== made.doc || ready) return;
       on.notice('The browser does not let this page use the clipboard. Save the picture instead.', 7000);
       offer(made);
     }

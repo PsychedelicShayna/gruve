@@ -115,7 +115,7 @@ test('an order to save paints the things with what comes along, saves once and s
   await selectionExport.hear(order());
   expect(did('paint')).toEqual([['paint', scene, { keys: ['form', 'confirm', 'l1'], width: 1016, padding: 48 }]]);
   expect(did('save')).toEqual([['save', blob, 'sign-up-2-things.png']]);
-  expect(sent()).toEqual([{ type: 'exported', id: 7, rev: 4, ok: true, text: "Saved sign-up-2-things.png to the person's downloads: 2 things, 1016 by 216 pixels." }]);
+  expect(sent()).toEqual([{ type: 'exported', id: 7, doc: 'd1', rev: 4, ok: true, text: "Saved sign-up-2-things.png to the person's downloads: 2 things, 1016 by 216 pixels." }]);
   expect(did('notice')).toEqual([['notice', 'Saved sign-up-2-things.png']]);
   expect(lit).toEqual(['form', 'confirm', 'l1']);
 });
@@ -218,6 +218,45 @@ test('a picture that waits goes when another canvas is opened, and is not offere
   await making;
   expect([line(), selectionExport.waiting]).toEqual([undefined, false]);
   expect(sent().at(-1)).toMatchObject({ id: 7, ok: false });
+});
+
+test('a copy that is through after another canvas was opened is answered for the canvas it is of', async () => {
+  let pass;
+  selectionExport.start({ copy: () => new Promise(done => { pass = done; }) });
+  const making = selectionExport.hear(order({ to: 'clipboard' }));
+  await settled();
+  selectionExport.hear(told(1, 'd2'));
+  pass();
+  await making;
+  expect(sent().at(-1)).toMatchObject({ id: 7, doc: 'd1', rev: 4, ok: true });
+});
+
+test('a late refusal of an older picture leaves the newer one that waits', async () => {
+  refuse = true;
+  await selectionExport.hear(order({ to: 'clipboard' }));
+  let fail;
+  selectionExport.start({ copy: () => new Promise((_, failed) => { fail = () => failed(new Error('not focused')); }) });
+  press('Enter');
+  // A newer picture waits on the same canvas before the retry of the older one fails.
+  selectionExport.start({ copy: () => Promise.reject(new Error('not focused')) });
+  await selectionExport.hear(order({ id: 8, to: 'clipboard', things: ['form'], keys: ['form'] }));
+  const newer = line();
+  fail();
+  await settled();
+  expect(line()).toBe(newer);
+  press('Enter', { shiftKey: true });
+  expect(did('save').at(-1)[2]).toBe('sign-up-form.png');
+
+  // And on another canvas, the late refusal of a picture of the first one takes nothing away.
+  selectionExport.hear(told());
+  await selectionExport.hear(order({ to: 'clipboard' }));
+  selectionExport.start({ copy: () => new Promise((_, failed) => { fail = () => failed(new Error('not focused')); }) });
+  press('Enter');
+  selectionExport.hear(told(1, 'd2'));
+  const before = did('notice').length;
+  fail();
+  await settled();
+  expect([line(), did('notice').length]).toEqual([undefined, before]);
 });
 
 test('the file is named after the canvas as Home names it: the first title in view', async () => {
