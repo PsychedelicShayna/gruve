@@ -35,7 +35,7 @@ def main():
         picker = sub.add_parser(command, help=help_text)
         picker.add_argument('--classic', action='store_true', help='Use the classic rofi picker')
     studio = sub.add_parser('studio', help='Edit a pipeline in Filter Studio')
-    studio.add_argument('name')
+    studio.add_argument('name', nargs='?')
     studio.add_argument('--python', action='store_true', help='Open the Python node editor')
     from importlib.util import find_spec
     if find_spec('gruve.apps.hub'):
@@ -147,7 +147,7 @@ def main():
             return launch(args, home)
         elif args.command == 'studio':
             from ..apps.filter_studio.studio import open_editor
-            open_editor(home, args.name, python_node=args.python)
+            open_editor(home, args.name, python_node=args.python, runtime=args.runtime)
         elif args.command == 'revert':
             from ..apps.hub import revert
             revert()

@@ -1,6 +1,7 @@
 """Exercise the public control socket and multiple actual engine processes."""
 import asyncio
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ from .selection import settings_path, revision
 from ..core.segmentation import Segmentation
 from .test_pipeline import script
 from ..core.control import request
-from ..core.menu_window import register, current
+from ..core.menu_window import auxiliary, auxiliary_pids, register, current
 from ..shape.filters import chain
 
 
@@ -1216,6 +1217,25 @@ sys.stdout.write(text.upper())''')
             await self.delivered()
         self.assertFalse(self.file.exists())
         self.assertEqual(self.history.recent()[0]["status"], "Not delivered")
+
+    async def test_browser_review_is_never_a_destination_and_cannot_replace_the_main_menu(self):
+        pid = str(os.getpid())
+        stale = self.run_dir / ".studio-window-stale"
+        stale.write_text(f"{pid} 0\n")
+        self.assertEqual(auxiliary_pids(self.run_dir), set())
+        self.ready("mine")
+        with (auxiliary(self.run_dir), patch("gruve.service.ordered.focus", return_value="77"),
+              patch("gruve.service.ordered.run", return_value=pid)):
+            self.assertIsNone(current(self.run_dir))
+            with register(self.run_dir, 88), auxiliary(self.run_dir):
+                self.assertEqual(current(self.run_dir)[1], "88")
+                self.assertEqual(auxiliary_pids(self.run_dir), {pid})
+            self.assertEqual(auxiliary_pids(self.run_dir), {pid})
+            await self.record("mine")
+            await self.delivered()
+        self.assertEqual(auxiliary_pids(self.run_dir), set())
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.history.recent()[0]["text"], "mine")
 
     async def test_start_and_stop_inside_controls_has_no_implicit_destination(self):
         self.ready("mine")
