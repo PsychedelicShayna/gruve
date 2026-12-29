@@ -152,6 +152,8 @@ function fold() {
     section.head.setAttribute('aria-expanded', String(open));
     section.element.classList.toggle('open', open);
   }
+  // Folded, the sheet keeps the room of an open part empty, so that it scrolls no less far and no row moves.
+  scroller?.classList.toggle('folded', !sections.some(section => section.element && section.id === unfolded));
 }
 
 /** Opens a part, which folds the one that was open, or folds them all. */

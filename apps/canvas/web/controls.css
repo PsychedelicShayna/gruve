@@ -41,6 +41,9 @@
 .controls-section h2 { flex: none; }
 /* What is longer than its room fades out towards the foot of the sheet. */
 .controls-section .controls-rows { order: 1; flex: 1 0 160px; min-height: 0; margin-top: 8px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, var(--ink) 10%, transparent); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; padding-bottom: 24px; mask-image: linear-gradient(#000 calc(100% - 20px), transparent); }
+/* With every part folded, as much empty room stands in that place. In a window so low that the sheet scrolls, it can
+   be scrolled as far folded as open, so a row that folds its part stays under the pointer there too. */
+.controls-scroll.folded::after { content: ""; order: 1; flex: 1 0 160px; margin-top: 8px; }
 /* Its row says which part that is, since the two no longer touch. */
 .controls-section.open .controls-fold { background: color-mix(in srgb, var(--ink) 10%, transparent); }
 /* Folded, a part is one row: its name, and quietly how it stands. The whole row is the target. */

@@ -629,6 +629,18 @@ test('the rows of the sheet stand together above what the open part holds, so th
   expect(css).toMatch(/\.controls-section \{ display: contents; \}/);
   expect(css).toMatch(/\.controls-section \.controls-rows \{ order: 1; flex: 1 0 /);
   expect(css).not.toMatch(/\.controls-section\.open \{[^}]*flex/);
+  // Folded, the sheet holds as much empty room as an open part takes at least: a low window scrolls no less far then,
+  // and the row that folded its part is not pulled away by a sheet that got shorter.
+  expect(css).toMatch(/\.controls-scroll\.folded::after \{ content: ""; order: 1; flex: 1 0 160px; margin-top: 8px; \}/);
+  expect(css).toMatch(/\.controls-section \.controls-rows \{ order: 1; flex: 1 0 160px; min-height: 0; margin-top: 8px;/);
+  controls.section({ id: 'room', title: 'Room', order: 9, mount() {} });
+  controls.open();
+  const room = part('room');
+  expect(scroller.classList.contains('folded')).toBe(true);
+  room.head.tell('click', { detail: 1, timeStamp: 50000 });
+  expect([open(), scroller.classList.contains('folded')]).toEqual([['room'], false]);
+  room.head.tell('click', { detail: 1, timeStamp: 60000 });
+  expect([open(), scroller.classList.contains('folded')]).toEqual([[], true]);
 });
 
 test('a press that the sheet turned away does not count as having come to a field with the pointer', async () => {
