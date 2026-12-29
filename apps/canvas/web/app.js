@@ -7,6 +7,7 @@ import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { live } from './live.js';
+import { early } from './early.js';
 import { heading } from './surface-title.js';
 
 const $ = id => document.getElementById(id);
@@ -34,6 +35,7 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
+    if (message.type === 'early') return early.hear(message);
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
@@ -308,13 +310,19 @@ live.start({
 });
 $('call').addEventListener('click', () => live.toggle());
 
+// Preparing early (early.js): what is reported about dictated words before they are sent, if the canvas asks for it.
+early.start({ send, now: () => ({ pointed: pointed(), view: shown }) });
+
 talk.start({
+  armed: (text, fuse) => early.armed(text, fuse),
+  snuffed: by => early.snuffed(by),
   changed: look,
   spoken: line => listener.hear(line),
   resized: arrange,
   say(text) {
     const all = returned.again(text, { pointed: pointed(), view: shown });
-    if (!all.every(words => send({ type: 'say', ...words }))) return false;
+    const stamp = early.sending(all);
+    if (!all.every(words => send({ type: 'say', ...words, ...stamp }))) return false;
     returned.forget();
     return true;
   },

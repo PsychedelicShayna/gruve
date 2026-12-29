@@ -20,7 +20,7 @@ export const talk = {
 
   /**
    * `spoken({ line, text, to, done })` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited(text)` when the person changes the words to this, `escape(busy)`,
-   * and `changed()` when `typing` changed.
+   * and `changed()` when `typing` changed. If given, `armed(text, ms)` when dictated words begin to wait `ms` before they send themselves, and `snuffed(by)` when something stops that.
    */
   start(given) {
     handlers = given;
@@ -31,12 +31,12 @@ export const talk = {
       handlers.edited(words.value);
       typed(words.value !== '');
       // Whatever changes the words, by a key or not, they may not be finished yet.
-      snuff();
+      snuff(event.isComposing ? 'composition' : 'edit');
       if (dictated(event)) burn();
     });
     words.addEventListener('keydown', event => {
       if (MODIFIERS.includes(event.key)) return;
-      snuff();
+      snuff(event.key === 'Tab' ? 'tab' : 'key');
       if (event.key === 'Enter' && !event.isComposing) send();
       if (event.key === 'Escape') {
         // Stopping comes first, and keeps what was dictated in the meantime.
@@ -180,9 +180,14 @@ function burn() {
   void $('fuse').offsetWidth;
   $('talk').classList.add('sending');
   fuse = setTimeout(send, duration);
+  // Preparing early (early.js): these words send themselves now unless something stops them.
+  handlers.armed?.($('words').value.trim(), duration);
 }
 
-function snuff() {
+/** `by` is what stops the fuse. Without it nothing does: it burned down, or begins again. */
+function snuff(by) {
+  // Preparing early (early.js).
+  if (fuse && by) handlers.snuffed?.(by);
   clearTimeout(fuse);
   fuse = 0;
   $('talk').classList.remove('sending');
