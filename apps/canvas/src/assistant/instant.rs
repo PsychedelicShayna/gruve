@@ -134,6 +134,27 @@ mod tests {
     }
 
     #[test]
+    fn the_words_that_answer_a_question_are_no_instant_words() {
+        // Without a question on the screen they go to the assistant as they are, and never choose a model or a tool.
+        for text in [
+            "yes",
+            "allow it",
+            "okay",
+            "sure",
+            "go ahead",
+            "do it",
+            "always",
+            "always allow it",
+            "no",
+            "don't",
+            "no thanks",
+            "never",
+        ] {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn a_wish_for_another_model_comes_after_every_other_word() {
         let wish = |text: &str| match find(text) {
             Some(Action::Model(wish)) => Some(wish),

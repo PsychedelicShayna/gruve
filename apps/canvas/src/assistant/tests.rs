@@ -156,7 +156,12 @@ fn connection() -> (NeoPi, Actor) {
 }
 
 fn say(text: &str) -> Utterance {
-    Utterance { text: text.into(), pointed: vec![], view: None }
+    Utterance { text: text.into(), pointed: vec![], view: None, question: None }
+}
+
+/// Words that began while this question was on the screen.
+fn answering(text: &str, question: u64) -> Utterance {
+    Utterance { question: Some(question), ..say(text) }
 }
 
 /// Skips to the next message of this type.
@@ -306,7 +311,7 @@ async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
 
     hub.gesture(&crate::hub::Hand::default(), "s", "a", modules::Gesture::Move([300.0, 0.0]), false).unwrap();
     let pointed = ["a", "gone"].map(|id| Pointed { surface: "s".into(), id: id.into(), part: None }).into();
-    assistant.say(Utterance { text: "make this one red".into(), pointed, view: None });
+    assistant.say(Utterance { pointed, ..say("make this one red") });
     assert_eq!(
         actor.receive().await["message"],
         "[canvas]\nThe person moved #1 `a` on `s` to [300,0].\nThe person sees `s`.\nThe person points at #1 `a` on `s`.\nThe person points at something that is gone.\n[/canvas]\n\
@@ -1523,6 +1528,20 @@ fn probes() -> Vec<ToolSpec> {
     all
 }
 
+#[tokio::test]
+async fn the_menu_has_a_line_for_what_the_tools_of_the_assistant_need() {
+    let kinds = |authority: &Authority| {
+        let menu: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
+        let lines = menu["kinds"].as_array().unwrap().iter();
+        lines.map(|line| line["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    // Out of the box the assistant looks, which needs no grant, and paints.
+    let (_hub, assistant, _actor, _viewport) = start();
+    assert_eq!(kinds(&assistant.authority), ["paint"]);
+    let (_hub, authority, _assistant, _actor, _viewport, _) = start_under(&[]).await;
+    assert_eq!(kinds(&authority), ["paint", "canvases", "external", "shell", "messages"]);
+}
+
 /// A conversation under these grants, with the tools of the tests. Returns the names of the tools it was offered.
 async fn start_under(
     grants: &[(Kind, Decision)],
@@ -1712,7 +1731,7 @@ async fn words_that_answer_the_question_do_not_reach_the_assistant() {
 
     actor.call("one", "canvas_paint", paint("one")).await;
     see(&mut viewport, "ask").await;
-    assistant.say(say("Yes, please."));
+    assistant.say(answering("Yes, please.", 1));
     // They are shown as heard, and what is pointed at stays for the words the assistant does get.
     assert_eq!(see(&mut viewport, "heard").await, json!({"type": "heard", "text": "Yes, please."}));
     // The next thing the assistant gets is the result, and no prompt.
@@ -1724,7 +1743,13 @@ async fn words_that_answer_the_question_do_not_reach_the_assistant() {
     see(&mut viewport, "ask").await;
     assistant.say(say("no, make it red instead"));
     assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: no, make it red instead"));
-    assistant.say(say("never"));
+    // So are words that began before this question was there: under the last one, or under none.
+    assistant.say(answering("yes", 1));
+    assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: yes"));
+    assistant.say(say("always"));
+    assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: always"));
+    assert_eq!(notes(&hub), 1);
+    assistant.say(answering("never", 2));
     assert_eq!(actor.answer().await, ("two".into(), DECLINED.into(), true));
     assert_eq!(notes(&hub), 1);
     // And that was for good.
@@ -1753,12 +1778,12 @@ async fn while_the_canvas_speaks_a_yes_is_not_counted_and_a_no_is() {
     see(&mut viewport, "ask").await;
     assert!(voice.busy());
     // A microphone could have heard the canvas say it. The person is told, and the assistant is not bothered.
-    assistant.say(say("yes"));
+    assistant.say(answering("yes", 1));
     assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("not counted"));
     actor.nothing_but_a_look().await;
     assert_eq!(notes(&hub), 0);
     // A no is safe, whoever said it.
-    assistant.say(say("no"));
+    assistant.say(answering("no", 1));
     let (id, text, is_error) = actor.answer().await;
     assert_eq!((id.as_str(), text.as_str(), is_error), ("one", DECLINED, true));
     assert_eq!(notes(&hub), 0);
