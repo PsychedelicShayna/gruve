@@ -391,5 +391,8 @@ mod tests {
         // A board that is read by itself comes with what it shows as well.
         let alone = stage.told(stage.surface("plan").unwrap());
         assert!(alone.starts_with("Surface `plan`") && alone.contains(inside), "{alone}");
+        // Also while its source is in view: nothing else in that text says what the source holds.
+        let named = both.told(both.surface("plan").unwrap());
+        assert!(named.contains(inside), "{named}");
     }
 }

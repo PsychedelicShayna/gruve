@@ -272,7 +272,7 @@ impl Stage {
         let mut parts: Vec<String> = Vec::new();
         let mut inside: Vec<&str> = Vec::new();
         for surface in self.in_view() {
-            self.tell(surface, &mut inside, &mut parts);
+            self.tell(surface, &self.shown, &mut inside, &mut parts);
         }
         let hidden = self.surfaces.iter().filter(|s| !self.shown.contains(&s.id) && !inside.contains(&s.id.as_str()));
         let hidden: Vec<_> = hidden.map(|s| format!("`{}` ({} \"{}\")", s.id, s.module, s.title)).collect();
@@ -283,19 +283,20 @@ impl Stage {
     }
 
     /// One surface in words, with what its embeds show. Whoever reads a board has to read this and not only the board:
-    /// a person who looks at it sees what is inside its embeds.
+    /// a person who looks at it sees what is inside its embeds. A source that is in view as well is still described
+    /// here: this text is about one surface, and nothing beside it says what the source holds.
     pub fn told(&self, surface: &Surface) -> String {
         let mut parts = Vec::new();
-        self.tell(surface, &mut Vec::new(), &mut parts);
+        self.tell(surface, &[], &mut Vec::new(), &mut parts);
         parts.join("\n\n")
     }
 
     /// Adds a surface to `parts`, and after it what it shows of other surfaces: that is seen as well, so it is described
-    /// and not only named. What is in view by itself or is already `inside` is left out.
-    fn tell<'a>(&'a self, surface: &'a Surface, inside: &mut Vec<&'a str>, parts: &mut Vec<String>) {
+    /// and not only named. What the same text describes `apart` or has `inside` already is left out.
+    fn tell<'a>(&'a self, surface: &'a Surface, apart: &[String], inside: &mut Vec<&'a str>, parts: &mut Vec<String>) {
         parts.push(surface.describe());
         for (thing, source) in embed::sources(surface) {
-            let seen = |s: &&Surface| self.shown.contains(&s.id) || inside.contains(&s.id.as_str());
+            let seen = |s: &&Surface| apart.contains(&s.id) || inside.contains(&s.id.as_str());
             let Some(source) = self.surface(source).filter(|s| !seen(s)) else { continue };
             inside.push(&source.id);
             parts.push(format!("Inside `{}` as #{}: {}", surface.id, thing.n, source.describe()));
