@@ -7,6 +7,7 @@ import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { live } from './live.js';
+import { controls } from './controls.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -33,6 +34,7 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
+    if (controls.hear(message)) return;
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
@@ -75,6 +77,9 @@ const DO = {
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+  // Words from elsewhere reach every page, and only the one the person looks at opens.
+  settings: () => { if (document.visibilityState === 'visible') controls.open(); },
+  'no-settings': () => controls.close(),
 };
 
 /** Returns whether there is a connection to send it on. */
@@ -341,6 +346,8 @@ addEventListener('keydown', event => {
     if (send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] })) edited('');
   }
 });
+
+controls.start({ send, notice });
 
 addEventListener('resize', arrange);
 // Text is laid out for these fonts, so the first picture waits for them.

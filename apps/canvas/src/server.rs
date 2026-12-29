@@ -116,6 +116,8 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "index.html" "text/html; charset=utf-8"
     "style.css" "text/css; charset=utf-8"
     "app.js" "text/javascript; charset=utf-8"
+    "controls.css" "text/css; charset=utf-8"
+    "controls.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
@@ -478,7 +480,9 @@ mod tests {
 
     #[test]
     fn the_page_asks_only_for_files_that_are_served() {
-        let page = include_str!("../web/index.html").to_owned() + include_str!("../web/style.css");
+        let page =
+            [include_str!("../web/index.html"), include_str!("../web/style.css"), include_str!("../web/controls.css")]
+                .concat();
         for name in page.split('"').filter(|part| part.starts_with('/') && part.contains('.')) {
             assert!(FILES.iter().any(|(served, ..)| *served == &name[1..]), "{name} is not served");
         }
