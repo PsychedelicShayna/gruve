@@ -1204,14 +1204,16 @@ struct Prepared {
     ear: Arc<Ear>,
 }
 
-/// `patience` is how long an early turn waits for its final words.
+/// `patience` is how long an early turn waits for its final words. The assistant begins on reported words at once.
 async fn prepare(mode: early::Eager, patience: Duration) -> Prepared {
-    prepare_with(mode, patience, |_, _| None).await
+    prepare_with(mode, patience, Duration::ZERO, |_, _| None).await
 }
 
+/// `settle` is how long reported words have to stand before the assistant begins on them.
 async fn prepare_with(
     mode: early::Eager,
     patience: Duration,
+    settle: Duration,
     voice: impl FnOnce(&Arc<Hub>, &Arc<Ear>) -> Option<Arc<Voice>>,
 ) -> Prepared {
     let hub = Arc::new(Hub::open(None).unwrap());
@@ -1222,7 +1224,7 @@ async fn prepare_with(
     let ear = Arc::new(Ear::default());
     let (asks, heard) = mpsc::unbounded_channel();
     let mut conversation = Conversation::new(hub.clone(), voice(&hub, &ear), Arc::new(Early::new(mode)), connect);
-    conversation.gate.patience = patience;
+    (conversation.gate.patience, conversation.gate.settle) = (patience, settle);
     tokio::spawn(conversation.run(heard));
     let assistant = Assistant { hub: hub.clone(), asks };
     actor.greet().await;
@@ -1461,7 +1463,7 @@ async fn an_early_turn_reads_the_canvas_at_once_until_it_holds_a_call() {
 
 #[tokio::test]
 async fn an_early_answer_of_words_alone_is_shown_and_said_only_after_the_final_words() {
-    let mut canvas = prepare_with(READY, early::PATIENCE, silent_voice).await;
+    let mut canvas = prepare_with(READY, early::PATIENCE, Duration::ZERO, silent_voice).await;
     canvas.arm(1, "How are you");
     let early = canvas.actor.receive().await;
     canvas.actor.send(heard()).await;
@@ -1640,6 +1642,32 @@ async fn words_whose_fuse_was_stopped_are_dropped_and_the_next_ones_prepared() {
     canvas.actor.finish(&second).await;
     while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
     canvas.actor.hears_nothing().await;
+}
+
+#[tokio::test]
+async fn words_have_to_stand_for_a_moment_before_the_assistant_begins_on_them() {
+    let (settle, longer) = (Duration::from_millis(100), Duration::from_millis(300));
+    let mut canvas = prepare_with(READY, early::PATIENCE, settle, |_, _| None).await;
+    // A program types word by word: the end of every word lights the fuse, and the next letter stops it.
+    for (revision, words) in [(1, "Put"), (2, "Put hello"), (3, "Put hello on")] {
+        canvas.arm(revision, words);
+        canvas.withdraw(revision);
+    }
+    tokio::time::sleep(longer).await;
+    canvas.actor.hears_nothing().await;
+    // Words that are sent before they have stood long enough are words like any others, and are not begun on as well.
+    canvas.arm(4, "Put hello on a board");
+    canvas.send(4, "Put hello on a board");
+    let prompt = canvas.actor.receive().await;
+    tokio::time::sleep(longer).await;
+    canvas.actor.hears_nothing().await;
+    canvas.actor.finish(&prompt).await;
+    while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+    // A pause: now it begins, and nothing shows it.
+    canvas.arm(5, "And a note beside it");
+    let early = canvas.actor.receive().await;
+    assert!(early["message"].as_str().unwrap().ends_with("The person says: And a note beside it"), "{early}");
+    assert!(canvas.seen().is_empty());
 }
 
 #[tokio::test]

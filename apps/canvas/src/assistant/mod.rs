@@ -321,8 +321,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(Ask::Early(report, page, ear)) => self.early_report(report, page, ear).await,
                     None => return,
                 },
-                // Part gate: an early turn does not wait for ever for its final words.
-                () = self.gate.expired() => self.drop_early(Why::Expired),
+                // Part gate: words have stood long enough to begin on them, or an early turn waited too long for its
+                // final words.
+                () = self.gate.due() => self.early_due(),
                 event = next_event(&mut self.neopi) => match event {
                     Some(Event::Live(event)) => self.live(event).await,
                     Some(event) => self.hear(event),
