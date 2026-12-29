@@ -120,6 +120,29 @@ test('pasted words stay words, and a pasted picture is taken and placed', async 
   expect(notices).toEqual(['The canvas could not place the picture. Edit 1 is wrong: the surface `s` is full']);
 });
 
+test('pictures pasted one after the other on an empty canvas share one board', async () => {
+  const heard = {};
+  const edits = [];
+  const before = [globalThis.addEventListener, globalThis.fetch];
+  globalThis.addEventListener = (name, listener) => { heard[name] = listener; };
+  let done;
+  const both = new Promise(say => { done = say; });
+  globalThis.fetch = async (address, { body }) => {
+    await null;
+    if (address === '/assets') return { ok: true, status: 200, json: async () => ({ asset: hash('e'), size: [100, 50] }) };
+    if (edits.push(JSON.parse(body)) === 2) done();
+    return { ok: true, status: 200 };
+  };
+  images.start({ front: () => undefined, notice() {}, woke() {} });
+  const paste = () => heard.paste({ preventDefault() {}, clipboardData: { files: [{ type: 'image/png', name: 'image.png' }], getData: () => '' } });
+  paste();
+  paste();
+  await both;
+  [globalThis.addEventListener, globalThis.fetch] = before;
+  expect(edits[0][0].op).toBe('open');
+  expect(edits[1]).toEqual([{ kind: 'image', image: hash('e'), surface: edits[0][0].surface }]);
+});
+
 test('a file name becomes a title only if it says something', () => {
   expect(images.titleOf('budget-chart_final.png')).toBe('budget chart final');
   expect(images.titleOf('Übersicht-Größen.png')).toBe('Übersicht Größen');

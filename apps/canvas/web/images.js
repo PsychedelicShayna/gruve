@@ -83,27 +83,41 @@ export function titleOf(name = '') {
 }
 
 const GAP = 44;
+const fresh = () => `pictures-${Math.random().toString(36).slice(2, 8).padEnd(6, '0')}`;
 /** How wide a picture is with its title, which is given this much even under a small picture. */
 const room = ({ size: [wide], title }) => title ? Math.max(wide, 160) : wide;
 
 /**
  * The edits that put pictures on a surface. Dropped ones go side by side from the point, the first centred on it.
  * Without a point the surface finds the room itself. Without a surface there is a board for them, a new one each
- * time: the canvas does not open again under the same id what was closed or undone.
+ * time: the canvas does not open again under the same id what was closed or undone. `open` names that board.
  */
-export function placing(pictures, { surface, at } = {}) {
+export function placing(pictures, { surface, at, open = fresh() } = {}) {
   let x = at?.[0];
   const edits = pictures.map(({ asset, title }, i) => {
     if (at && i) x += (room(pictures[i - 1]) + room(pictures[i])) / 2 + GAP;
     return { kind: 'image', image: asset, ...(title && { title }), ...(at && { at: [Math.round(x), Math.round(at[1])] }), ...(surface && { surface }) };
   });
-  return surface ? edits : [{ op: 'open', surface: `pictures-${Math.random().toString(36).slice(2, 8).padEnd(6, '0')}`, module: 'board', title: 'Pictures' }, ...edits];
+  return surface ? edits : [{ op: 'open', surface: open, module: 'board', title: 'Pictures' }, ...edits];
 }
 
 // A file that does not say what it is may be a picture. The canvas knows by its bytes.
 const isPicture = file => !file.type || /^image\//.test(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
 
+// The board that is being opened for pictures, while it is: `{ surface, opened }`.
+let opening = null;
+
 async function take(files, target, notice) {
+  // Pictures that come while a board is being opened for earlier ones go on that board, not on one more that hides it.
+  const earlier = !target?.surface && opening;
+  let mine = null;
+  if (!target?.surface && !earlier) {
+    mine = opening = { surface: fresh() };
+    mine.opened = new Promise(say => { mine.say = say; });
+  }
+  let placed = false;
+  if (earlier && await earlier.opened) target = { ...target, surface: earlier.surface };
+  else if (mine) target = { ...target, open: mine.surface };
   const taken = [];
   let problem = '';
   for (const file of files) {
@@ -115,11 +129,16 @@ async function take(files, target, notice) {
   }
   if (taken.length) {
     const response = await fetch('/edit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(placing(taken, target)) }).catch(() => null);
-    if (!response?.ok) {
+    placed = !!response?.ok;
+    if (!placed) {
       const said = response?.status === 422 ? await response.text().catch(() => '') : '';
       // The surface says in the assistant's words what it holds. A person needs to hear where pictures can go.
       problem = said.includes('has no kind `image`') ? 'This canvas cannot hold pictures. A board or a sketch can.' : `The canvas could not place the picture. ${said}`.trim();
     }
+  }
+  if (mine) {
+    mine.say(placed);
+    if (opening === mine) opening = null;
   }
   if (problem) notice(problem, 7000);
 }
