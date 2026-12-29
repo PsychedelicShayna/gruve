@@ -77,12 +77,19 @@ pub fn opened(host: &Host, arguments: &Value, may: impl FnOnce(u64) -> bool) -> 
     };
     match host.hub.library().open_from(&host.hub, id, may) {
         Ok(Came::Overtaken) => (Err(OVERTAKEN.into()), None),
-        Ok(Came::Already) => (Ok(format!("That canvas is open already.\n{}", host.hub.look())), None),
-        Ok(Came::Led(turn)) => {
+        Ok(Came::Already(_)) => (Ok(format!("That canvas is open already.\n{}", host.hub.look())), None),
+        Ok(Came::Led(turn, title)) => {
             // Home has done what it was there for, as when the person opens one.
             host.hub.tell(json!({"type": "do", "what": "no-home"}));
-            let title = crate::library::title(&host.hub.stage()).to_owned();
-            (Ok(format!("Opened {title:?}. {AFTER}\n{}", host.hub.look())), Some(turn))
+            let look = host.hub.look();
+            // Openings only count up, so what was read is of this one if it is still the one that is there.
+            if host.hub.turn() != turn {
+                return (
+                    Ok(format!("Opened {title:?}, and the person has opened another canvas since. {AFTER}")),
+                    Some(turn),
+                );
+            }
+            (Ok(format!("Opened {title:?}. {AFTER}\n{look}")), Some(turn))
         }
         Err(problem) => {
             (Err(format!("{} Nothing was opened. `{LIST}` names the canvases there are.", problem.text())), None)

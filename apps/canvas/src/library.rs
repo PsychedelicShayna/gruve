@@ -89,10 +89,10 @@ impl Problem {
 pub enum Came {
     /// Another opening was there by then, so nothing was opened.
     Overtaken,
-    /// The document was open, so there is no new opening.
-    Already,
-    /// It was opened, and this is the opening, as `Hub::turn` counts them.
-    Led(u64),
+    /// The document was open, so there is no new opening. With its title.
+    Already(String),
+    /// It was opened, and this is the opening, as `Hub::turn` counts them, with the title of what was opened.
+    Led(u64, String),
 }
 
 /// What a person asks of the library in a word.
@@ -277,7 +277,11 @@ impl Library {
 
     /// Opens a document for every viewport. If it cannot be opened, the open one stays as it is. Returns its title.
     pub fn open(&self, hub: &Hub, id: &str) -> Result<String, Problem> {
-        self.open_from(hub, id, |_| true).map(|_| title(&hub.stage()).to_owned())
+        // The title is of what this opened, also if another one is opened right after it.
+        self.open_from(hub, id, |_| true).map(|came| match came {
+            Came::Already(title) | Came::Led(_, title) => title,
+            Came::Overtaken => String::new(),
+        })
     }
 
     /// Opens it for someone who decided at an earlier opening, only if `may` says so of the opening that is there
@@ -287,14 +291,14 @@ impl Library {
         if !may(hub.turn()) {
             return Ok(Came::Overtaken);
         }
-        let mut came = Came::Already;
-        if hub.doc().0 != id {
+        let led = hub.doc().0 != id;
+        if led {
             let opened = self.prepare(id)?;
             hub.switch(opened).map_err(Problem::Unkept)?;
-            came = Came::Led(hub.turn());
         }
         self.chosen.store(true, Relaxed);
-        Ok(came)
+        let title = title(&hub.stage()).to_owned();
+        Ok(if led { Came::Led(hub.turn(), title) } else { Came::Already(title) })
     }
 
     /// The person goes on with the document that is open, which is their choice of it. Nothing is opened for this: if
@@ -626,8 +630,9 @@ mod tests {
         let now = hub.turn();
         assert_eq!(hub.library().open_from(&hub, "main", |turn| turn != now), Ok(Came::Overtaken));
         assert_eq!((hub.doc().0, hub.turn()), (trip.clone(), now));
-        assert_eq!(hub.library().open_from(&hub, &trip, |turn| turn == now), Ok(Came::Already));
-        assert_eq!(hub.library().open_from(&hub, "main", |turn| turn == now), Ok(Came::Led(now + 1)));
+        assert_eq!(hub.library().open_from(&hub, &trip, |turn| turn == now), Ok(Came::Already("Trip".into())));
+        // It says what it opened itself, whatever is opened after it.
+        assert_eq!(hub.library().open_from(&hub, "main", |turn| turn == now), Ok(Came::Led(now + 1, "Budget".into())));
         assert_eq!(hub.doc().0, "main");
         std::fs::remove_dir_all(main.parent().unwrap()).unwrap();
     }
