@@ -348,12 +348,13 @@ talk.start({
   say(text) {
     const all = returned.again(text, { pointed: pointed(), view: shown });
     const sent = [];
-    if (!all.every(words => sent.push(send({ type: 'say', ...words })) && sent.at(-1))) return false;
+    if (!all.every(words => sent.push(send({ type: 'say', ...words, question: asking.question })) && sent.at(-1))) return false;
     returned.forget();
+    asking.words('');
     // The server answers only what reached it.
     return sent.every(how => how === 'here') ? 'here' : true;
   },
-  edited,
+  edited(text) { asking.words(text); edited(text); },
   /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {
     if (!busy && [...views.values()].some(view => view.pointed.size)) point({});

@@ -2,7 +2,8 @@
 // The server writes the question and decides. This only shows it, and carries the answer back.
 //
 // It can be answered by saying or typing "yes", "always", "no" or "never" as the only words, which the server hears,
-// or with one key: Enter for yes, Shift and Enter for always, Escape for no.
+// or with one key: Enter for yes, Shift and Enter for always, Escape for no. Words answer only the question that was
+// shown when they began, so the page says which one that was.
 
 const ANSWERS = [['once', 'Yes', 'enter'], ['always', 'Always', 'shift enter'], ['no', 'No', 'esc']];
 /** A key or a click that was on its way when the question appeared was not meant for it. */
@@ -11,10 +12,24 @@ const SETTLED = 600;
 const LAYER = 40;
 
 let current = null, box = null;
+/** The question that was shown when the words in the composer began: `null` for none, `undefined` without words. */
+let begun;
 let send = () => false;
 
 export const asking = {
   get open() { return Boolean(current); },
+
+  /**
+   * The person has changed the words to `text`. Dictated words arrive late, so what counts is what was on the screen
+   * when the first of them came, and not what is there when they are sent.
+   */
+  words(text) {
+    if (text === '') begun = undefined;
+    else if (begun === undefined) begun = current?.id ?? null;
+  },
+
+  /** The question the words in the composer can answer, if one was shown when they began. */
+  get question() { return begun ?? undefined; },
 
   /** `by` sends a message to the server. */
   hear(message, by) {

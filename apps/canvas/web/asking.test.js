@@ -139,3 +139,26 @@ test('other messages are not for it', () => {
   asking.hear({ type: 'permissions', grants: {} }, send);
   expect(question()).toBeUndefined();
 });
+
+test('words can answer only the question that was shown when they began', () => {
+  // Without words, and with words that began before any question, there is none to answer.
+  expect(asking.question).toBeUndefined();
+  asking.words('make it');
+  ask(7);
+  asking.words('make it red');
+  expect(asking.question).toBeUndefined();
+  // Words that begin under a question are for that one, also when the next has taken its place by the time they go.
+  asking.words('');
+  asking.words('y');
+  asking.words('yes');
+  expect(asking.question).toBe(7);
+  asking.hear({ type: 'ask', id: 7, done: true }, send);
+  ask(8);
+  expect(asking.question).toBe(7);
+  // Once they are sent or taken back, the next words begin anew.
+  asking.words('');
+  expect(asking.question).toBeUndefined();
+  asking.words('no');
+  expect(asking.question).toBe(8);
+  asking.words('');
+});
