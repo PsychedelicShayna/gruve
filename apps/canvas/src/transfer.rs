@@ -26,7 +26,7 @@ pub struct Carried {
     /// The ids of the things that were asked for. All things of the surface, if none were named.
     pub asked: Vec<String>,
     /// The ids of things that were not asked for and came along, because one that was asked for is anchored to them:
-    /// the column of a task, the group of a card.
+    /// the column of a task, the ends of a link, the cards of a group.
     pub along: Vec<String>,
     /// The pictures these things show, by their hashes. Their files have to be where the other canvas keeps its own.
     pub pictures: Vec<String>,
@@ -127,12 +127,20 @@ pub fn carry(stage: &Stage, surface: &str, things: Option<&[String]>) -> Result<
     Ok(Carried { surface: taken, shown, asked, along, pictures })
 }
 
-/// The things a thing cannot be without, by their ids: those it is anchored to, and those its place is described by.
+/// The things a thing cannot be without, by their ids: those it is anchored to, those it is made of, and those its
+/// place is described by.
 fn needs(surface: &Surface, thing: &Thing) -> Result<Vec<String>, String> {
     let kind = surface.kind(&thing.kind)?;
     let mut names: Vec<String> = thing.anchors(kind).into_iter().map(str::to_owned).collect();
     for field in kind.fields {
-        let Some(value) = thing.props.get(field.name).filter(|value| value.is_string()) else { continue };
+        let Some(value) = thing.props.get(field.name) else { continue };
+        // What a thing is made of, such as the cards of a group: without them it would arrive with nothing in it.
+        if let (Type::Refs, Some(held)) = (&field.kind, value.as_array()) {
+            names.extend(held.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+        if !value.is_string() {
+            continue;
+        }
         match field.kind {
             Type::Spot => names.extend(Spot::parse(value).iter().flat_map(Spot::neighbours).map(str::to_owned)),
             Type::Place => names.extend(Place::parse(value).iter().flat_map(Place::neighbours).map(str::to_owned)),
@@ -396,6 +404,19 @@ mod tests {
     }
 
     #[test]
+    fn a_group_comes_with_what_is_in_it_and_a_move_of_it_leaves_those_where_they_were() {
+        let from = sign_up();
+        let carried = carry(&from, "s", Some(&named(&["both"]))).unwrap();
+        assert_eq!((carried.asked.clone(), carried.along.clone()), (named(&["both"]), named(&["form", "confirm"])));
+        assert_eq!(carried.surface.thing("both").unwrap().props["of"], json!(["form", "confirm"]));
+        let landed = land(&travel(), &Names::of(&travel()), &carried).unwrap();
+        arrived(&landed.stage, &landed.surface, &carried).unwrap();
+        // Only the group was asked for, so only the group goes: its cards are in both places.
+        let left = without(&from, &carried, false).unwrap();
+        assert_eq!(ids(left.surface("s").unwrap()), ["form", "confirm", "then", "why"]);
+    }
+
+    #[test]
     fn a_move_that_would_take_what_did_not_cross_is_refused() {
         let from = week();
         // The column alone: taking it away would take its two tasks, which did not cross.
@@ -421,10 +442,10 @@ mod tests {
     fn things_taken_out_of_a_surface_lose_only_the_links_that_lost_an_end() {
         let from = sign_up();
         let carried = carry(&from, "s", Some(&named(&["form", "why", "both"]))).unwrap();
-        assert!(carried.along.is_empty());
-        assert_eq!(ids(&carried.surface), ["form", "why", "both"]);
-        // The group holds what came of it.
-        assert_eq!(carried.surface.thing("both").unwrap().props["of"], json!(["form"]));
+        // The group is whole where it arrives, so the card of it that was not named comes along. Their link does not.
+        assert_eq!(carried.along, named(&["confirm"]));
+        assert_eq!(ids(&carried.surface), ["form", "confirm", "why", "both"]);
+        assert_eq!(carried.surface.thing("both").unwrap().props["of"], json!(["form", "confirm"]));
         // A link asked for by itself brings both its ends.
         let carried = carry(&from, "s", Some(&named(&["then"]))).unwrap();
         assert_eq!((&carried.asked, &carried.along), (&named(&["then"]), &named(&["form", "confirm"])));
