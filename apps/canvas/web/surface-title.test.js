@@ -21,7 +21,7 @@ test('a module the page does not know yet shows under its own name', () => {
 
 test('the kind stands beside the title', () => {
   const h1 = heading({ title: 'Budget', module: 'chart' }, doc);
-  expect([h1.tag, h1.textContent]).toEqual(['h1', 'Budget']);
+  expect([h1.tag, h1.textContent]).toEqual(['h1', 'Budget ']);
   expect(h1.children.map(c => [c.tag, c.className, c.textContent])).toEqual([['small', 'kind', 'chart']]);
   expect(h1.children[0].attributes['aria-label']).toBe('chart surface');
 });
@@ -33,5 +33,6 @@ test('a surface without a title still says what kind it is', () => {
 });
 
 test('a surface without a module gets a plain heading', () => {
+  expect(heading({ title: 'Form' }, doc).textContent).toBe('Form');
   expect(heading({ title: 'Form' }, doc).children).toEqual([]);
 });

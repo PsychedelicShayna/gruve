@@ -11,8 +11,9 @@ export function kind(module) {
 /** One heading per surface, also for a surface without a title: the kind is then all it says. */
 export function heading({ title, module }, doc = document) {
   const h1 = doc.createElement('h1');
-  h1.textContent = title ?? '';
   const word = kind(module);
+  // The space lets the line break before the kind, and keeps the two apart when the heading is read as text.
+  h1.textContent = title && word ? `${title} ` : title ?? '';
   if (word) {
     const label = Object.assign(doc.createElement('small'), { className: title ? 'kind' : 'kind alone', textContent: word });
     label.setAttribute('aria-label', `${word} surface`);
