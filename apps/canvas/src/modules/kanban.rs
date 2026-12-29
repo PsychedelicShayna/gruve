@@ -157,16 +157,40 @@ impl Module for Kanban {
         Scene { bounds, dots: false, nodes, space: None }
     }
 
-    /// Dropping a task anywhere over a column, or below it, puts it there.
+    /// Dropping a task anywhere over a column, or below it, puts it there. A column goes to the slot it is dropped in,
+    /// and its tasks come along, because they are placed by their column.
     fn gesture(&self, surface: &Surface, id: &str, gesture: Gesture) -> Vec<Value> {
-        let Gesture::Move(to) = gesture;
-        if surface.thing(id).is_none_or(|t| t.kind != "task") {
-            return vec![];
+        let Gesture::Move(to) = gesture else { return vec![] };
+        match surface.thing(id).map(|t| t.kind.as_str()) {
+            Some("task") => {
+                let away = |c: &Thing| c.pos.map_or(f32::MAX, |p| (p[0] - to[0]).abs());
+                let columns = surface.things.iter().filter(|t| t.kind == "column");
+                let nearest = columns.min_by(|a, b| away(a).total_cmp(&away(b)));
+                nearest
+                    .map(|column| json!({"op": "set", "id": id, "column": column.id, "at": to}))
+                    .into_iter()
+                    .collect()
+            }
+            // Columns are in the order of their middles, and a column is held by its corner.
+            Some("column") => vec![json!({"op": "set", "id": id, "at": [to[0] + WIDTH / 2.0, 0.0]})],
+            _ => vec![],
         }
-        let away = |c: &Thing| c.pos.map_or(f32::MAX, |p| (p[0] - to[0]).abs());
-        let columns = surface.things.iter().filter(|t| t.kind == "column");
-        let nearest = columns.min_by(|a, b| away(a).total_cmp(&away(b)));
-        nearest.map(|column| json!({"op": "set", "id": id, "column": column.id, "at": to})).into_iter().collect()
+    }
+
+    /// A column is painted from its top left corner.
+    fn anchor(&self, surface: &Surface, id: &str) -> Option<[f32; 2]> {
+        let thing = surface.thing(id)?;
+        let [x, y] = thing.pos?;
+        Some(if thing.kind == "column" { [x - WIDTH / 2.0, 0.0] } else { [x, y] })
+    }
+
+    /// Tasks go with tasks and columns with columns: a task that moved as far as its column would leave it.
+    fn together(&self, surface: &Surface, id: &str, other: &str) -> bool {
+        surface.thing(id).map(|t| &t.kind) == surface.thing(other).map(|t| &t.kind)
+    }
+
+    fn handle(&self, _surface: &Surface, thing: &Thing) -> Option<&'static str> {
+        (thing.kind == "column").then_some("move")
     }
 }
 
@@ -688,7 +712,6 @@ mod tests {
         let drop = |to| after(&stage, Value::Array(Kanban.gesture(surface, "b", Gesture::Move(to))));
         assert_eq!(order(&drop([x + 90.0, y - 20.0]), "done"), "bd");
         assert_eq!(order(&drop([x + 900.0, y + 5000.0]), "done"), "db");
-        assert!(Kanban.gesture(surface, "todo", Gesture::Move([0.0, 0.0])).is_empty());
     }
 
     #[test]
@@ -720,5 +743,36 @@ mod tests {
         assert!(area("a").bottom() < area("b").y && area("b").bottom() < area("c").y);
         assert!(area("c").bottom() < area("todo").bottom());
         assert_eq!(area("todo").h, area("done").h);
+    }
+
+    /// The columns from left to right.
+    fn columns(stage: &Stage) -> String {
+        let surface = stage.current().unwrap();
+        let mut columns: Vec<_> = surface.things.iter().filter(|t| t.kind == "column").collect();
+        columns.sort_by(|a, b| a.pos.unwrap()[0].total_cmp(&b.pos.unwrap()[0]));
+        columns.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_column_goes_to_the_slot_it_is_dropped_in_and_its_tasks_come_along() {
+        let stage = plan();
+        let surface = stage.current().unwrap();
+        let (before, tasks) = (columns(&stage), [order(&stage, "todo"), order(&stage, "done")]);
+        let names: Vec<&str> = before.split(' ').collect();
+        let (first, last) = (names[0], names[names.len() - 1]);
+        let corner = |id: &str| Kanban.anchor(surface, id).unwrap();
+        assert_eq!(Kanban.handle(surface, surface.thing(first).unwrap()), Some("move"));
+        assert_eq!(Kanban.handle(surface, surface.thing("a").unwrap()), None);
+        // Dropped a little to the right of the last column, the first one is the last.
+        let edits = Kanban.gesture(surface, first, Gesture::Move([corner(last)[0] + 40.0, 90.0]));
+        let moved = after(&stage, json!(edits));
+        let now = columns(&moved);
+        assert!(now.ends_with(first) && now.starts_with(last), "{now}");
+        assert_ne!(now, before);
+        assert_eq!([order(&moved, "todo"), order(&moved, "done")], tasks);
+        // Let go where it was, nothing changes.
+        let edits = Kanban.gesture(surface, first, Gesture::Move(corner(first)));
+        assert_eq!(columns(&after(&stage, json!(edits))), before);
+        assert!(Kanban.gesture(surface, first, Gesture::Resize([10.0, 10.0])).is_empty());
     }
 }

@@ -18,6 +18,9 @@ const GAP: f32 = 36.0;
 /// The room between an arrow and what it connects, and the least length of one.
 const CLEAR: f32 = 12.0;
 const SHORTEST: f32 = 28.0;
+/// The sides a pointer can give a box or an oval: still something to take hold of, and still on one canvas.
+const SMALLEST: f32 = 28.0;
+const LARGEST: f32 = 4000.0;
 /// How big the words in a shape are: the first that fits into the size it was given.
 const SIZES: [f32; 8] = [25.0, 22.0, 19.0, 16.0, 14.0, 12.0, 10.5, 9.0];
 /// The distance between the lines of a scribbled fill.
@@ -148,13 +151,31 @@ impl Module for Sketch {
         Scene { bounds: Rect::around(areas).unwrap_or_default(), dots: false, nodes, space: None }
     }
 
-    /// The way is a whole number, so that every part goes exactly as far, also one that is a path.
+    /// The way is a whole number, so that every part goes exactly as far, also one that is a path. A new size is for
+    /// the shapes that have one; what is drawn on them stays as it is.
     fn gesture(&self, surface: &Surface, id: &str, gesture: Gesture) -> Vec<Value> {
-        let Gesture::Move(to) = gesture;
-        let Some(from) = surface.thing(id).and_then(|t| t.pos) else { return vec![] };
-        let to = [0, 1].map(|i| from[i] + (to[i] - from[i]).round());
-        vec![json!({"op": "set", "id": id, "at": to})]
+        let Some(thing) = surface.thing(id) else { return vec![] };
+        match gesture {
+            Gesture::Move(to) => {
+                let Some(from) = thing.pos else { return vec![] };
+                let to = [0, 1].map(|i| from[i] + (to[i] - from[i]).round());
+                vec![json!({"op": "set", "id": id, "at": to})]
+            }
+            Gesture::Resize(size) if sized(thing) => {
+                vec![json!({"op": "set", "id": id, "size": size.map(|side| side.round().clamp(SMALLEST, LARGEST))})]
+            }
+            Gesture::Resize(_) => vec![],
+        }
     }
+
+    fn handle(&self, _surface: &Surface, thing: &Thing) -> Option<&'static str> {
+        sized(thing).then_some("size")
+    }
+}
+
+/// Whether a shape has a width and a height that can be given.
+fn sized(thing: &Thing) -> bool {
+    matches!(thing.kind.as_str(), "box" | "oval")
 }
 
 /// Gives every shape its centre. Parts follow what they are on, unless the same batch places them.
@@ -891,5 +912,25 @@ mod tests {
     fn something_without_a_place_is_put_beside_the_rest() {
         let stage = house().apply(&[json!({"kind": "box", "id": "shed", "text": "shed"})]).unwrap().stage;
         assert!(pos(&stage, "shed")[0] > 570.0);
+    }
+
+    #[test]
+    fn a_box_takes_a_new_size_and_keeps_its_place_and_its_parts() {
+        let before = house();
+        let surface = before.current().unwrap();
+        let edits = Sketch.gesture(surface, "house", Gesture::Resize([410.4, 3.0]));
+        assert_eq!(edits, [json!({"op": "set", "id": "house", "size": [410.0, 28.0]})]);
+        let after = before.apply(&edits).unwrap().stage;
+        let thing = |stage: &Stage, id: &str| stage.current().unwrap().thing(id).unwrap().clone();
+        assert_eq!(thing(&after, "house").pos, thing(&before, "house").pos);
+        assert_eq!(thing(&after, "roof"), thing(&before, "roof"));
+        let area = node(&after, "house").area;
+        assert_eq!([area.w, area.h], [410.0, 28.0]);
+        // Words, drawn lines and arrows are as big as what they say.
+        for id in ["roof", "name", "a"] {
+            assert!(Sketch.gesture(surface, id, Gesture::Resize([200.0, 200.0])).is_empty(), "{id}");
+            assert_eq!(Sketch.handle(surface, surface.thing(id).unwrap()), None);
+        }
+        assert_eq!(Sketch.handle(surface, surface.thing("knob").unwrap()), Some("size"));
     }
 }

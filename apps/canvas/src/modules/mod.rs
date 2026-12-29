@@ -21,6 +21,8 @@ use crate::stage::{Surface, Thing};
 pub enum Gesture {
     /// Dropped with its centre at this point.
     Move([f32; 2]),
+    /// Pulled at a corner until it is this wide and this high. Its centre stays.
+    Resize([f32; 2]),
 }
 
 pub trait Module: Sync {
@@ -70,7 +72,30 @@ pub trait Module: Sync {
     fn gesture(&self, _surface: &Surface, id: &str, gesture: Gesture) -> Vec<Value> {
         match gesture {
             Gesture::Move(to) => vec![json!({"op": "set", "id": id, "at": to})],
+            Gesture::Resize(_) => vec![],
         }
+    }
+
+    /// The point of a thing that a `Move` puts somewhere: where its node is. `None` for what has no place of its own.
+    fn anchor(&self, surface: &Surface, id: &str) -> Option<[f32; 2]> {
+        surface.thing(id)?.pos
+    }
+
+    /// The edits that move a thing by this much and do nothing else, for when it goes along with others.
+    fn carry(&self, surface: &Surface, id: &str, by: [f32; 2]) -> Vec<Value> {
+        let to = self.anchor(surface, id).map(|at| [at[0] + by[0], at[1] + by[1]]);
+        to.map(|to| self.gesture(surface, id, Gesture::Move(to))).unwrap_or_default()
+    }
+
+    /// Whether two things can be moved in one go. Where a place means an order, only things of one kind can.
+    fn together(&self, _surface: &Surface, _id: &str, _other: &str) -> bool {
+        true
+    }
+
+    /// What a pointer can do with a thing once it is pointed at, beyond the drag its node allows: `"move"` for one
+    /// that is otherwise only a target, `"size"` for one that can be made larger and smaller.
+    fn handle(&self, _surface: &Surface, _thing: &Thing) -> Option<&'static str> {
+        None
     }
 }
 

@@ -3,6 +3,7 @@
 mod assistant;
 mod embed;
 mod hub;
+mod interact;
 mod modules;
 mod names;
 mod news;
