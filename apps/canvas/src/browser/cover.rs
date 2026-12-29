@@ -1,7 +1,12 @@
 //! Part cover: hiding the pages, and never showing a picture from before that.
 //!
-//! The spine built what is here so that one tile can be covered and revealed. The part makes it complete: every way a
-//! window can come and go, the hands taken away, and the proof that no older picture is ever shown.
+//! Covered is the rule. A page starts covered, a window that comes in finds every page covered, and when the last
+//! window has gone every page is covered again, so that nothing of a page stays in memory with nobody looking. Whether
+//! a page is covered is one fact for the whole canvas and not one per window: a page that one window reveals is shown in
+//! every window that was let in. That is why a window that comes in covers the pages for the others as well.
+//!
+//! Every cover begins a new generation. A picture carries the generation it was taken under, and [`Cover::shows`] lets
+//! only the page's own generation through, so a picture from before a cover is shown nowhere, wherever it was by then.
 
 use super::{Browser, Refusal, Stage, Viewer, hands};
 
@@ -39,7 +44,8 @@ pub fn cover(browser: &Browser, page: Option<&str>) -> Result<(), Refusal> {
     if let Some(page) = page {
         browser.see(page, |_| ())?;
     }
-    hands::release(browser, page);
+    // Covered first: from here on no picture of these pages is shown, also none of the stream to the hands. Only then
+    // are the hands taken away, which finds the page covered and so takes no still of it.
     browser.change_all(|p| {
         if page.is_none_or(|name| name == p.site.name) {
             p.cover.cover();
@@ -50,17 +56,25 @@ pub fn cover(browser: &Browser, page: Option<&str>) -> Result<(), Refusal> {
             }
         }
     });
+    hands::release(browser, page);
     Ok(())
 }
 
 /// A window has enrolled, for the first time or again after it lost its connection. It starts with every page covered,
-/// and so do the others: whoever opens a window may not be who was looking before.
-pub fn enrolled(browser: &Browser, _viewer: &Viewer) {
+/// and so do the others: whoever opens a window may not be who was looking before, and a page that stayed revealed for
+/// one window would be shown in the new one at its next picture.
+pub fn enrolled(browser: &Browser, viewer: &Viewer) {
+    browser.heard.came(viewer.id());
     let _ = cover(browser, None);
 }
 
-/// A window has gone. skeleton: the part decides what that covers (the last window leaving covers everything).
-pub fn left(_browser: &Browser, _viewer: &Viewer) {}
+/// A window has gone. While another one is still there the pages stay as they are for it. When it was the last, every
+/// page is covered: nobody is looking, and the next window to come would cover them anyway.
+pub fn left(browser: &Browser, viewer: &Viewer) {
+    if browser.heard.went(viewer.id()) {
+        let _ = cover(browser, None);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -104,5 +118,65 @@ mod tests {
         );
         assert!(browser.show(still(0)).is_none() && browser.show(still(1)).is_none());
         assert_eq!(cover(&browser, Some("elsewhere")), Err(Refusal::NoPage("elsewhere".into())));
+    }
+
+    fn still(generation: u64) -> Frame {
+        Frame {
+            page: "docs".into(),
+            generation,
+            document: 1,
+            n: 0,
+            size: SIZE,
+            live: false,
+            kind: "image/jpeg",
+            bytes: vec![1],
+        }
+    }
+
+    /// A window that came through the door.
+    fn comes(browser: &Browser) -> Viewer {
+        let (viewer, _own) = window(browser);
+        enrolled(browser, &viewer);
+        viewer
+    }
+
+    #[tokio::test]
+    async fn the_last_window_that_leaves_covers_everything() {
+        let (browser, _peer) = on();
+        let (first, second) = (comes(&browser), comes(&browser));
+        browser.change("docs", |p| p.cover.covered = false).unwrap();
+        let generation = browser.see("docs", |p| p.cover.generation).unwrap();
+        assert!(browser.show(still(generation)).is_some());
+        // Somebody is still looking: the page stays as it is for them.
+        browser.leave(&first);
+        assert_eq!(browser.see("docs", |p| (p.cover.covered, p.still.is_some())), Ok((false, true)));
+        // Nobody is: nothing of the page stays in memory, and a picture on its way is too old.
+        browser.leave(&second);
+        assert_eq!(
+            browser.see("docs", |p| (p.cover, p.still.is_some())),
+            Ok((Cover { generation: generation + 1, covered: true }, false))
+        );
+        assert!(browser.show(still(generation)).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_window_that_comes_back_starts_covered() {
+        let (browser, _peer) = on();
+        let (stays, comes_back) = (comes(&browser), comes(&browser));
+        browser.change("docs", |p| p.cover.covered = false).unwrap();
+        let generation = browser.see("docs", |p| p.cover.generation).unwrap();
+        assert!(browser.show(still(generation)).is_some());
+        browser.leave(&comes_back);
+        let again = comes(&browser);
+        // What it is told first says covered, and no picture from before is shown to anyone any more.
+        let told: serde_json::Value = serde_json::from_str(&browser.told()).unwrap();
+        assert_eq!((&told["pages"][0]["covered"], &told["pages"][0]["at"]), (&true.into(), &serde_json::Value::Null));
+        assert!(browser.show(still(generation)).is_none());
+        // Leaving in any order ends covered, and a window that never came through the door counts as none.
+        browser.change("docs", |p| p.cover.covered = false).unwrap();
+        browser.leave(&stays);
+        assert_eq!(browser.see("docs", |p| p.cover.covered), Ok(false));
+        browser.leave(&again);
+        assert_eq!(browser.see("docs", |p| p.cover.covered), Ok(true));
     }
 }
