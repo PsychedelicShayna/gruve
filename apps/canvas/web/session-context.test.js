@@ -134,3 +134,28 @@ test('a line that was just begun is not taken away by news, and what is saved me
   expect(draft.news('A\nvoice\nmine\nmore', 'A\nvoice\nmine')).toBe(null);
   expect(draft.settled('A\nvoice\nmine', true, 'A\nvoice\nmine')).toBe('A\nvoice\nmine\nmore');
 });
+
+test('a line that a merged save brought into the area stays forgotten or taken out when that save was refused', () => {
+  const draft = drafting();
+  draft.news('A', '');
+  expect(draft.news('A\nvoice', 'A\nmine')).toBe(null);
+  expect(draft.commit('A\nmine')).toBe('A\nmine\nvoice');
+  draft.settled('A\nmine\nvoice', false, 'A\nmine\nvoice');
+  // It is forgotten by voice, and the typing is corrected: the line does not come back.
+  expect(draft.news('A', 'A\nmine\nvoice')).toBe(null);
+  expect(draft.commit('A\nbetter\nvoice')).toBe('A\nbetter');
+  // The same when the news comes before the answer of the first save.
+  const early = drafting();
+  early.news('A', '');
+  early.news('A\nvoice', 'A\nmine');
+  expect(early.commit('A\nmine')).toBe('A\nmine\nvoice');
+  early.news('A', 'A\nmine\nvoice');
+  expect(early.commit('A\nbetter\nvoice')).toBe('A\nbetter');
+  // Taking the line out of the area after a refusal makes the text shorter: it is not put in again.
+  const long = drafting();
+  long.news('A', '');
+  long.news('A\nvoice', 'A\nmine');
+  expect(long.commit('A\nmine')).toBe('A\nmine\nvoice');
+  long.settled('A\nmine\nvoice', false, 'A\nmine\nvoice');
+  expect(long.commit('A\nmine')).toBe('A\nmine');
+});

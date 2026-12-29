@@ -66,12 +66,14 @@ export function merged(base, mine, theirs, asked = []) {
  */
 export function drafting() {
   // The saved text the area's own began from, the saved text now, and the saves that are not answered yet, the
-  // oldest first: their text, and how much news there had been when they were asked for.
-  let base = '', latest = '', seen = 0;
+  // oldest first: their text, and how much news there had been when they were asked for. `known` is the saved text
+  // that the area has taken in, which a save that was merged did also when it is refused: a line of it that is
+  // gone from the area was taken out there, and one that is forgotten later is not typing.
+  let base = '', known = '', latest = '', seen = 0;
   const asked = [];
   const show = value => {
     if (asked.length || value.trim() !== base) return null;
-    base = latest;
+    base = known = latest;
     // A new line that was just begun is typing too.
     const shown = latest + value.slice(value.trimEnd().length);
     return shown === value ? null : shown;
@@ -87,7 +89,8 @@ export function drafting() {
     commit(value) {
       const mine = value.trim();
       if (mine === (asked.at(-1)?.text ?? base)) return null;
-      const text = merged(base, mine, latest, asked.map(save => save.text));
+      const text = merged(known, mine, latest, asked.map(save => save.text));
+      known = latest;
       asked.push({ text, seen });
       return text;
     },
@@ -100,6 +103,8 @@ export function drafting() {
       if (at < 0) return null;
       if (saved) {
         base = text;
+        // The area began from it. Under a later save that is still open, it has taken in more than that.
+        known = at === asked.length - 1 ? text : `${known}\n${text}`;
         // Without news since, this is the saved text as far as anyone here knows.
         if (asked[at].seen === seen) latest = text;
       }
