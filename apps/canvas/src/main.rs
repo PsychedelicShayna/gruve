@@ -2,6 +2,7 @@
 
 mod assistant;
 mod hub;
+mod library;
 mod modules;
 mod names;
 mod news;
@@ -28,8 +29,9 @@ gruve-canvas: a viewport a voice assistant can paint on while you talk to it
 usage: gruve-canvas [options]
 
   --port N             listen on 127.0.0.1:N (default 8790)
-  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json)
-  --no-file            do not save anything
+  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json);
+                       further canvases are kept in the folder `canvases` beside it
+  --no-file            do not save anything, and have one canvas only
   --assistant PROGRAM  NeoPi or OMP (default: the first of npi-nightly, npi, neopi and omp on PATH)
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
@@ -95,7 +97,10 @@ async fn main() -> anyhow::Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
-    let hub = Arc::new(hub::Hub::open(options.file)?);
+    let library = Arc::new(library::Library::beside(options.file)?);
+    // The canvas that was changed last, and Home offers the others.
+    let opened = library.resume()?;
+    let hub = Arc::new(hub::Hub::with(library, opened));
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
     let listener =
         tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;

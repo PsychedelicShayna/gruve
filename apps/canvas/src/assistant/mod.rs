@@ -152,6 +152,10 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             }
             true
         }
+        Action::Library(ask) => {
+            crate::library::at_once(hub, ask);
+            true
+        }
         Action::Stop => unreachable!("filtered above"),
     };
     if !moved {

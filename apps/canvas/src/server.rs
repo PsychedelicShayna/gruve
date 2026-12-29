@@ -65,6 +65,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/look", get(look))
         .route("/say", post(say))
         .route("/guide", get(async || modules::guide()))
+        .merge(crate::library::routes())
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
         .with_state(app)
