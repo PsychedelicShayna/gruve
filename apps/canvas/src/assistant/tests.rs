@@ -697,6 +697,12 @@ fn instant_words_need_no_assistant() {
     assert!(at_once(&hub, "Undo that.", &[]));
     assert!(hub.stage().surfaces.is_empty());
     assert!(!at_once(&hub, "stop", &[]) && !at_once(&hub, "hello", &[]));
+    // Strokes are taken back here, with no page that would have to do it.
+    hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+    let stroke = json!({"id": "1", "surface": "t", "color": "leaf", "zoom": 1, "points": [[0, 0]]});
+    crate::laser::hear(&hub, serde_json::from_value(stroke).unwrap()).unwrap();
+    assert!(hub.marks.waiting(&hub.view()) && at_once(&hub, "wipe the laser", &[]));
+    assert!(!hub.marks.waiting(&hub.view()));
 }
 
 #[tokio::test]
@@ -981,6 +987,28 @@ async fn live_words_learn_what_they_are_about_before_they_change_it() {
     let (seen, _) = actor.call_tool(LOOK, json!({})).await;
     assert!(seen.contains("points at #1 `a`") && seen.contains("text:\"Hello\""), "{seen}");
     assert!(!actor.call_tool(PAINT, red()).await.1);
+}
+
+#[tokio::test]
+async fn a_live_look_tells_a_stroke_of_the_laser_pointer_once() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    let (caller, _own) = call_up(&assistant, &mut actor).await;
+    let stroke = json!({"id": "1", "surface": "s", "color": "leaf", "zoom": 1, "points": [[0, 0]]});
+    crate::laser::hear(&hub, serde_json::from_value(stroke).unwrap()).unwrap();
+    actor.delegate("What is this?").await;
+    let (seen, _) = actor.call_tool(LOOK, json!({})).await;
+    assert!(seen.contains("with the laser pointer") && seen.contains("1. green: a point"), "{seen}");
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+
+    // The next words are about something else. Looking describes the view anew, and the stroke is not news again.
+    assistant.point(vec![Pointed { surface: "s".into(), id: "a".into(), part: None }], caller);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor.delegate("And this?").await;
+    let (seen, _) = actor.call_tool(LOOK, json!({})).await;
+    assert!(seen.contains("points at #1 `a`") && !seen.contains("laser pointer"), "{seen}");
 }
 
 #[tokio::test]

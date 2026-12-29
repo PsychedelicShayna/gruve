@@ -392,8 +392,14 @@ impl Hub {
 
     /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
-        self.sight.forget();
         self.marks.forget().into_iter().for_each(|again| self.tell(again));
+        self.describe_anew();
+    }
+
+    /// For an assistant that wants everything in view described and has missed nothing: a stroke of the laser pointer
+    /// is something that happened, and it stays told.
+    pub fn describe_anew(&self) {
+        self.sight.forget();
         self.state().known = None;
     }
 
