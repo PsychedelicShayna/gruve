@@ -84,6 +84,17 @@ impl Problem {
     }
 }
 
+/// What came of an opening that was only wanted from certain openings.
+#[derive(Debug, PartialEq)]
+pub enum Came {
+    /// Another opening was there by then, so nothing was opened.
+    Overtaken,
+    /// The document was open, so there is no new opening. With its title.
+    Already(String),
+    /// It was opened, and this is the opening, as `Hub::turn` counts them, with the title of what was opened.
+    Led(u64, String),
+}
+
 /// What a person asks of the library in a word.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
@@ -223,6 +234,18 @@ impl Library {
 
     /// What Home shows: every document, the one changed last first, each with the number it is called by.
     pub fn list(&self, hub: &Hub) -> Value {
+        let (list, openable) = self.found(hub);
+        *self.listed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = openable;
+        list
+    }
+
+    /// The same list for whoever only reads it, such as the assistant: the numbers a person goes by stay as they are.
+    pub fn read(&self, hub: &Hub) -> Value {
+        self.found(hub).0
+    }
+
+    /// Every document, and those of them that can be opened, in the order of their numbers.
+    fn found(&self, hub: &Hub) -> (Value, Vec<String>) {
         let (active, _) = hub.doc();
         let mut found: Vec<(String, u64, Result<Stage, String>)> = Vec::new();
         for (id, path, time) in self.files() {
@@ -240,8 +263,7 @@ impl Library {
         let entries = found.iter().enumerate().map(|(i, (id, time, stage))| entry(id, i + 1, *time, stage));
         let canvases: Vec<Value> = entries.collect();
         let home = openable.len() > 1 && !self.chosen.load(Relaxed);
-        *self.listed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = openable;
-        json!({"active": active, "home": home, "create": self.main.is_some(), "canvases": canvases})
+        (json!({"active": active, "home": home, "create": self.main.is_some(), "canvases": canvases}), openable)
     }
 
     /// The document a spoken number means: the one that stood there in the list that was given out last.
@@ -255,13 +277,28 @@ impl Library {
 
     /// Opens a document for every viewport. If it cannot be opened, the open one stays as it is. Returns its title.
     pub fn open(&self, hub: &Hub, id: &str) -> Result<String, Problem> {
+        // The title is of what this opened, also if another one is opened right after it.
+        self.open_from(hub, id, |_| true).map(|came| match came {
+            Came::Already(title) | Came::Led(_, title) => title,
+            Came::Overtaken => String::new(),
+        })
+    }
+
+    /// Opens it for someone who decided at an earlier opening, only if `may` says so of the opening that is there
+    /// now. That is asked where no other opening can come in between, and the opening it led to is read there too.
+    pub fn open_from(&self, hub: &Hub, id: &str, may: impl FnOnce(u64) -> bool) -> Result<Came, Problem> {
         let _turn = self.turning.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if hub.doc().0 != id {
+        if !may(hub.turn()) {
+            return Ok(Came::Overtaken);
+        }
+        let led = hub.doc().0 != id;
+        if led {
             let opened = self.prepare(id)?;
             hub.switch(opened).map_err(Problem::Unkept)?;
         }
         self.chosen.store(true, Relaxed);
-        Ok(title(&hub.stage()).to_owned())
+        let title = title(&hub.stage()).to_owned();
+        Ok(if led { Came::Led(hub.turn(), title) } else { Came::Already(title) })
     }
 
     /// The person goes on with the document that is open, which is their choice of it. Nothing is opened for this: if
@@ -581,6 +618,23 @@ mod tests {
         hub.library().open(&hub, &two).unwrap();
         assert_eq!(hub.stage().current().unwrap().things.len(), 1);
         done(&main);
+    }
+
+    #[test]
+    fn an_opening_that_is_only_wanted_from_another_opening_opens_nothing() {
+        let main = scratch("from");
+        let hub = start(&main);
+        hub.edit(&board("Budget")).unwrap();
+        let trip = hub.library().create(&hub).unwrap();
+        hub.edit(&board("Trip")).unwrap();
+        let now = hub.turn();
+        assert_eq!(hub.library().open_from(&hub, "main", |turn| turn != now), Ok(Came::Overtaken));
+        assert_eq!((hub.doc().0, hub.turn()), (trip.clone(), now));
+        assert_eq!(hub.library().open_from(&hub, &trip, |turn| turn == now), Ok(Came::Already("Trip".into())));
+        // It says what it opened itself, whatever is opened after it.
+        assert_eq!(hub.library().open_from(&hub, "main", |turn| turn == now), Ok(Came::Led(now + 1, "Budget".into())));
+        assert_eq!(hub.doc().0, "main");
+        std::fs::remove_dir_all(main.parent().unwrap()).unwrap();
     }
 
     #[test]

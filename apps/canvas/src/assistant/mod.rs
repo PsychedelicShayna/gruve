@@ -8,6 +8,7 @@ pub mod eyes;
 mod instant;
 mod live;
 pub mod models;
+mod navigation;
 mod neopi;
 mod session;
 pub mod tools;
@@ -296,6 +297,14 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             crate::library::at_once(hub, ask);
             true
         }
+        Action::Go(to) => {
+            match crate::navigation::go(hub, to) {
+                // Home would hide where this led.
+                Ok(()) => hub.tell(json!({"type": "do", "what": "no-home"})),
+                Err(problem) => hub.tell(json!({"type": "problem", "text": problem})),
+            }
+            true
+        }
         Action::Stop => unreachable!("filtered above"),
     };
     if !moved {
@@ -406,6 +415,10 @@ struct Conversation<C> {
     /// The opening of the document, from `Hub::turn`, that the words were said to which the assistant answers now. What
     /// it paints is for that one, also if another was opened since.
     bound: u64,
+    /// The opening that the assistant's own `canvas_open` led to, after the opening that the words were said to which
+    /// it answered then. From there it may open another one for the same words, but not from an opening that the
+    /// person made since they spoke, and not for words that were said to another opening.
+    led: Option<(u64, u64)>,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
     /// How many prompts there were.
@@ -462,6 +475,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             mood: Mood::Away,
             asked: 0,
             bound: 0,
+            led: None,
             open: 0,
             prompts: 0,
             unheard: vec![],
@@ -1087,6 +1101,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(context) => format!("{report}\n{context}"),
                     None => report,
                 })
+            }
+            navigation::OPEN => {
+                // From the opening the words were said to, or from one that this answer opened itself: not from one
+                // that the person made since. That is decided where no opening of theirs can come in between.
+                let led = self.led;
+                let (answer, came) = navigation::opened(&self.host, arguments, |now| navigation::may(turn, led, now));
+                self.led = came.map(|came| (turn, came)).or(self.led);
+                answer
             }
             LOOK => {
                 let named = arguments["surface"].as_str();

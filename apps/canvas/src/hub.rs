@@ -6,6 +6,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 use anyhow::{Context, anyhow};
 use serde_json::{Map, Value, json};
@@ -19,6 +20,7 @@ use crate::interact;
 use crate::library::{self, Library, Opened};
 use crate::modules::{self, Gesture};
 use crate::names::Names;
+use crate::navigation::Trail;
 use crate::news;
 use crate::stage::{Applied, Stage};
 
@@ -92,6 +94,8 @@ struct State {
     talking: bool,
     /// What the assistant told about its session.
     session: Session,
+    /// The places the person was at, over all documents, to go back to.
+    trail: Trail,
     /// chats (store): what the sources printed. Shown, and neither saved nor part of the history. Empty without `--feed`.
     feeds: Arc<Feeds>,
 }
@@ -195,6 +199,7 @@ impl State {
             "live": self.dragging.is_some(),
             "shown": shown.collect::<Vec<_>>(),
             "surfaces": all.collect::<Vec<_>>(),
+            "trail": self.trail.told_over(&self.doc, &self.stage, stage),
         })
         .to_string()
         .into()
@@ -268,7 +273,10 @@ impl Hub {
 
     /// Begins with a document of `library` that was prepared completely.
     pub fn with(library: Arc<Library>, opened: Opened) -> Self {
-        let state = Mutex::new(State { mood: "away", ..State::of(opened) });
+        let mut state = State { mood: "away", ..State::of(opened) };
+        // Where the person begins is the first place they can come back to.
+        state.trail.saw(&state.doc, &state.stage, Instant::now());
+        let state = Mutex::new(state);
         Self {
             state,
             viewports: broadcast::channel(64).0,
@@ -328,6 +336,8 @@ impl Hub {
             opened: Some(title),
             // The assistant is the same one, whatever it looks at.
             session: old.session,
+            // The way back leads to the document that is put away.
+            trail: old.trail,
             // chats (store): the sources go on, whatever document is open. Their pages were of the surfaces that are
             // put away, and a surface of the next document may have the name of one of them.
             feeds: old.feeds,
@@ -349,6 +359,8 @@ impl Hub {
     /// Sends the picture to every viewport, with a number that no earlier one had.
     fn tell_stage(&self, state: &mut State) {
         state.rev += 1;
+        // Every change of what is kept in view comes by here, whoever made it. A draft is not kept.
+        state.trail.saw(&state.doc, &state.stage, Instant::now());
         // Nobody watching is fine.
         let _ = self.viewports.send(state.message());
     }
@@ -649,6 +661,17 @@ impl Hub {
         let added: Vec<_> = applied.added.iter().map(name).collect();
         let done = if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) };
         saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone())
+    }
+
+    /// Lets the trail be read or stepped along, with the document and the stage that are open.
+    pub fn trail<T>(&self, with: impl FnOnce(&mut Trail, &str, &Stage) -> T) -> T {
+        let state = &mut *self.state();
+        with(&mut state.trail, &state.doc, &state.stage)
+    }
+
+    /// Tells the viewports again, after the trail changed without the view.
+    pub fn retell(&self) {
+        self.tell_stage(&mut self.state());
     }
 
     /// Puts surfaces in view. Looking around is not a change, so it leaves undo and redo alone.
