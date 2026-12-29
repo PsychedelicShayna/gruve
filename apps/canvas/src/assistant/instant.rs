@@ -24,8 +24,8 @@ pub fn find(text: &str) -> Option<Action> {
         return Some(Action::Library(ask));
     }
     Some(match words.join(" ").as_str() {
-        "home" | "go home" | "canvases" | "my canvases" | "show canvases" => Action::Viewport("home"),
-        "close home" | "leave home" | "hide canvases" => Action::Viewport("no-home"),
+        "home" => Action::Viewport("home"),
+        "close home" => Action::Viewport("no-home"),
         "stop" | "stop it" | "quiet" | "be quiet" => Action::Stop,
         "undo" | "undo that" | "undo it" => Action::Undo,
         "redo" | "redo that" | "redo it" => Action::Redo,

@@ -335,11 +335,9 @@ fn number(word: &str) -> Option<usize> {
 /// What these words ask of the library, if they are all a person said. `words` are in lower case.
 pub fn asked(words: &[&str]) -> Option<Ask> {
     match words {
-        ["open", n] | ["canvas", n] | ["open", "canvas" | "number", n] | ["open", "canvas", "number", n] => {
-            number(n).map(Ask::Open)
-        }
-        ["new", "canvas"] | ["a" | "make" | "open" | "start" | "create", "new", "canvas"] => Some(Ask::New),
-        ["make" | "open" | "start" | "create", "a", "new", "canvas"] => Some(Ask::New),
+        // "open three" alone is for the page that shows Home, where the numbers can be seen.
+        ["open", "canvas", n] => number(n).map(Ask::Open),
+        ["new", "canvas"] => Some(Ask::New),
         _ => None,
     }
 }
@@ -654,15 +652,15 @@ mod tests {
     #[test]
     fn words_for_the_library_are_only_whole_sentences() {
         let asked = |text: &str| asked(&text.split(' ').collect::<Vec<_>>());
-        for text in ["open three", "open canvas three", "canvas three", "open 3", "open number three"] {
+        for text in ["open canvas three", "open canvas 3"] {
             assert_eq!(asked(text), Some(Ask::Open(3)), "{text}");
         }
-        assert_eq!(asked("open twenty"), Some(Ask::Open(20)));
-        assert_eq!(asked("open 42"), Some(Ask::Open(42)));
-        for text in ["new canvas", "a new canvas", "make a new canvas", "open new canvas"] {
-            assert_eq!(asked(text), Some(Ask::New), "{text}");
-        }
-        for text in ["open three more cards", "open", "open 0", "open 100", "open 007", "canvas", "new", "three"] {
+        assert_eq!(asked("open canvas twenty"), Some(Ask::Open(20)));
+        assert_eq!(asked("open canvas 42"), Some(Ask::Open(42)));
+        assert_eq!(asked("new canvas"), Some(Ask::New));
+        // A number alone means something only where the numbers are seen, and the rest is for the assistant.
+        let other = ["open three", "canvas three", "open number three", "make a new canvas", "open three more cards"];
+        for text in other.into_iter().chain(["open", "open canvas 0", "open canvas 100", "open canvas 007", "canvas"]) {
             assert_eq!(asked(text), None, "{text}");
         }
     }
