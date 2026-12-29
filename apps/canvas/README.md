@@ -52,17 +52,21 @@ Out of the box the assistant looks at this canvas and paints on it, and nothing 
 | `shell` | commands and files |
 | `messages` | messages to other agent sessions |
 
-A level is `allow`, `ask` or `deny`. `--grant KIND=LEVEL` sets one at the start, and it is kept beside the canvas file, in `canvas-permissions.json`. A file that cannot be read grants nothing beyond painting.
+A level is `allow`, `ask` or `deny`. `--grant KIND=LEVEL` sets one at the start, and it is kept with your settings, in `$XDG_CONFIG_HOME/gruve/canvas-permissions.json`, never beside a drawing. With `--no-file` nothing is read or kept. A file that cannot be read grants nothing beyond painting and is left as it is: the page says so, what you change lasts until the canvas ends, and saying **reset permissions** starts afresh and writes over the file.
 
 ```sh
 gruve-canvas --grant paint=ask
 ```
 
-With `ask`, one line appears above the words: *May the assistant paint on the canvas?* Say or type **yes**, **always**, **no** or **never** as your only words, or press Enter for yes, Shift and Enter for always, Escape for no. "Always" and "never" are remembered for exactly that thing. No answer within a minute is a no. Until you have answered, nothing is done and nothing is shown, not even a draft.
+With `ask`, one line appears above the words: *May the assistant paint on the canvas?* Say or type **yes**, **always**, **no** or **never** as your only words, or press Enter for yes, Shift and Enter for always, Escape for no. A yes is for that one call. "Always" and "never" are remembered for exactly that operation on exactly that thing: a yes to reading a file is none to writing it. The question shows all of what it is about; something too long to show is refused without asking. No answer within a minute is a no. Until you have answered, nothing is done and nothing is shown, not even a draft.
+
+Words count as an answer two seconds after the question appeared, because dictated words arrive late and may be older than it; before that they go to the assistant. While the canvas is speaking, a no counts and a yes does not, since a microphone may be hearing the canvas itself: the page tells you to say it again. Enter answers only from the empty composer, and Enter and a click on yes only once the question has been there for a moment. "Stop" ends every open question with a no.
 
 **Where it is decided.** One function on the server, `authorize` in [`permissions.rs`](src/permissions.rs), decides about every call of a tool before anything is carried out ([`assistant/tools.rs`](src/assistant/tools.rs)). A page only shows the question and carries the answer back. Denying wins: a kind that is switched off is refused whatever was remembered, its tools are not even offered to the assistant, and a call that comes anyway is refused all the same.
 
 **What NeoPi has to do with it.** Nothing, on purpose. NeoPi can restrict its own tools (`--tools a,b`), but a session started that way refuses the tools of its host, and painting is one. So NeoPi is always started without any tool of its own (`--no-tools`), whatever you grant, and everything the assistant can do is a tool that the canvas carries out after asking `authorize`. A grant never becomes a NeoPi flag.
+
+NeoPi's own settings can still switch tools on that `--no-tools` leaves in, such as those for learning and memory. The canvas lays settings over them that switch these off, and does not rely on that: once NeoPi is ready it is asked which tools it has (`get_state`), and if there is one the canvas did not give it, or it does not say, the assistant is not started and the page says why.
 
 **What this cannot promise.**
 - So far only `paint` has tools. The other kinds are in the policy so that tools for them can be added; granting them changes nothing yet.
@@ -70,6 +74,8 @@ With `ask`, one line appears above the words: *May the assistant paint on the ca
 - Looking at this canvas has no switch, because the canvas is part of every message the assistant gets.
 - The canvas trusts every program on this machine that can reach its port. Such a program can answer the question as you would.
 - In a live conversation the spoken answer goes to the live voice, not to the question. Use a key there.
+- NeoPi's tools are checked when it starts, not again before every message. The canvas never changes NeoPi's settings while it runs.
+- A tool that takes longer than a minute is told that nobody waits any more. Whether it stops is up to the tool.
 
 ## Design
 
