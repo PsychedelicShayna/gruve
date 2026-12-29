@@ -273,8 +273,12 @@ impl Settings {
     pub fn runs(&self, key: &str, value: Value) {
         if let Some(spec) = self.spec(key) {
             let mut state = self.state();
+            // Neither the command line nor the file has asked for what runs now.
+            let from = if value == (spec.default)() { "default" } else { "fallback" };
+            state.from.insert(spec.key, from);
             state.running.insert(spec.key.into(), value);
             state.revision += 1;
+            self.changes.send_replace(Arc::new(state.running.clone()));
         }
     }
 
@@ -588,6 +592,26 @@ mod tests {
         // A setting for the next start does not wake them.
         patch(&settings, json!({"port": 9001})).unwrap();
         assert!(!follows.has_changed().unwrap());
+        tidy(&path);
+    }
+
+    #[test]
+    fn what_runs_instead_of_what_was_saved_is_told_as_such() {
+        let path = place("instead");
+        keep(&path, r#"{"port": 9000, "pace": "brisk"}"#);
+        let settings = open(Some(&path), json!({}));
+        let follows = settings.watch();
+        settings.runs("port", json!(8790));
+        settings.runs("pace", json!("slow"));
+        // Whoever follows the running values, also from later on, has what runs.
+        assert_eq!(
+            (follows.borrow()["port"].clone(), settings.watch().borrow()["pace"].clone()),
+            (json!(8790), json!("slow"))
+        );
+        let (port, pace) = (option(&settings, "port"), option(&settings, "pace"));
+        assert_eq!((&port["from"], &pace["from"]), (&json!("default"), &json!("fallback")));
+        // What was saved is still what the next start tries, so the sheet can show it and change it.
+        assert_eq!(port["next"], json!(9000));
         tidy(&path);
     }
 
