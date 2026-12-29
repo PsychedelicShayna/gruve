@@ -78,6 +78,7 @@ pub struct View {
     reopened_by: Option<u64>,
     is_parked: bool,
     dictating: bool,
+    playing: bool,
     /// When the text goes, once that is known.
     text_until: Option<u64>,
 
@@ -117,6 +118,7 @@ impl View {
             reopened_by: None,
             is_parked: false,
             dictating: false,
+            playing: false,
             text_until: None,
             ear: EarState::Asleep,
             window: None,
@@ -363,6 +365,7 @@ impl View {
                 self.left_behind = self.left_behind.max(self.line.newest());
             }
             Event::Dictation { active } => self.dictate(*active, now),
+            Event::PcAudio { playing } => self.playing = *playing,
 
             Event::UttBegan { utt, from, began } => {
                 if !(self.addressed
@@ -573,6 +576,14 @@ impl View {
                 status.closes = self.window;
                 Some(status)
             }
+            _ if self.run_open && self.playing => Some(
+                StatusLine::new(Tone::Calm, "working")
+                    .with_hint("Wake names paused during playback"),
+            ),
+            _ if self.run_open && self.ear == EarState::Asleep => Some(
+                StatusLine::new(Tone::Calm, "working")
+                    .with_hint("Say “Computer, steer…” or “Computer, interrupt”"),
+            ),
             _ if self.run_open || self.stage == Some(Stage::Sent) => {
                 Some(StatusLine::new(Tone::Calm, "working"))
             }

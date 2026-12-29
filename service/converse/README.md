@@ -13,6 +13,22 @@ Pick a model and effort and choose **Apply**. Leave **Remember for the next star
 save those two values to the trial profile. An active order or helper delays a switch.
 **Refresh** rereads the session and its agents. Select a live agent to steer it or cancel it.
 **Restart session** starts a fresh conversation and leaves the voice service running.
+**Roles…** asks the running harness which models it actually resolves. You can also run
+`number-one-model --roles`. The model picker only offers positive reasoning levels.
+
+For a named operator, a directory beside its TOML file can hold a private NeoPi project.
+For example, `~/.config/gruve/converse/codex/.omp/config.yml` supplies role and effort
+settings for `codex.toml`. The project uses the existing provider sign-ins. Its `.omp/agents/`
+directory can override individual definitions. An optional `task-tool.md` beside `.omp/` is
+appended to the voice instructions. With a heading `## Task tool usage`, a standalone
+`[GRUVE_TASK_GUIDE]` line in a task's shared context expands to that section. It does not
+grant permission to delegate. In this configuration the dedicated web scout uses
+`@scout` with Auto unless the TOML file specifies its own scout model.
+
+NeoPi keeps its transcript in the voice session folder. For new operator sessions with a
+private project, the Chronicler data lives in a sibling `chronicler/<session stem>/`
+directory. A link at the normal session artifact path preserves NeoPi's lookup. The host
+leaves existing stores intact. Move those only with the owner stopped.
 
 **Connect T3** uses the local T3 Code MCP URL and NeoPi’s authorization flow. Approve only the
 permissions you intend to grant in the browser. Refresh to check whether T3 tools appeared.
@@ -34,6 +50,17 @@ When an order is already running, put a routing word immediately after the wake 
 | “Computer, queue the next summary” | Follow up after the turn. The recognizer can also write Q or cue. |
 | “Computer, steer, use the second window” | Correct the current turn at the next opportunity. |
 | “Computer, interrupt, read the error” | Abort the foreground turn and send the new order immediately. |
+
+During a spoken answer, use a wake name followed by **steer**, **interrupt** or **queue**
+and the new words. A named **interrupt** on its own is a stop. Unrelated speech and
+directives quoted by the voice are ignored. Playback from other programs still blocks commands.
+
+If playback or recognition interrupts an acknowledged request, listen for the held or
+failure cue. Only previously confirmed words can be held, locally in memory for two minutes.
+When playback stops, say **Computer, resume draft**, repeat the lost portion and say
+**end sequence**. Silence never submits a resumed draft. **Computer, discard draft**,
+a replacement request, locking the session or starting dictation clears it. A status
+question after a missed request can be answered locally, even without a model.
 
 An ordinary result allows short follow-ups such as “explain” for ten seconds. Use the wake name
 for a different order. When Number One asks a specific question, the next answer can be free-form.
@@ -115,7 +142,7 @@ Set **`wake_words = true`** under `[converse]` to keep the microphone open. This
 
 A short lead-in such as “Alright, yes, Number One” also works. During a follow-up, you can put the name after a brief question like “Why is that, Computer?” Say “Stop, Number One” to interrupt. Mentioning a computer later in an ordinary sentence cannot start a new task.
 
-Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. A connector like “now” by itself cannot turn an unrelated sentence into a follow-up. A longer command needs a name unless you are answering a question or giving instructions about a held result. Use `stop` at any time to cancel. The service pauses wake detection during dictation and computer playback. If the dictation connection breaks during a recording, wake words stay paused until that service reports it is idle again. During its own speech, it can hear only a named interruption such as “Number One, stop.” It ignores interruptions while reading those words itself. If speech overlaps or the microphone misses you, use the stop command.
+Ordinary sentences need about a second of silence. An incomplete phrase gets more time. After the result, you have ten seconds for a short follow-up such as “Please elaborate.” If the assistant asks a question or holds a result for you, the next answer can be free-form for thirty seconds. After that, use a name again. A connector like “now” by itself cannot turn an unrelated sentence into a follow-up. A longer command needs a name unless you are answering a question or giving instructions about a held result. Use `stop` at any time to cancel. The service pauses wake detection during dictation and computer playback. If the dictation connection breaks during a recording, wake words stay paused until that service reports it is idle again. During its own speech, it listens for named controls such as “Number One, stop” and “Computer, steer, use the next window.” If speech overlaps or the microphone misses you, use the stop command.
 
 Some browsers keep streaming silence after you press pause. With wake words enabled, including during `check`, GRUVE checks other programs’ playback samples locally for zeros. It keeps no samples. After it detects sound followed by about a second of silence, you can speak even if the stream stays open. If it cannot verify the pause, wait until the player releases the stream. A locked session or active dictation turns off these meters.
 

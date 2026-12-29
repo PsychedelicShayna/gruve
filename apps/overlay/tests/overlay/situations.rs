@@ -73,6 +73,27 @@ fn it_says_whose_turn_it_is() {
 }
 
 #[test]
+fn working_and_interrupted_capture_both_offer_the_next_spoken_action() {
+    let active = r#"{"type":"run.open","open":true}"#;
+    let playing = r#"{"type":"pc.audio","playing":true}"#;
+    assert_status(
+        &[active, playing],
+        "working Wake names paused during playback",
+    );
+    let asleep = r#"{"type":"ear","state":"asleep","until_ms":null}"#;
+    assert_status(
+        &[asleep, active],
+        "working Say “Computer, steer…” or “Computer, interrupt”",
+    );
+    let capturing = r#"{"type":"ear","state":"capturing","until_ms":null}"#;
+    let gap = r#"{"type":"notice","text":"Playback interrupted listening. Request not sent.","hint":"Computer, resume draft","problem":null}"#;
+    assert_status(
+        &[capturing, gap, asleep],
+        "Playback interrupted listening. Request not sent. say: Computer, resume draft",
+    );
+}
+
+#[test]
 fn it_shows_the_exact_step_that_needs_an_answer() {
     let harmless =
         r#"{"type":"desk.ask","ask":1,"worker":null,"what":"open “Letters”","serious":false}"#;
