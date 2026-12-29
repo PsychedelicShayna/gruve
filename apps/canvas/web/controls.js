@@ -350,7 +350,7 @@ export const controls = {
       run();
       controls.refresh();
     } }, name, more);
-    row.refresh = () => {
+    row.update = () => {
       const { on = false, hidden = false, label: now = label, detail: said = detail } = tell?.() || {};
       row.on = on && !hidden;
       row.button.hidden = hidden;
@@ -358,11 +358,11 @@ export const controls = {
       if (tell) row.button.setAttribute('aria-pressed', String(on));
       name.textContent = row.label = now;
       more.textContent = said;
-      if (opened) lines();
     };
+    row.refresh = () => { row.update(); if (opened) lines(); };
     rows.push(row);
     rows.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
-    row.refresh();
+    row.update();
     if (rows.length > 1) { layRows(); if (opened) lines(); }
     else {
       controls.section({
@@ -381,7 +381,7 @@ export const controls = {
   /** Asks every button of the dock, every row and every line of a part again how it looks. */
   refresh() {
     for (const action of actions) action.refresh();
-    for (const row of rows) row.refresh();
+    for (const row of rows) row.update();
     if (opened) lines();
   },
 
