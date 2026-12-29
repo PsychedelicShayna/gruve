@@ -13,6 +13,9 @@ use crate::viewport::{self, Report, Within};
 /// Things that keep at least this much room between them are not worth a word. The board keeps a little more by
 /// itself, so one that it arranged reports nothing.
 pub const GAP: f32 = 20.0;
+/// Modules that put their things in place themselves, so that `at` only says where in the order a thing comes. Nothing
+/// can be moved clear of its neighbour there, so no pairs are named.
+const ARRANGED: &[&str] = &["kanban"];
 /// The most pairs that are named. The rest is counted.
 const PAIRS: usize = 30;
 /// Around the things a picture was asked of, so that what stands beside them is seen as well.
@@ -67,6 +70,8 @@ pub struct Facts {
     /// The scene is in three dimensions, so nothing has a flat place.
     pub space: bool,
     pub things: Vec<Seen>,
+    /// The module places the things itself, so nothing is said about overlaps or room.
+    pub arranged: bool,
     pub gap: f32,
     pub overlaps: Vec<Pair>,
     pub close: Vec<Pair>,
@@ -102,10 +107,26 @@ pub fn measure(
         .collect();
     let is_chosen = |seen: &Seen| chosen.is_empty() || chosen.contains(&seen.id);
     let (mut overlaps, mut close) = (Vec::new(), Vec::new());
-    let placed: Vec<(&Seen, Rect)> = all.iter().filter(|s| s.movable).filter_map(|s| Some((s, s.bounds?))).collect();
+    let arranged = ARRANGED.contains(&surface.module.as_str());
+    let free_to_go = |s: &&Seen| s.movable && !arranged;
+    let placed: Vec<(&Seen, Rect)> = all.iter().filter(free_to_go).filter_map(|s| Some((s, s.bounds?))).collect();
+    // A part lies on its whole on purpose (`on`, as in a sketch), directly or through other parts.
+    let part = |part: &Seen, whole: &Seen| {
+        let mut at = surface.thing(&part.id);
+        for _ in 0..surface.things.len() {
+            at = at.and_then(|thing| surface.thing(thing.text("on")));
+            match at {
+                Some(thing) if thing.id == whole.id => return true,
+                Some(_) => {}
+                None => break,
+            }
+        }
+        false
+    };
+    let joined = |one: &Seen, other: &Seen| part(one, other) || part(other, one);
     for (i, (one, a)) in placed.iter().enumerate() {
         for (other, b) in &placed[i + 1..] {
-            if !(is_chosen(one) || is_chosen(other)) {
+            if !(is_chosen(one) || is_chosen(other)) || joined(one, other) {
                 continue;
             }
             // How far they reach into each other along each axis. Below zero, that much room is between them.
@@ -113,7 +134,7 @@ pub fn measure(
             // The shorter of the two ways apart along an axis: one of them goes left or right, up or down.
             let clear = [(a.right() - b.x).min(b.right() - a.x) + gap, (a.bottom() - b.y).min(b.bottom() - a.y) + gap];
             let pair = Pair { a: one.n, b: other.n, overlap: [0.0; 2], apart: 0.0, clear, free: None };
-            let free = || free((one, a), (other, b), gap, &placed);
+            let free = || free((one, a), (other, b), gap, &placed, &joined);
             if into[0] > 0.0 && into[1] > 0.0 {
                 overlaps.push(Pair { overlap: into, free: free(), ..pair });
             } else if a.grow(gap).overlaps(b) {
@@ -126,13 +147,20 @@ pub fn measure(
     close.sort_by(|one, other| one.apart.total_cmp(&other.apart));
     let things: Vec<Seen> = all.into_iter().filter(|seen| chosen.is_empty() || chosen.contains(&seen.id)).collect();
     let bounds = whole(&scene.bounds, drawn.iter().map(|(_, rect)| *rect));
-    Ok(Facts { head: surface.describe_head(), bounds, report, space, things, gap, overlaps, close })
+    Ok(Facts { head: surface.describe_head(), bounds, report, space, things, arranged, gap, overlaps, close })
 }
 
 /// The nearest place for one of two things that is `gap` clear of every movable thing: one of them goes straight left,
 /// right, up or down past the other. The second of the two is moved if that is no further. The way is a unit longer
-/// than it has to be, so that a place that is said in whole units is still clear.
-fn free(one: (&Seen, &Rect), other: (&Seen, &Rect), gap: f32, placed: &[(&Seen, Rect)]) -> Option<(u32, [f32; 2])> {
+/// than it has to be, and the place is tried as it is said, in whole units, so that it is still clear there. What is
+/// `joined` to the thing that goes, as a part or as its whole, is not in its way.
+fn free(
+    one: (&Seen, &Rect),
+    other: (&Seen, &Rect),
+    gap: f32,
+    placed: &[(&Seen, Rect)],
+    joined: &dyn Fn(&Seen, &Seen) -> bool,
+) -> Option<(u32, [f32; 2])> {
     let mut ways: Vec<(f32, u32, [f32; 2])> = Vec::new();
     for ((moved, rect), (_, stays)) in [(other, one), (one, other)] {
         let Some([x, y]) = moved.at else { continue };
@@ -144,9 +172,12 @@ fn free(one: (&Seen, &Rect), other: (&Seen, &Rect), gap: f32, placed: &[(&Seen, 
         ];
         for step in steps {
             let [dx, dy] = step.map(|d: f32| if d == 0.0 { 0.0 } else { d.signum() * (d.abs().ceil() + 1.0) });
-            let there = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h).grow(gap);
-            if placed.iter().all(|(thing, taken)| thing.n == moved.n || !there.overlaps(taken)) {
-                ways.push((dx.abs() + dy.abs(), moved.n, [(x + dx).round(), (y + dy).round()]));
+            // Where it really comes to lie: the place is said rounded, also along the axis it does not go.
+            let (far, at) = (dx.abs() + dy.abs(), [(x + dx).round(), (y + dy).round()]);
+            let there = Rect::new(rect.x + at[0] - x, rect.y + at[1] - y, rect.w, rect.h).grow(gap);
+            let beside = |thing: &Seen| thing.n == moved.n || joined(thing, moved);
+            if placed.iter().all(|(thing, taken)| beside(thing) || !there.overlaps(taken)) {
+                ways.push((far, moved.n, at));
             }
         }
     }
@@ -233,11 +264,12 @@ impl Facts {
             let one = |pair: &Pair| format!("#{} and #{}, {:.0} apart, {}", pair.a, pair.b, pair.apart, clear(pair));
             text += &format!("\nCloser than {:.0}: {}.", self.gap, named(&self.close, &one));
         }
-        if !self.space && self.overlaps.is_empty() && self.close.is_empty() {
+        if self.arranged {
+            text += "\nThis surface puts its things in place itself: `at` only says where in the order a thing comes, so nothing is named as overlapping or too close.";
+        } else if !self.space && self.overlaps.is_empty() && self.close.is_empty() {
             text += &format!("\nNothing that can be moved overlaps or stands closer than {:.0}.", self.gap);
         } else if !self.space {
-            text +=
-                "\nA `free` place is clear of everything as it stands now. Move one thing there, then measure again.";
+            text += "\nA `free` place is clear of everything that can be moved, as it stands now. Move one thing there, then measure again.";
         }
         text
     }
@@ -425,6 +457,64 @@ mod tests {
     }
 
     #[test]
+    fn a_free_place_is_clear_where_it_is_said_in_whole_units() {
+        // The second card lies on the first, a little off whole units. Straight down it would come to lie just clear
+        // of the third, but the place is said rounded, and there it is too close.
+        let high = facts(&board(json!([{"kind": "card", "id": "a", "title": "Form", "at": [0, 0]}])), &[], GAP, None)
+            .unwrap()
+            .things[0]
+            .bounds
+            .unwrap()
+            .h;
+        let step = (high + GAP - 0.75).ceil() + 1.0;
+        let cards = |second: [f32; 2]| {
+            board(json!([
+                {"kind": "card", "id": "a", "title": "Form", "at": [0, 0]},
+                {"kind": "card", "id": "b", "title": "Form", "at": second},
+                {"kind": "card", "id": "c", "title": "Form", "at": [10, 0.75 + step + high + GAP + 0.125]},
+            ]))
+        };
+        let found = facts(&cards([10.0, 0.75]), &[], GAP, None).unwrap();
+        let [pair] = &found.overlaps[..] else { panic!("{found:?}") };
+        // So another way is named: here the first card goes up instead.
+        assert_eq!((pair.free, found.close.len()), (Some((1, [0.0, -step])), 0), "{found:?}");
+        let after = facts(&cards([10.0, (0.75 + step).round()]), &[], GAP, None).unwrap();
+        assert_eq!(after.close.len(), 1, "the place straight down is too close to the third: {after:?}");
+    }
+
+    #[test]
+    fn a_kanban_places_its_tasks_itself_so_none_is_named_as_too_close() {
+        let stage = stage(json!([
+            {"op": "open", "surface": "s", "module": "kanban"},
+            {"kind": "column", "id": "todo", "title": "To do"},
+            {"kind": "task", "id": "a", "column": "todo", "title": "Form"},
+            {"kind": "task", "id": "b", "column": "todo", "title": "Confirm"},
+        ]));
+        let found = facts(&stage, &[], GAP, None).unwrap();
+        let tasks = found.things.iter().filter(|seen| seen.kind == "task");
+        assert!(tasks.clone().count() == 2 && tasks.clone().all(|seen| seen.movable && seen.bounds.is_some()));
+        assert_eq!((found.overlaps.len(), found.close.len()), (0, 0), "{found:?}");
+        let words = found.words();
+        assert!(words.ends_with("so nothing is named as overlapping or too close."), "{words}");
+        assert!(!words.contains("free"), "{words}");
+    }
+
+    #[test]
+    fn a_part_of_a_sketch_lies_on_its_whole_and_is_not_an_overlap() {
+        let stage = stage(json!([
+            {"op": "open", "surface": "s", "module": "sketch"},
+            {"kind": "box", "id": "house", "at": [400, 380], "size": [300, 220]},
+            {"kind": "box", "id": "door", "on": "house", "at": [400, 440], "size": [60, 100]},
+            {"kind": "oval", "id": "knob", "on": "door", "at": [420, 440], "size": [10, 10]},
+            {"kind": "box", "id": "shed", "at": [520, 380], "size": [120, 100]},
+        ]));
+        let found = facts(&stage, &[], GAP, None).unwrap();
+        let pairs: Vec<_> = found.overlaps.iter().chain(&found.close).map(|pair| (pair.a, pair.b)).collect();
+        // The door in the house and the knob on the door are as they are meant. The shed is in the way of the house.
+        assert_eq!(pairs, [(1, 4)], "{found:?}");
+    }
+
+    #[test]
     fn a_board_that_the_canvas_arranged_has_nothing_to_report() {
         let mut things = Vec::new();
         for i in 0..12 {
@@ -530,7 +620,7 @@ mod tests {
              #1 form card at:[0,0] bounds:{}\n\
              #2 mail card at:[40,10] bounds:{}\n\
              Overlaps: #1 and #2 by {w:.0}x{h:.0}, clear after {:.0} along x or {:.0} along y, free: #2 at:[40,{:.0}].\n\
-             A `free` place is clear of everything as it stands now. Move one thing there, then measure again.",
+             A `free` place is clear of everything that can be moved, as it stands now. Move one thing there, then measure again.",
             list(&facts.bounds),
             list(&a),
             list(&b),
