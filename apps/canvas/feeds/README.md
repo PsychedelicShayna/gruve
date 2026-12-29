@@ -6,7 +6,6 @@ A feed is what other people or programs wrote: a group chat, the answers of an a
 boards, one still page at a time, and rows of it can be copied to a board. A source is the program that prints the
 messages. Each source here is a single file that needs nothing but [bun](https://bun.sh).
 
-<!-- skeleton: the parts fill in the sections below. Each part writes only under its own headings. -->
 
 ## What the canvas keeps, and what it tells the assistant
 

@@ -273,7 +273,6 @@ impl Hub {
 
     /// chats (store): paints again for every viewport, because a feed has something new to show. Nothing on the canvas
     /// has changed, so nothing is saved and nothing becomes a step in the history or news for the assistant.
-    #[allow(dead_code)] // skeleton (store): the sources call it once they run.
     pub fn refresh(&self) {
         let state = self.state();
         let _ = self.viewports.send(state.message());

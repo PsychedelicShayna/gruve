@@ -9,9 +9,6 @@
 //! The store has its own lock. It is taken after the hub's, because painting reads a page, and it is never held while a
 //! source is read or while the hub is called.
 
-// skeleton: the parts that call this are built at the same time. Remove when they are joined.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, VecDeque};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -336,7 +333,8 @@ impl Feeds {
         }
     }
 
-    /// Adds a feed without a program, or says that its program runs again.
+    /// Adds a feed without a program, for a test that fills it by hand.
+    #[cfg(test)]
     pub fn add(&self, feed: &str) {
         self.connect(feed, true);
     }

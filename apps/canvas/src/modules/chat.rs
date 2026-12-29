@@ -4,9 +4,6 @@
 //! neither saved nor part of the history, and a page of them is painted on top. So this module is no entry of
 //! [`super::ALL`]: it is found by name, painted with the store in hand, and refused wherever no feed was started.
 
-// skeleton: the parts that call this are built at the same time. Remove when they are joined.
-#![allow(dead_code)]
-
 use std::hash::{Hash, Hasher};
 
 use serde_json::Value;

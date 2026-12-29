@@ -4,9 +4,6 @@
 //! only when it has become a task on the canvas, which is the person's own. Rows are taken from the page the person saw
 //! when they spoke, or not at all.
 
-// skeleton: the parts that call this are built at the same time. Remove when they are joined.
-#![allow(dead_code)]
-
 use serde_json::{Value, json};
 
 use super::Pointed;
