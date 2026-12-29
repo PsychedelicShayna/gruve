@@ -82,6 +82,14 @@
 #controls :is(button, input):focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 #controls :is(button, input):disabled { opacity: .45; cursor: default; }
 
+/* A field for more than a line, such as the standing instructions. It grows with what is written in it. */
+.controls-area { display: block; width: 100%; min-height: 132px; max-height: 40vh; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--soft) 30%, transparent); border-radius: 14px; background: none; color: var(--ink); font: 16px/1.45 Figtree, sans-serif; resize: none; outline: 0; field-sizing: content; transition: border-color .25s; }
+.controls-area:focus { border-color: color-mix(in srgb, var(--ink) 70%, transparent); }
+.controls-area::placeholder { color: var(--soft); opacity: .8; }
+/* A setting without an option on the command line has no command to copy. */
+.controls-chip:empty { display: none; }
+/* A switch that says under it what it is about stands beside its name, so that five of them stay short. */
+.controls-beside > .controls-switch { grid-area: 1 / 2; justify-self: end; }
 /* What lies over the canvas is painted in the order in which Escape closes it: a higher layer lies on a lower one,
    whatever came into the page last. The sheet is at 30. Lists and Home (layer 20) choose their own place below that,
    since some of them lie under the words and the dock and some over them. A question (layer 40) is never under the

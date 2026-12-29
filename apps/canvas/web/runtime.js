@@ -2,6 +2,7 @@
 // of their own. What can change is changed here, and what only the command line sets is shown together with the option
 // that sets it.
 import { controls } from './controls.js';
+import { models, summary as modelLine } from './models.js';
 
 const VOICES = [{ value: 'off', label: 'Off' }, { value: 'phonon', label: 'Phonon' }];
 
@@ -12,7 +13,8 @@ controls.section({
   /** What runs now, in a line: who answers and how long it thinks, whether it speaks, and where the page is. */
   summary({ values }) {
     const voice = values.voice && values.voice !== 'off' ? `voice ${values.voice}` : 'no voice';
-    const who = values.assistant === null ? ['no assistant'] : [values.model, values.thinking];
+    // The settings hold what the run began with. After a change of the model, the Model part knows what answers.
+    const who = values.assistant === null ? ['no assistant'] : models.now ? [modelLine()] : [values.model, values.thinking];
     return [...who, voice, `port ${values.port}`].filter(Boolean).join(' · ');
   },
   mount(body, { field }) {

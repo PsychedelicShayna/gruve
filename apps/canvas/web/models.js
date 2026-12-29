@@ -3,6 +3,7 @@
 // The server knows what runs and what the account offers, and sends it as `models`. A click only wishes; the filled
 // choice moves when the server says that the assistant took it, never before.
 //   models.now            what answers now: { entry, name, serving, effort, model, label }, or null
+//   models.later          whether the summary names the choice for the next start instead
 //   models.watch(fn)      follows every `models` message
 //   models.choose(wish)   wishes for { entry, serving, effort }, any of them; rejects with a text for the person
 import { controls } from './controls.js';
@@ -88,6 +89,9 @@ export function summary(message = state) {
 
 export const models = {
   get now() { return state?.now ?? null; },
+
+  /** Whether the line of the part names what the next start uses, and not what answers now. */
+  get later() { return !state?.now && away(state); },
 
   /**
    * For the page itself: `send(message)` returns whether it is on its way, `notice(text, duration)` shows a line. The
