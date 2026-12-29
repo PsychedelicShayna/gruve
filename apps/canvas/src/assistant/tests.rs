@@ -3232,14 +3232,17 @@ async fn an_early_turn_is_dropped_when_another_canvas_is_opened_before_the_final
 
 #[tokio::test]
 async fn a_call_of_an_early_turn_is_held_whatever_its_tool_and_refused_when_other_words_come() {
-    // Opening and listing canvases, exporting, the tools of a chat, and one that this canvas does not have. Some are
-    // denied as things stand, one is asked about, and none of that is said or shown for words that are not final.
+    // Opening and listing canvases, exporting, measuring, a picture for itself, the tools of a chat, and one that this
+    // canvas does not have. Some are denied as things stand, some are asked about, and none of that is said or shown
+    // for words that are not final.
     let calls = [
         ("canvas_list", json!({})),
         ("canvas_open", json!({"canvas": "main"})),
         ("canvas_export", json!({"things": ["#1"], "to": "clipboard"})),
         ("chat_page", json!({"chat": "team", "to": "next"})),
         ("chat_copy", json!({"chat": "team", "rows": [1]})),
+        ("canvas_measure", json!({})),
+        ("canvas_picture", json!({})),
         ("canvas_transfer", json!({})),
     ];
     for (tool, arguments) in calls {
