@@ -15,13 +15,15 @@ use super::{Conversation, Mood, Pointed, at_once};
 pub struct Page {
     to: mpsc::Sender<Arc<str>>,
     behind: Arc<Notify>,
+    /// The numbered lists it shows, as it told them.
+    pub lists: Arc<crate::windows::Lists>,
 }
 
 impl Page {
     /// Also where what it is told arrives.
     pub fn new() -> (Self, mpsc::Receiver<Arc<str>>) {
         let (to, own) = mpsc::channel(100);
-        (Self { to, behind: Arc::default() }, own)
+        (Self { to, behind: Arc::default(), lists: Arc::default() }, own)
     }
 
     pub fn tell(&self, message: &Value) {
@@ -262,6 +264,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     // Every conversation counts its turns from the start.
                     self.hub.tell(json!({"type": "heard", "text": text, "live": format!("{nth}-{turn}")}));
                 }
+                // A bare number is for the window that owns this call, while that shows a list the number can mean.
+                let handed = done && crate::windows::hand(text, &caller.page);
+                if done {
+                    self.handed = crate::windows::bare_open(text).filter(|_| handed);
+                }
                 match instant::find(text).filter(|_| done) {
                     Some(Action::Stop) => self.stop(None),
                     // The viewport may have hung up itself and called again, and that call is not meant. "Mute" can mean
@@ -275,7 +282,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(Action::Viewport("aloud")) => caller.page.tell(&json!({"type": "do", "what": "hear"})),
                     // They are talking already.
                     Some(Action::Call) | None => {}
-                    Some(_) => drop(at_once(&self.hub, text, &[])),
+                    // The words of a live conversation belong to the window that owns the call.
+                    Some(_) => drop(at_once(&self.hub, text, &[], Some(&caller.page))),
                 }
             }
             Live::Transcript { person: false, turn, text, done } => {
@@ -311,7 +319,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.spoken = true;
         self.put_off();
         let mut words = text.split("\n\n").peekable();
-        if idle && words.peek().is_some() && words.all(|said| instant::find(said).is_some()) {
+        // A bare number that the window of this call was handed is done, too.
+        let handed = self.handed.take();
+        let done = |said: &str| {
+            instant::find(said).is_some() || handed.is_some_and(|n| crate::windows::bare_open(said) == Some(n))
+        };
+        if idle && words.peek().is_some() && words.all(done) {
             // That has been done already, and there is nothing to say about it.
             self.stopped = self.open;
             if let Some(neopi) = &mut self.neopi {

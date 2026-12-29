@@ -62,6 +62,11 @@ impl Pages {
         let first = if assistant::is_call(text) { pages.len().saturating_sub(1) } else { 0 };
         pages[first..].to_vec()
     }
+
+    /// The viewport that was used last. Words from elsewhere that act on a window act on this one.
+    fn last(&self) -> Option<Page> {
+        self.all().last().cloned()
+    }
 }
 
 pub fn router(app: Arc<App>) -> Router {
@@ -171,6 +176,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "viewport.js" "text/javascript; charset=utf-8"
     "voice-controls.js" "text/javascript; charset=utf-8"
     "voice.js" "text/javascript; charset=utf-8"
+    "windows.js" "text/javascript; charset=utf-8"
     "fonts/Figtree.ttf" "font/ttf"
     "fonts/Newsreader.ttf" "font/ttf"
     "fonts/PatrickHand.ttf" "font/ttf"
@@ -196,9 +202,16 @@ async fn look(State(app): State<Arc<App>>) -> String {
 
 /// Words from somewhere else than a viewport, such as a dictation program.
 async fn say(State(app): State<Arc<App>>, Json(utterance): Json<Utterance>) -> Response {
-    let pages = app.pages.meant(&utterance.text);
+    let (pages, window) = (app.pages.meant(&utterance.text), app.pages.last());
     match &app.assistant {
-        _ if assistant::at_once(&app.hub, &utterance.text, &pages) => StatusCode::ACCEPTED.into_response(),
+        // A bare number means a row of the list that this window shows, so the window gets it and nobody else.
+        _ if window.as_ref().is_some_and(|window| crate::windows::hand(&utterance.text, window)) => {
+            app.hub.tell(json!({"type": "heard", "text": utterance.text.trim()}));
+            StatusCode::ACCEPTED.into_response()
+        }
+        _ if assistant::at_once(&app.hub, &utterance.text, &pages, window.as_ref()) => {
+            StatusCode::ACCEPTED.into_response()
+        }
         Some(assistant) => {
             assistant.say(utterance);
             StatusCode::ACCEPTED.into_response()
@@ -420,6 +433,10 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         assistant::eyes::rendered(&app.hub, back, reply);
         return Ok(());
     }
+    if message["type"] == "listed" {
+        // A numbered list came or went on its screen. Home comes by itself too, so nobody used the page by that.
+        return crate::windows::listed(back, message);
+    }
     let message = serde_json::from_value(message).map_err(|e| e.to_string())?;
     // A page says which document it shows. What it sends about one that was put away since must not land on another.
     let meant = serde_json::from_str::<Value>(text).ok().and_then(|all| all["doc"].as_str().map(str::to_owned));
@@ -461,7 +478,9 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         return Err("Another canvas was opened in the meantime, so that was not done.".into());
     }
     match message {
-        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text, slice::from_ref(back)) => {
+        FromViewport::Say(utterance)
+            if assistant::at_once(&app.hub, &utterance.text, slice::from_ref(back), Some(back)) =>
+        {
             goes_on()
         }
         FromViewport::Say(utterance) => match assistant() {
@@ -860,11 +879,47 @@ mod tests {
         };
         for end in ["hang up", "stop listening", "mute", "voice off"] {
             for words in ["talk to me", end] {
-                assert!(assistant::at_once(&hub, words, &pages.meant(words)));
+                assert!(assistant::at_once(&hub, words, &pages.meant(words), pages.last().as_ref()));
             }
+            // "Mute" is also about reading aloud, and that only in the window that was used last.
+            let last = if matches!(end, "mute" | "voice off") {
+                vec!["call", "silent", "hang-up"]
+            } else {
+                vec!["call", "hang-up"]
+            };
             let told = (told(&mut own), told(&mut others));
-            assert_eq!(told, (vec![json!("hang-up")], vec![json!("call"), json!("hang-up")]), "{end}");
+            assert_eq!(told, (vec![json!("hang-up")], last.into_iter().map(Value::from).collect()), "{end}");
         }
+    }
+
+    #[tokio::test]
+    async fn words_from_elsewhere_act_in_the_window_that_was_used_last() {
+        let app = Arc::new(app());
+        let ((one, mut own), (other, mut others)) = (Page::new(), Page::new());
+        for page in [&one, &other] {
+            app.pages.uses(page);
+        }
+        let told = |page: &mut mpsc::Receiver<Arc<str>>| -> Vec<Value> {
+            std::iter::from_fn(|| page.try_recv().ok()).map(|text| serde_json::from_str(&text).unwrap()).collect()
+        };
+        let post = |text: &str| say(State(app.clone()), Json(serde_json::from_value(json!({"text": text})).unwrap()));
+        assert_eq!(post("settings").await.status(), StatusCode::ACCEPTED);
+        assert!(told(&mut own).is_empty());
+        assert_eq!(told(&mut others)[0]["what"], "settings");
+        // A window says by itself which list it shows, and that does not make it the one that was used last.
+        let send = |from: &Page, message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), from);
+        send(&one, json!({"type": "listed", "list": "home", "canvases": [[1, "main"]]})).unwrap();
+        // Without a list in that window a bare number is for the assistant, and there is none here.
+        assert_eq!(post("open one").await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(told(&mut own).is_empty() && told(&mut others).is_empty());
+        send(&other, json!({"type": "listed", "list": "switcher"})).unwrap();
+        assert_eq!(post("Open one.").await.status(), StatusCode::ACCEPTED);
+        assert_eq!(told(&mut others), [json!({"type": "do", "what": "said", "text": "Open one."})]);
+        assert!(told(&mut own).is_empty());
+        // What a page types is its own, whoever was used last.
+        send(&one, json!({"type": "say", "text": "laser"})).unwrap();
+        assert_eq!(told(&mut own)[0]["what"], "laser");
+        assert!(told(&mut others).is_empty());
     }
 
     #[test]

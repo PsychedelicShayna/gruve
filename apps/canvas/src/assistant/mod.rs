@@ -281,8 +281,9 @@ fn command(
 /// Carries out words that need no assistant, so they work without one and while it is busy or still starting. Returns
 /// whether these were such words. Stopping is not among them, because only the conversation knows what to stop.
 ///
-/// `pages` are the viewports that these words are for, if they are about talking live.
-pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
+/// `pages` are the viewports that these words are for, if they are about talking live. `window` is the one they came
+/// from: what a word opens or closes on the screen, it does only there.
+pub fn at_once(hub: &Hub, text: &str, pages: &[Page], window: Option<&Page>) -> bool {
     let Some(action) = instant::find(text).filter(|action| *action != Action::Stop) else { return false };
     hub.tell(json!({"type": "heard", "text": text.trim()}));
     let moved = match action {
@@ -298,15 +299,17 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             // reads aloud. Otherwise this comes before what follows, or a page that has just ended its call would take it
             // for that setting.
             let all = if what == "silent" && hub.talking() { "hang-up" } else { what };
-            // Every window gets its own copy, and those of one browser keep some choices in one place: `at` tells them
-            // that it is the same word, so that a copy that comes late does not count a second time.
+            // Without a window of their own the words reach every window, each with its own copy, and those of one
+            // browser keep some choices in one place: `at` tells them that it is the same word, so that a copy that
+            // comes late does not count a second time.
             // Two words can come within one millisecond, and each has to get a time of its own.
             static LAST: AtomicU64 = AtomicU64::new(0);
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
             let earlier =
                 LAST.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| Some(now.max(last + 1))).unwrap_or(now);
             let at = now.max(earlier + 1);
-            hub.tell(json!({"type": "do", "what": all, "at": at}));
+            // Ending the live conversation is for whichever window has it. Everything else is for the window alone.
+            crate::windows::tell(hub, json!({"type": "do", "what": all, "at": at}), window.filter(|_| all == what));
             if what == "silent" {
                 // It also closes a microphone, and that has to come after a call that is still on its way.
                 pages.iter().for_each(|page| page.tell(&json!({"type": "do", "what": "hang-up"})));
@@ -328,7 +331,7 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             true
         }
         Action::Library(ask) => {
-            crate::library::at_once(hub, ask);
+            crate::windows::library(hub, ask, text, window);
             true
         }
         Action::Go(to) => {
@@ -503,6 +506,8 @@ struct Conversation<C> {
     keeping: Option<Keeping>,
     /// chats (tools): the chat pages the person saw when they last spoke.
     seen: chat_tools::Seen,
+    /// The number in live words that were handed to the window of the call, until the live voice hands them on.
+    handed: Option<usize>,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
@@ -544,6 +549,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             told: Told::default(),
             keeping: None,
             seen: chat_tools::Seen::default(),
+            handed: None,
         }
     }
 

@@ -736,28 +736,28 @@ fn instant_words_need_no_assistant() {
     let hub = Hub::open(None).unwrap();
     let mut viewport = hub.watch().1;
     let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
-    assert!(at_once(&hub, "show the numbers", &[]));
+    assert!(at_once(&hub, "show the numbers", &[], None));
     assert_eq!(next()["type"], "heard");
     let first = next();
     assert_eq!(first["what"], "numbers");
     // Words that follow each other within a millisecond are still told apart by their time.
     let mut last = first["at"].as_u64().unwrap();
     for word in ["no numbers", "numbers"].repeat(20) {
-        assert!(at_once(&hub, word, &[]));
+        assert!(at_once(&hub, word, &[], None));
         assert_eq!(next()["type"], "heard");
         let at = next()["at"].as_u64().unwrap();
         assert!(at > last, "{at} follows {last}");
         last = at;
     }
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
-    assert!(at_once(&hub, "Undo that.", &[]));
+    assert!(at_once(&hub, "Undo that.", &[], None));
     assert!(hub.stage().surfaces.is_empty());
-    assert!(!at_once(&hub, "stop", &[]) && !at_once(&hub, "hello", &[]));
+    assert!(!at_once(&hub, "stop", &[], None) && !at_once(&hub, "hello", &[], None));
     // Strokes are taken back here, with no page that would have to do it.
     hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
     let stroke = json!({"id": "1", "surface": "t", "color": "leaf", "zoom": 1, "points": [[0, 0]]});
     crate::laser::hear(&hub, serde_json::from_value(stroke).unwrap()).unwrap();
-    assert!(hub.marks.waiting(&hub.view()) && at_once(&hub, "wipe the laser", &[]));
+    assert!(hub.marks.waiting(&hub.view()) && at_once(&hub, "wipe the laser", &[], None));
     assert!(!hub.marks.waiting(&hub.view()));
 }
 
@@ -1100,7 +1100,7 @@ async fn live_commands_are_carried_out_once() {
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
     hub.edit(&[json!({"op": "put", "surface": "s", "kind": "note", "text": "one"})]).unwrap();
     hub.edit(&[json!({"op": "put", "surface": "s", "kind": "note", "text": "two"})]).unwrap();
-    let (_caller, mut own) = call_up(&assistant, &mut actor).await;
+    let (caller, mut own) = call_up(&assistant, &mut actor).await;
     actor.transcript("user", 1, "Undo", false).await;
     actor.transcript("user", 1, "Undo.", true).await;
     actor.delegate("Undo.").await;
@@ -1114,10 +1114,20 @@ async fn live_commands_are_carried_out_once() {
     while see(&mut viewport, "mood").await["mood"] != "thinking" {}
     actor.transcript("user", 2, "Show the numbers", true).await;
     actor.delegate("Show the numbers").await;
-    let told_to = see(&mut viewport, "do").await;
+    // Only the window that owns the call does it.
+    let told_to = loop {
+        let next = told(&mut own).await;
+        if next["type"] == "do" {
+            break next;
+        }
+    };
     assert_eq!(told_to["what"], "numbers");
-    // The windows of one browser know by this that they were told the same thing.
+    // The windows of one browser know by this that they were told the same thing, should it reach several.
     assert!(told_to["at"].as_u64().unwrap() > 0);
+    // While that window shows a numbered list, a bare number is a row of it, and the assistant has nothing to do.
+    crate::windows::listed(&caller, json!({"type": "listed", "list": "home", "canvases": [[1, "main"]]})).unwrap();
+    actor.transcript("user", 4, "Open one.", true).await;
+    assert_eq!(told(&mut own).await, json!({"type": "do", "what": "said", "text": "Open one."}));
     actor.transcript("user", 3, "Stop!", true).await;
     assert_eq!(told(&mut own).await["is"], "quiet");
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
@@ -1149,7 +1159,7 @@ async fn mute_from_elsewhere_ends_a_live_conversation_and_leaves_the_other_voice
     actor.greet().await;
     let (page, mut own) = call_up(&assistant, &mut actor).await;
     let mut mute = || {
-        assert!(at_once(&hub, "mute", std::slice::from_ref(&page)));
+        assert!(at_once(&hub, "mute", std::slice::from_ref(&page), Some(&page)));
         let messages = std::iter::from_fn(|| viewport.try_recv().ok());
         let messages = messages.map(|message| serde_json::from_str::<Value>(&message).unwrap());
         messages.filter(|message| message["type"] == "do").map(|message| message["what"].clone()).collect::<Vec<_>>()
@@ -1159,8 +1169,10 @@ async fn mute_from_elsewhere_ends_a_live_conversation_and_leaves_the_other_voice
     assert_eq!(told(&mut own).await, json!({"type": "do", "what": "hang-up"}));
     assistant.hang_up(page.clone(), None);
     assert_eq!(actor.receive().await["type"], "live_stop");
-    // Without one it is about the voice that reads aloud.
-    assert_eq!(mute(), ["silent"]);
+    // Without one it is about the voice that reads aloud, and only in the window the word came from.
+    while own.try_recv().is_ok() {}
+    assert!(mute().is_empty());
+    assert_eq!(told(&mut own).await["what"], "silent");
 }
 
 #[tokio::test]
@@ -1465,14 +1477,14 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     let (page, mut own) = Page::new();
     let mut broadcast = || serde_json::from_str::<Value>(&viewports.try_recv().unwrap()).unwrap();
     for (words, what) in [("Talk to me.", "call"), ("Hang up.", "hang-up")] {
-        assert!(at_once(&hub, words, slice::from_ref(&page)));
+        assert!(at_once(&hub, words, slice::from_ref(&page), Some(&page)));
         assert_eq!(broadcast()["type"], "heard");
         // Always on this way and never on the other, or the one said last could arrive first.
         assert_eq!(serde_json::from_str::<Value>(&own.try_recv().unwrap()).unwrap()["what"], what);
     }
-    assert!(at_once(&hub, "hang up", &[]));
+    assert!(at_once(&hub, "hang up", &[], None));
     assert_eq!(broadcast()["type"], "heard");
-    assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
+    assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[], None));
     assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
 }
 
@@ -3147,7 +3159,7 @@ async fn every_page_heard(viewport: &mut Receiver<Arc<str>>, what: impl Fn(&Valu
 #[tokio::test]
 async fn a_spoken_wish_sets_the_running_model_tells_the_pages_and_is_kept() {
     let (hub, settings, mut actor, mut viewport, folder) = with_models("spoken").await;
-    assert!(at_once(&hub, "Use Sol.", &[]));
+    assert!(at_once(&hub, "Use Sol.", &[], None));
     let command = actor.receive().await;
     assert_eq!(
         (&command["type"], &command["provider"], &command["modelId"], &command["thinkingLevel"]),
@@ -3168,7 +3180,7 @@ async fn a_spoken_wish_sets_the_running_model_tells_the_pages_and_is_kept() {
     assert_eq!((settings.next("model"), settings.next("thinking")), (json!("openai-codex/gpt-6.2-sol"), json!("low")));
 
     // One step more of thinking is one command, and the model stays.
-    assert!(at_once(&hub, "think harder", &[]));
+    assert!(at_once(&hub, "think harder", &[], None));
     let command = actor.receive().await;
     assert_eq!((&command["type"], &command["level"]), (&json!("set_thinking_level"), &json!("medium")));
     let _ = std::fs::remove_dir_all(folder);
@@ -3187,7 +3199,7 @@ async fn a_wish_the_assistant_refuses_changes_and_keeps_nothing() {
     assert_eq!(hub.session().model.unwrap().id, "gpt-6-luna");
 
     // What the account does not list is not even asked for, and words get their answer as a problem for every page.
-    assert!(at_once(&hub, "use opus", &[]));
+    assert!(at_once(&hub, "use opus", &[], None));
     let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
     assert_eq!(problem["text"], "Opus 5.6 is not offered by this account.");
     assert!(actor.hears_nothing(Duration::from_millis(100)).await);
@@ -3280,12 +3292,12 @@ async fn asked_which_model_runs_an_assistant_that_cannot_tell_is_not_called_gone
     // After a change the assistant does not say what it runs, and not when it is asked again either.
     actor.plays("set_thinking_level", Ok(json!({})));
     actor.plays("get_state", Err("Not now"));
-    assert!(at_once(&hub, "think high", &[]));
+    assert!(at_once(&hub, "think high", &[], None));
     for expected in ["set_thinking_level", "get_state", "get_available_thinking_levels"] {
         assert_eq!(actor.answer_command().await["type"], expected);
     }
     every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
-    assert!(at_once(&hub, "which model", &[]));
+    assert!(at_once(&hub, "which model", &[], None));
     for expected in ["get_state", "get_available_thinking_levels"] {
         assert_eq!(actor.answer_command().await["type"], expected);
     }
@@ -3358,20 +3370,20 @@ async fn without_an_assistant_a_wish_is_kept_for_the_next_start() {
     let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &crate::settings::Values::new()));
     let mut viewport = hub.watch().1;
     models::start(hub.clone(), settings.clone(), None);
-    assert!(at_once(&hub, "switch to claude", &[]));
+    assert!(at_once(&hub, "switch to claude", &[], None));
     let news = every_page_heard(&mut viewport, |message| message["type"] == "models").await;
     assert_eq!((&news["now"], &news["known"]), (&Value::Null, &json!(false)));
     assert_eq!(news["note"], "Sonnet 5.6 · medium thinking at the next start");
     assert_eq!(settings.next("model"), "anthropic/claude-sonnet-5-6");
     // Whether an account has a faster serving is not known without asking.
-    assert!(at_once(&hub, "fast mode", &[]));
+    assert!(at_once(&hub, "fast mode", &[], None));
     let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
     assert_eq!(problem["text"], "Without the assistant nobody knows whether this account offers that.");
     // Nor is a faster serving that is saved taken off by a word that could not be carried out.
     settings
         .configure(&[("model".to_owned(), json!("openai-codex/gpt-6.3-astra-fast"))].into_iter().collect())
         .unwrap();
-    assert!(at_once(&hub, "fast mode off", &[]));
+    assert!(at_once(&hub, "fast mode off", &[], None));
     let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
     assert!(problem["text"].as_str().unwrap().starts_with("No assistant is running. Choose the model again"));
     assert_eq!(settings.next("model"), "openai-codex/gpt-6.3-astra-fast");
@@ -3576,7 +3588,7 @@ async fn a_row_of_a_chat_is_nowhere_until_it_is_copied_and_one_undo_takes_it_bac
     assert_eq!((said.as_str(), failed), ("Nothing copied: it is already on Today.", false));
 
     // The second copy was no step, so one undo takes the task back and leaves the board as it was.
-    assert!(at_once(&hub, "undo", &[]));
+    assert!(at_once(&hub, "undo", &[], None));
     assert!(!saved().contains(THEIRS) && !hub.look().contains(THEIRS));
     assert_eq!(hub.stage().surface("today").unwrap().things.len(), 1);
     assert_eq!(hub.stage().surfaces.len(), 2);

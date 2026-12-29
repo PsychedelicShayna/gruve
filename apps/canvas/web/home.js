@@ -131,6 +131,8 @@ export const chosen = (message, { doc, rev, on, unasked }) =>
 
 export const home = {
   on: false,
+  /** The canvases that can be opened, each with its number, as the list stands here. The server hears of them. */
+  get numbered() { return listed.canvases.filter(canvas => canvas.n && !canvas.problem).map(canvas => [canvas.n, canvas.id]); },
 
   /**
    * `notice(text, duration)` tells the person what went wrong, and `wait()` keeps dictated words from being sent by
