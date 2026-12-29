@@ -50,7 +50,7 @@ export const hands = {
 
   /** Called once. `where` stands in for the window in tests. */
   start(pages, where = globalThis) {
-    Object.assign(this, { page: null, lease: null, asked: null, shown: null, rect: null, moved: null, pacing: false, last: null, layer: null, picture: null, sink: null, space: null, where });
+    Object.assign(this, { page: null, lease: null, asked: null, asking: 0, dropped: new Set(), shown: null, rect: null, moved: null, pacing: false, last: null, layer: null, picture: null, sink: null, space: null, where });
     this.buttons.clear();
     // Before the canvas and the words hear a key.
     where.addEventListener?.('keydown', event => this.key(pages, event, true), true);
@@ -82,7 +82,8 @@ export const hands = {
     if (holder != null && holder !== pages.viewer) return pages.notice('Another window is using this page.', 5000);
     this.leave(pages);
     const [, , wide, high] = this.space = this.room();
-    if (pages.send({ type: 'hands', page: name, room: [wide, high] })) this.asked = name;
+    // `ask` numbers the request, so that a refusal says which one it answers.
+    if (pages.send({ type: 'hands', page: name, room: [wide, high], ask: this.asking + 1 })) [this.asked, this.asking] = [name, this.asking + 1];
     // Without a connection this says why not.
     else pages.reveal(name);
   },
@@ -92,8 +93,13 @@ export const hands = {
     // What was asked for and has not come is not wanted any more: `heard` gives it back when it comes.
     this.asked = null;
     if (this.lease == null) return;
-    pages.send({ type: 'release', lease: this.lease });
+    this.drop(pages, this.lease);
     this.exit(pages);
+  },
+
+  /** Gives a lease back, and remembers that it did: the server's word that this lease is over answers nothing else. */
+  drop(pages, lease) {
+    if (pages.send({ type: 'release', lease })) this.dropped.add(lease);
   },
 
   /** Sends the page back or loads it again, `how` being `back` or `reload`. Does nothing without the hands. */
@@ -104,6 +110,7 @@ export const hands = {
   /** The connection is gone, and with it the lease. Nothing can be told to the server any more. */
   lost(pages) {
     this.asked = null;
+    this.dropped.clear();
     this.exit(pages);
   },
 
@@ -111,13 +118,18 @@ export const hands = {
   heard(pages, message) {
     if (message.type === 'lease' && message.lease != null) {
       // Hands that were not asked for, or not any more since the window was left: they are given back at once.
-      if (message.page !== this.asked && message.page !== this.page) return void pages.send({ type: 'release', lease: message.lease });
+      if (message.page !== this.asked && message.page !== this.page) return void this.drop(pages, message.lease);
       this.enter(pages, message);
+    } else if (message.type === 'lease' && this.dropped.delete(message.ended)) {
+      // The end of a lease this window gave back itself. Whatever it has asked for since is still on its way.
     } else if (message.type === 'lease' && (message.page === this.page || message.page === this.asked)) {
+      // A lease that ended before this window heard of it leaves what was asked for after it alone.
+      if (this.lease != null && message.ended != null && message.ended !== this.lease) return;
       this.asked = null;
       this.exit(pages, message.why);
     }
-    if (message.type === 'refused' && message.what === 'hands') this.asked = null;
+    // Only the answer to the latest request: an older one that was refused late says nothing of the one that waits.
+    if (message.type === 'refused' && message.what === 'hands' && (message.ask == null || message.ask === this.asking)) this.asked = null;
     // A page that was covered, by whomever, is not in anybody's hands.
     if (message.type === 'pages' && this.page != null && pages.known.get(this.page)?.covered) this.exit(pages);
   },

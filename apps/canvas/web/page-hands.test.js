@@ -86,7 +86,7 @@ test('taking the hands asks the server once, with the room down to the conversat
   const { pages, sent, said } = window_();
   hands.take(pages, 'docs');
   hands.take(pages, 'docs');
-  expect(sent).toEqual([{ type: 'hands', page: 'docs', room: [1920, 1000] }]);
+  expect(sent).toEqual([{ type: 'hands', page: 'docs', room: [1920, 1000], ask: 1 }]);
   expect([hands.page, hands.lease, pages.talk.away]).toEqual([null, null, undefined]);
   // Refused: it may be asked again.
   hands.heard(pages, { type: 'refused', what: 'hands', page: 'docs', why: 'no' });
@@ -273,4 +273,37 @@ test('the words do not get the focus back while a page is used', () => {
   hands.leave(pages);
   heard.focusin({ target: { id: 'words' } });
   expect(sink.focused).toBe(had + 1);
+});
+
+test('letting go and asking again at once keeps the hands that come, whatever is still said of the lease before', () => {
+  const { pages, sent } = inHands();
+  hands.leave(pages);
+  hands.take(pages, 'docs');
+  // The server says that the lease this window gave back is over. That answers nothing that was asked since.
+  hands.heard(pages, { type: 'lease', page: 'docs', lease: null, ended: 7, why: null });
+  expect(hands.asked).toBe('docs');
+  hands.heard(pages, { type: 'lease', page: 'docs', lease: 8, size: [960, 500] });
+  expect([hands.page, hands.lease]).toEqual(['docs', 8]);
+  expect(sent.map(message => message.type)).toEqual(['release', 'hands']);
+  // Said twice, it is no way out of the lease that came after.
+  hands.heard(pages, { type: 'lease', page: 'docs', lease: null, ended: 7, why: null });
+  expect(hands.lease).toBe(8);
+  // The end of the lease it has is one.
+  hands.heard(pages, { type: 'lease', page: 'docs', lease: null, ended: 8, why: null });
+  expect([hands.page, hands.lease]).toEqual([null, null]);
+});
+
+test('a refusal that comes late answers the request it names, not the one that waits', () => {
+  const { pages } = window_();
+  hands.take(pages, 'docs');
+  hands.leave(pages);
+  hands.take(pages, 'docs');
+  hands.heard(pages, { type: 'refused', what: 'hands', page: 'docs', why: 'The page is covered.', ask: 1 });
+  expect(hands.asked).toBe('docs');
+  hands.heard(pages, { type: 'lease', page: 'docs', lease: 3, size: [960, 500] });
+  expect(hands.lease).toBe(3);
+  hands.leave(pages);
+  hands.take(pages, 'docs');
+  hands.heard(pages, { type: 'refused', what: 'hands', page: 'docs', why: 'no', ask: 3 });
+  expect(hands.asked).toBe(null);
 });
