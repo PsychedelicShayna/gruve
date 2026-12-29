@@ -128,11 +128,13 @@ def _problem(step, local, rows):
 class _Index:
     """Build the revision graph without compiling every pipeline or collecting model settings."""
 
-    def __init__(self, home):
+    def __init__(self, home, *, include_graphs=False):
         self.home = home
         self.rows, self.graph, self.paths, self.versions = {}, {}, {}, {}
         self.active = home.preset()
         names = home.preset_names()
+        if include_graphs:
+            names.extend(home.nested_processors())
         self.candidates = {}
         for name in names:
             path = home.presets / name
@@ -158,7 +160,7 @@ class _Index:
                    action=False, editing='off', needs_approval=False, legacy=False,
                    repairable=False, models=[], step_info=[], separate_preview=False)
         try:
-            path = library.preset_path(self.home, name, allow_links=True)
+            path = library.processor_path(self.home, name, allow_links=True)
             row['folder'] = path.is_dir()
             if row['folder'] and any(p.is_symlink() for p in path.iterdir()):
                 raise ValueError(f'Pipeline {name!r} contains symlinks. Remove the links before editing.')
@@ -194,8 +196,8 @@ class _Index:
 class Library(_Index):
     """Enrich the index with available steps, model settings and execution order."""
 
-    def __init__(self, home):
-        super().__init__(home)
+    def __init__(self, home, *, include_graphs=False):
+        super().__init__(home, include_graphs=include_graphs)
         definitions = {self.paths[n]: row['stages'] for n, row in self.rows.items() if row['repairable']}
         self.resolver = chain._Resolver(home, definitions=definitions)
         for name, row in self.rows.items():
@@ -252,9 +254,9 @@ class Library(_Index):
                 'references': {k: r['revision'] for k, r in self.rows.items() if k != name}}
 
 
-def catalog(home):
+def catalog(home, *, include_graphs=False):
     with chain.lock(home, shared=True):
-        return list(Library(home).rows.values())
+        return list(Library(home, include_graphs=include_graphs).rows.values())
 
 
 def document(home, name):

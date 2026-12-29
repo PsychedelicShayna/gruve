@@ -142,7 +142,8 @@ def _files(path):
     for directory, dirs, files in os.walk(path, onerror=_walk_error):
         if any((Path(directory) / name).is_symlink() for name in dirs + files):
             raise ValueError(f'Filter {path.name!r} contains symlinks')
-    return {p.name: p for p in sorted(path.iterdir()) if not p.name.startswith('.') and executable(p)}
+    return {p.name: p for p in sorted(path.iterdir())
+            if not p.name.startswith('.') and not p.name.endswith(".post.py") and executable(p)}
 
 
 def _walk_error(error):
@@ -164,7 +165,7 @@ class _Resolver:
             if ancestors or stages is not None or has_manifest(path):
                 raise ValueError("Use node() in a graph to call another Python post-processor.")
             self.sources[path] = _read(path), _files(path)
-            self.compiled[path] = (program(path.parent, entry),), 1
+            self.compiled[path] = (program(self.home.presets, entry),), 1
             return self.compiled[path]
         if path in ancestors:
             raise ValueError(f'Circular filter reference: {path.name}')

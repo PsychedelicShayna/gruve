@@ -19,8 +19,8 @@ class Plan:
 def inspect(home, name):
     """Resolve links and pin the actual files without touching the active selection."""
     with chain.lock(home, shared=True, timeout=.5):
-        path = library.preset_path(home, name)
-        stages = preset_stages(path.resolve(strict=True))
+        path = library.processor_path(home, name)
+        stages = preset_stages(path.resolve(strict=True), root=home.presets)
         steps, held = [], []
         for stage in stages:
             if stage.suffix == '.action' or isinstance(stage, Luna) and stage.mode == 'preview':

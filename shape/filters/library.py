@@ -49,6 +49,29 @@ def preset_path(home, name, *, allow_links=False) -> Path:
     return path
 
 
+def processor_path(home, name, *, allow_links=False) -> Path:
+    """Resolve a selectable item. Only an explicit Python entry can be nested.
+
+    Legacy steps and editable manifests keep their single-component names.
+    Never turn a relative path into permission to run an arbitrary helper.
+    """
+    if not isinstance(name, str):
+        raise ValueError("Choose a post-processor.")
+    if "/" not in name:
+        return preset_path(home, name, allow_links=allow_links)
+    if not name.endswith(".post.py") or any(not part or part != part.strip() or
+            not part.isprintable() or part.startswith(".") or part == "__pycache__" or "\\" in part
+            for part in name.split("/")):
+        raise ValueError("Choose a visible .post.py file inside the post-processor library.")
+    from ...post.files import checked, identity
+    check_root(home)
+    path = checked(home.presets, home.presets / name)
+    identity(path)
+    if not executable(path):
+        raise ValueError(f"{name} is disabled. Choose an executable post-processor.")
+    return path
+
+
 def active_path(home):
     link = home.active_preset
     if link.is_symlink():

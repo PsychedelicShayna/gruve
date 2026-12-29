@@ -27,7 +27,8 @@ def post_entry(target: Path):
         if main.is_file():
             if not executable(main):
                 raise ValueError("Make main.post.py executable to use this post-processor.")
-            if any(p != main and not p.name.startswith(".") and executable(p) for p in target.iterdir()):
+            if any(not p.name.startswith(".") and not p.name.endswith(".post.py") and executable(p)
+                   for p in target.iterdir()):
                 raise ValueError("Keep main.post.py as the only executable. Wire other functions in the graph.")
             return main
     return None
@@ -37,9 +38,7 @@ def legacy_stages(target: Path) -> tuple[Path, ...]:
     """Resolve a preset, rejecting misplaced or disabled terminal actions."""
     if target.is_dir():
         files = sorted(p for p in target.iterdir() if not p.name.startswith('.'))
-        stages = tuple(p for p in files if executable(p))
-        if any(p.name.endswith(".post.py") for p in stages):
-            raise ValueError("Select the graph directly instead of running its directory.")
+        stages = tuple(p for p in files if not p.name.endswith(".post.py") and executable(p))
         if any(p.suffix == '.action' and not executable(p) for p in files):
             raise ValueError('action stage must be executable')
     elif executable(target):
@@ -105,14 +104,14 @@ class Transform:
         raise ValueError(f'Unknown transform: {self.type}')
 
 
-def preset_stages(target: Path) -> tuple[Path | Transform | Luna, ...]:
+def preset_stages(target: Path, *, root=None) -> tuple[Path | Transform | Luna, ...]:
     from . import chain
 
     if entry := post_entry(target):
         from ...post.files import program
         if chain.has_manifest(target):
             raise ValueError("A Python post-processor cannot also have a step manifest.")
-        return (program(target.parent, entry),)
+        return (program(root or target.parent, entry),)
     if chain.has_manifest(target):
         return chain.resolve(target)
     if target.is_symlink() and chain.has_manifest(target.resolve()):
