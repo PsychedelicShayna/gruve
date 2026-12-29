@@ -215,4 +215,11 @@ test('a tool may ask for another one when its gesture ends, and one that fails d
   expect(() => tools.up(at(100, 100))).toThrow('broken');
   tools.down(at(100, 100));
   expect(log.filter(([what]) => what === 'capture').length).toBe(3);
+  // Nor does one that fails when it is left in the middle of a gesture.
+  tools.register('stuck', { cancel() { throw new Error('stuck'); } });
+  tools.activate('stuck');
+  tools.down(at(100, 100));
+  log.length = 0;
+  expect(() => tools.activate()).toThrow('stuck');
+  expect(log).toEqual([['release', 1], ['settled']]);
 });

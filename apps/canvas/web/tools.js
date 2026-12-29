@@ -119,9 +119,10 @@ export class Tools {
     const { held } = this;
     if (!held) return;
     this.held = null;
-    held.tool.cancel?.(null, held);
-    this.release(held.pointer);
-    this.settled();
+    try { held.tool.cancel?.(null, held); } finally {
+      this.release(held.pointer);
+      this.settled();
+    }
   }
 
   draw(ctx, look) { this.known.get(this.active)?.draw?.(ctx, look); }
