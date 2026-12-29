@@ -391,6 +391,6 @@ controls.start({ send, notice, hold: () => talk.hold() });
 
 addEventListener('resize', arrange);
 pictures.start({ notice });
-selectionExport.start({ send, notice, tools, views: () => views });
+selectionExport.start({ send, notice, wake, tools, views: () => views });
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);

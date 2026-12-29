@@ -134,6 +134,8 @@ test('an order for another canvas, or for this one as it no longer is, makes no 
   expect(did('paint')).toEqual([]);
   expect(did('save')).toEqual([]);
   expect(sent().map(({ id, ok }) => [id, ok])).toEqual([[7, false], [8, false]]);
+  // The person hears why, because an order from the menu has nobody else to tell them.
+  expect(did('notice').map(([, text]) => text)).toEqual(['This window shows another canvas. Nothing was exported.', 'The canvas changed before the picture was made. Nothing was exported; ask again.']);
   // A surface that this window does not show cannot be painted here.
   await selectionExport.hear(order({ id: 9, surface: 'k' }));
   expect(sent()[2]).toMatchObject({ id: 9, ok: false });
@@ -194,6 +196,36 @@ test('a clipboard that refuses keeps the picture for one key', async () => {
   expect(did('copy')).toEqual([['copy', blob]]);
   expect(line()).toBe(undefined);
   expect(press('Enter')).toBe(true);
+});
+
+test('a picture that waits goes when another canvas is opened, and is not offered on it', async () => {
+  refuse = true;
+  await selectionExport.hear(order({ to: 'clipboard' }));
+  expect(selectionExport.waiting).toBe(true);
+  selectionExport.hear(told(1, 'd2'));
+  expect([line(), selectionExport.waiting]).toEqual([undefined, false]);
+  expect(press('Enter')).toBe(true);
+  expect(did('copy')).toEqual([]);
+
+  // A clipboard that refuses only after the other canvas is there leaves no line on it either.
+  selectionExport.hear(told());
+  let fail;
+  selectionExport.start({ copy: () => new Promise((_, failed) => { fail = () => failed(new Error('not focused')); }) });
+  const making = selectionExport.hear(order({ to: 'clipboard' }));
+  await settled();
+  selectionExport.hear(told(1, 'd2'));
+  fail();
+  await making;
+  expect([line(), selectionExport.waiting]).toEqual([undefined, false]);
+  expect(sent().at(-1)).toMatchObject({ id: 7, ok: false });
+});
+
+test('the file is named after the canvas as Home names it: the first title in view', async () => {
+  const two = told();
+  two.surfaces = [{ id: 'p', title: 'Plan' }, { id: 's', title: 'Sign-up' }];
+  selectionExport.hear({ ...two, rev: 4 });
+  await selectionExport.hear(order());
+  expect(did('save')[0][2]).toBe('sign-up-2-things.png');
 });
 
 test('the picture that waits can be saved instead, or left', async () => {

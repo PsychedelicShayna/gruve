@@ -103,11 +103,14 @@ async function picture(order) {
     const [, , w, h] = on.plan(scene, { keys }).crop, { width, padding } = sizeFor(w, h);
     options = { keys, width, padding };
   }
+  // The name of the canvas as Home has it, and as it is now: painting takes a moment, in which it can change.
+  const titled = list => list?.find(surface => surface.title)?.title;
+  const canvas = titled(stage.shown) || titled(stage.surfaces);
   const blob = await on.paint(scene, options);
   const { width, height } = scene.space ? { width: 1920, height: 1080 } : on.plan(scene, options);
-  const canvas = stage.surfaces?.[0]?.title || shown.title;
   for (const node of shown.scene.nodes) if (keys.includes(node.thing ?? node.key)) view?.light?.(node.key);
-  return { blob, width, height, name: fileName(canvas, shown.names, order.things), things: order.things };
+  on.wake?.();
+  return { blob, width, height, doc: order.doc, name: fileName(canvas, shown.names, order.things), things: order.things };
 }
 
 /** Whether an order is for the canvas as this window knows it: `true`, `'wait'` for a telling still on its way, or why not. */
@@ -120,6 +123,8 @@ function fits(order) {
 
 async function make(order) {
   const answer = (ok, text) => on.send({ type: 'exported', id: order.id, rev: order.rev, ok, text });
+  // The person hears why nothing came, too: whoever asked from the menu has no other way to learn it.
+  const refuse = text => { on.notice(text, 5000); return answer(false, text); };
   const fit = fits(order);
   if (fit === 'wait') {
     // Only one waits. An older one is for a telling that this one has passed.
@@ -127,11 +132,11 @@ async function make(order) {
     held = order;
     return;
   }
-  if (fit !== true) return answer(false, fit);
+  if (fit !== true) return refuse(fit);
   try {
     const made = await picture(order);
     // Painting takes a moment, in which another canvas can have been opened. Its window keeps nothing of this one.
-    if (stage?.doc !== order.doc) return answer(false, 'Another canvas was opened before the picture was made. Nothing was exported.');
+    if (stage?.doc !== order.doc) return refuse('Another canvas was opened before the picture was made. Nothing was exported.');
     const size = `${made.width} by ${made.height} pixels`;
     if (order.to !== 'clipboard') {
       on.save(made.blob, made.name);
@@ -141,6 +146,7 @@ async function make(order) {
     try {
       await on.copy(made.blob);
     } catch {
+      if (stage?.doc !== order.doc) return refuse('Another canvas was opened before the picture was copied. Nothing was exported.');
       // A browser lets a page write pictures to the clipboard only while it has the focus. The picture is kept for a key.
       offer(made);
       return answer(true, `The picture is ready (${counted(made.things)}, ${size}), but the browser did not let it onto the clipboard yet. The person sees a line and presses Enter to copy it.`);
@@ -158,6 +164,8 @@ const READY = [['copy', 'Copy', 'enter'], ['save', 'Save', 'shift enter'], ['lea
 
 function offer(made) {
   leave();
+  // A picture of a canvas that was put away is not offered on the one that is open.
+  if (stage?.doc !== made.doc) return;
   if (!document.getElementById('ready-style')) document.head.append(Object.assign(document.createElement('style'), { id: 'ready-style', textContent: STYLE }));
   const box = Object.assign(document.createElement('div'), { id: 'ready' });
   box.setAttribute('role', 'status');
@@ -195,7 +203,7 @@ function key(event) {
 export const selectionExport = {
   /**
    * `send(message)` tells the server, `notice(text, duration)` the person. `views()` gives the views by the id of
-   * their surface. `tools` is the tools seam, on which the menu is put. The rest stands in for the browser in tests.
+   * their surface, and `wake()` has the canvas drawn again. `tools` is the tools seam, on which the menu is put. The rest stands in for the browser in tests.
    */
   start({ tools, ...more }) {
     on = { ...on, ...more };
@@ -209,6 +217,11 @@ export const selectionExport = {
   /** Every message of the server: keeps the canvas as it was told last, and makes the pictures that are ordered. */
   hear(message) {
     if (message.type === 'stage') {
+      // Another canvas: a menu and a picture that waits are about the one before, and go with it.
+      if (stage && stage.doc !== message.doc) {
+        contextMenu.close();
+        leave();
+      }
       stage = message;
       const waiting = held;
       held = null;
