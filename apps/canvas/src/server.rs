@@ -417,8 +417,12 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             (Err((_, text)), None) => return Err(text),
         },
         FromViewport::Model { id, entry, serving, effort } => {
-            let wish = models::Wish::read(entry.as_deref(), serving.as_deref(), effort.as_deref())?;
-            app.hub.models.ask(wish, id.map(|id| (back.clone(), id)));
+            match (models::Wish::read(entry.as_deref(), serving.as_deref(), effort.as_deref()), id) {
+                (Ok(wish), id) => app.hub.models.ask(wish, id.map(|id| (back.clone(), id))),
+                // Whoever waits for this wish hears why it is none.
+                (Err(problem), Some(id)) => back.tell(&json!({"type": "models", "reply": id, "error": problem})),
+                (Err(problem), None) => return Err(problem),
+            }
         }
     }
     Ok(())
