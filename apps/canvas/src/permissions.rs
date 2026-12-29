@@ -35,10 +35,14 @@ pub enum Kind {
     Shell,
     /// Messages to other agent sessions.
     Messages,
+    /// Pictures of this canvas for the assistant. A picture shows whatever is on the canvas, photographs included, to
+    /// the service behind the assistant, which the words about the canvas do not.
+    Pictures,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages];
+    pub const ALL: [Kind; 6] =
+        [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages, Kind::Pictures];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -47,6 +51,16 @@ impl Kind {
             Kind::External => "external",
             Kind::Shell => "shell",
             Kind::Messages => "messages",
+            Kind::Pictures => "pictures",
+        }
+    }
+
+    /// What holds for it before the person has set anything.
+    pub fn out_of_the_box(self) -> Decision {
+        match self {
+            Kind::Paint => Decision::Allow,
+            Kind::Pictures => Decision::Ask,
+            _ => Decision::Deny,
         }
     }
 }
@@ -56,8 +70,8 @@ impl Kind {
 #[serde(rename_all = "snake_case")]
 #[allow(dead_code, reason = "the tools for most of these come later, each with the lane that owns it")]
 pub enum Operation {
-    /// Reading this canvas: its words, its geometry, a picture of it. That is in every prompt anyway, so no switch
-    /// could keep it away.
+    /// Reading this canvas: its words and its geometry. That is in every prompt anyway, so no switch could keep it
+    /// away.
     Look,
     Paint,
     ReadCanvas,
@@ -67,11 +81,13 @@ pub enum Operation {
     ReadFile,
     WriteFile,
     Message,
+    /// A picture of this canvas, rendered for the assistant.
+    Picture,
 }
 
 impl Operation {
     #[allow(dead_code, reason = "for whoever lists them, such as the menu")]
-    pub const ALL: [Operation; 9] = [
+    pub const ALL: [Operation; 10] = [
         Operation::Look,
         Operation::Paint,
         Operation::ReadCanvas,
@@ -81,6 +97,7 @@ impl Operation {
         Operation::ReadFile,
         Operation::WriteFile,
         Operation::Message,
+        Operation::Picture,
     ];
 
     /// The grant it takes. `None` is always allowed.
@@ -92,6 +109,7 @@ impl Operation {
             Operation::Fetch => Kind::External,
             Operation::Run | Operation::ReadFile | Operation::WriteFile => Kind::Shell,
             Operation::Message => Kind::Messages,
+            Operation::Picture => Kind::Pictures,
         })
     }
 
@@ -108,6 +126,7 @@ impl Operation {
             Operation::ReadFile => ("read a file", "read the file"),
             Operation::WriteFile => ("write a file", "write the file"),
             Operation::Message => ("send a message to another session", "send a message to"),
+            Operation::Picture => ("take a picture of the canvas", "take a picture of"),
         };
         let resource = shown(resource);
         if resource.is_empty() {
@@ -204,15 +223,17 @@ fn once_each<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Deci
 
 impl Default for Policy {
     fn default() -> Self {
-        let level = |kind| if kind == Kind::Paint { Decision::Allow } else { Decision::Deny };
-        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), level(kind))).collect();
+        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), kind.out_of_the_box())).collect();
         Self { version: 1, grants, remembered: vec![] }
     }
 }
 
 impl Policy {
+    /// A kind that the file does not name is never allowed. One that asks out of the box still asks: a file from before
+    /// that kind existed must not switch it off, and the person is the one who answers.
     fn level(&self, kind: Kind) -> Decision {
-        self.grants.get(kind.name()).copied().unwrap_or(Decision::Deny)
+        let missing = if kind.out_of_the_box() == Decision::Ask { Decision::Ask } else { Decision::Deny };
+        self.grants.get(kind.name()).copied().unwrap_or(missing)
     }
 
     /// If there is a yes and a no for the same thing, it is a no, in whichever order they are.
@@ -759,6 +780,8 @@ mod tests {
         for operation in Operation::ALL {
             let expected = match operation {
                 Operation::Look | Operation::Paint => Decision::Allow,
+                // A picture shows more than the words do, so the person is asked.
+                Operation::Picture => Decision::Ask,
                 _ => Decision::Deny,
             };
             for resource in ["", "budget", "https://example.com/", "rm -rf /"] {
@@ -815,7 +838,9 @@ mod tests {
         let policy: Policy =
             serde_json::from_str(r#"{"version":1,"grants":{"canvases":"yes","everything":"allow"}}"#).unwrap();
         for operation in Operation::ALL.into_iter().filter(|operation| *operation != Operation::Look) {
-            assert_eq!(policy.authorize(operation, "x"), Decision::Deny, "{operation:?}");
+            // What asks out of the box still asks when the file does not name it, and is never allowed by that.
+            let expected = if operation == Operation::Picture { Decision::Ask } else { Decision::Deny };
+            assert_eq!(policy.authorize(operation, "x"), expected, "{operation:?}");
         }
         let files = [
             ("broken", "{"),

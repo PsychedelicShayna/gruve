@@ -50,7 +50,7 @@ Clicking something and saying "this" works here, too. The words then reach the a
 
 ## What the assistant may do
 
-Out of the box the assistant looks at this canvas and paints on it, and nothing else. What more it may do is yours to set, one level for each kind of thing:
+Out of the box the assistant looks at this canvas and paints on it, asks before it takes a picture of it, and does nothing else. What more it may do is yours to set, one level for each kind of thing:
 
 | Kind | What it covers |
 | --- | --- |
@@ -59,6 +59,7 @@ Out of the box the assistant looks at this canvas and paints on it, and nothing 
 | `external` | data from outside, and the web |
 | `shell` | commands and files |
 | `messages` | messages to other agent sessions |
+| `pictures` | pictures of this canvas for the assistant |
 
 A level is `allow`, `ask` or `deny`. `--grant KIND=LEVEL` sets one at the start, and it is kept with your settings, in `$XDG_CONFIG_HOME/gruve/canvas-permissions.json`, never beside a drawing. With `--no-file` nothing is read or kept. A file that cannot be read grants nothing beyond painting and is left as it is: the page says so, what you change lasts until the canvas ends, and saying **reset permissions** starts afresh and writes over the file.
 

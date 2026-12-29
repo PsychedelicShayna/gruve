@@ -46,8 +46,8 @@ usage: gruve-canvas [options]
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
-  --grant KIND=LEVEL   what the assistant may do: allow, ask or deny for paint, canvases, external, shell and messages
-                       (default: it paints on this canvas and nothing else). Kept in
+  --grant KIND=LEVEL   what the assistant may do: allow, ask or deny for paint, canvases, external, shell, messages
+                       and pictures (default: it paints on this canvas and asks before it takes a picture of it). Kept in
                        $XDG_CONFIG_HOME/gruve/canvas-permissions.json, and nowhere with --no-file
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments, or `off`
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding

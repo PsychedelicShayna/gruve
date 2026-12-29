@@ -512,8 +512,7 @@ mod tests {
         send(json!({"type": "permit", "do": "grant", "kind": "everything", "level": "allow"})).unwrap_err();
         send(json!({"type": "permit", "do": "open", "kind": "shell"})).unwrap_err();
         for operation in Operation::ALL {
-            let expected =
-                if operation.kind().is_some_and(|kind| kind != Kind::Paint) { Decision::Deny } else { Decision::Allow };
+            let expected = operation.kind().map_or(Decision::Allow, Kind::out_of_the_box);
             assert_eq!(app.authority.authorize(operation, "x"), expected, "{operation:?}");
         }
     }
