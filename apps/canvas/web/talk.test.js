@@ -1,5 +1,5 @@
 // The conversation and the voice on a page that only pretends to be one, with a clock that the tests turn.
-import { beforeEach, expect, test } from 'bun:test';
+import { afterAll, beforeEach, expect, test } from 'bun:test';
 
 let time = 0, timers = [], frame = null;
 const listeners = {};
@@ -18,6 +18,10 @@ const elements = {};
 const $ = id => (elements[id] ??= element(id));
 $('said').children = [Object.assign(element(), { children: [element(), element()] })];
 const [said, ahead] = $('said').children[0].children;
+
+// Other files' tests wait with the real clock, so it is given back when these are done.
+const clock = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+afterAll(() => { Object.assign(globalThis, clock); });
 
 Object.assign(globalThis, {
   document: { getElementById: $, documentElement: element() },
