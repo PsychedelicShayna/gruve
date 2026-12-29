@@ -535,3 +535,55 @@ test('a row of the Canvas part does its thing at one click, and the sheet makes 
   controls.refresh();
   expect([canvas.line.textContent, connect.classList.contains('on'), home.hidden]).toEqual(['Home · Connect · Export', false, false]);
 });
+
+/** Whether the sheet lets a click through to what it lands on. */
+const passes = event => { let stopped = false; sheet.tell('click', { stopPropagation() { stopped = true; }, ...event }); return !stopped; };
+
+test('the second click of a double one does nothing in a sheet that has just moved or closed', () => {
+  controls.section({ id: 'still', title: 'Still', order: 7, mount() {} });
+  controls.open();
+  const still = part('still');
+  expect(passes({ detail: 1, timeStamp: 1000 })).toBe(true);
+  still.head.tell('click', { detail: 1, timeStamp: 1000 });
+  // Another row lies under the pointer now: the click that follows at once is not for it.
+  expect(passes({ detail: 2, timeStamp: 1200 })).toBe(false);
+  expect(passes({ detail: 1, timeStamp: 1600 })).toBe(true);
+  // A key is always meant, and what it folds puts nothing under a pointer.
+  still.head.tell('click', { detail: 0, timeStamp: 2000 });
+  expect([passes({ detail: 0, timeStamp: 2001 }), passes({ detail: 1, timeStamp: 2100 })]).toEqual([true, true]);
+  // The sheet is seen for a moment after it has closed, and takes no click then.
+  controls.close();
+  expect(passes({ detail: 2, timeStamp: 9000 })).toBe(false);
+});
+
+test('a click on another row takes the keyboard along from the row that had it', () => {
+  controls.section({ id: 'near', title: 'Near', order: 8, mount() {} });
+  controls.section({ id: 'far', title: 'Far', order: 9, mount() {} });
+  controls.open();
+  const near = part('near'), far = part('far');
+  near.head.focus();
+  far.head.tell('click');
+  expect([open(), document.activeElement]).toEqual([['far'], far.head]);
+  // The words keep it when they have it.
+  words.focus();
+  near.head.tell('click');
+  expect([open(), document.activeElement]).toEqual([['near'], words]);
+});
+
+test('the line of the Canvas part says what its rows say, and one bad line leaves the others standing', () => {
+  let name = 'Lamp', lit = false;
+  const lamp = controls.row({ id: 'lamp', label: 'Lamp', order: 900, run() {}, state: () => ({ on: lit, label: name }) });
+  controls.section({ id: 'broken', title: 'Broken', order: 1, summary: () => { throw new Error('no line'); }, mount() {} });
+  controls.open();
+  const canvas = part('canvas');
+  expect([part('broken').line.textContent, canvas.line.textContent.endsWith('Lamp')]).toEqual(['', true]);
+  // The row's own refresh is enough, and the line uses the name the row shows.
+  [name, lit] = ['Lantern', true];
+  lamp.refresh();
+  expect(canvas.line.textContent).toBe('Lantern on');
+  lit = false;
+  lamp.refresh();
+  // A row that comes while the sheet is open is in the line at once.
+  controls.row({ id: 'late', label: 'Late', order: 950, run() {} });
+  expect(canvas.line.textContent.endsWith('Lantern · Late')).toBe(true);
+});

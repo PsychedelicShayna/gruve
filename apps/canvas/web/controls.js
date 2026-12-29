@@ -22,6 +22,10 @@ const sections = [], actions = [], rows = [], followers = new Set(), pending = n
 let state = null, link = null, dock = null, sheet = null, scroller = null, opened = false, asked = 0;
 /** The part that is open, by its name, and where the rows of the Canvas part go once that is built. */
 let unfolded = null, canvasRows = null;
+/** When a click of the pointer last opened or folded a part, by the clock of its event. */
+let moved = -Infinity;
+/** How long after that a click is taken for the second of a double one. */
+const SETTLE = 500;
 /** The Canvas part: what this page can do that has no button of its own. */
 const CANVAS = 'canvas';
 
@@ -82,12 +86,20 @@ function build() {
   for (const part of [dock, sheet]) part.addEventListener('mousedown', event => { if (!edits(event.target)) event.preventDefault(); });
   // Keys that are pressed inside mean the sheet, and not the canvas behind it. The microphone's key still works.
   sheet.addEventListener('keydown', event => { if (!(event.ctrlKey && event.code === 'Space')) event.stopPropagation(); });
+  sheet.addEventListener('click', event => { if (stray(event)) { event.stopPropagation(); event.preventDefault(); } }, true);
   // A focus that leaves for nowhere goes back to the words.
   sheet.addEventListener('focusout', event => { if (!event.relatedTarget) setTimeout(() => { if (!sheet.contains(document.activeElement)) toWords(); }); });
   const notice = $('notice');
   for (const part of [dock, sheet]) document.body.insertBefore(part, notice);
   actions.forEach(place);
 }
+
+/**
+ * A click that was not meant for what it lands on. The sheet stands on its lower edge, so a part that opens or folds puts
+ * other rows under a pointer that has not moved, and a sheet that closes is seen for a moment longer: the second click of
+ * a double one would do something else there, or undo the first. Keys are always meant.
+ */
+const stray = event => !opened || (event.detail > 0 && event.timeStamp - moved < SETTLE);
 
 const toWords = () => { if (!document.activeElement?.closest?.('[data-keeps-focus]')) $('words')?.focus({ preventScroll: true }); };
 
@@ -108,7 +120,12 @@ function mountAll() {
     const name = `controls-${section.id}`, body = h('div', { class: 'controls-rows', id: name });
     section.line = h('span', { class: 'controls-summary' });
     // The whole row is the target, and a button, so that Enter and Space open and close it.
-    section.head = h('button', { type: 'button', class: 'controls-fold', 'aria-controls': name, onclick: () => unfold(unfolded === section.id ? null : section.id) }, h('span', { text: section.title }), section.line);
+    section.head = h('button', { type: 'button', class: 'controls-fold', 'aria-controls': name, onclick: event => {
+      // A click does not move the focus in here. One that a row had goes along, or Enter would mean a row out of sight.
+      if (steps().includes(document.activeElement)) section.head.focus({ preventScroll: true });
+      unfold(unfolded === section.id ? null : section.id);
+      if (event.detail) moved = event.timeStamp;
+    } }, h('span', { text: section.title }), section.line);
     section.body = body;
     section.element = h('section', { class: 'controls-section', 'data-section': section.id }, h('h2', {}, section.head), body);
     section.update = section.mount(body, controls) || null;
@@ -147,7 +164,13 @@ function reveal() {
 
 /** The one line of every part, which says how things stand without opening it. */
 function lines() {
-  for (const section of sections) if (section.line) section.line.textContent = (state && section.summary?.(state)) || '';
+  for (const section of sections) {
+    if (!section.line) continue;
+    let line = '';
+    // A line that cannot be said stays empty, and the other parts keep theirs.
+    try { line = (state && section.summary?.(state)) || ''; } catch { /* empty */ }
+    section.line.textContent = line;
+  }
 }
 
 function show() {
@@ -332,13 +355,14 @@ export const controls = {
       row.button.hidden = hidden;
       row.button.classList.toggle('on', on);
       if (tell) row.button.setAttribute('aria-pressed', String(on));
-      name.textContent = now;
+      name.textContent = row.label = now;
       more.textContent = said;
+      if (opened) lines();
     };
     rows.push(row);
     rows.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
     row.refresh();
-    if (rows.length > 1) layRows();
+    if (rows.length > 1) { layRows(); if (opened) lines(); }
     else {
       controls.section({
         id: CANVAS, title: 'Canvas', order: 300,
