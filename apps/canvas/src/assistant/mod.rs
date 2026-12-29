@@ -274,7 +274,7 @@ struct Conversation<C> {
     untold: Option<(Vec<String>, Vec<Pointed>)>,
     /// The switch for preparing early, and its tally.
     early: Arc<Early>,
-    /// What an early turn has produced and that is held back until the final words. Part gate.
+    /// What an early turn has produced and that is held back until the final words.
     gate: Gate,
 }
 
@@ -309,7 +309,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.wake().await;
         loop {
             tokio::select! {
-                // Part gate: a live conversation that begins, or a viewport that goes, takes an early turn with it.
+                // Preparing early: a live conversation that begins, or a viewport that goes, ends an early turn.
                 ask = asks.recv() => match ask.inspect(|ask| self.notice(ask)) {
                     Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
                     Some(Ask::Stop(ear)) => self.stop(ear),
@@ -317,12 +317,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
                     Some(Ask::HangUp(page, call)) => self.hang_up(&page, call),
                     Some(Ask::Point(pointed, page)) => self.phone.point(pointed, &page),
-                    // Part gate: an early turn starts or is withdrawn.
+                    // Preparing early: words were armed, or their fuse was stopped.
                     Some(Ask::Early(report, page, ear)) => self.early_report(report, page, ear).await,
                     None => return,
                 },
-                // Part gate: words have stood long enough to begin on them, or an early turn waited too long for its
-                // final words.
+                // Preparing early: words have stood long enough to begin on them, or an early turn waited too long
+                // for its final words.
                 () = self.gate.due() => self.early_due(),
                 event = next_event(&mut self.neopi) => match event {
                     Some(Event::Live(event)) => self.live(event).await,
@@ -363,7 +363,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
-        // Part gate: an early turn goes with the assistant, and nothing is said about it.
+        // Preparing early: an early turn goes with the assistant, and nothing is said about it.
         self.lose_early();
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
@@ -382,7 +382,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if instant::find(text) == Some(Action::Stop) {
             return self.stop(ear);
         }
-        // Part gate: the final words meet what was prepared for them. If that answers them, nothing more goes out.
+        // Preparing early: the final words meet what was prepared for them. If that answers them, nothing goes out.
         let Some(utterance) = self.meet(utterance, &view, ear.as_ref()) else { return };
         self.hush();
         self.phone.outdone();
@@ -406,7 +406,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.prompts += 1;
         self.unheard.push((self.prompts, utterance));
         self.feel(Mood::Thinking);
-        // Part tally (the call is the gate's): times are counted from here.
+        // Preparing early counts how long answers take, from here.
         self.early.tally.said();
         if let Some(neopi) = &mut self.neopi {
             let sent = neopi.prompt(self.prompts, message);
@@ -441,7 +441,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hush();
         self.phone.quiet();
         self.answer(ear);
-        // Part gate: an early turn is stopped as well. Nothing of it was to be seen or heard.
+        // Preparing early: an early turn is stopped as well. Nothing of it was to be seen or heard.
         self.drop_early(Why::Stopped);
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
@@ -488,7 +488,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let voice = self.voice.as_ref().filter(|_| !line.interrupted && !self.phone.busy());
         let heard = voice.is_some_and(|voice| voice.busy());
         self.hub.say(&line.block, &line.text, done, voice.is_some(), heard);
-        // Part tally (the call is the gate's): the first sentence of the answer is there.
+        // The tally of preparing early: the first sentence of the answer is there.
         if done || line.text.contains(['.', '!', '?']) {
             self.early.tally.spoke();
         }
@@ -525,7 +525,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     fn hear(&mut self, event: Event) {
-        // Part gate: what the assistant does for an early turn is held back until the final words.
+        // Preparing early: what the assistant does for an early turn is held back until the final words.
         let Some(event) = self.withhold(event) else { return };
         match event {
             Event::Call { id, .. } if self.stopped > 0 => {
@@ -663,7 +663,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     ));
                 }
                 let report = self.hub.paint(&Written { call: begun, edits }, self.written())?;
-                // Part tally (the call is the gate's): a change was carried out.
+                // The tally of preparing early: a change was carried out.
                 self.early.tally.changed();
                 Ok(match self.catch_up() {
                     Some(context) => format!("{report}\n{context}"),

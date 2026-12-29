@@ -2,14 +2,11 @@
 //!
 //! Dictated words wait a moment in the viewport before they send themselves. With `--eager ready` the viewport reports
 //! them when that moment begins, and the assistant starts on them as soon as they have stood for an instant. Everything
-//! it produces until the final words arrive is held back: no call is answered or drafted, no text is shown or said, and the line stays still. Then one
-//! decision is made on the complete words, `decide`: what was prepared is carried out as if it had been asked for just
-//! now, or it is dropped unseen and the final words go to the assistant the ordinary way.
+//! it produces until the final words arrive is held back: no call is answered or drafted, no text is shown or said, and
+//! the line stays still. Then one decision is made on the complete words, `decide`: what was prepared is carried out as
+//! if it had been asked for just now, or it is dropped unseen and the final words go to the assistant the ordinary way.
 //!
 //! Here are the switch, what a viewport reports, the decision, and the gate that holds an early turn back.
-
-// skeleton: the parts fill this file in, and then this goes.
-#![allow(dead_code)]
 
 use std::str::FromStr;
 use std::sync::Arc;

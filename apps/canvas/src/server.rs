@@ -163,7 +163,7 @@ async fn say(State(app): State<Arc<App>>, Json(utterance): Json<Utterance>) -> R
     }
 }
 
-/// The tally of preparing early (part tally writes it). There is none while that is off.
+/// The tally of preparing early. There is none while that is off.
 async fn tally(State(app): State<Arc<App>>) -> Result<String, StatusCode> {
     app.early.report().ok_or(StatusCode::NOT_FOUND)
 }

@@ -77,7 +77,6 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
             "--thinking" => options.thinking = value()?,
             "--voice" => options.voice = Some(voice::command(&value()?)?),
             "--web" => options.web = Some(value()?.into()),
-            // Part tally: the switch.
             "--eager" => options.eager = value()?.parse()?,
             "-h" | "--help" => return Ok(None),
             _ => bail!("unknown option {arg}\n\n{USAGE}"),

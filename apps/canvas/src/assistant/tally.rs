@@ -3,9 +3,6 @@
 //! It holds no words and nothing of the canvas. What a viewport reports is taken apart into numbers here, and anything
 //! else in a report is left unread.
 
-// skeleton: part tally fills this file in, and then this goes.
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::sync::{Mutex, MutexGuard, PoisonError};
