@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::embed;
 use crate::modules::{self, Module};
 use crate::names::Names;
 use crate::schema::{self, Kind, Place, Spot, Type};
@@ -247,10 +248,11 @@ impl Stage {
             surface.link_up()?;
             module.settle(surface)?;
         }
-        match stage.shown.iter().find(|id| stage.surface(id).is_none()) {
-            Some(id) => Err(format!("shows `{id}`, which does not exist")),
-            None => Ok(stage),
+        if let Some(id) = stage.shown.iter().find(|id| stage.surface(id).is_none()) {
+            return Err(format!("shows `{id}`, which does not exist"));
         }
+        embed::check(&stage)?;
+        Ok(stage)
     }
 
     pub fn surface(&self, id: &str) -> Option<&Surface> {
@@ -325,6 +327,8 @@ impl Stage {
                 surface.things.iter().filter(|t| before.and_then(|s| s.thing(&t.id)).is_none_or(|old| old.n != t.n));
             added.extend(new.map(|t| (surface.id.clone(), t.n, t.id.clone())));
         }
+        // What an embed shows is on another surface, which the batch may have closed, or may only have opened later.
+        embed::check(&stage).map_err(|e| format!("{}. Nothing was changed.", capitalized(&e)))?;
         Ok(Applied { stage, added, names: names.new, made })
     }
 
