@@ -8,6 +8,7 @@ mod chart;
 pub mod chat;
 mod kanban;
 mod layered;
+pub mod picture;
 mod sketch;
 mod space;
 

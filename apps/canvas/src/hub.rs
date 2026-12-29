@@ -11,6 +11,8 @@ use anyhow::{Context, anyhow};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
+use crate::assistant::Session;
+use crate::embed;
 use crate::feeds::Feeds;
 use crate::modules::{self, Gesture};
 use crate::names::Names;
@@ -26,6 +28,8 @@ pub struct Hub {
     file: Option<PathBuf>,
     /// Held for as long as the canvas is open.
     _lock: Option<File>,
+    /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
+    pub sight: crate::viewport::Sight,
 }
 
 #[derive(Default)]
@@ -59,6 +63,8 @@ struct State {
     said: Vec<(String, Arc<str>)>,
     /// A viewport has a live conversation, or is about to.
     talking: bool,
+    /// What the assistant told about its session.
+    session: Session,
     /// chats (store): what the sources printed. Shown, and neither saved nor part of the history. Empty without `--feed`.
     feeds: Arc<Feeds>,
 }
@@ -130,8 +136,17 @@ impl State {
             // What a person would call each thing, to recognise it in what the assistant says. What stands on a link is
             // mostly a verb, which turns up in sentences about anything.
             let things = s.things.iter().filter(|t| !t.is_link());
-            let names: Map<_, _> = things.map(|t| (t.id.clone(), t.name().into())).collect();
-            json!({"id": s.id, "module": s.module, "title": s.title, "scene": modules::paint(s, &self.feeds), "names": names})
+            let mut names: Map<_, _> = things.map(|t| (t.id.clone(), t.name().into())).collect();
+            // An embed is called what it shows. A page also learns which surface that is, to open it.
+            let mut embeds = Map::new();
+            for (thing, source) in embed::sources(s) {
+                names.insert(thing.id.clone(), stage.surface(source).map_or("", embed::title).into());
+                embeds.insert(thing.id.clone(), source.into());
+            }
+            // chats (module): a chat is painted with the store in hand; it holds one feed and no embed.
+            let scene =
+                if s.module == modules::chat::NAME { modules::paint(s, &self.feeds) } else { embed::scene(stage, s) };
+            json!({"id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds})
         });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
@@ -216,7 +231,7 @@ impl Hub {
             _ => Stage::default(),
         };
         let state = Mutex::new(State { names: Names::of(&stage), stage, mood: "away", ..State::default() });
-        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock })
+        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock, sight: Default::default() })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -277,6 +292,15 @@ impl Hub {
         self.state().talking
     }
 
+    /// The assistant's model, how long it thinks and what else it offers. Empty while it is away or has not told yet.
+    pub fn session(&self) -> Session {
+        self.state().session.clone()
+    }
+
+    pub fn learn(&self, change: impl FnOnce(&mut Session)) {
+        change(&mut self.state().session);
+    }
+
     pub fn set_mood(&self, mood: &'static str) {
         self.state().mood = mood;
         let _ = self.viewports.send(mood_message(mood));
@@ -301,7 +325,7 @@ impl Hub {
     pub fn look(&self) -> String {
         let state = &mut *self.state();
         state.untold.retain(|id| !state.stage.shown.contains(id));
-        state.stage.describe()
+        state.stage.describe() + &self.sight.tell(&state.stage, &state.stage.shown)
     }
 
     /// Gives a call that the assistant begins to write its place in time.
@@ -340,7 +364,7 @@ impl Hub {
             state.untold = now.surfaces.iter().map(|s| s.id.clone()).filter(hidden).collect();
         } else {
             let seen = now.in_view().filter(|s| state.untold.contains(&s.id));
-            news.extend(seen.map(|s| format!("As it is now: {}", s.describe())));
+            news.extend(seen.map(|s| format!("As it is now: {}", now.told(s))));
             state.untold.retain(hidden);
         }
         let drafted = state.draft.as_ref().map(|(_, draft)| draft);
@@ -378,6 +402,7 @@ impl Hub {
 
     /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
+        self.sight.forget();
         self.state().known = None;
     }
 
@@ -440,8 +465,8 @@ impl Hub {
             state.advance(applied.stage);
         }
         let saved = self.publish(state);
-        // With several surfaces in view it is not obvious where something went.
-        let several = state.stage.shown.len() > 1;
+        // With several surfaces in view, or new things on more than one, it is not obvious where something went.
+        let several = state.stage.shown.len() > 1 || applied.added.iter().any(|(s, ..)| *s != applied.added[0].0);
         let name = |(surface, n, id): &(String, u32, String)| {
             if several { format!("#{n} {id} on `{surface}`") } else { format!("#{n} {id}") }
         };
@@ -752,6 +777,34 @@ mod tests {
         let names = message["shown"][0]["names"].as_object().unwrap();
         assert_eq!(names["b"], "Moon");
         assert!(names.contains_key("a") && !names.contains_key("pull"));
+    }
+
+    #[test]
+    fn a_chart_and_its_embed_are_one_step_and_a_page_learns_what_the_embed_shows() {
+        let hub = hub();
+        let batch = [
+            json!({"op": "open", "surface": "spend", "module": "chart", "title": "Spending"}),
+            json!({"kind": "series", "id": "costs", "values": {"Rent": 900}}),
+            open("s"),
+            json!({"kind": "embed", "id": "e", "source": "spend"}),
+        ];
+        assert_eq!(hub.edit(&batch).unwrap(), "Done. New: #1 costs on `spend`, #2 e on `s`.");
+        let message: serde_json::Value = serde_json::from_str(&hub.watch().0[0]).unwrap();
+        let shown = &message["shown"][0];
+        assert_eq!(shown["embeds"], json!({"e": "spend"}));
+        assert_eq!(shown["names"]["e"], "Spending");
+        // Without a title the frame says the id of what it shows, so that is what the embed is called.
+        hub.edit(&[json!({"op": "open", "surface": "spend", "title": ""}), json!({"op": "show", "surfaces": ["s"]})])
+            .unwrap();
+        let message: serde_json::Value = serde_json::from_str(&hub.watch().0[0]).unwrap();
+        assert_eq!(message["shown"][0]["names"]["e"], "spend");
+        assert!(hub.step(true));
+        let composed = |n: &serde_json::Value| n["key"].as_str().is_some_and(|key| key.starts_with("e/"));
+        assert!(shown["scene"]["nodes"].as_array().unwrap().iter().any(composed));
+        assert!(hub.step(true));
+        assert!(hub.stage().surface("spend").is_none() && hub.stage().current().unwrap().thing("e").is_none());
+        assert!(hub.step(false));
+        assert!(hub.stage().surface("spend").is_some() && hub.stage().current().unwrap().thing("e").is_some());
     }
 
     #[test]

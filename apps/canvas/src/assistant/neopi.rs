@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use serde_json::{Value, json};
@@ -12,6 +13,9 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
+
+use super::chunks::Chunks;
 
 /// Programs to look for, best first.
 const PROGRAMS: &[&str] = &["npi-nightly", "npi", "neopi", "omp"];
@@ -106,7 +110,54 @@ pub enum Event {
         begins: bool,
     },
     Live(Live),
+    /// How a `command` went: its response, or `Late` when none came in time. A response that still comes after that
+    /// is told as well, so a command can get two of these.
+    Reply {
+        id: u64,
+        /// Its `type`, as it was sent.
+        command: String,
+        result: Result<Value, Refusal>,
+    },
 }
+
+/// Why a command brought nothing back.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// This assistant does not have the command.
+    Unknown,
+    /// It has the command and says why not this time.
+    Refused(String),
+    /// No response came in time. Whatever the command was for may still have happened.
+    Late,
+    /// There is no assistant, or it went away before it answered.
+    Away,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Unknown => f.write_str("The assistant does not know how to do that."),
+            Refusal::Refused(why) => f.write_str(why),
+            Refusal::Late => f.write_str("The assistant took too long to answer that."),
+            Refusal::Away => f.write_str("The assistant is not running."),
+        }
+    }
+}
+
+/// A command that waits for its response.
+struct Pending {
+    id: u64,
+    command: String,
+    until: Instant,
+    /// It was given up, and is only kept to recognise its response if that still comes.
+    late: bool,
+}
+
+/// How many commands that were given up are kept. An assistant that answers none of them is not kept track of forever.
+const LATE: usize = 32;
+
+/// How long a command may take. Listing the models waits until the assistant has found them all.
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// What happens in a live conversation. The person has it with a voice of its own, which hands to the assistant what it
 /// cannot do itself.
@@ -139,6 +190,15 @@ pub struct NeoPi {
     finished: bool,
     /// What else the last frame meant.
     then: Option<Event>,
+    /// The commands that are not answered yet, in the order they were sent.
+    pending: Vec<Pending>,
+    commands: u64,
+    /// How long a command may take from now on.
+    pub patience: Duration,
+    /// The optional features it announced when it became ready.
+    capabilities: Vec<String>,
+    /// A frame that comes in pieces.
+    chunks: Chunks,
     /// Ends the process when dropped.
     _child: Option<Child>,
 }
@@ -173,13 +233,29 @@ impl NeoPi {
             spoken: false,
             finished: false,
             then: None,
+            pending: vec![],
+            commands: 0,
+            patience: PATIENCE,
+            capabilities: vec![],
+            chunks: Chunks::default(),
             _child: None,
         }
     }
 
     /// Waits until the assistant is ready, then hands it the tools.
     pub async fn greet(&mut self, tools: &[Tool]) -> anyhow::Result<()> {
-        while self.read().await?["type"] != "ready" {}
+        let ready = loop {
+            let frame = self.read().await?;
+            if frame["type"] == "ready" {
+                break frame;
+            }
+        };
+        let capabilities = ready["capabilities"].as_array().into_iter().flatten();
+        self.capabilities = capabilities.filter_map(|name| name.as_str().map(str::to_owned)).collect();
+        if ready["supportedProtocolVersions"].as_array().is_some_and(|versions| versions.contains(&json!(2))) {
+            // From then on a long response comes in pieces instead of not at all. If this is refused, it stays as it was.
+            let _ = self.request(json!({"id": "protocol", "type": "negotiate_protocol", "protocolVersion": 2})).await;
+        }
         let tools: Vec<_> = tools
             .iter()
             .map(|t| {
@@ -192,7 +268,8 @@ impl NeoPi {
         self.request(events).await
     }
 
-    /// Sends a command and waits for its response. Only for the time before the first prompt.
+    /// Sends a command and waits for its response. Only for the time before the first prompt, because it drops every
+    /// other frame that comes meanwhile. After that, `command` is the way.
     async fn request(&mut self, command: Value) -> anyhow::Result<()> {
         self.write(&command)?;
         loop {
@@ -204,6 +281,23 @@ impl NeoPi {
                 bail!("{} was refused: {}", command["type"], frame["error"]);
             }
         }
+    }
+
+    /// Sends a command without waiting for it: a `type` and what else that command takes, with no `id`. Returns the
+    /// number of the command. Its outcome comes from `next` as a `Reply` with that number, in time or not.
+    pub fn command(&mut self, mut payload: Value) -> anyhow::Result<u64> {
+        let command = payload["type"].as_str().context("a command needs a `type`")?.to_owned();
+        self.commands += 1;
+        payload["id"] = format!("{COMMAND}{}", self.commands).into();
+        self.write(&payload)?;
+        let until = Instant::now() + self.patience;
+        self.pending.push(Pending { id: self.commands, command, until, late: false });
+        Ok(self.commands)
+    }
+
+    /// The optional features this assistant announced when it became ready.
+    pub fn capabilities(&self) -> &[String] {
+        &self.capabilities
     }
 
     /// `prompt` is a number that no other prompt has.
@@ -249,9 +343,33 @@ impl NeoPi {
             return Some(event);
         }
         loop {
-            // Dropped halfway by `select!`, this loses nothing: the reader keeps an unfinished line.
-            let frame = self.read().await.ok()?;
-            if let Some(event) = live(&frame) {
+            let late = self.pending.iter().filter(|pending| !pending.late).map(|pending| pending.until).min();
+            let frame = tokio::select! {
+                biased;
+                // First, or an assistant that keeps talking would keep a command waiting for as long as it does.
+                () = until(late) => {
+                    let i = self.pending.iter().position(|pending| !pending.late && Some(pending.until) == late)?;
+                    self.pending[i].late = true;
+                    let (id, command) = (self.pending[i].id, self.pending[i].command.clone());
+                    if self.pending.iter().filter(|pending| pending.late).count() > LATE {
+                        // The oldest of them is the first.
+                        self.pending.retain({
+                            let mut first = true;
+                            move |pending| !(pending.late && std::mem::take(&mut first))
+                        });
+                    }
+                    return Some(Event::Reply { id, command, result: Err(Refusal::Late) });
+                }
+                // Dropped halfway by `select!`, this loses nothing: the reader keeps an unfinished line.
+                frame = self.read() => frame.ok()?,
+            };
+            if let Some(id) = command(&frame) {
+                // One that is not waited for was given up too long ago.
+                if let Some(i) = self.pending.iter().position(|pending| pending.id == id) {
+                    let Pending { id, command, .. } = self.pending.remove(i);
+                    return Some(Event::Reply { id, command, result: reply(&frame) });
+                }
+            } else if let Some(event) = live(&frame) {
                 return Some(Event::Live(event));
             } else if frame["type"] == "response" && frame["id"] == STOP {
                 self.stops = self.stops.saturating_sub(1);
@@ -297,7 +415,7 @@ impl NeoPi {
                 Some(_) = self.writer.join_next() => bail!("it takes no more input"),
             };
             // Anything that is not JSON is stray output of some library.
-            if let Ok(frame) = serde_json::from_str(&line) {
+            if let Some(frame) = serde_json::from_str(&line).ok().and_then(|frame| self.chunks.take(frame)) {
                 return Ok(frame);
             }
         }
@@ -313,6 +431,30 @@ const PROMPT: &str = "prompt-";
 const CALL: &str = "live-";
 const HANG_UP: &str = "hang-up";
 const STOP: &str = "stop";
+const COMMAND: &str = "command-";
+
+/// Never resolves without a time, so that `select!` keeps waiting for the assistant.
+pub async fn until(time: Option<Instant>) {
+    match time {
+        Some(time) => tokio::time::sleep_until(time).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The number of the command that this is the response to.
+fn command(frame: &Value) -> Option<u64> {
+    let id = frame["id"].as_str().filter(|_| frame["type"] == "response")?;
+    id.strip_prefix(COMMAND)?.parse().ok()
+}
+
+/// What a response brings: its data, which some commands do not have, or why there is none.
+fn reply(frame: &Value) -> Result<Value, Refusal> {
+    if frame["success"] == true {
+        return Ok(frame["data"].clone());
+    }
+    let why = frame["error"].as_str().unwrap_or("The assistant refused.");
+    Err(if why.starts_with("Unknown command") { Refusal::Unknown } else { Refusal::Refused(why.to_owned()) })
+}
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
