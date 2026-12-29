@@ -1541,7 +1541,15 @@ async fn a_draft_leaves_when_painting_is_no_longer_simply_allowed() {
 
 #[tokio::test]
 async fn an_assistant_with_tools_of_its_own_is_not_talked_to() {
-    for has in [json!({"dumpTools": [{"name": "canvas_paint"}, {"name": "bash"}]}), json!({})] {
+    let lists = [
+        json!({"dumpTools": [{"name": "canvas_paint"}, {"name": "bash"}]}),
+        json!({}),
+        // What cannot be understood says nothing: an entry without a name, one that is no word, a bare word.
+        json!({"dumpTools": [{"name": "canvas_paint"}, {}]}),
+        json!({"dumpTools": [{"name": 7}]}),
+        json!({"dumpTools": ["canvas_paint"]}),
+    ];
+    for has in lists {
         let (hub, assistant, mut actor, mut viewport) = start();
         actor.send(json!({"type": "ready"})).await;
         let tools = actor.receive().await;
@@ -1550,12 +1558,76 @@ async fn an_assistant_with_tools_of_its_own_is_not_talked_to() {
         actor.send(json!({"type": "response", "id": state["id"], "success": true, "data": has})).await;
         let problem = see(&mut viewport, "problem").await["text"].as_str().unwrap().to_owned();
         assert!(problem.contains("could not start"), "{problem}");
-        assert_eq!(problem.contains("(bash)"), has["dumpTools"].is_array(), "{problem}");
+        assert_eq!(problem.contains("(bash)"), has["dumpTools"][1]["name"] == "bash", "{problem}");
         // Words are given back and never reach it.
         assistant.say(say("hello"));
         assert_eq!(see(&mut viewport, "unsaid").await["text"], "hello");
         assert!(hub.stage().surfaces.is_empty());
     }
+}
+
+#[tokio::test]
+async fn a_tool_that_was_not_handed_over_is_not_one_the_assistant_may_have() {
+    // Reading other canvases is denied, so its tool is withheld. An assistant that has it all the same has it on its own.
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let authority = Authority::quick(hub.clone());
+    let (neopi, mut actor) = connection();
+    let connection = Mutex::new(Some(neopi));
+    let mut viewport = hub.watch().1;
+    let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let _assistant = Assistant::over(hub.clone(), None, authority, probes(), connect);
+    actor.send(json!({"type": "ready"})).await;
+    let tools = actor.receive().await;
+    assert!(!names(&tools).contains(&"read_canvas".to_owned()));
+    actor.send(json!({"type": "response", "id": tools["id"], "success": true})).await;
+    let state = actor.receive().await;
+    let has = json!({"dumpTools": [{"name": "canvas_paint"}, {"name": "read_canvas"}]});
+    actor.send(json!({"type": "response", "id": state["id"], "success": true, "data": has})).await;
+    let problem = see(&mut viewport, "problem").await["text"].as_str().unwrap().to_owned();
+    assert!(problem.contains("could not start") && problem.contains("(read_canvas)"), "{problem}");
+}
+
+#[tokio::test]
+async fn a_stop_right_after_a_yes_still_comes_first() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[(Kind::Paint, Decision::Ask)]).await;
+    assistant.say(say("draw"));
+    actor.receive().await;
+    actor.call("one", "canvas_paint", paint("one")).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 1);
+    // The yes has left its question, and the stop comes before the conversation has got to either.
+    authority.request(permissions::Request::Answer { id: 1, answer: "once".into() });
+    assistant.stop(None);
+    assert_eq!(actor.answer().await, ("one".into(), STOPPED.into(), true));
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assert_eq!(notes(&hub), 0);
+}
+
+#[tokio::test]
+async fn a_live_paint_that_waited_is_let_through_by_nothing_once_it_is_out_of_date() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[(Kind::Paint, Decision::Ask)]).await;
+    hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    let (caller, mut own) = call_up(&assistant, &mut actor).await;
+    assistant.point(vec![Pointed { surface: "s".into(), id: "a".into(), part: None }], caller);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor.delegate("Make this red").await;
+    assert_eq!(told(&mut own).await["is"], "taken");
+    // Two calls that were written without knowing what "this" is. Then a look tells it.
+    let red = || json!({"surface": "s", "edits": [{"op": "set", "id": "a", "color": "rose"}]});
+    actor.call("one", PAINT, red()).await;
+    actor.call("two", PAINT, red()).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 1);
+    actor.nothing_but_a_look().await;
+    // "Always" is a yes to the first and leaves the second to the policy. Neither is what the person saw answered.
+    authority.request(permissions::Request::Answer { id: 1, answer: "always".into() });
+    let mut refused = vec![];
+    for _ in 0..2 {
+        let (id, text, is_error) = actor.answer_after_offers().await;
+        assert!(is_error && text == UNINFORMED, "{text}");
+        refused.push(id);
+    }
+    refused.sort();
+    assert_eq!(refused, ["one", "two"]);
+    assert!(hub.stage().surface("s").unwrap().thing("a").unwrap().props.get("color").is_none());
 }
 
 #[tokio::test]

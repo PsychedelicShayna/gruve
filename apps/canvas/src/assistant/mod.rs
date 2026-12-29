@@ -265,6 +265,8 @@ struct Asked {
     begun: u64,
     /// It was written without what the person's live words were about.
     blind: bool,
+    /// How often the person had said stop when it came, from `Authority::stops`.
+    stops: u64,
     allowed: oneshot::Receiver<Verdict>,
 }
 
@@ -387,10 +389,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return true;
         }
         let offered = offered(&self.tools, &self.host.authority);
-        let known: Vec<_> = self.tools.iter().map(|tool| tool.name).collect();
         let started = async {
             let mut neopi = (self.connect)()?;
-            neopi.greet(&offered, &known).await?;
+            neopi.greet(&offered).await?;
             anyhow::Ok(neopi)
         };
         match tokio::time::timeout(Duration::from_secs(60), started).await {
@@ -648,8 +649,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Decision::Allow => return self.carry_out(id, &tool, arguments, begun),
             Decision::Deny => self.reply(id, Err(refusal(operation))),
             Decision::Ask => {
+                let stops = self.host.authority.stops();
                 let allowed = self.host.authority.ask(operation, &resource);
-                self.pending.push(Asked { id, tool, arguments, begun, blind, allowed });
+                self.pending.push(Asked { id, tool, arguments, begun, blind, stops, allowed });
             }
         }
         // Its draft is no longer among those that show, if it ever was.
@@ -658,7 +660,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// The call at this place has its verdict.
     fn decided(&mut self, i: usize, verdict: Verdict) {
-        let Asked { id, tool, arguments, begun, blind, .. } = self.pending.remove(i);
+        let Asked { id, tool, arguments, begun, blind, stops, .. } = self.pending.remove(i);
+        // A stop that came after the answer, but before this got to it, still comes first.
+        if self.host.authority.stops() != stops {
+            return self.reply(id, Err(STOPPED.into()));
+        }
         let needs = self.tools.iter().find(|spec| spec.name == tool).map(|spec| (spec.needs)(&arguments));
         // A yes does not outlive a no that the person has set since. So this asks once more, as late as can be.
         let denied = needs
@@ -668,8 +674,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Verdict::Yes if denied => {
                 self.reply(id, Err(needs.map_or(DECLINED.into(), |(operation, _)| refusal(operation))))
             }
-            // The look that came meanwhile told what this was written without, so it has to be written again.
-            Verdict::Yes if blind && tool == PAINT && self.untold.is_none() => self.reply(id, Err(UNINFORMED.into())),
+            // The look that came meanwhile told what this was written without, so it has to be written again. Also
+            // when no yes let it through but a change of the policy, or an "always" that was said to another call.
+            Verdict::Yes | Verdict::Policy if !denied && blind && tool == PAINT && self.untold.is_none() => {
+                self.reply(id, Err(UNINFORMED.into()))
+            }
             Verdict::Yes => self.carry_out(id, &tool, arguments, begun),
             Verdict::No => self.reply(id, Err(DECLINED.into())),
             Verdict::Stopped => self.reply(id, Err(STOPPED.into())),

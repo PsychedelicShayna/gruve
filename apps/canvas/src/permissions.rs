@@ -123,23 +123,41 @@ impl Operation {
 fn shown(resource: &str) -> String {
     let visible = |c: char| match c {
         '\n' => '\u{23ce}',
-        c if c.is_control() => '\u{fffd}',
+        // Any other blank than a plain space, which a page would show as one or as none.
+        c if c.is_whitespace() && c != ' ' => '\u{2423}',
+        c if c.is_control() || is_unseen(c) => '\u{fffd}',
         c => c,
     };
     resource.chars().map(visible).collect()
+}
+
+/// Characters that take no room where they are shown: soft hyphen, joiners, marks of direction and the like.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}')
+        || matches!(c, '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// A resource longer than this cannot be read in a question, so it is never asked about: `Ask` is a no for it.
 const LONGEST: usize = 240;
 
 /// A level of the policy, and what `authorize` says. A word that is not known reads as `Deny`.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Decision {
     Allow,
     Ask,
-    #[serde(other)]
     Deny,
+}
+
+/// Only from a word. What serde would also take for a variant, such as `{"allow": null}`, is no level.
+impl<'de> Deserialize<'de> for Decision {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(from)?.as_str() {
+            "allow" => Decision::Allow,
+            "ask" => Decision::Ask,
+            _ => Decision::Deny,
+        })
+    }
 }
 
 /// An answer that the person wanted kept, for exactly this operation on exactly this resource. An operation that is
@@ -340,6 +358,8 @@ struct State {
     policy: Policy,
     questions: VecDeque<Question>,
     asked: u64,
+    /// How often the person said stop.
+    stops: u64,
     /// Why the file could not be used. Every page that comes is told.
     problem: Option<String>,
     /// The file could not be read. It is somebody's, so nothing is written over it until the person resets.
@@ -389,7 +409,7 @@ impl Authority {
             }
         };
         let damaged = problem.is_some();
-        let state = Mutex::new(State { policy, questions: VecDeque::new(), asked: 0, problem, damaged });
+        let state = Mutex::new(State { policy, questions: VecDeque::new(), asked: 0, stops: 0, problem, damaged });
         let changes = watch::channel(0).0;
         Arc::new_cyclic(|own| Self { hub, file, state, changes, patience, settled, own: own.clone() })
     }
@@ -487,6 +507,10 @@ impl Authority {
 
     fn hears_at(&self, text: &str, speaking: bool, now: Instant) -> Heard {
         if self.state().damaged && is_reset(text) {
+            if speaking {
+                // It writes over a file, so the canvas's own voice must not be what says it.
+                return self.unsure();
+            }
             self.reset();
             return Heard::Taken;
         }
@@ -495,13 +519,17 @@ impl Authority {
             |first: &Question| first.since.filter(|since| now.duration_since(*since) >= self.settled).map(|_| first.id);
         let Some(id) = self.state().questions.front().and_then(shown) else { return Heard::Other };
         if speaking && answer.allows() {
-            let text = "That was not counted while the canvas was speaking. Say it again, or press a key.";
-            self.hub.tell(json!({"type": "problem", "text": text}));
-            return Heard::Unsure;
+            return self.unsure();
         }
         // A no is safe from whoever it comes, but what the canvas said itself is not kept as the person's wish.
         let answer = if speaking { Answer::No } else { answer };
         if self.answer(id, answer) { Heard::Taken } else { Heard::Other }
+    }
+
+    fn unsure(&self) -> Heard {
+        let text = "That was not counted while the canvas was speaking. Say it again, or press a key.";
+        self.hub.tell(json!({"type": "problem", "text": text}));
+        Heard::Unsure
     }
 
     /// Takes back the questions that nobody waits for any more: whoever asked has dropped what `ask` gave it, because
@@ -517,8 +545,16 @@ impl Authority {
 
     /// The person said stop. Every question is over at once, before an answer that is on its way can count.
     pub fn stop(&self) {
-        let questions = std::mem::take(&mut self.state().questions);
+        let mut state = self.state();
+        state.stops += 1;
+        let questions = std::mem::take(&mut state.questions);
         questions.into_iter().for_each(|question| self.resolve(question, Verdict::Stopped));
+    }
+
+    /// How often the person said stop. A yes that was given before the last of them is for nothing, also when it
+    /// had already left its question: whoever carries a call out compares this with what it was when the call came.
+    pub fn stops(&self) -> u64 {
+        self.state().stops
     }
 
     /// Back to what is allowed out of the box, and that is written over whatever the file held.
@@ -643,14 +679,15 @@ fn read(path: &Path) -> anyhow::Result<Option<Policy>> {
     Ok(Some(policy))
 }
 
-/// Written beside and then renamed, so that there is never half a policy.
+/// Written beside and then renamed, so that there is never half a policy. Beside under a name of this process, because
+/// another canvas may be saving the same file: the later one wins, and neither writes into what the other renames.
 fn save(path: &Path, policy: &Policy) -> anyhow::Result<()> {
     let write = || {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
         let mut partial = path.as_os_str().to_owned();
-        partial.push(".partial");
+        partial.push(format!(".{}.partial", std::process::id()));
         let mut file = File::options().create(true).truncate(true).write(true).mode(0o600).open(&partial)?;
         file.set_permissions(Permissions::from_mode(0o600))?;
         file.write_all(serde_json::to_string(policy)?.as_bytes())?;
@@ -768,6 +805,8 @@ mod tests {
             // A kind that is there twice, in either order, and an answer for something that is not known.
             ("twice", r#"{"version":1,"grants":{"shell":"deny","shell":"allow"}}"#),
             ("again", r#"{"version":1,"grants":{"shell":"allow","shell":"deny"}}"#),
+            // A level is a word, and nothing else that could be read as one.
+            ("level", r#"{"version":1,"grants":{"shell":{"allow":null}}}"#),
             (
                 "unknown",
                 r#"{"version":1,"grants":{"shell":"ask"},"remembered":[{"operation":"all","resource":"ls","allow":true}]}"#,
@@ -793,6 +832,9 @@ mod tests {
             assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
             assert_eq!(authority.hears("yes", false), Heard::Other);
             assert_eq!(authority.hears("please reset my permissions", false), Heard::Other);
+            // Not from the canvas's own voice: nothing is written over, and what was set stays.
+            assert_eq!(authority.hears("reset permissions", true), Heard::Unsure);
+            assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
             assert_eq!(std::fs::read_to_string(&file).unwrap(), broken, "{name}");
             // Until the person resets: then it is the default again, and that is kept.
             assert_eq!(authority.hears("Reset permissions.", false), Heard::Taken);
@@ -809,7 +851,8 @@ mod tests {
     fn a_page_can_reset_and_a_policy_that_cannot_be_saved_is_told_to_every_page() {
         // Something is in the way of what is written first and then renamed.
         let file = scratch("unsaved");
-        std::fs::create_dir(file.with_file_name("canvas-permissions.json.partial")).unwrap();
+        let partial = format!("canvas-permissions.json.{}.partial", std::process::id());
+        std::fs::create_dir(file.with_file_name(partial)).unwrap();
         let (authority, _viewport) = authority_with(Some(file), PATIENCE);
         authority.set(Kind::Paint, Decision::Deny);
         assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Deny);
@@ -1090,7 +1133,12 @@ mod tests {
         // Nothing is left out: what would not show has a mark in its place.
         assert_eq!(
             Operation::Run.question("ls\nrm x\u{1b}[2J\t"),
-            "May the assistant run “ls⏎rm x\u{fffd}[2J\u{fffd}”?"
+            "May the assistant run “ls⏎rm x\u{fffd}[2J\u{2423}”?"
+        );
+        // Nor does anything look like less than it is: other blanks and what takes no room are marked too.
+        assert_eq!(
+            Operation::ReadFile.question("a\u{a0}b\u{200b}c\u{202e}d  e"),
+            "May the assistant read the file “a\u{2423}b\u{fffd}c\u{fffd}d  e”?"
         );
         let long = format!("git status {}; rm -rf x", " ".repeat(LONGEST - 22));
         assert!(Operation::Run.question(&long).ends_with("; rm -rf x”?"));

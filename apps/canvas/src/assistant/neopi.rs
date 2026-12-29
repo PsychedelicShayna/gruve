@@ -184,20 +184,24 @@ impl NeoPi {
         }
     }
 
-    /// Waits until the assistant is ready, then hands it the tools. `known` are the names of all tools the canvas has.
+    /// Waits until the assistant is ready, then hands it the tools.
     ///
-    /// It must have no tool besides those: a call to any other would be carried out by the assistant itself, where
-    /// nothing asks whether it may. Its settings can switch such tools on whatever it was started with, so it is asked
-    /// what it has, and an answer that does not say counts as a no.
-    pub async fn greet(&mut self, tools: &[&ToolSpec], known: &[&str]) -> anyhow::Result<()> {
+    /// It must have no tool besides those it is handed here: a call to any other would be carried out by the assistant
+    /// itself, where nothing asks whether it may. Its settings can switch such tools on whatever it was started with, so
+    /// it is asked what it has, and an answer that does not say, or says it in a way that is not understood, counts as
+    /// a no.
+    pub async fn greet(&mut self, tools: &[&ToolSpec]) -> anyhow::Result<()> {
         while self.read().await?["type"] != "ready" {}
         self.request(host_tools(tools)).await?;
         let state = self.request(json!({"id": "state", "type": "get_state", "includeDump": true})).await?;
         let Some(has) = state["dumpTools"].as_array() else {
             bail!("it does not say which tools it has, so it cannot be trusted with the canvas");
         };
-        let own = has.iter().filter_map(|tool| tool["name"].as_str()).filter(|name| !known.contains(name));
-        let own: Vec<_> = own.collect();
+        let unclear = "it names its tools in a way the canvas does not understand, so it cannot be trusted with it";
+        let names =
+            has.iter().map(|tool| tool.as_object().and_then(|tool| tool.get("name")?.as_str()).context(unclear));
+        let names = names.collect::<anyhow::Result<Vec<_>>>()?;
+        let own: Vec<_> = names.into_iter().filter(|name| tools.iter().all(|tool| tool.name != *name)).collect();
         if !own.is_empty() {
             bail!(
                 "it has tools of its own that the canvas cannot refuse ({}). Switch them off in its settings",
