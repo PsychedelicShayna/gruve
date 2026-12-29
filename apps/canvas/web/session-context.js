@@ -45,6 +45,17 @@ export function status({ saves, saved, problem }) {
 
 const lines = text => (text ? text.split('\n') : []);
 
+const KNOWN = [['tell_session', 'session id'], ['tell_context', 'context'], ['tell_transcript', 'transcript']];
+
+/** The line of the folded part: how many standing lines there are, and what the assistant may learn of its session. */
+export function summary({ values = {} } = {}) {
+  const count = lines(values.instructions ?? '').filter(line => line.trim()).length;
+  // Short, so that the line can be read whole beside the long title of this part.
+  const standing = count === 1 ? '1 standing line' : `${count || 'no'} standing lines`;
+  const known = KNOWN.filter(([key]) => values[key] === true).map(([, name]) => name);
+  return `${standing} \u00b7 ${known.length ? `knows its ${known.join(', ')}` : 'knows nothing of its session'}`;
+}
+
 /**
  * What was typed, with what happened to the saved text since the typing began: lines that were added there are added
  * here, and lines that were removed there are left out. So a line that was just remembered or forgotten by voice
@@ -119,6 +130,7 @@ controls.section({
   id: 'session',
   title: 'What the assistant knows',
   order: 250,
+  summary,
   mount(body, { field, configure }) {
     const make = (tag, props = {}) => Object.assign(document.createElement(tag), props);
     const area = make('textarea', { className: 'controls-area', placeholder: PLACEHOLDER, spellcheck: false, rows: 5 });

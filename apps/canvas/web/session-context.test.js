@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test';
 
 globalThis.document ??= { getElementById: () => null };
-const { describe, status, merged, drafting, LIVE_VOICE } = await import('./session-context.js');
+const { describe, status, merged, drafting, summary, LIVE_VOICE } = await import('./session-context.js');
 
 const session = { id: '01a0c2d4-9e5a-74e1-8f4b', file: '/sessions/a.jsonl', usage: { tokens: 82000, window: 200000, percent: 41.2 } };
 
@@ -158,4 +158,13 @@ test('a line that a merged save brought into the area stays forgotten or taken o
   expect(long.commit('A\nmine')).toBe('A\nmine\nvoice');
   long.settled('A\nmine\nvoice', false, 'A\nmine\nvoice');
   expect(long.commit('A\nmine')).toBe('A\nmine');
+});
+
+test('the folded part says how many lines stand and what the assistant may learn', () => {
+  const values = { instructions: 'Use blue for risks.\n\nCall the manager Sam.\nBe brief.', tell_session: true, tell_context: false, tell_transcript: false };
+  expect(summary({ values })).toBe('3 standing lines \u00b7 knows its session id');
+  expect(summary({ values: { ...values, instructions: 'Be brief.', tell_context: true } })).toBe('1 standing line \u00b7 knows its session id, context');
+  // What is switched off is not named, and nothing is claimed before the settings are known.
+  expect(summary({ values: { instructions: '', tell_session: false } })).toBe('no standing lines \u00b7 knows nothing of its session');
+  expect(summary({ values: {} })).toBe('no standing lines \u00b7 knows nothing of its session');
 });
