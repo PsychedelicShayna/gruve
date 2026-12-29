@@ -121,15 +121,30 @@ pub fn heard(hub: &Hub, text: &str, from: Option<&Window>) -> bool {
     true
 }
 
+/// The same for words of a live conversation, which reach the assistant once more a moment later: only these are
+/// remembered for [`acted`], so that typed words or words from elsewhere never swallow what is said to it afterwards.
+pub fn heard_live(hub: &Hub, text: &str, from: Option<&Window>) -> bool {
+    let done = heard(hub, text, from);
+    if done {
+        hub.browser.heard.remember(plain(text), Instant::now());
+    }
+    done
+}
+
+/// Whether these words hide the pages. That works always, also for a window that still shows a canvas that was put
+/// away since.
+pub fn hides(hub: &Hub, text: &str) -> bool {
+    find(&hub.browser, text) == Some(Word::Hide)
+}
+
 /// Lets the hands go, whoever has them. It only takes away, so anyone may say it.
 fn let_go(browser: &Browser) {
     hands::release(browser, None);
 }
 
-/// Does what a page word says, tells every window that it was heard, and remembers it for [`acted`].
+/// Does what a page word says and tells every window that it was heard.
 fn carry(hub: &Hub, text: &str, word: Word, from: Option<&Window>) {
     hub.tell(json!({"type": "heard", "text": text.trim()}));
-    hub.browser.heard.remember(plain(text), Instant::now());
     let pass = |word: &str, page: Option<&str>| match from {
         Some(window) => window.tell(&json!({"type": "page-word", "word": word, "page": page})),
         // Only a window that shows pages can use one, and these words came from none.
@@ -291,12 +306,14 @@ mod tests {
     async fn words_that_were_carried_out_are_done_once_and_for_a_moment() {
         let (hub, _told) = canvas();
         assert!(!acted(&hub, "Hide the pages."));
-        assert!(heard(&hub, "hide the pages", None));
+        // Typed words and words from elsewhere never reach the assistant a second time, so they are not remembered.
+        assert!(heard(&hub, "hide the pages", None) && !acted(&hub, "Hide the pages."));
+        assert!(heard_live(&hub, "hide the pages", None));
         // The live voice passes on what it heard in its own writing.
         assert!(acted(&hub, "Hide the pages."));
         assert!(!acted(&hub, "Hide the pages."));
         // Words for the assistant were never carried out.
-        assert!(!heard(&hub, "done", None) && !acted(&hub, "done"));
+        assert!(!heard_live(&hub, "done", None) && !acted(&hub, "done"));
 
         let (memory, start) = (Heard::default(), Instant::now());
         memory.remember("done".into(), start);

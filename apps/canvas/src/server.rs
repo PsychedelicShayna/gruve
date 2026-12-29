@@ -459,7 +459,9 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             | FromViewport::Export { .. }
             | FromViewport::Laser(_)
     );
-    if acts && meant.as_deref().is_some_and(|doc| doc != app.hub.doc().0) {
+    // Browser lane: hiding the pages is never too late.
+    let hides = matches!(&message, FromViewport::Say(said) if crate::browser::words::hides(&app.hub, &said.text));
+    if acts && !hides && meant.as_deref().is_some_and(|doc| doc != app.hub.doc().0) {
         if let FromViewport::Say(utterance) = &message {
             goes_on();
             assistant::give_back(&app.hub, utterance);

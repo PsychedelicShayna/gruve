@@ -276,7 +276,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     // They are talking already.
                     Some(Action::Call) => {}
                     // Part cover (browser lane): page words said in the live conversation of this window.
-                    None => drop(done && crate::browser::words::heard(&self.hub, text, Some(&caller.page))),
+                    None => drop(done && crate::browser::words::heard_live(&self.hub, text, Some(&caller.page))),
                     Some(_) => drop(at_once(&self.hub, text, &[])),
                 }
             }
