@@ -211,7 +211,8 @@ impl Assets {
         let (format, size) = inspect(bytes).ok_or(Refused::NotAPicture)?;
         let picture = Picture { hash: sha256(bytes), format, size };
         let mut known = self.known();
-        if known.contains_key(&picture.hash) {
+        // A file that was taken away since comes back with its picture.
+        if known.contains_key(&picture.hash) && self.folder.as_ref().is_none_or(|f| f.join(&picture.hash).is_file()) {
             return Ok(picture);
         }
         let bytes = match &self.folder {
@@ -241,9 +242,17 @@ impl Assets {
             return Some(kept.picture.clone());
         }
         // A file that came into the folder by other means, such as a copy of a canvas.
+        let mut file = File::open(self.folder.as_ref()?.join(hash)).ok()?;
         let mut head = Vec::new();
-        File::open(self.folder.as_ref()?.join(hash)).ok()?.take(HEAD).read_to_end(&mut head).ok()?;
-        let (format, size) = inspect(&head)?;
+        Read::by_ref(&mut file).take(HEAD).read_to_end(&mut head).ok()?;
+        let (format, size) = match inspect(&head) {
+            Some(found) => found,
+            // What was taken was looked at as a whole, so the rest is read before it is given up.
+            None => {
+                file.take(MAX_BYTES as u64).read_to_end(&mut head).ok()?;
+                inspect(&head)?
+            }
+        };
         let picture = Picture { hash: hash.to_owned(), format, size };
         known.insert(hash.to_owned(), Kept { picture: picture.clone(), bytes: None });
         Some(picture)
@@ -514,6 +523,21 @@ mod tests {
         let again = Assets::open(Some(folder.clone()));
         assert_eq!(again.picture(&picture.hash), Some(picture.clone()));
         assert_eq!(&again.get(&picture.hash).unwrap().1[..], &bytes[..]);
+        // One whose size comes after a long description is still known, as it was when it was taken.
+        let mut long = vec![0xff, 0xd8];
+        for _ in 0..20 {
+            long.extend([0xff, 0xe2, 0xff, 0xff]);
+            long.resize(long.len() + 0xfffd, 0);
+        }
+        long.extend(&samples::jpeg(30, 20)[2..]);
+        let late = again.put(&long).unwrap();
+        assert_eq!(Assets::open(Some(folder.clone())).picture(&late.hash), Some(late.clone()));
+        // A file that was taken away comes back when the same picture is given again.
+        std::fs::remove_file(folder.join(&late.hash)).unwrap();
+        assert!(again.get(&late.hash).is_none());
+        again.put(&long).unwrap();
+        assert!(again.get(&late.hash).is_some());
+        std::fs::remove_file(folder.join(&late.hash)).unwrap();
         // A name is never a way out of the folder.
         std::fs::write(folder.join("../outside"), &bytes).unwrap();
         for name in ["../outside", "..", "", &picture.hash.to_uppercase(), &format!("{}/", picture.hash)] {
