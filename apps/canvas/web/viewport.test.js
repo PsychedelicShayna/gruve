@@ -33,7 +33,10 @@ test('a report says which part of the surface is on the screen, without what the
 test('a scene in space says from where it is seen, unless it turns by itself', () => {
   const view = { id: 's', frame: [0, 0, 800, 600], floor: 0, free: true, camera: { target: [0, 1, 0], yaw: 0.5, pitch: 0.25, far: 4, shift: [0, 0] } };
   expect(report(view)).toEqual({ type: 'viewport', surface: 's', size: { w: 800, h: 600 }, camera: { target: [0, 1, 0], yaw: 0.5, pitch: 0.25, far: 4, moved: true } });
-  expect(report({ ...view, turning: true })).toBe(null);
+  // Then it says only that it is there, which takes back the camera it told before.
+  expect(report({ ...view, turning: true })).toEqual({ type: 'viewport', surface: 's', size: { w: 800, h: 600 } });
+  // A scene that was told to stop turning is seen from somewhere again.
+  expect(report({ ...view, turning: true, space: { turn: false } }).camera.yaw).toBe(0.5);
 });
 
 test('the camera is told when it rests, and not on its way', () => {

@@ -13,8 +13,9 @@ export function report(view) {
   const [fx, fy, fw, fh] = frame, size = { w: Math.round(fw), h: Math.round(fh - floor) };
   if (!(size.w > 0 && size.h > 0)) return null;
   if (camera.target) {
-    // A scene that turns by itself never rests, and from where it is seen means nothing.
-    if (view.turning) return null;
+    // A scene that turns by itself never rests, and from where it is seen means nothing. Saying only that it is there
+    // takes back what was said of it before. `turning` stays set after a scene was told to stop, so the scene decides.
+    if (view.turning && (view.space?.turn ?? true)) return { type: 'viewport', surface: view.id, size };
     const { target, yaw, pitch, far } = camera;
     if (![...target, yaw, pitch, far].every(Number.isFinite)) return null;
     const seen = { target: target.map(v => round(v, 3)), yaw: round(yaw, 3), pitch: round(pitch, 3), far: round(far, 3), moved: Boolean(view.free) };

@@ -338,6 +338,9 @@ mod tests {
         };
         assert_eq!(seen(false), [""; 0]);
         assert_eq!(seen(true), ["The person sees `s` from 40° to the left of the front, 20° above the floor."]);
+        // When it starts to turn by itself the page takes that back.
+        sight.keep(&page, serde_json::from_value(json!({"surface": "s", "size": {"w": 1200, "h": 800}})).unwrap());
+        assert_eq!(sight.look(&stage, &view()), "");
     }
 
     #[test]
