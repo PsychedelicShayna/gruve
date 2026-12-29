@@ -2902,3 +2902,81 @@ async fn without_the_switch_a_report_about_unsent_words_starts_nothing() {
         assert_eq!(canvas.hub.stage().current().unwrap().things.len(), 1);
     }
 }
+
+#[tokio::test]
+async fn a_held_call_that_needs_a_yes_is_asked_about_only_after_the_final_words() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.assistant.authority.set(Kind::Paint, Decision::Ask);
+    settle().await;
+    canvas.seen();
+    canvas.arm(1, "Put hello on a board");
+    let _early = canvas.actor.receive().await;
+    canvas.actor.send(paint_call("one", EDITS)).await;
+    settle().await;
+    // No question either: the person has not asked for anything yet.
+    assert_eq!(canvas.seen(), Vec::<String>::new());
+
+    canvas.send(1, "Put hello on a board");
+    let ask = see(&mut canvas.viewport, "ask").await;
+    assert_eq!((&ask["id"], &ask["kind"]), (&json!(1), &json!("paint")));
+    // And it waits for the answer like any other call: nothing is painted, and the assistant hears nothing yet.
+    assert!(canvas.hub.picture().surfaces.is_empty());
+    canvas.actor.hears_no_more().await;
+}
+
+#[tokio::test]
+async fn a_command_is_answered_while_an_early_turn_is_held() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint_call("one", EDITS)).await;
+    let state = tokio::spawn(canvas.assistant.command(json!({"type": "get_state"})));
+    assert_eq!(canvas.actor.answer_command().await["type"], "get_state");
+    let state = tokio::time::timeout(Duration::from_secs(2), state).await.expect("its outcome was held back");
+    assert_eq!(state.unwrap().unwrap()["thinkingLevel"], "low");
+    // What was prepared is still held, and still confirmed by its words.
+    assert!(canvas.hub.picture().surfaces.is_empty());
+    canvas.send(1, "Put hello on a board");
+    assert_eq!(canvas.actor.result().await, ("one".into(), false, "Done. New: #1 a.".into()));
+    canvas.actor.finish(&early).await;
+}
+
+#[tokio::test]
+async fn an_early_turn_is_dropped_when_the_person_looks_elsewhere_before_the_final_words() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    canvas.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+    canvas.arm(1, "Make it red");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint_call("one", RED)).await;
+    settle().await;
+    canvas.seen();
+    // Their viewport comes to rest on an empty part of the surface, which the early words were told nothing of.
+    let frame = json!({"x": 2000, "y": 0, "w": 800, "h": 600});
+    let far = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "frame": frame});
+    let (page, _open) = Page::new();
+    canvas.hub.sight.keep(&page, serde_json::from_value(far).unwrap());
+    canvas.send(1, "Make it red");
+    canvas.dropped(&early, &["one"]).await;
+    let message = canvas.delivered_once("Make it red").await;
+    assert!(message.contains("the person sees none of its things"), "{message}");
+    assert!(canvas.hub.stage().current().unwrap().things[0].props.get("color").is_none());
+}
+
+#[tokio::test]
+async fn an_early_turn_is_dropped_when_another_canvas_is_opened_before_the_final_words() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint_call("one", EDITS)).await;
+    settle().await;
+    let other =
+        crate::library::Opened { id: "other".into(), stage: Default::default(), file: None, lock: None, tag: None };
+    canvas.hub.switch(other).unwrap();
+    canvas.seen();
+    // The words are said to the canvas that is open now, and what was prepared was for the one before.
+    canvas.send(1, "Put hello on a board");
+    canvas.dropped(&early, &["one"]).await;
+    canvas.delivered_once("Put hello on a board").await;
+    assert!(canvas.hub.stage().surfaces.is_empty());
+}
