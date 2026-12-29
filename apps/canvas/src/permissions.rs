@@ -87,7 +87,7 @@ impl Operation {
         Operation::Instruct,
     ];
 
-    /// The grant it takes. `None` is always allowed.
+    /// The grant it takes. With `None` no grant decides: looking is always allowed, and an instruction always asks.
     pub fn kind(self) -> Option<Kind> {
         Some(match self {
             Operation::Look | Operation::Instruct => return None,
@@ -513,7 +513,9 @@ impl Authority {
         let answer = if now.duration_since(since) >= self.patience { Answer::No } else { answer };
         let question = state.questions.pop_front().expect("it is there");
         let waited_for = !question.waiting.is_closed();
-        if waited_for && answer.is_kept() {
+        // A yes to a standing instruction is for that one time, and the line is not written down here as well.
+        let once = question.operation == Operation::Instruct && answer.allows();
+        if waited_for && answer.is_kept() && !once {
             state.policy.forget(question.operation, &question.resource);
             let kept = Remembered {
                 operation: question.operation,
@@ -840,6 +842,22 @@ mod tests {
             Operation::Instruct.question(line),
             "May the assistant always keep in mind \u{201c}Use blue for risks.\u{201d}?"
         );
+    }
+
+    #[tokio::test]
+    async fn an_always_to_a_standing_instruction_is_a_yes_for_once_and_writes_nothing_down() {
+        let (authority, mut viewport) = fresh();
+        let mut kept = authority.ask(Operation::Instruct, "Use blue for risks.");
+        told(&mut viewport);
+        authority.request(Request::Answer { id: 1, answer: "always".into() });
+        assert_eq!(kept.try_recv(), Ok(Verdict::Yes));
+        assert!(authority.state().policy.remembered.is_empty());
+        // A never is kept, so that line is not asked about again.
+        let mut refused = authority.ask(Operation::Instruct, "Use green for wins.");
+        told(&mut viewport);
+        authority.request(Request::Answer { id: 2, answer: "never".into() });
+        assert_eq!(refused.try_recv(), Ok(Verdict::No));
+        assert_eq!(authority.authorize(Operation::Instruct, "Use green for wins."), Decision::Deny);
     }
 
     #[test]
