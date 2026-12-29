@@ -214,24 +214,28 @@ impl Module for Board {
 }
 
 /// The edits that put a box dropped at `to` into the group painted there, and take it out of the ones it was in. A
-/// group that would be left with nothing in it goes. Dropped inside a group that holds it, a box stays what it was.
+/// group that would be left with nothing in it goes, unless a link holds on to it. A group is as big as it is without
+/// the box, so that one which the box itself stretched over a neighbour does not keep it. Dropped inside a group that
+/// holds it, a box stays what it was.
 fn joining(surface: &Surface, id: &str, to: [f32; 2]) -> Vec<Value> {
     let holds = |group: &Thing| group.list("of").any(|member| member == id);
     let groups = || surface.things.iter().filter(|t| t.kind == "group");
-    let under: Vec<(&Thing, Rect)> =
-        groups().filter_map(|g| Some((g, area(surface, g)?))).filter(|(_, r)| r.contains(to)).collect();
-    if under.iter().any(|(group, _)| holds(group)) {
-        return vec![];
-    }
+    let under = groups().filter_map(|g| Some((g, room(surface, g, Some(id))?))).filter(|(_, r)| r.contains(to));
     // Of groups that lie over each other, the smaller one is the one that was aimed at.
-    let Some((into, _)) = under.into_iter().min_by(|(_, a), (_, b)| (a.w * a.h).total_cmp(&(b.w * b.h))) else {
+    let Some((into, _)) = under.min_by(|(_, a), (_, b)| (a.w * a.h).total_cmp(&(b.w * b.h))) else {
         return vec![];
     };
+    if holds(into) {
+        return vec![];
+    }
     let members: Vec<&str> = into.list("of").chain([id]).collect();
     let mut edits = vec![json!({"op": "set", "id": into.id, "of": members})];
+    let linked = |group: &Thing| {
+        surface.things.iter().any(|t| is_link(t) && [t.text("from"), t.text("to")].contains(&&*group.id))
+    };
     for old in groups().filter(|group| holds(group)) {
         let left: Vec<&str> = old.list("of").filter(|member| *member != id).collect();
-        edits.push(if left.is_empty() {
+        edits.push(if left.is_empty() && !linked(old) {
             json!({"op": "remove", "id": old.id})
         } else {
             json!({"op": "set", "id": old.id, "of": left})
@@ -283,8 +287,14 @@ fn area(surface: &Surface, thing: &Thing) -> Option<Rect> {
     if thing.kind != "group" {
         return Some(Rect::centered(thing.pos?, measure(thing).2));
     }
-    let members = Rect::around(thing.list("of").filter_map(|id| area(surface, surface.thing(id)?)))?;
-    let title = if thing.text("title").is_empty() { 0.0 } else { GROUP_TITLE };
+    room(surface, thing, None)
+}
+
+/// The area of a group, as it is or as it would be without one of its members.
+fn room(surface: &Surface, group: &Thing, without: Option<&str>) -> Option<Rect> {
+    let of = group.list("of").filter(|id| Some(*id) != without);
+    let members = Rect::around(of.filter_map(|id| area(surface, surface.thing(id)?)))?;
+    let title = if group.text("title").is_empty() { 0.0 } else { GROUP_TITLE };
     let r = members.grow(GROUP_PAD);
     Some(Rect::new(r.x, r.y - title, r.w, r.h + title))
 }
@@ -1399,6 +1409,29 @@ mod tests {
             assert_eq!([members(&after, "g"), members(&after, "h")], [vec!["a", "b"], vec!["c"]], "{to:?}");
             assert_eq!(rect(&after, "a").center(), to);
         }
+    }
+
+    #[test]
+    fn a_box_that_missed_can_still_join_and_links_to_a_group_are_kept() {
+        let before = grouped();
+        let (g, h) = (rect(&before, "g"), rect(&before, "h"));
+        // a missed h and lies beyond it: its own group now covers h, and the next drop inside h still joins.
+        let missed = gesture(&before, "a", Gesture::Move([h.center()[0], h.bottom() + 300.0]));
+        assert_eq!(members(&missed, "g"), ["a", "b"]);
+        assert!(rect(&missed, "g").contains(h.center()));
+        let joined = gesture(&missed, "a", Gesture::Move(h.center()));
+        assert_eq!([members(&joined, "g"), members(&joined, "h")], [vec!["b"], vec!["c", "a"]]);
+        // A smaller group inside the painted area of its own group is a place to go to as well.
+        let wide = gesture(&before, "b", Gesture::Move([0.0, 1200.0]));
+        assert!(rect(&wide, "g").contains(h.center()));
+        assert_eq!(members(&gesture(&wide, "b", Gesture::Move(h.center())), "h"), ["c", "b"]);
+        // The last member leaves a group that a link holds on to: the group and the link stay.
+        let link = json!({"kind": "link", "id": "dh", "from": "d", "to": "h"});
+        let linked = before.apply(&[link]).unwrap().stage;
+        let after = gesture(&linked, "c", Gesture::Move(g.center()));
+        assert_eq!(members(&after, "g"), ["a", "b", "c"]);
+        let surface = after.current().unwrap();
+        assert!(surface.thing("h").is_some() && surface.thing("dh").is_some());
     }
 
     #[test]
