@@ -180,7 +180,8 @@ pub fn is_hash(text: &str) -> bool {
 /// The pictures of one canvas.
 #[derive(Default)]
 pub struct Assets {
-    folder: Option<PathBuf>,
+    /// Where the files are, if there are files. It changes when another canvas is opened.
+    folder: Mutex<Option<PathBuf>>,
     known: Mutex<HashMap<String, Kept>>,
 }
 
@@ -192,14 +193,35 @@ struct Kept {
 
 impl Assets {
     /// The pictures in `folder`, which need not exist yet, or pictures that are only in memory.
+    #[cfg(test)]
     pub fn open(folder: Option<PathBuf>) -> Self {
-        let assets = Self { folder, known: Mutex::default() };
-        // What is there is known from the start, so that a thing can be given a picture that an earlier canvas took.
-        let names = assets.folder.as_deref().and_then(|folder| std::fs::read_dir(folder).ok());
-        for name in names.into_iter().flatten().filter_map(|entry| entry.ok()?.file_name().into_string().ok()) {
-            assets.picture(&name);
-        }
+        let assets = Self::default();
+        assets.turn_to(folder);
         assets
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        self.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Goes on with the pictures in `folder`, which need not exist yet: those of another canvas. The files that were
+    /// known belong to the canvas that was open before, so they are forgotten. Pictures that are only in memory have
+    /// no canvas file to belong to and stay.
+    pub fn turn_to(&self, folder: Option<PathBuf>) {
+        {
+            let mut known = self.known();
+            let mut held = self.folder.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *held == folder {
+                return;
+            }
+            known.retain(|_, kept| kept.bytes.is_some());
+            *held = folder;
+        }
+        // What is there is known from the start, so that a thing can be given a picture that an earlier canvas took.
+        let names = self.folder().and_then(|folder| std::fs::read_dir(folder).ok());
+        for name in names.into_iter().flatten().filter_map(|entry| entry.ok()?.file_name().into_string().ok()) {
+            self.picture(&name);
+        }
     }
 
     fn known(&self) -> MutexGuard<'_, HashMap<String, Kept>> {
@@ -213,12 +235,13 @@ impl Assets {
         }
         let (format, size) = inspect(bytes).ok_or(Refused::NotAPicture)?;
         let picture = Picture { hash: sha256(bytes), format, size };
+        let folder = self.folder();
         let mut known = self.known();
         // A file that was taken away since comes back with its picture.
-        if known.contains_key(&picture.hash) && self.folder.as_ref().is_none_or(|f| f.join(&picture.hash).is_file()) {
+        if known.contains_key(&picture.hash) && folder.as_ref().is_none_or(|f| f.join(&picture.hash).is_file()) {
             return Ok(picture);
         }
-        let bytes = match &self.folder {
+        let bytes = match &folder {
             Some(folder) => {
                 write(folder, &picture.hash, bytes).map_err(|error| Refused::Disk(error.to_string()))?;
                 None
@@ -240,12 +263,13 @@ impl Assets {
         if !is_hash(hash) {
             return None;
         }
+        let folder = self.folder();
         let mut known = self.known();
         if let Some(kept) = known.get(hash) {
             return Some(kept.picture.clone());
         }
         // A file that came into the folder by other means, such as a copy of a canvas.
-        let mut file = File::open(self.folder.as_ref()?.join(hash)).ok()?;
+        let mut file = File::open(folder?.join(hash)).ok()?;
         let mut head = Vec::new();
         Read::by_ref(&mut file).take(HEAD).read_to_end(&mut head).ok()?;
         let (format, size) = match inspect(&head) {
@@ -263,7 +287,7 @@ impl Assets {
 
     /// Whether the pictures are files. If not, they are meant to be gone with the canvas.
     pub fn saved(&self) -> bool {
-        self.folder.is_some()
+        self.folder().is_some()
     }
 
     /// A picture's bytes, and what they are according to themselves.
@@ -274,7 +298,7 @@ impl Assets {
         let held = self.known().get(hash).and_then(|kept| kept.bytes.clone());
         let bytes = match held {
             Some(bytes) => bytes,
-            None => std::fs::read(self.folder.as_ref()?.join(hash)).ok()?.into(),
+            None => std::fs::read(self.folder()?.join(hash)).ok()?.into(),
         };
         Some((inspect(&bytes)?.0, bytes))
     }
@@ -300,13 +324,9 @@ pub fn folder_of(file: &Path) -> PathBuf {
 
 static STORE: OnceLock<Assets> = OnceLock::new();
 
-/// Says where this canvas keeps its pictures. Without a drawing file they are in memory.
-pub fn keep_beside(file: Option<&Path>) {
-    let _ = STORE.set(Assets::open(file.map(folder_of)));
-}
-
-/// The pictures of this canvas. There is one canvas in a process, and what a hash names never changes, so modules can
-/// ask here how large a picture is without being handed the store.
+/// The pictures of the canvas that is open, in memory until the hub says beside which file they are kept
+/// (`Hub::keeps_pictures`). One canvas is open at a time in a process, and what a hash names never changes, so modules
+/// can ask here how large a picture is without being handed the store.
 pub fn store() -> &'static Assets {
     STORE.get_or_init(Assets::default)
 }

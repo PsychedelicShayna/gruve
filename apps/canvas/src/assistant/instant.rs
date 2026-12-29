@@ -10,6 +10,8 @@ pub enum Action {
     /// Begins or ends a live conversation, in the viewport where that was said.
     Call,
     HangUp,
+    /// Opens or makes a canvas.
+    Library(crate::library::Ask),
 }
 
 pub fn find(text: &str) -> Option<Action> {
@@ -18,7 +20,12 @@ pub fn find(text: &str) -> Option<Action> {
         .filter(|w| !w.is_empty() && !w.eq_ignore_ascii_case("please"))
         .map(str::to_lowercase)
         .collect();
+    if let Some(ask) = crate::library::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
+        return Some(Action::Library(ask));
+    }
     Some(match words.join(" ").as_str() {
+        "home" => Action::Viewport("home"),
+        "close home" => Action::Viewport("no-home"),
         "stop" | "stop it" | "quiet" | "be quiet" => Action::Stop,
         "undo" | "undo that" | "undo it" => Action::Undo,
         "redo" | "redo that" | "redo it" => Action::Redo,
@@ -33,6 +40,9 @@ pub fn find(text: &str) -> Option<Action> {
         "close settings" => Action::Viewport("no-settings"),
         "connect" => Action::Viewport("connect"),
         "connect off" | "done connecting" => Action::Viewport("no-connect"),
+        "laser" => Action::Viewport("laser"),
+        "laser off" => Action::Viewport("no-laser"),
+        "wipe the laser" | "clear the laser" => Action::Viewport("wipe-laser"),
         "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
         "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
         // The last of them: whoever adds words after these goes on from here with `or_else`.
@@ -71,6 +81,19 @@ mod tests {
         assert_eq!(find("Connect, please."), Some(Action::Viewport("connect")));
         for text in ["Connect off.", "Done connecting."] {
             assert_eq!(find(text), Some(Action::Viewport("no-connect")), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_laser_pointer_has_one_word_to_come_and_one_to_go() {
+        assert_eq!(find("Laser."), Some(Action::Viewport("laser")));
+        assert_eq!(find("laser off"), Some(Action::Viewport("no-laser")));
+        for text in ["Wipe the laser.", "clear the laser, please"] {
+            assert_eq!(find(text), Some(Action::Viewport("wipe-laser")), "{text}");
+        }
+        // Ordinary words stay with the assistant.
+        for text in ["pointer", "wipe", "stop pointing", "point at the form", "what is the laser one around"] {
+            assert_eq!(find(text), None, "{text}");
         }
     }
 

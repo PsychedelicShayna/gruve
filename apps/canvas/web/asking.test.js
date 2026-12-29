@@ -1,0 +1,141 @@
+// The question on a page that only pretends to be one, with a clock that the tests turn.
+import { beforeEach, expect, test } from 'bun:test';
+
+let time = 0, pressed = null;
+function element(tag) {
+  const on = {}, classes = new Set();
+  const made = {
+    tag, id: '', textContent: '', value: '', children: [], attributes: {}, parent: null,
+    classList: { add: c => classes.add(c), contains: c => classes.has(c) },
+    setAttribute: (name, value) => { made.attributes[name] = value; },
+    addEventListener: (name, act) => { on[name] = act; },
+    tell: (name, event = {}) => on[name](event),
+    append: (...more) => more.forEach(child => { child.parent = made; made.children.push(child); }),
+    prepend: child => { child.parent = made; made.children.unshift(child); },
+    remove: () => { made.parent.children = made.parent.children.filter(child => child !== made); },
+  };
+  return made;
+}
+const talk = element('div'), words = element('input');
+talk.append(element('p'));
+Object.assign(globalThis, {
+  document: { getElementById: id => ({ talk, words })[id], createElement: element, activeElement: words },
+  addEventListener: (name, act, capture) => { if (name === 'keydown' && capture) pressed = act; },
+  requestAnimationFrame: act => act(),
+});
+Object.defineProperty(performance, 'now', { value: () => time, configurable: true });
+
+const { asking } = await import('./asking.js');
+
+let sent = [];
+const send = message => sent.push(message);
+const ask = (id, text = 'May the assistant read the canvas “Budget”?') => asking.hear({ type: 'ask', id, kind: 'canvases', text }, send);
+const question = () => talk.children.find(child => child.id === 'ask');
+/** Presses a key as the window gets it. Returns whether the composer still gets it too. */
+function press(key, more = {}) {
+  let passed = true;
+  pressed({ key, ...more, preventDefault() {}, stopImmediatePropagation() { passed = false; } });
+  return passed;
+}
+
+beforeEach(() => {
+  asking.hear({ type: 'ask', done: true }, send);
+  sent = [];
+  words.value = '';
+  document.activeElement = words;
+  time += 10_000;
+});
+
+test('nothing is there until the server asks, and then one line with three answers', () => {
+  expect(question()).toBeUndefined();
+  ask(7);
+  const [text, answers] = question().children;
+  expect(talk.children[0]).toBe(question());
+  expect(text.textContent).toBe('May the assistant read the canvas “Budget”?');
+  expect(answers.children.map(button => button.textContent)).toEqual(['Yes · enter', 'Always · shift enter', 'No · esc']);
+  expect(answers.children.every(button => button.tabIndex === -1)).toBe(true);
+  expect(question().classList.contains('on')).toBe(true);
+  // It is the topmost thing that Escape can close.
+  expect(question().attributes['data-layer']).toBe(40);
+});
+
+test('one key answers: Enter for once, Shift and Enter for always, Escape for no', () => {
+  for (const [key, more, answer] of [['Enter', {}, 'once'], ['Enter', { shiftKey: true }, 'always'], ['Escape', {}, 'no']]) {
+    ask(7);
+    time += 600;
+    sent = [];
+    // The composer does not get the key, or Escape would also stop the assistant.
+    expect(press(key, more)).toBe(false);
+    expect(sent).toEqual([{ type: 'permit', do: 'answer', id: 7, answer }]);
+  }
+});
+
+test('a click on a word answers as well, and keeps the focus where it is', () => {
+  ask(3);
+  const [yes, always, no] = question().children[1].children;
+  let kept = false;
+  yes.tell('mousedown', { preventDefault() { kept = true; } });
+  expect(kept).toBe(true);
+  // The second click of two on the question before, which this one has just replaced, is no yes to this one.
+  time += 599;
+  [yes, always].forEach(button => button.tell('click'));
+  expect(sent).toEqual([]);
+  no.tell('click');
+  time += 1;
+  [yes, always].forEach(button => button.tell('click'));
+  expect(sent.map(message => message.answer)).toEqual(['no', 'once', 'always']);
+});
+
+test('Enter does not answer while it can mean something else', () => {
+  // Without a question every key is for the composer.
+  expect([press('Enter'), press('Escape')]).toEqual([true, true]);
+  ask(7);
+  // A key that was on its way when the question appeared.
+  time += 599;
+  expect(press('Enter')).toBe(true);
+  time += 1;
+  // Words in the composer: Enter sends them.
+  words.value = 'make it red';
+  expect([press('Enter'), press('Enter', { shiftKey: true })]).toEqual([true, true]);
+  words.value = '';
+  // The focus is in a field of something else that is open: Enter belongs to that.
+  document.activeElement = element('input');
+  expect([press('Enter'), press('Enter', { shiftKey: true })]).toEqual([true, true]);
+  // Escape still says no from there: the question is on top of everything.
+  expect(press('Escape')).toBe(false);
+  expect(sent.splice(0)).toEqual([{ type: 'permit', do: 'answer', id: 7, answer: 'no' }]);
+  document.activeElement = words;
+  // A key that is held down, or that belongs to an input method.
+  expect([press('Enter', { repeat: true }), press('Enter', { isComposing: true }), press('y'), press(' ')]).toEqual([true, true, true, true]);
+  expect(sent).toEqual([]);
+  expect(press('Enter')).toBe(false);
+  expect(sent.length).toBe(1);
+});
+
+test('the question stays until the server says it is answered', () => {
+  ask(7);
+  time += 600;
+  press('Enter');
+  expect(question()).toBeDefined();
+  // Another question's end is not this one's.
+  asking.hear({ type: 'ask', id: 6, done: true });
+  expect(asking.open).toBe(true);
+  asking.hear({ type: 'ask', id: 7, done: true });
+  expect([question(), asking.open]).toEqual([undefined, false]);
+  expect(press('Enter')).toBe(true);
+});
+
+test('the next question takes the place of the last, and a lost connection takes it away', () => {
+  ask(7);
+  ask(8, 'May the assistant paint on the canvas?');
+  expect(talk.children.filter(child => child.id === 'ask').length).toBe(1);
+  expect(question().children[0].textContent).toBe('May the assistant paint on the canvas?');
+  asking.hear({ type: 'ask', done: true });
+  expect(question()).toBeUndefined();
+});
+
+test('other messages are not for it', () => {
+  asking.hear({ type: 'stage', id: 1 }, send);
+  asking.hear({ type: 'permissions', grants: {} }, send);
+  expect(question()).toBeUndefined();
+});

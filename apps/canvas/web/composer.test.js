@@ -1,24 +1,27 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 
-// The page has no layout engine under test, so these hold the two facts the layout rests on: the button stands in the
-// row of the words, and neither of them is placed or sized against the window.
+// The page has no layout engine under test, so these hold the two facts the layout rests on: the dock with its buttons
+// stands in the row of the words, and neither of them is placed or sized against the window.
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
-const page = read('./index.html'), style = read('./style.css');
-const rule = selector => style.split('\n').find(line => line.startsWith(`${selector} {`)) ?? '';
+const page = read('./index.html'), style = read('./style.css'), dockStyle = read('./controls.css');
+const rule = (selector, sheet = style) => sheet.split('\n').find(line => line.startsWith(`${selector} {`)) ?? '';
 
-test('the listening button stands in the row of the words, after them', () => {
-  const from = page.indexOf('<div id="composer">'), words = page.indexOf('id="words"'), call = page.indexOf('id="call"');
+test('the dock with the button that listens stands in the row of the words, before them', () => {
+  const from = page.indexOf('<div id="composer">'), dock = page.indexOf('id="dock"'), words = page.indexOf('id="words"');
   expect(from).toBeGreaterThan(-1);
-  expect(words).toBeGreaterThan(from);
-  expect(call).toBeGreaterThan(words);
-  expect(call).toBeLessThan(page.indexOf('id="fuse"'));
+  expect(dock).toBeGreaterThan(from);
+  expect(words).toBeGreaterThan(dock);
+  expect(words).toBeLessThan(page.indexOf('id="fuse"'));
+  // No button stands anywhere else: the one that listened is a button of the dock now.
+  expect(page).not.toContain('id="call"');
 });
 
-test('the button takes its room from the row and is not laid over the page', () => {
-  expect(rule('#call')).not.toBe('');
-  expect(rule('#call')).not.toMatch(/position:\s*(fixed|absolute)/);
-  expect(rule('#call')).toContain('flex: none');
+test('the dock takes its room from the row and is not laid over the page, whatever its buttons say', () => {
+  expect(rule('#dock', dockStyle)).not.toBe('');
+  expect(rule('#dock', dockStyle)).not.toMatch(/position:\s*(fixed|absolute)/);
+  expect(rule('#dock', dockStyle)).toContain('flex: none');
+  for (const line of dockStyle.split('\n').filter(line => line.includes('.dock-button'))) expect(line).not.toMatch(/position:\s*(fixed|absolute)/);
 });
 
 test('the words give way to their neighbours and are not sized against the window', () => {
