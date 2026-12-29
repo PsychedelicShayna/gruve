@@ -93,8 +93,11 @@ let extras = [], shown = [], walk = [], chips;
 /** The chosen tile as `{ id, section }` (`section` is the id of its group, or undefined), and its place in `walk`. */
 let picked;
 const at = () => (picked ? Math.max(walk.findIndex(row => row.id === picked.id && row.key === picked.section), walk.findIndex(row => row.id === picked.id)) : -1);
-/** The canvas that goes into the group which the person is naming in the words, and how often the groups were asked. */
-let pending, loads = 0;
+/**
+ * The canvas that goes into the group which the person is naming in the words, the name as it stood there last, and how
+ * often the groups were asked.
+ */
+let pending, named, loads = 0;
 
 async function ask(path, method = 'GET', body) {
   const reply = await fetch(path, { method, body });
@@ -152,7 +155,7 @@ function mark() {
   }
   chips.append(chip('New group', 'chip new', '', () => {
     // The name is typed or said after these words, and the canvas goes into the group once it is there.
-    if (fill('new canvas group')) pending = canvas.id;
+    if (fill('new canvas group')) [pending, named] = [canvas.id, undefined];
     else notice('Send or clear your words first, then choose “New group” again.', 7000);
   }));
   layer.append(chips);
@@ -162,7 +165,7 @@ function mark() {
 function pick(place) {
   const row = walk[place];
   // Another tile was chosen, so the group that is being named is no longer for the one before.
-  if (place !== at()) pending = undefined;
+  if (place !== at()) pending = named = undefined;
   picked = row && { id: row.id, section: row.key };
   mark();
   shown[place]?.button.scrollIntoView?.({ block: 'nearest' });
@@ -226,23 +229,31 @@ function render() {
 /** How many tiles stand beside each other, which is what up and down go by. */
 const columns = () => (typeof getComputedStyle === 'undefined' ? 1 : getComputedStyle(tiles).gridTemplateColumns.split(' ').filter(Boolean).length || 1);
 
-/** Whether the words still hold the sentence that "New group" began: then the group it names is not made yet. */
-const naming = () => /^\s*new canvas group\b/i.test(document.getElementById('words')?.value || '');
+/** The words of a text as the server reads a sentence that acts at once: lower case, without marks and "please". */
+const key = (text = '') => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(word => word && word !== 'please');
+
+/** The name in the sentence that "New group" began, if the words still hold it: then that group is not made yet. */
+function naming() {
+  const [first, second, third, ...name] = key(document.getElementById('words')?.value);
+  return first === 'new' && second === 'canvas' && third === 'group' ? name.join(' ') : undefined;
+}
 
 /**
  * The groups were changed, here or elsewhere. A group that was just made for a tile gets that tile's canvas. One that
- * is made while the sentence still stands in the words is somebody else's, or the one for the tile before.
+ * is made while the sentence still stands in the words, or under another name, is somebody else's.
  */
 async function changed(message) {
-  if (message.made && pending && !naming()) {
-    const canvas = pending;
-    pending = undefined;
-    // This tells of another change, which comes by here again.
-    groups.change({ do: 'add', group: message.made, canvas });
-  }
+  const canvas = message.made && pending && naming() === undefined ? pending : undefined;
   if (!home.on) return;
   const mine = ++loads;
   const next = await groups.load();
+  // Only the group with the name that was sent: a sentence that was refused made none, and the tile waits no less.
+  const name = next.groups.find(group => group.id === message.made)?.name;
+  if (canvas && canvas === pending && named && key(name).join(' ') === named) {
+    pending = named = undefined;
+    // This tells of another change, which comes by here again.
+    groups.change({ do: 'add', group: message.made, canvas });
+  }
   if (mine === loads && home.on) regroup(next);
 }
 
@@ -268,6 +279,8 @@ export const home = {
     fill = given.fill || fill;
     unheard();
     unheard = groups.listen(changed);
+    // The name of a new group is known only while it stands in the words: once sent, they are empty.
+    document.getElementById('words')?.addEventListener('input', () => { if (pending) named = naming() ?? named; });
     layer = make('div');
     layer.id = 'home';
     layer.setAttribute('aria-label', 'Canvases');
@@ -330,7 +343,7 @@ export const home = {
     listed = list;
     grouping = next;
     loads++;
-    picked = pending = undefined;
+    picked = pending = named = undefined;
     home.on = true;
     // Groups that cannot be read are not shown, and the person must not take them for gone.
     if (next.problem) notice(next.problem, 7000);
@@ -344,7 +357,7 @@ export const home = {
   hide() {
     asked++;
     home.on = false;
-    picked = pending = undefined;
+    picked = pending = named = undefined;
     if (layer) mark();
     layer?.classList.remove('on');
     layer?.removeAttribute('data-layer');

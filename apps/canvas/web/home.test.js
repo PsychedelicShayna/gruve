@@ -309,37 +309,50 @@ test('a new group is named in the words, and the chosen canvas goes into it when
   made.words.value = '';
   made.chips().at(-1).click();
   expect(made.filled).toEqual(['new canvas group']);
+  const type = text => { made.words.value = text; made.words.heard.input(); };
+  const send = () => { made.words.value = ''; };
+  const posts = () => asked.filter(([method]) => method === 'POST');
+  const make = (id, name) => { sorted = [...sorted, { id, name, canvases: [] }]; groups.hear({ type: 'groups', changed: true, made: id }); return settle(); };
+  type('New canvas group  Later, please');
+  send();
   // A change that made no group is not the one that is waited for.
   groups.hear({ type: 'groups', changed: true });
   await settle();
-  expect(asked.filter(([method]) => method === 'POST')).toEqual([]);
-  sorted = [...two(), { id: 'g-3', name: 'Later', canvases: [] }];
-  groups.hear({ type: 'groups', changed: true, made: 'g-3' });
-  await settle();
-  expect(asked.filter(([method]) => method === 'POST')).toEqual([['POST', '/groups', JSON.stringify({ do: 'add', group: 'g-3', canvas: 'b' })]]);
+  expect(posts()).toEqual([]);
+  await make('g-3', 'Later');
+  expect(posts()).toEqual([['POST', '/groups', JSON.stringify({ do: 'add', group: 'g-3', canvas: 'b' })]]);
   expect(made.chips().map(chip => chip.textContent)).toEqual(['Open', 'Budget', 'Plans', 'Later', 'New group']);
   // Only once: the next group that is made is not this tile's.
-  groups.hear({ type: 'groups', changed: true, made: 'g-4' });
-  await settle();
-  expect(asked.filter(([method]) => method === 'POST').length).toBe(1);
+  await make('g-4', 'Later');
+  expect(posts().length).toBe(1);
   // Nor is it the tile's that was chosen before another one: whoever makes the next group, that canvas stays out.
   made.tiles()[0].click();
   made.chips().at(-1).click();
+  type('new canvas group Trips');
+  send();
   made.tiles()[1].click();
-  groups.hear({ type: 'groups', changed: true, made: 'g-5' });
-  await settle();
-  expect(asked.filter(([method]) => method === 'POST').length).toBe(1);
+  await make('g-5', 'Trips');
+  expect(posts().length).toBe(1);
   // A group that is made while the sentence still stands in the words is not the one being named: it waits on.
   made.chips().at(-1).click();
-  made.words.value = 'new canvas group ';
-  groups.hear({ type: 'groups', changed: true, made: 'g-6' });
-  await settle();
-  expect(asked.filter(([method]) => method === 'POST').length).toBe(1);
-  // Once the words are sent, the next one is.
+  type('Please new  canvas group Budget');
+  await make('g-6', 'Budget');
+  expect(posts().length).toBe(1);
+  // The sentence is sent and refused, as that name is taken. A group that someone else makes then is not this tile's.
+  send();
+  await make('g-7', 'Elsewhere');
+  expect(posts().length).toBe(1);
+  // Nor is one that is made before any name stood in the words.
+  made.chips().at(-1).click();
+  await make('g-8', 'Unnamed');
+  expect(posts().length).toBe(1);
+  // The group with the name that was sent is.
   made.words.value = '';
-  groups.hear({ type: 'groups', changed: true, made: 'g-7' });
-  await settle();
-  expect(asked.filter(([method]) => method === 'POST').at(-1)).toEqual(['POST', '/groups', JSON.stringify({ do: 'add', group: 'g-7', canvas: 'a' })]);
+  made.chips().at(-1).click();
+  type('new canvas group Travel Plans.');
+  send();
+  await make('g-9', 'Travel Plans');
+  expect(posts().at(-1)).toEqual(['POST', '/groups', JSON.stringify({ do: 'add', group: 'g-9', canvas: 'a' })]);
   home.hide();
 });
 
