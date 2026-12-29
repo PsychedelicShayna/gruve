@@ -127,6 +127,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "controls.js" "text/javascript; charset=utf-8"
     "connect-tool.js" "text/javascript; charset=utf-8"
     "embed.js" "text/javascript; charset=utf-8"
+    "handle-tool.js" "text/javascript; charset=utf-8"
     "export.js" "text/javascript; charset=utf-8"
     "images.js" "text/javascript; charset=utf-8"
     "home.css" "text/css; charset=utf-8"
@@ -197,6 +198,16 @@ enum FromViewport {
         id: String,
         to: [f32; 2],
         live: bool,
+        /// The other things it pointed at, which go along.
+        #[serde(default)]
+        with: Vec<String>,
+    },
+    /// A thing was pulled at its corner to this width and height.
+    Size {
+        surface: String,
+        id: String,
+        size: [f32; 2],
+        live: bool,
     },
     Undo,
     Redo,
@@ -250,7 +261,6 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     }
 }
 
-/// What the pointer of a viewport still drags: the surface, the thing, and the hand that has it.
 /// What a viewport drags: the surface, the thing, the hand, and the opening of the document it is on.
 type Held = Option<(String, String, Hand, u64)>;
 
@@ -372,6 +382,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         message,
         FromViewport::Say(_)
             | FromViewport::Move { .. }
+            | FromViewport::Size { .. }
             | FromViewport::Undo
             | FromViewport::Redo
             | FromViewport::Show { .. }
@@ -404,14 +415,13 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
                 return Err(problem.into());
             }
         },
-        FromViewport::Move { surface, id, to, live } => {
-            // A thing of the same name on another document is another thing, and takes a new hand.
-            let turn = app.hub.turn();
-            let same = held.take_if(|(on, what, _, at)| *on == surface && *what == id && *at == turn);
-            let hand = same.map(|(_, _, hand, _)| hand).unwrap_or_default();
-            // Also if this step is refused, the hand may still have something in it.
-            *held = live.then(|| (surface.clone(), id.clone(), hand.clone(), turn));
-            app.hub.gesture(&hand, &surface, &id, Gesture::Move(to), live)?;
+        FromViewport::Move { surface, id, to, live, with } => {
+            let hand = take(held, app.hub.turn(), &surface, &id, live);
+            app.hub.gesture_with(&hand, &surface, &id, &with, Gesture::Move(to), live)?;
+        }
+        FromViewport::Size { surface, id, size, live } => {
+            let hand = take(held, app.hub.turn(), &surface, &id, live);
+            app.hub.gesture(&hand, &surface, &id, Gesture::Resize(size), live)?;
         }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
         FromViewport::Redo => app.hub.step(false).then_some(()).ok_or("Nothing to redo.")?,
@@ -443,6 +453,15 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         },
     }
     Ok(())
+}
+
+/// The hand that goes on with a thing, or a new one. While `live` it keeps the thing, also if this step is refused.
+/// A thing of the same name on another document is another thing, and takes a new hand: `turn` is `Hub::turn`.
+fn take(held: &mut Held, turn: u64, surface: &str, id: &str, live: bool) -> Hand {
+    let same = held.take_if(|(on, what, _, at)| on == surface && what == id && *at == turn);
+    let hand = same.map(|(_, _, hand, _)| hand).unwrap_or_default();
+    *held = live.then(|| (surface.to_owned(), id.to_owned(), hand.clone(), turn));
+    hand
 }
 
 #[cfg(test)]
@@ -636,6 +655,53 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_at_a_corner_for_a_canvas_that_was_put_away_does_not_land() {
+        let app = app();
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "sketch"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "box", "id": "a", "text": "Form", "size": [200, 100], "at": [0, 0]})]).unwrap();
+        let (page, _own) = Page::new();
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        let size = || app.hub.stage().current().unwrap().things[0].props["size"].clone();
+        let pull = |doc: &str| json!({"type": "size", "doc": doc, "surface": "s", "id": "a", "size": [300, 150], "live": false});
+        send(pull("gone")).unwrap_err();
+        assert_eq!(size(), json!([200, 100]));
+        send(pull("main")).unwrap();
+        assert_eq!(size(), json!([300.0, 150.0]));
+    }
+
+    #[test]
+    fn a_hand_on_the_canvas_is_asked_nothing_and_what_it_moves_together_is_one_step() {
+        use crate::permissions::{Decision, Operation};
+        let app = app();
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "sketch"})]).unwrap();
+        app.hub
+            .edit(&[
+                json!({"kind": "box", "id": "a", "text": "Form", "at": [0, 0]}),
+                json!({"kind": "box", "id": "b", "text": "Confirm", "at": [300, 0]}),
+            ])
+            .unwrap();
+        let ((page, _own), mut held) = (Page::new(), None);
+        let mut send = |message: Value| handle(&app, &message.to_string(), &mut held, &Arc::default(), &page);
+        // Also when the assistant may not paint, the person may.
+        send(json!({"type": "permit", "do": "grant", "kind": "paint", "level": "deny"})).unwrap();
+        assert_eq!(app.authority.authorize(Operation::Paint, "s"), Decision::Deny);
+        let mut told = app.hub.watch().1;
+        let at =
+            || app.hub.stage().current().unwrap().things.iter().map(|thing| thing.pos.unwrap()).collect::<Vec<_>>();
+        for (to, live) in [([40, 0], true), ([90, 20], true), ([90, 20], false)] {
+            send(json!({"type": "move", "surface": "s", "id": "a", "to": to, "live": live, "with": ["b"]})).unwrap();
+        }
+        assert_eq!(at(), [[90.0, 20.0], [390.0, 20.0]]);
+        while let Ok(message) = told.try_recv() {
+            assert!(!message.contains(r#""type":"ask""#), "{message}");
+        }
+        send(json!({"type": "undo"})).unwrap();
+        assert_eq!(at(), [[0.0, 0.0], [300.0, 0.0]]);
+        send(json!({"type": "undo"})).unwrap();
+        assert!(app.hub.stage().current().is_none_or(|surface| surface.things.is_empty()));
+    }
+
+    #[test]
     fn the_page_asks_only_for_files_that_are_served() {
         let page =
             [include_str!("../web/index.html"), include_str!("../web/style.css"), include_str!("../web/controls.css")]
@@ -656,5 +722,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_move_names_what_goes_along_only_if_something_does_and_a_resize_is_understood() {
+        let read = |text: &str| serde_json::from_str::<FromViewport>(text).unwrap();
+        let alone = read(r#"{"type":"move","surface":"s","id":"a","to":[1,2],"live":true}"#);
+        assert!(matches!(alone, FromViewport::Move { with, .. } if with.is_empty()));
+        let more = read(r#"{"type":"move","surface":"s","id":"a","to":[1,2],"live":false,"with":["b","c"]}"#);
+        assert!(matches!(more, FromViewport::Move { with, live: false, .. } if with == ["b", "c"]));
+        let size = read(r#"{"type":"size","surface":"s","id":"a","size":[300,200],"live":true}"#);
+        assert!(matches!(size, FromViewport::Size { size: [300.0, 200.0], live: true, .. }));
     }
 }

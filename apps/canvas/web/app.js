@@ -16,6 +16,7 @@ import { pictures } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
+import { handleTool } from './handle-tool.js';
 import { connectTool } from './connect-tool.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
@@ -142,12 +143,12 @@ function update(message) {
   images.saw(shown);
   const drop = id => { views.get(id)?.close(); views.delete(id); };
   for (const id of views.keys()) if (!shown.includes(id)) drop(id);
-  for (const { id, scene, names, module, embeds } of message.shown) {
+  for (const { id, scene, names, module, embeds, handles } of message.shown) {
     // The same name can come back as something else.
     const Kind = scene.space ? SpaceView : View;
     if (views.get(id)?.constructor !== Kind) { drop(id); views.set(id, new Kind(id)); }
     views.get(id).update(scene, now, message.live);
-    Object.assign(views.get(id), { names, module, embeds });
+    Object.assign(views.get(id), { names, module, embeds, handles });
   }
   listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(surface => heading(surface)));
@@ -243,7 +244,7 @@ Object.assign(tools, {
   // The canvas says that a tool is on, so that Escape goes to whatever is open on top.
   changed: () => (tools.special ? canvas.dataset.layer = LAYER : delete canvas.dataset.layer),
 });
-tools.register('move', moveTool({ send, point: held => point(held), cursor, wake }));
+tools.register('move', handleTool(moveTool({ send, point: held => point(held), cursor, wake }), { send, views: () => shown.map(id => views.get(id)), cursor, wake }));
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
