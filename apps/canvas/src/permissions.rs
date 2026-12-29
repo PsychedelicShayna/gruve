@@ -154,9 +154,9 @@ impl Operation {
             Operation::Paint => ("paint on the canvas", "paint on"),
             Operation::ReadCanvas => ("read another canvas", "read the canvas"),
             Operation::OpenCanvas => ("open another canvas", "open the canvas"),
-            // groups (tools): skeleton wording, for the tools part to settle.
+            // groups (tools): a transfer names the canvas it changes. The groups are asked about as a whole.
             Operation::WriteCanvas => ("change another canvas", "change the canvas"),
-            Operation::OrganizeCanvases => ("organize the canvases into groups", "organize the canvases in"),
+            Operation::OrganizeCanvases => ("change the groups of canvases", "change the canvas group"),
             Operation::Fetch => ("fetch something from outside", "fetch"),
             Operation::Run => ("run a command", "run"),
             Operation::ReadFile => ("read a file", "read the file"),
