@@ -1,13 +1,15 @@
 //! Embeds: a board shows another surface among its cards.
 //!
 //! A surface keeps one module. Kinds mix by reference: an `embed` on a board names a source surface, and whenever the
-//! board is painted the source is painted with it. Nothing of the source is copied into the board, so what it shows
-//! cannot go stale.
+//! board is painted the source is painted by its own module, scaled into the embed's frame and added to the board's
+//! display list as plain nodes. Nothing of the source is copied into the board, so what it shows cannot go stale.
 
 use serde_json::Value;
 
+use crate::scene::{Node, Rect, Scene, Shape};
 use crate::schema::{Field, Kind, Type};
 use crate::stage::{Stage, Surface, Thing};
+use crate::text::{self, Style};
 
 /// The module whose surfaces hold embeds. It cannot be a source, so nothing is ever nested and nothing goes in a circle.
 const HOST: &str = "board";
@@ -15,6 +17,10 @@ const HOST: &str = "board";
 const DEFAULT: [f32; 2] = [640.0, 360.0];
 /// Never smaller, so that the frame stays an easy target.
 const LEAST: [f32; 2] = [200.0, 140.0];
+const CAPTION: Style = Style::body(15.0, 650);
+/// Room between the frame and what it shows: at the sides and the bottom, and at the top, where the caption is.
+const PAD: f32 = 20.0;
+const TOP: f32 = 44.0;
 
 pub const KIND: Kind = Kind {
     name: "embed",
@@ -64,11 +70,104 @@ pub fn check(stage: &Stage) -> Result<(), String> {
     Ok(())
 }
 
+/// A surface as it is painted, with what its embeds show. This is the way to paint a surface for anyone who looks at it.
+pub fn scene(stage: &Stage, surface: &Surface) -> Scene {
+    let mut scene = surface.module().paint(surface);
+    for (thing, source) in sources(surface) {
+        let Some(source) = stage.surface(source).filter(|s| s.module != HOST) else { continue };
+        let Some(at) = scene.nodes.iter().position(|n| n.thing.as_deref() == Some(&thing.id)) else { continue };
+        let frame = &mut scene.nodes[at];
+        let [w, h] = size(thing);
+        let outer = Rect::centered(frame.at, [w, h]);
+        let title = if source.title.is_empty() { &source.id } else { &source.title };
+        let caption = vec![text::clip(title, CAPTION, w - 28.0 - PAD)];
+        frame.shapes.push(Shape::text([28.0 - w / 2.0, 14.0 - h / 2.0], caption, CAPTION, 1.4, "ink/70"));
+        let inner = Rect::new(outer.x + PAD, outer.y + TOP, w - 2.0 * PAD, h - TOP - PAD);
+        match composed(&thing.id, source, inner).or_else(|| picture(source, inner)) {
+            Some(nodes) => drop(scene.nodes.splice(at + 1..at + 1, nodes)),
+            None => {
+                let line = vec![format!("{} · open to see", source.module)];
+                let middle = [0.0, (TOP - PAD) / 2.0 - CAPTION.size / 2.0];
+                let says = Shape::text(middle, line, Style::body(15.0, 420), 1.4, "ink/50").centered();
+                scene.nodes[at].shapes.push(says);
+            }
+        }
+    }
+    scene
+}
+
+/// The source's own scene as nodes of the host: scaled to fit `inner`, centred in it, and keyed below the embed. They
+/// name no thing, so a pointer goes through them to the frame and the embed stays one thing with one number. `None` if
+/// the scene cannot be drawn flat.
+fn composed(id: &str, source: &Surface, inner: Rect) -> Option<Vec<Node>> {
+    let Scene { bounds, nodes, space, .. } = source.module().paint(source);
+    if space.is_some() {
+        return None;
+    }
+    if nodes.is_empty() || bounds.w <= 0.0 || bounds.h <= 0.0 {
+        return Some(Vec::new());
+    }
+    let k = (inner.w / bounds.w).min(inner.h / bounds.h).clamp(0.05, 3.0);
+    let origin = [inner.x + (inner.w - bounds.w * k) / 2.0, inner.y + (inner.h - bounds.h * k) / 2.0];
+    let onto = |node: Node| {
+        Some(Node {
+            key: format!("{id}/{}", node.key),
+            thing: None,
+            part: None,
+            n: None,
+            at: [origin[0] + (node.at[0] - bounds.x) * k, origin[1] + (node.at[1] - bounds.y) * k],
+            area: times(node.area, k),
+            traced: node.traced,
+            drag: false,
+            enter: node.enter,
+            shapes: node.shapes.into_iter().map(|shape| scaled(shape, k)).collect::<Option<_>>()?,
+        })
+    };
+    nodes.into_iter().map(onto).collect()
+}
+
+/// A picture of a source that cannot be composed, such as a scene in space. There is none yet: it needs a shape that
+/// shows an image and something that renders a surface to one. Until then such an embed is a frame that says what to
+/// open. Whoever adds the picture changes this function and nothing that is stored.
+fn picture(_source: &Surface, _inner: Rect) -> Option<Vec<Node>> {
+    None
+}
+
+fn times(rect: Rect, k: f32) -> Rect {
+    Rect::new(rect.x * k, rect.y * k, rect.w * k, rect.h * k)
+}
+
+/// A shape `k` times as large around its node's origin, or `None` for one that is not flat or not known here. A new flat
+/// shape needs an arm of its own.
+fn scaled(shape: Shape, k: f32) -> Option<Shape> {
+    let all = |points: Vec<[f32; 2]>| points.into_iter().map(|[x, y]| [x * k, y * k]).collect::<Vec<_>>();
+    // A line stays visible however small its chart is.
+    let line = |width: f32| if width > 0.0 { (width * k).max(0.75) } else { 0.0 };
+    Some(match shape {
+        Shape::Rect { rect, r, fill, stroke, width, lift } => {
+            Shape::Rect { rect: times(rect, k), r: r * k, fill, stroke, width: line(width), lift }
+        }
+        Shape::Curve { points, stroke, width, dashed, heads } => {
+            Shape::Curve { points: all(points), stroke, width: line(width), dashed, heads }
+        }
+        Shape::Area { points, base, fill } => Shape::Area { points: all(points), base: base * k, fill },
+        Shape::Blob { outlines, fill } => Shape::Blob { outlines: outlines.into_iter().map(all).collect(), fill },
+        Shape::Arc { inner, outer, from, sweep, fill } => {
+            Shape::Arc { inner: inner * k, outer: outer * k, from, sweep, fill }
+        }
+        Shape::Text { at: [x, y], lines, size, leading, weight, font, fill, align, halo } => {
+            Shape::Text { at: [x * k, y * k], lines, size: size * k, leading, weight, font, fill, align, halo }
+        }
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::modules;
     use crate::stage::tests::stage;
 
     /// A board with a card, and a donut chart that the board shows. The chart is made in the same batch.
@@ -83,8 +182,87 @@ mod tests {
         ]))
     }
 
+    fn painted(stage: &Stage) -> Scene {
+        scene(stage, stage.surface("plan").unwrap())
+    }
+
+    fn inside(scene: &Scene) -> Vec<&Node> {
+        scene.nodes.iter().filter(|n| n.key.starts_with("e/")).collect()
+    }
+
+    fn frame(scene: &Scene) -> &Node {
+        scene.nodes.iter().find(|n| n.key == "e").unwrap()
+    }
+
     fn problem(stage: &Stage, edits: serde_json::Value) -> String {
         stage.apply(edits.as_array().unwrap()).unwrap_err()
+    }
+
+    #[test]
+    fn one_batch_makes_a_chart_and_shows_it_on_the_board() {
+        let stage = plan();
+        assert_eq!(stage.shown, ["plan"]);
+        let scene = painted(&stage);
+        let embed = stage.surface("plan").unwrap().thing("e").unwrap();
+        let frame = frame(&scene);
+        assert_eq!((frame.thing.as_deref(), frame.n, frame.drag), (Some("e"), Some(embed.n), true));
+        assert_eq!([frame.area.w, frame.area.h], DEFAULT);
+        let source = stage.surface("spend").unwrap();
+        let own = source.module().paint(source).nodes;
+        let inside = inside(&scene);
+        assert!(!own.is_empty());
+        assert_eq!(inside.len(), own.len());
+        for (node, own) in inside.iter().zip(&own) {
+            assert_eq!(node.key, format!("e/{}", own.key));
+            assert_eq!((&node.thing, &node.part, node.n, node.drag), (&None, &None, None, false));
+        }
+        // They come right after their frame, and so in front of it and behind what is painted later.
+        let at = scene.nodes.iter().position(|n| n.key == "e").unwrap();
+        assert!(scene.nodes[at + 1..=at + own.len()].iter().all(|n| n.key.starts_with("e/")));
+        let caption = frame.shapes.iter().any(|s| matches!(s, Shape::Text { lines, .. } if lines == &["Spending"]));
+        assert!(caption, "the frame says what it shows");
+    }
+
+    #[test]
+    fn what_is_shown_fits_the_frame_and_moves_with_it() {
+        let stage = plan();
+        let scene = painted(&stage);
+        let source = stage.surface("spend").unwrap();
+        let own = source.module().paint(source);
+        let frame = frame(&scene);
+        let outer = Rect::centered(frame.at, DEFAULT);
+        let inner = Rect::new(outer.x + PAD, outer.y + TOP, outer.w - 2.0 * PAD, outer.h - TOP - PAD);
+        let k = (inner.w / own.bounds.w).min(inner.h / own.bounds.h);
+        for (node, own) in inside(&scene).iter().zip(&own.nodes) {
+            let area = Rect::new(node.at[0] + node.area.x, node.at[1] + node.area.y, node.area.w, node.area.h);
+            let room = inner.grow(0.5);
+            assert!(room.contains([area.x, area.y]) && room.contains([area.right(), area.bottom()]), "{area:?}");
+            for (shape, own) in node.shapes.iter().zip(&own.shapes) {
+                if let (Shape::Text { size, .. }, Shape::Text { size: natural, .. }) = (shape, own) {
+                    assert!((size - natural * k).abs() < 0.01);
+                }
+            }
+        }
+        let moved = stage.apply(&[json!({"op": "set", "id": "e", "at": [2000, 900]})]).unwrap().stage;
+        let after = painted(&moved);
+        let by = |a: &Node, b: &Node| [b.at[0] - a.at[0], b.at[1] - a.at[1]];
+        let step = by(frame, self::frame(&after));
+        assert_ne!(step, [0.0, 0.0]);
+        for (before, after) in inside(&scene).iter().zip(inside(&after)) {
+            let own = by(before, after);
+            assert!((own[0] - step[0]).abs() < 0.01 && (own[1] - step[1]).abs() < 0.01);
+            assert_eq!(before.shapes, after.shapes);
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_source_shows_on_the_board_at_once() {
+        let stage = plan();
+        let grown = json!({"op": "set", "surface": "spend", "id": "costs", "values": {"Food": 2400}});
+        let changed = stage.apply(&[grown]).unwrap().stage;
+        assert_eq!(stage.surface("plan"), changed.surface("plan"), "the board holds nothing of the chart");
+        assert_ne!(painted(&stage), painted(&changed));
+        assert_eq!(self::frame(&painted(&stage)), self::frame(&painted(&changed)));
     }
 
     #[test]
@@ -113,6 +291,37 @@ mod tests {
         assert!(alone.contains("Embed `e` (#2) on `plan` shows surface `spend`, which is not there"), "{alone}");
         let both = stage.apply(&[close, json!({"op": "remove", "surface": "plan", "id": "e"})]).unwrap().stage;
         assert!(both.surface("spend").is_none() && both.surface("plan").unwrap().thing("e").is_none());
+    }
+
+    #[test]
+    fn every_flat_module_is_composed_and_a_scene_in_space_is_a_frame_that_says_so() {
+        for module in modules::ALL.iter().filter(|m| m.name() != HOST) {
+            let (_, example) = module.guide().split_once("Example: ").unwrap();
+            let mut edits: Vec<Value> = serde_json::from_str(example).unwrap();
+            let source = edits[0]["surface"].clone();
+            edits.push(json!({"op": "open", "surface": "plan", "module": "board"}));
+            edits.push(json!({"kind": "embed", "id": "e", "source": source}));
+            let stage = stage(json!(edits));
+            let scene = painted(&stage);
+            let flat = module.name() != "space";
+            assert_eq!(!inside(&scene).is_empty(), flat, "{}", module.name());
+            let is_solid = |s: &Shape| matches!(s, Shape::Solid { .. } | Shape::Tube { .. });
+            assert!(scene.space.is_none() && !scene.nodes.iter().flat_map(|n| &n.shapes).any(is_solid));
+            let says = |s: &Shape| matches!(s, Shape::Text { lines, .. } if lines == &["space · open to see"]);
+            assert_eq!(frame(&scene).shapes.iter().any(says), !flat, "{}", module.name());
+        }
+    }
+
+    #[test]
+    fn an_empty_source_is_an_empty_frame_and_a_size_has_a_floor() {
+        let edits = json!([
+            {"op": "open", "surface": "empty", "module": "chart", "title": "Nothing yet"},
+            {"op": "open", "surface": "plan", "module": "board"},
+            {"kind": "embed", "id": "e", "source": "empty", "size": [20, 900]},
+        ]);
+        let scene = painted(&stage(edits));
+        assert!(inside(&scene).is_empty());
+        assert_eq!([frame(&scene).area.w, frame(&scene).area.h], [LEAST[0], 900.0]);
     }
 
     #[test]

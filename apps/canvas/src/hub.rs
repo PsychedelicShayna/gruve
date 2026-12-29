@@ -11,6 +11,7 @@ use anyhow::{Context, anyhow};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
+use crate::embed;
 use crate::modules::Gesture;
 use crate::names::Names;
 use crate::news;
@@ -128,7 +129,7 @@ impl State {
             // mostly a verb, which turns up in sentences about anything.
             let things = s.things.iter().filter(|t| !t.is_link());
             let names: Map<_, _> = things.map(|t| (t.id.clone(), t.name().into())).collect();
-            json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s), "names": names})
+            json!({"id": s.id, "module": s.module, "title": s.title, "scene": embed::scene(stage, s), "names": names})
         });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
