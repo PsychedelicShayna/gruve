@@ -25,6 +25,8 @@ const TASK_PAD: f32 = 16.0;
 const TASK_GAP: f32 = 12.0;
 /// Even an empty column is a target that is easy to hit.
 const LEAST_HIGH: f32 = 230.0;
+/// chats (tools): the room that the line about a copied task's source takes.
+const SOURCE_HIGH: f32 = 26.0;
 
 const KINDS: &[Kind] = &[
     Kind {
@@ -47,7 +49,7 @@ const KINDS: &[Kind] = &[
             Field::new("text", Type::Text),
             Field::new("who", Type::Text),
             Field::new("due", Type::Text).about("in words, such as Friday"),
-            // chats (tools): set by `chat_copy`. Painting it is a skeleton: the tools part adds that line to a task.
+            // chats (tools): set by `chat_copy`, and painted as one quiet line under the text.
             Field::new("source", Type::Text).about("whose words it was copied from, and when"),
             Field::new("color", Type::Color),
             Field::new("at", Type::Place).about("above or below another task; at the end if left out"),
@@ -357,6 +359,8 @@ struct Measured {
     body: Vec<String>,
     /// The line with the person and the date, if there is one.
     foot: bool,
+    /// chats (tools): whose words it was copied from, on one line. Empty for a task that was not copied.
+    source: String,
     high: f32,
 }
 
@@ -368,7 +372,9 @@ fn measure(task: &Thing) -> Measured {
     let mut high = 2.0 * TASK_PAD - 4.0 + title.len() as f32 * TITLE.size * LEADING;
     high += body.len() as f32 * TEXT.size * LEADING + if body.is_empty() { 0.0 } else { 4.0 };
     high += if foot { 34.0 } else { 0.0 };
-    Measured { title, body, foot, high }
+    let source = text::clip(task.text("source"), SMALL, room);
+    high += if source.is_empty() { 0.0 } else { SOURCE_HIGH };
+    Measured { title, body, foot, source, high }
 }
 
 fn paint_column(column: &Thing, area: Rect, count: usize) -> Node {
@@ -415,7 +421,7 @@ fn paint_column(column: &Thing, area: Rect, count: usize) -> Node {
 }
 
 fn paint_task(task: &Thing, at: [f32; 2], size: Measured, finished: bool) -> Node {
-    let Measured { title, body, foot, high } = size;
+    let Measured { title, body, foot, source, high } = size;
     let rect = Rect::centered([0.0, 0.0], [WIDTH - 2.0 * PAD, high]);
     let color = task.text("color");
     let tinted = !matches!(color, "" | "ink");
@@ -440,6 +446,11 @@ fn paint_task(task: &Thing, at: [f32; 2], size: Measured, finished: bool) -> Nod
             LEADING,
             if finished { "ink/40" } else { "ink/70" },
         ));
+        top += 4.0 + body.len() as f32 * TEXT.size * LEADING;
+    }
+    if !source.is_empty() {
+        let ink = if finished { "ink/35" } else { "ink/50" };
+        shapes.push(Shape::text([left, top + 6.0], vec![source], SMALL, LEADING, ink));
     }
     if foot {
         let row = rect.bottom() - TASK_PAD - 20.0;
@@ -708,6 +719,28 @@ mod tests {
         assert_eq!(stage.current().unwrap().things.len(), 2);
         let error = plan().apply(&[json!({"op": "set", "id": "a", "column": "b"})]).unwrap_err();
         assert!(error.contains("must name a column"), "{error}");
+    }
+
+    #[test]
+    fn a_copied_task_says_whose_words_it_was_on_a_line_of_its_own() {
+        let texts = |stage: &Stage| {
+            let scene = Kanban.paint(stage.current().unwrap());
+            let node = scene.nodes.iter().find(|n| n.key == "a").unwrap();
+            (serde_json::to_string(&node.shapes).unwrap(), node.area.h)
+        };
+        let (plain, low) = texts(&plan());
+        let source = "Sam in team, Tue 09:14";
+        let copied = after(&plan(), json!([{"op": "set", "id": "a", "text": "Before Friday", "source": source}]));
+        let (shapes, high) = texts(&copied);
+        assert!(shapes.contains(source) && !plain.contains(source), "{shapes}");
+        let with_text = after(&plan(), json!([{"op": "set", "id": "a", "text": "Before Friday"}]));
+        assert_eq!(high, texts(&with_text).1 + SOURCE_HIGH);
+        assert!(high > low);
+        // The line is below the text and never wider than the task.
+        let long = after(&plan(), json!([{"op": "set", "id": "a", "source": source.repeat(9)}]));
+        assert!(texts(&long).0.contains('…'));
+        // The assistant reads it with the task.
+        assert!(copied.current().unwrap().describe().contains("source:\"Sam in team, Tue 09:14\""));
     }
 
     #[test]
