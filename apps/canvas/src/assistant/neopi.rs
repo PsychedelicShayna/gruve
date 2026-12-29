@@ -17,6 +17,8 @@ use tokio::time::Instant;
 
 use super::chunks::Chunks;
 
+use super::tools::{Reply, ToolSpec};
+
 /// Programs to look for, best first.
 const PROGRAMS: &[&str] = &["npi-nightly", "npi", "neopi", "omp"];
 
@@ -45,6 +47,12 @@ impl Launch {
             // OMP does not have these. It still ends when its input closes.
             command.args(["--no-mcp", "--exit-with-parent"]);
         }
+        // Settings of the person's own can switch on tools that `--no-tools` leaves in: learning and memory. These are
+        // laid over them. `greet` does not rely on it.
+        let overlay = std::env::temp_dir().join(format!("gruve-canvas-assistant-{}.yml", std::process::id()));
+        if std::fs::write(&overlay, OVERLAY).is_ok() {
+            command.arg("--config").arg(overlay);
+        }
         command.args(["--thinking", &self.thinking, "--system-prompt", &self.instructions]);
         if let Some(model) = &self.model {
             command.args(["--model", model]);
@@ -56,12 +64,7 @@ impl Launch {
     }
 }
 
-/// A tool the assistant can call. The canvas carries it out.
-pub struct Tool {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub parameters: Value,
-}
+const OVERLAY: &str = "autolearn:\n  enabled: false\nmemory:\n  backend: \"off\"\n";
 
 /// What the assistant does. A block is one piece of text or one call within its answer.
 #[derive(Debug, PartialEq)]
@@ -91,6 +94,10 @@ pub enum Event {
         call: String,
         tool: String,
         arguments: Value,
+    },
+    /// It no longer waits for the answer to this call.
+    Cancel {
+        id: String,
     },
     /// Words of the person have reached the assistant. If it was busy, that takes until its next message.
     Heard,
@@ -243,7 +250,12 @@ impl NeoPi {
     }
 
     /// Waits until the assistant is ready, then hands it the tools.
-    pub async fn greet(&mut self, tools: &[Tool]) -> anyhow::Result<()> {
+    ///
+    /// It must have no tool besides those it is handed here: a call to any other would be carried out by the assistant
+    /// itself, where nothing asks whether it may. Its settings can switch such tools on whatever it was started with, so
+    /// it is asked what it has, and an answer that does not say, or says it in a way that is not understood, counts as
+    /// a no.
+    pub async fn greet(&mut self, tools: &[&ToolSpec]) -> anyhow::Result<()> {
         let ready = loop {
             let frame = self.read().await?;
             if frame["type"] == "ready" {
@@ -256,27 +268,40 @@ impl NeoPi {
             // From then on a long response comes in pieces instead of not at all. If this is refused, it stays as it was.
             let _ = self.request(json!({"id": "protocol", "type": "negotiate_protocol", "protocolVersion": 2})).await;
         }
-        let tools: Vec<_> = tools
-            .iter()
-            .map(|t| {
-                // `essential` keeps a tool in every request; others may have to be discovered first.
-                json!({"name": t.name, "label": t.name, "description": t.description, "parameters": t.parameters, "loadMode": "essential"})
-            })
-            .collect();
-        self.request(json!({"id": "tools", "type": "set_host_tools", "tools": tools})).await?;
+        self.request(host_tools(tools)).await?;
+        let state = self.request(json!({"id": "state", "type": "get_state", "includeDump": true})).await?;
+        let Some(has) = state["dumpTools"].as_array() else {
+            bail!("it does not say which tools it has, so it cannot be trusted with the canvas");
+        };
+        let unclear = "it names its tools in a way the canvas does not understand, so it cannot be trusted with it";
+        let names =
+            has.iter().map(|tool| tool.as_object().and_then(|tool| tool.get("name")?.as_str()).context(unclear));
+        let names = names.collect::<anyhow::Result<Vec<_>>>()?;
+        let own: Vec<_> = names.into_iter().filter(|name| tools.iter().all(|tool| tool.name != *name)).collect();
+        if !own.is_empty() {
+            bail!(
+                "it has tools of its own that the canvas cannot refuse ({}). Switch them off in its settings",
+                own.join(", ")
+            );
+        }
         let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update", "turn_end", "agent_end"], "messageUpdates": "delta"});
-        self.request(events).await
+        self.request(events).await.map(drop)
     }
 
-    /// Sends a command and waits for its response. Only for the time before the first prompt, because it drops every
-    /// other frame that comes meanwhile. After that, `command` is the way.
-    async fn request(&mut self, command: Value) -> anyhow::Result<()> {
+    /// Replaces the tools it has, from its next request on. Calls to one that is gone are cancelled.
+    pub fn offer(&mut self, tools: &[&ToolSpec]) -> anyhow::Result<()> {
+        self.write(&host_tools(tools))
+    }
+
+    /// Sends a command and waits for its response. Returns what that holds. Only for the time before the first prompt,
+    /// because it drops every other frame that comes meanwhile. After that, `command` is the way.
+    async fn request(&mut self, command: Value) -> anyhow::Result<Value> {
         self.write(&command)?;
         loop {
-            let frame = self.read().await?;
+            let mut frame = self.read().await?;
             if frame["type"] == "response" && frame["id"] == command["id"] {
                 if frame["success"] == true {
-                    return Ok(());
+                    return Ok(frame["data"].take());
                 }
                 bail!("{} was refused: {}", command["type"], frame["error"]);
             }
@@ -325,11 +350,13 @@ impl NeoPi {
         self.write(&json!({"id": HANG_UP, "type": "live_stop"}))
     }
 
-    pub fn answer(&mut self, call: String, result: Result<String, String>) -> anyhow::Result<()> {
+    pub fn answer(&mut self, call: String, result: Result<Reply, String>) -> anyhow::Result<()> {
         let is_error = result.is_err();
-        let text = result.unwrap_or_else(|error| error);
-        let content = json!({"content": [{"type": "text", "text": text}]});
-        self.write(&json!({"type": "host_tool_result", "id": call, "result": content, "isError": is_error}))
+        let Reply { text, pictures } = result.unwrap_or_else(Reply::from);
+        let mut content = vec![json!({"type": "text", "text": text})];
+        content.extend(pictures.iter().map(|p| json!({"type": "image", "data": p.base64, "mimeType": p.mime})));
+        let result = json!({"content": content});
+        self.write(&json!({"type": "host_tool_result", "id": call, "result": result, "isError": is_error}))
     }
 
     /// Whether it is busy with words from a live conversation.
@@ -427,6 +454,14 @@ impl NeoPi {
     }
 }
 
+/// The command that gives it these tools and no others.
+fn host_tools(tools: &[&ToolSpec]) -> Value {
+    // `essential` keeps a tool in every request; others may have to be discovered first.
+    let tool = |t: &&ToolSpec| json!({"name": t.name, "label": t.name, "description": t.description, "parameters": t.parameters, "loadMode": "essential"});
+    json!({"id": TOOLS, "type": "set_host_tools", "tools": tools.iter().map(tool).collect::<Vec<_>>()})
+}
+
+const TOOLS: &str = "tools";
 const PROMPT: &str = "prompt-";
 const CALL: &str = "live-";
 const HANG_UP: &str = "hang-up";
@@ -540,6 +575,7 @@ fn understand(frame: &Value) -> Option<Event> {
             let [id, call, tool] = ["id", "toolCallId", "toolName"].map(|field| text(&frame[field]));
             Some(Event::Call { id, call, tool, arguments })
         }
+        "host_tool_cancel" => Some(Event::Cancel { id: text(&frame["targetId"]) }),
         _ => None,
     }
 }

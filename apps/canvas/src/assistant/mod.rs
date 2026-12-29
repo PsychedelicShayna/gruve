@@ -6,27 +6,34 @@ mod instant;
 mod live;
 mod neopi;
 mod session;
+pub mod tools;
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::future::poll_fn;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::hub::{Hub, Written};
 use crate::modules;
+use crate::permissions::{Authority, Decision, Heard, Operation, Verdict};
 use crate::stage::Thing;
 use crate::voice::{Ear, Sentences, Voice};
 use draft::Draft;
 use instant::Action;
 use live::Phone;
 pub use live::{Caller, Page, refuse};
-use neopi::{Event, NeoPi, Tool};
+use neopi::{Event, NeoPi};
 pub use neopi::{Launch, Refusal};
 pub use session::Session;
+use tools::{Finish, Finished, Host, LOOK, PAINT, Reply, Run, ToolSpec};
 
 /// What a person says, and what they point at while saying it.
 #[derive(Debug, Deserialize)]
@@ -84,25 +91,45 @@ const QUIET: Duration = Duration::from_secs(3);
 /// The way into the conversation. It runs until this is dropped.
 pub struct Assistant {
     hub: Arc<Hub>,
+    voice: Option<Arc<Voice>>,
+    authority: Arc<Authority>,
     asks: mpsc::UnboundedSender<Ask>,
 }
 
 impl Assistant {
     /// Starts the conversation. The assistant itself starts right away, so that the first words do not wait for it.
     /// With a voice, what it says can also be heard.
-    pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, launch: Launch) -> Self {
-        Self::with(hub, voice, move || NeoPi::launch(&launch), QUIET)
+    ///
+    /// However the policy is set, NeoPi is started without any tool of its own. Whatever the assistant can do is a tool
+    /// of the canvas, and `authority` decides about each call.
+    pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, authority: Arc<Authority>, launch: Launch) -> Self {
+        Self::over(hub, voice, authority, tools::all(), move || NeoPi::launch(&launch), QUIET)
     }
 
+    /// With the policy and the tools it has out of the box.
+    #[cfg(test)]
     fn with(
         hub: Arc<Hub>,
         voice: Option<Arc<Voice>>,
         connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
         quiet: Duration,
     ) -> Self {
+        let authority = Authority::open(None, hub.clone());
+        Self::over(hub, voice, authority, tools::all(), connect, quiet)
+    }
+
+    fn over(
+        hub: Arc<Hub>,
+        voice: Option<Arc<Voice>>,
+        authority: Arc<Authority>,
+        tools: Vec<ToolSpec>,
+        connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
+        quiet: Duration,
+    ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
-        tokio::spawn(Conversation::new(hub.clone(), voice, connect, quiet).run(heard));
-        Self { hub, asks }
+        let host = Host { hub: hub.clone(), authority: authority.clone() };
+        tokio::spawn(Conversation::new(host, voice.clone(), tools, connect, quiet).run(heard));
+        Self { hub, voice, authority, asks }
     }
 
     pub fn say(&self, utterance: Utterance) {
@@ -114,8 +141,22 @@ impl Assistant {
         if utterance.text.trim().is_empty() {
             return;
         }
+        // A microphone that hears the canvas speak must not say yes for the person.
+        let speaking = self.voice.as_ref().is_some_and(|voice| voice.busy());
+        if self.authority.hears(&utterance.text, speaking) != Heard::Other {
+            // The assistant does not get these words, so what is pointed at stays for the ones it does get.
+            self.hub.tell(json!({"type": "heard", "text": utterance.text.trim()}));
+            if let (Some(voice), Some(ear)) = (&self.voice, ear) {
+                voice.answer(&ear, true);
+            }
+            return;
+        }
         // At once, because the conversation may still be waiting for the assistant to start.
         let taken = instant::find(&utterance.text) != Some(Action::Stop);
+        if !taken {
+            // And at once: a yes that is on its way must not get there before the stop does.
+            self.authority.stop();
+        }
         self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": taken}));
         let view = utterance.view.take().unwrap_or_else(|| self.hub.view());
         // The receiver only goes away with the process.
@@ -123,6 +164,8 @@ impl Assistant {
     }
 
     pub fn stop(&self, ear: Option<Arc<Ear>>) {
+        // At once: a yes that is on its way must not get there before the stop does.
+        self.authority.stop();
         let _ = self.asks.send(Ask::Stop(ear));
     }
 
@@ -260,8 +303,42 @@ struct Writing {
     draft: Draft,
 }
 
+/// A call that waits for the person's answer.
+struct Asked {
+    id: String,
+    tool: String,
+    arguments: Value,
+    /// When it was begun, from `Hub::begin`, and the opening of the document that the words it answers were said to,
+    /// from `Hub::turn`. A yes that comes after another document was opened paints on neither.
+    begun: (u64, u64),
+    /// It was written without what the person's live words were about.
+    blind: bool,
+    /// How often the person had said stop when it came, from `Authority::stops`.
+    stops: u64,
+    allowed: oneshot::Receiver<Verdict>,
+}
+
+/// A call that a tool is still carrying out.
+struct Running {
+    id: String,
+    /// Which of all the calls that were ever carried out. The assistant's own number may come again.
+    run: u64,
+    cancelled: Arc<AtomicBool>,
+}
+
 struct Conversation<C> {
     hub: Arc<Hub>,
+    /// What tools can reach, and who decides whether they may.
+    host: Host,
+    tools: Vec<ToolSpec>,
+    /// The names of the tools the assistant has been given.
+    offered: Vec<&'static str>,
+    policy: watch::Receiver<u64>,
+    pending: Vec<Asked>,
+    running: Vec<Running>,
+    /// How many calls tools have carried out.
+    runs: u64,
+    finished: (mpsc::UnboundedSender<Finished>, mpsc::UnboundedReceiver<Finished>),
     voice: Option<Arc<Voice>>,
     connect: C,
     neopi: Option<NeoPi>,
@@ -309,9 +386,17 @@ struct Conversation<C> {
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
-    fn new(hub: Arc<Hub>, voice: Option<Arc<Voice>>, connect: C, quiet: Duration) -> Self {
+    fn new(host: Host, voice: Option<Arc<Voice>>, tools: Vec<ToolSpec>, connect: C, quiet: Duration) -> Self {
         Self {
-            hub,
+            hub: host.hub.clone(),
+            policy: host.authority.changes(),
+            host,
+            tools,
+            offered: vec![],
+            pending: vec![],
+            running: vec![],
+            runs: 0,
+            finished: mpsc::unbounded_channel(),
             voice,
             connect,
             neopi: None,
@@ -357,6 +442,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(event) => self.hear(event),
                     None => self.lost("The assistant stopped. It starts again when you speak."),
                 },
+                (i, verdict) = next_answer(&mut self.pending) => self.decided(i, verdict),
+                Some((run, result)) = self.finished.1.recv() => self.finish(run, result),
+                Ok(()) = self.policy.changed() => self.offer(),
                 // Words that already wait here go first: they push that moment back.
                 () = neopi::until(self.models), if self.open == 0 && !self.spoken && asks.is_empty() => {
                     // The guard was read before the wait, so words may have arrived since. They are handled next.
@@ -374,13 +462,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if self.neopi.is_some() {
             return true;
         }
+        let offered = offered(&self.tools, &self.host.authority);
         let started = async {
             let mut neopi = (self.connect)()?;
-            neopi.greet(&tools()).await?;
+            neopi.greet(&offered).await?;
             anyhow::Ok(neopi)
         };
         match tokio::time::timeout(Duration::from_secs(60), started).await {
             Ok(Ok(neopi)) => {
+                self.offered = offered.iter().map(|tool| tool.name).collect();
                 let capabilities = neopi.capabilities().to_vec();
                 self.hub.learn(|session| *session = Session { capabilities, ..Session::default() });
                 self.neopi = Some(neopi);
@@ -483,6 +573,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
         (self.spoken, self.untold) = (false, None);
+        self.give_up();
         self.cut_off();
         self.settle();
         self.feel(Mood::Away);
@@ -560,6 +651,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hush();
         self.phone.quiet();
         self.answer(ear);
+        // Whatever still waited for the person or for a tool is not done, and the assistant hears that now.
+        let waiting = self.pending.drain(..).map(|asked| asked.id).collect::<Vec<_>>();
+        let waiting = waiting.into_iter().chain(self.running.iter().map(|running| running.id.clone()));
+        for id in waiting.collect::<Vec<_>>() {
+            self.reply(id, Err(STOPPED.into()));
+        }
+        self.give_up();
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
         {
@@ -642,9 +740,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             // Whatever the person stopped, this is not part of it.
             Event::Reply { id, command, result } => self.replied(id, &command, result),
             Event::Call { id, .. } if self.stopped > 0 => {
-                if let Some(neopi) = &mut self.neopi {
-                    let sent = neopi.answer(id, Err("The person said stop. Nothing was changed.".into()));
-                    self.check(sent);
+                self.reply(id, Err(STOPPED.into()));
+            }
+            // Also for a call that was stopped: whatever it comes to is thrown away.
+            Event::Cancel { id } => {
+                self.pending.retain(|asked| asked.id != id);
+                self.host.authority.withdraw();
+                if let Some(i) = self.running.iter().position(|running| running.id == id) {
+                    self.running.remove(i).cancelled.store(true, Ordering::Relaxed);
                 }
             }
             Event::Answered { prompt, problem, dropped } => self.answered(prompt, problem, dropped),
@@ -671,8 +774,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, call, tool } => {
-                // Not every model tells the tool before the arguments.
-                if tool == PAINT || tool.is_empty() {
+                // Not every model tells the tool before the arguments. And nothing shows before the person has allowed
+                // it, not even as a draft.
+                let may = || self.host.authority.authorize(Operation::Paint, "") == Decision::Allow;
+                if (tool == PAINT || tool.is_empty()) && may() {
                     self.feel(Mood::Painting);
                     // What is left of an earlier message was never called.
                     let message = |block: &str| block.rsplit_once(':').map(|(message, _)| message.to_owned());
@@ -687,6 +792,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             }
             Event::CallGrows { block, delta } => {
                 let writing = self.drafts.iter_mut().find(|writing| writing.block == block);
+                // `written` shows nothing of it once painting is no longer simply allowed.
                 if writing.is_some_and(|writing| writing.draft.push(&delta)) {
                     self.hub.draft(self.written());
                 }
@@ -695,14 +801,123 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 let i = self.beginning(&call, &tool, &arguments);
                 let writing = i.map(|i| self.drafts.remove(i));
                 let begun = writing.map_or((self.asked, self.bound), |writing| (writing.begun, writing.turn));
-                let result = self.call(&tool, &arguments, begun);
                 self.feel(Mood::Thinking);
-                if let Some(neopi) = &mut self.neopi {
-                    let sent = neopi.answer(id, result);
-                    self.check(sent);
-                }
+                let blind = self.untold.is_some();
+                self.called(id, tool, arguments, begun, blind);
             }
         }
+    }
+
+    /// A complete call. Nothing is carried out before `Authority` has allowed it, and what it denies is refused whether
+    /// or not the assistant was ever offered the tool.
+    fn called(&mut self, id: String, tool: String, arguments: Value, begun: (u64, u64), blind: bool) {
+        let Some(spec) = self.tools.iter().find(|spec| spec.name == tool) else {
+            return self.reply(id, Err(format!("there is no tool `{tool}`")));
+        };
+        let (operation, resource) = (spec.needs)(&arguments);
+        match self.host.authority.authorize(operation, &resource) {
+            Decision::Allow => return self.carry_out(id, &tool, arguments, begun),
+            Decision::Deny => self.reply(id, Err(refusal(operation))),
+            Decision::Ask => {
+                let stops = self.host.authority.stops();
+                let allowed = self.host.authority.ask_since(stops, operation, &resource);
+                self.pending.push(Asked { id, tool, arguments, begun, blind, stops, allowed });
+            }
+        }
+        // Its draft is no longer among those that show, if it ever was.
+        self.hub.draft(self.written());
+    }
+
+    /// The call at this place has its verdict.
+    fn decided(&mut self, i: usize, verdict: Verdict) {
+        let Asked { id, tool, arguments, begun, blind, stops, .. } = self.pending.remove(i);
+        // A stop that came after the answer, but before this got to it, still comes first.
+        if self.host.authority.stops() != stops {
+            return self.reply(id, Err(STOPPED.into()));
+        }
+        let needs = self.tools.iter().find(|spec| spec.name == tool).map(|spec| (spec.needs)(&arguments));
+        // A yes does not outlive a no that the person has set since. So this asks once more, as late as can be.
+        let denied = needs
+            .as_ref()
+            .is_none_or(|(operation, resource)| self.host.authority.authorize(*operation, resource) == Decision::Deny);
+        match verdict {
+            Verdict::Yes if denied => {
+                self.reply(id, Err(needs.map_or(DECLINED.into(), |(operation, _)| refusal(operation))))
+            }
+            // The look that came meanwhile told what this was written without, so it has to be written again. Also
+            // when no yes let it through but a change of the policy, or an "always" that was said to another call.
+            Verdict::Yes | Verdict::Policy if !denied && blind && tool == PAINT && self.untold.is_none() => {
+                self.reply(id, Err(UNINFORMED.into()))
+            }
+            Verdict::Yes => self.carry_out(id, &tool, arguments, begun),
+            Verdict::No => self.reply(id, Err(DECLINED.into())),
+            Verdict::Stopped => self.reply(id, Err(STOPPED.into())),
+            // Nobody answered, so whatever the policy says now holds, and that may be to ask again.
+            Verdict::Policy => self.called(id, tool, arguments, begun, blind),
+        }
+    }
+
+    /// Only for a call that is allowed.
+    fn carry_out(&mut self, id: String, tool: &str, arguments: Value, begun: (u64, u64)) {
+        let run = self.tools.iter().find(|spec| spec.name == tool).and_then(|spec| match spec.run {
+            Run::Inside => None,
+            Run::Host(run) => Some(run),
+        });
+        let Some(run) = run else {
+            let result = self.call(tool, &arguments, begun).map(Reply::from);
+            return self.reply(id, result);
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.runs += 1;
+        self.running.push(Running { id, run: self.runs, cancelled: cancelled.clone() });
+        // The assistant waits for an answer as long as it takes, so there has to be one.
+        let (late, number) = (self.finished.0.clone(), self.runs);
+        tokio::spawn(async move {
+            tokio::time::sleep(TOOL_LIMIT).await;
+            let _ = late.send((number, Err("The tool took too long. Nothing came of it.".into())));
+        });
+        run(&self.host, arguments, Finish::new(self.runs, self.finished.0.clone(), cancelled));
+    }
+
+    /// A tool has its answer, or has run out of time. If nobody waits for it any more, it is thrown away. Either way
+    /// the tool learns that nobody waits now, so one that still works can stop.
+    fn finish(&mut self, run: u64, result: Result<Reply, String>) {
+        if let Some(i) = self.running.iter().position(|running| running.run == run) {
+            let running = self.running.remove(i);
+            running.cancelled.store(true, Ordering::Relaxed);
+            self.reply(running.id, result);
+        }
+    }
+
+    fn reply(&mut self, id: String, result: Result<Reply, String>) {
+        if let Some(neopi) = &mut self.neopi {
+            let sent = neopi.answer(id, result);
+            self.check(sent);
+        }
+    }
+
+    /// Nobody waits for the calls that are open any more, and their question leaves the page.
+    fn give_up(&mut self) {
+        self.pending.clear();
+        self.host.authority.withdraw();
+        for running in self.running.drain(..) {
+            running.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Gives the assistant the tools that the policy leaves it, if those are others than it has.
+    fn offer(&mut self) {
+        // A draft that showed while painting was allowed leaves when it no longer is.
+        self.hub.draft(self.written());
+        let offered = offered(&self.tools, &self.host.authority);
+        let names: Vec<_> = offered.iter().map(|tool| tool.name).collect();
+        if names == self.offered {
+            return;
+        }
+        let Some(neopi) = &mut self.neopi else { return };
+        let sent = neopi.offer(&offered);
+        self.offered = names;
+        self.check(sent);
     }
 
     /// Finds the beginning of a call that is complete now. That may have had no name yet, or another one.
@@ -720,6 +935,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// An answer can hold several paint calls, and none is carried out before all are written. So they show together.
     fn written(&self) -> Vec<Written> {
+        // Nothing shows before the person has allowed it, not even as a draft, and nothing stays when they take it back.
+        if self.host.authority.authorize(Operation::Paint, "") != Decision::Allow {
+            return vec![];
+        }
         let written = |Writing { begun, turn, draft, .. }: &Writing| {
             // Up to the first edit that has no surface yet.
             let mut edits: Vec<_> = addressed(draft.surface(), draft.edits()).map_while(Result::ok).collect();
@@ -752,6 +971,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.hub.forget_known();
             }
             self.settle();
+            // It waits for nothing any more, so a yes that comes now must not paint behind its back.
+            self.give_up();
             self.feel(Mood::Idle);
         }
         if let Some(problem) = problem {
@@ -839,33 +1060,37 @@ async fn next_event(neopi: &mut Option<NeoPi>) -> Option<Event> {
     }
 }
 
-const PAINT: &str = "canvas_paint";
-const LOOK: &str = "canvas_look";
-
-fn tools() -> [Tool; 2] {
-    [
-        Tool {
-            name: PAINT,
-            description: "Change the canvas. The person sees each edit as soon as you have written it.",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "surface": {"type": "string", "description": "The surface these edits are for. Leave it out only if the first edit opens one"},
-                    "edits": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "description": "Edits, in order"},
-                },
-                "required": ["edits"],
-            }),
-        },
-        Tool {
-            name: LOOK,
-            description: "Read the canvas: every thing in view with its number, content and position.",
-            parameters: json!({
-                "type": "object",
-                "properties": {"surface": {"type": "string", "description": "A surface that is not in view"}},
-            }),
-        },
-    ]
+/// The answer of the person to one of the calls that wait for it, with the place of that call. Never resolves while
+/// there is none. An asker that is gone has said no.
+async fn next_answer(asked: &mut [Asked]) -> (usize, Verdict) {
+    poll_fn(|context| {
+        let answered = |(i, asked): (usize, &mut Asked)| match Pin::new(&mut asked.allowed).poll(context) {
+            Poll::Ready(verdict) => Some((i, verdict.unwrap_or(Verdict::No))),
+            Poll::Pending => None,
+        };
+        asked.iter_mut().enumerate().find_map(answered).map_or(Poll::Pending, Poll::Ready)
+    })
+    .await
 }
+
+/// The tools whose kind is not switched off. The others are not even offered, and refused all the same.
+fn offered<'a>(tools: &'a [ToolSpec], authority: &Authority) -> Vec<&'a ToolSpec> {
+    tools.iter().filter(|tool| authority.offers((tool.needs)(&Value::Null).0)).collect()
+}
+
+/// What the assistant hears instead of a result.
+fn refusal(operation: Operation) -> String {
+    let kind = operation.kind().map_or("this", |kind| kind.name());
+    format!(
+        "Not allowed: the person has not granted {kind}. Nothing was done. Say so in one sentence and do not try another way."
+    )
+}
+
+const DECLINED: &str = "The person said no. Nothing was done. Say so in one sentence and do not try another way.";
+const STOPPED: &str = "The person said stop. Nothing was changed.";
+const UNINFORMED: &str = "This was written before you knew what the person's words were about, which you have been told since. Nothing was changed. Paint again, knowing it.";
+/// How long a tool may take.
+const TOOL_LIMIT: Duration = Duration::from_secs(60);
 
 /// The assistant's instructions.
 pub fn instructions() -> String {

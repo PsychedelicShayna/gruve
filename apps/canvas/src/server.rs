@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
+use crate::permissions::{self, Authority};
 use crate::settings::{Settings, Values};
 use crate::viewport::Report;
 use crate::voice::{Ear, Sentence, Sound, Voice};
@@ -29,6 +30,7 @@ pub struct App {
     /// Without one, the canvas can still be used by hand.
     pub assistant: Option<Assistant>,
     pub voice: Option<Arc<Voice>>,
+    pub authority: Arc<Authority>,
     /// Serves the viewport's files from here instead of from the binary, to work on them without rebuilding.
     pub web: Option<PathBuf>,
     pub settings: Arc<Settings>,
@@ -120,6 +122,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "index.html" "text/html; charset=utf-8"
     "style.css" "text/css; charset=utf-8"
     "app.js" "text/javascript; charset=utf-8"
+    "asking.js" "text/javascript; charset=utf-8"
     "controls.css" "text/css; charset=utf-8"
     "controls.js" "text/javascript; charset=utf-8"
     "connect-tool.js" "text/javascript; charset=utf-8"
@@ -217,6 +220,8 @@ enum FromViewport {
     Point {
         pointed: Vec<Pointed>,
     },
+    /// An answer to the question that is shown, or a change of what the assistant may do.
+    Permit(permissions::Request),
     /// It changes settings. With an `id` it is told what came of it, in a message of its own that names the `id`.
     Configure {
         id: Option<u64>,
@@ -261,6 +266,7 @@ async fn talk(
     let (mut sink, mut stream) = socket.split();
     let send = async {
         let (mut next, mut changes) = app.hub.watch();
+        next.extend(app.authority.greeting());
         next.push(app.settings.message().to_string().into());
         if let Some(voice) = &app.voice {
             voice.stand_by(ear);
@@ -291,8 +297,10 @@ async fn talk(
                 change = changes.recv() => match change {
                     Ok(message) => next.push(message),
                     // Every picture is a whole one, so a slow viewport can skip to the present.
+                    // A question is not a picture: it is told again as it is now, so that none is missed or left over.
                     Err(RecvError::Lagged(_)) => {
                         (next, changes) = app.hub.watch();
+                        next.extend(app.authority.greeting());
                         // The settings may have been among what was skipped.
                         next.push(app.settings.message().to_string().into());
                     }
@@ -420,6 +428,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         }
         FromViewport::HangUp { call } => assistant()?.hang_up(back.clone(), Some(call)),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
+        FromViewport::Permit(request) => app.authority.request(request),
         FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
             (Ok(mut settings), Some(id)) => {
                 settings["reply"] = json!(id);
@@ -459,16 +468,59 @@ mod tests {
         assert!(!local("rebound.example.com:8790", None));
     }
 
+    fn app() -> App {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        let authority = Authority::open(None, hub.clone());
+        let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
+        App { hub, assistant: None, voice: None, authority, web: None, settings, pages: Pages::default() }
+    }
+
+    #[tokio::test]
+    async fn a_page_answers_the_question_and_changes_the_policy_only_in_the_words_the_server_knows() {
+        use crate::permissions::{Decision, Kind, Operation, Verdict};
+        let (app, (page, _own)) = (app(), Page::new());
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        let read = || app.authority.authorize(Operation::ReadCanvas, "budget");
+        assert_eq!(read(), Decision::Deny);
+        send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "ask"})).unwrap();
+        assert_eq!(read(), Decision::Ask);
+
+        // Whatever a page sends as its answer, only `once` and `always` are a yes.
+        for (id, answer, allowed) in [(1, "yes", false), (2, "ALWAYS", false), (3, "once", true)] {
+            let answered = app.authority.ask(Operation::ReadCanvas, "budget");
+            send(json!({"type": "permit", "do": "answer", "id": id, "answer": answer})).unwrap();
+            let verdict = if allowed { Verdict::Yes } else { Verdict::No };
+            assert_eq!(answered.await, Ok(verdict), "{answer}");
+            assert_eq!(read(), Decision::Ask, "{answer}");
+        }
+        let answered = app.authority.ask(Operation::ReadCanvas, "budget");
+        send(json!({"type": "permit", "do": "answer", "id": 4, "answer": "always"})).unwrap();
+        assert_eq!((answered.await, read()), (Ok(Verdict::Yes), Decision::Allow));
+        send(json!({"type": "permit", "do": "forget", "operation": "open_canvas", "resource": "budget"})).unwrap();
+        assert_eq!(read(), Decision::Allow);
+        send(json!({"type": "permit", "do": "forget", "operation": "read_canvas", "resource": "budget"})).unwrap();
+        assert_eq!(read(), Decision::Ask);
+        send(json!({"type": "permit", "do": "forget", "operation": "everything", "resource": "budget"})).unwrap_err();
+        send(json!({"type": "permit", "do": "grant", "kind": "shell", "level": "allow"})).unwrap();
+        send(json!({"type": "permit", "do": "reset"})).unwrap();
+        assert_eq!(app.authority.authorize(Operation::Run, "ls"), Decision::Deny);
+        send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "ask"})).unwrap();
+
+        // A level that is not known is a no, and a kind that is not known changes nothing.
+        send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "everything"})).unwrap();
+        assert_eq!(read(), Decision::Deny);
+        send(json!({"type": "permit", "do": "grant", "kind": "everything", "level": "allow"})).unwrap_err();
+        send(json!({"type": "permit", "do": "open", "kind": "shell"})).unwrap_err();
+        for operation in Operation::ALL {
+            let expected =
+                if operation.kind().is_some_and(|kind| kind != Kind::Paint) { Decision::Deny } else { Decision::Allow };
+            assert_eq!(app.authority.authorize(operation, "x"), expected, "{operation:?}");
+        }
+    }
+
     #[test]
     fn a_page_whose_call_is_refused_hears_that_it_is_over() {
-        let app = App {
-            hub: Arc::new(Hub::open(None).unwrap()),
-            assistant: None,
-            voice: None,
-            web: None,
-            settings: Arc::new(Settings::open(Arc::new(Hub::open(None).unwrap()), None, &Values::new())),
-            pages: Pages::default(),
-        };
+        let app = app();
         let ((one, mut own), (other, _own)) = (Page::new(), Page::new());
         let call = json!({"type": "ring", "call": 3}).to_string();
         handle(&app, &call, &mut None, &Arc::default(), &one).unwrap();
@@ -488,7 +540,7 @@ mod tests {
     fn a_page_that_changes_settings_hears_what_came_of_it() {
         let hub = Arc::new(Hub::open(None).unwrap());
         let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
-        let app = App { hub, assistant: None, voice: None, web: None, settings, pages: Pages::default() };
+        let app = App { settings, ..app() };
         let (page, mut own) = Page::new();
         let mut answer = |message: Value| {
             let result = handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
@@ -515,7 +567,7 @@ mod tests {
     fn a_page_that_says_where_it_looks_is_not_used_by_that() {
         let hub = Arc::new(Hub::open(None).unwrap());
         let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
-        let app = App { hub, assistant: None, voice: None, web: None, settings, pages: Pages::default() };
+        let app = App { settings, ..app() };
         app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
         app.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
         let ((one, _own), (other, _others)) = (Page::new(), Page::new());
@@ -560,14 +612,7 @@ mod tests {
 
     #[test]
     fn what_a_page_sends_for_a_canvas_that_was_put_away_does_not_land() {
-        let app = App {
-            hub: Arc::new(Hub::open(None).unwrap()),
-            assistant: None,
-            voice: None,
-            web: None,
-            settings: Arc::new(Settings::open(Arc::new(Hub::open(None).unwrap()), None, &Values::new())),
-            pages: Pages::default(),
-        };
+        let app = app();
         app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
         app.hub.edit(&[json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]})]).unwrap();
         let (page, _own) = Page::new();

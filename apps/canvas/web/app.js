@@ -8,6 +8,7 @@ import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { Reporter } from './viewport.js';
 import { live } from './live.js';
+import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
 import { pictures } from './export.js';
@@ -53,11 +54,13 @@ function connect() {
     if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
+    asking.hear(message, send);
     talk.hear(message);
   };
   socket.onclose = () => {
     voice.lost();
     live.lost();
+    asking.hear({ type: 'ask', done: true });
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
