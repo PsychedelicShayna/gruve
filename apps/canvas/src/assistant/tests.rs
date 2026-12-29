@@ -2276,6 +2276,14 @@ async fn new_standing_instructions_reach_a_running_assistant_once_before_the_nex
     assistant.say(say("again"));
     let prompt = actor.receive().await;
     assert!(!message(&prompt).contains("[instructions]"), "{prompt}");
+    // A stop of an answer to words it has read takes back nothing that it was told.
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    assistant.say(say("stop"));
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    actor.send(json!({"type": "prompt_result", "id": prompt["id"], "status": "aborted"})).await;
+    assistant.say(say("and now"));
+    let prompt = actor.receive().await;
+    assert!(!message(&prompt).contains("[instructions]"), "{prompt}");
     actor.finish(&prompt).await;
 }
 
@@ -2444,8 +2452,16 @@ async fn an_assistant_that_started_again_hears_how_the_conversation_went() {
     assistant.say(say("Call the plan Aurora"));
     let prompt = actor.receive().await;
     assert!(!message(&prompt).contains("[session]"), "{prompt}");
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
     actor.update(0, json!({"type": "text_end", "content": "Aurora it is."})).await;
     actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    // Words that are taken back before it read them are not part of how the conversation went.
+    assistant.say(say("delete the red cards"));
+    let prompt = actor.receive().await;
+    assistant.say(say("stop"));
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    actor.send(json!({"type": "prompt_result", "id": prompt["id"], "status": "aborted"})).await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
     drop(actor);
     while see(&mut viewport, "mood").await["mood"] != "away" {}

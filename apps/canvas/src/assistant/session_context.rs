@@ -179,8 +179,12 @@ pub struct Told {
     wakes: u32,
     /// It started again and has not been told yet how the conversation went.
     recap: bool,
-    /// That was sent with words it has not answered yet, so they may still be dropped.
-    recapped: bool,
+    /// The words that carried that, by their number, until it has read them: they may still be dropped.
+    recap_with: Option<u64>,
+    /// The same for the last block that told how the instructions read.
+    standing_with: Option<u64>,
+    /// `keep` gave such a block, and no words carry it yet.
+    kept: bool,
     /// What the person and the assistant said last, the person's as `true`.
     log: VecDeque<(bool, String)>,
     /// The line that "remember that" added last, and when.
@@ -193,26 +197,28 @@ impl Told {
         self.standing = Some(standing);
         self.wakes += 1;
         self.recap = self.wakes > 1 && !self.log.is_empty();
-    }
-
-    pub fn heard(&mut self, words: &str) {
-        self.note(true, words);
+        (self.recap_with, self.standing_with, self.kept) = (None, None, false);
     }
 
     pub fn said(&mut self, words: &str) {
         self.note(false, words);
     }
 
-    /// The assistant answers, so the words that came with the blocks have reached it.
-    pub fn reached(&mut self) {
-        self.recapped = false;
+    /// The assistant has read the person's words with this number, and the blocks that came with them. Only now are
+    /// they part of how the conversation went: words that were taken back before must not return in a recap.
+    pub fn reached(&mut self, prompt: u64, words: &str) {
+        self.note(true, words);
+        self.recap_with.take_if(|with| *with == prompt);
+        self.standing_with.take_if(|with| *with == prompt);
     }
 
-    /// Words were dropped before the assistant read them, and with them the blocks that `news` or `keep` gave. So it
-    /// is told again how the instructions read, and how the conversation went if that was on its way.
+    /// Words were dropped before the assistant read them. If blocks of `news` or `keep` went with them, it is told
+    /// again how the instructions read, and how the conversation went. Blocks it has read are not repeated.
     pub fn unheard(&mut self) {
-        self.standing = None;
-        self.recap |= std::mem::take(&mut self.recapped);
+        if self.standing_with.take().is_some() | std::mem::take(&mut self.kept) {
+            self.standing = None;
+        }
+        self.recap |= self.recap_with.take().is_some();
     }
 
     fn note(&mut self, person: bool, words: &str) {
@@ -225,15 +231,18 @@ impl Told {
         }
     }
 
-    /// The blocks that are due before the person's next words, or nothing.
-    pub fn news(&mut self, settings: &Settings) -> String {
-        self.news_of(&standing(settings), on(settings, TELL_HISTORY))
+    /// The blocks that are due before the person's next words, which have this number, or nothing.
+    pub fn news(&mut self, settings: &Settings, prompt: u64) -> String {
+        self.news_of(&standing(settings), on(settings, TELL_HISTORY), prompt)
     }
 
-    fn news_of(&mut self, standing: &str, history: bool) -> String {
+    fn news_of(&mut self, standing: &str, history: bool, prompt: u64) -> String {
         let mut news = String::new();
+        if std::mem::take(&mut self.kept) {
+            self.standing_with = Some(prompt);
+        }
         if std::mem::take(&mut self.recap) && history {
-            self.recapped = true;
+            self.recap_with = Some(prompt);
             news.push_str(
                 "[session]\nYou had to start again and remember nothing of before. This is how the conversation went:\n",
             );
@@ -244,6 +253,7 @@ impl Told {
         }
         if self.standing.as_deref() != Some(standing) {
             self.standing = Some(standing.to_owned());
+            self.standing_with = Some(prompt);
             let now = if standing.is_empty() { "They removed them." } else { standing };
             news.push_str(&format!(
                 "[instructions]\nThe person rewrote their standing instructions. Only these count from now on:\n{now}\n[/instructions]\n"
@@ -265,6 +275,7 @@ impl Told {
         }
         // The block lists all of them, as every block that changes them does, so the assistant is abreast with it.
         self.standing = Some(all.clone());
+        self.kept = true;
         Ok(format!(
             "[instructions]\nThe person said yes to keeping \u{201c}{line}\u{201d} in their standing instructions. Confirm it in a few words. Only these count from now on:\n{all}\n[/instructions]\n"
         ))
@@ -471,50 +482,62 @@ mod tests {
     fn a_change_of_the_instructions_is_told_once_and_their_removal_too() {
         let mut told = Told::default();
         told.woke("Use blue.".into());
-        assert_eq!(told.news_of("Use blue.", true), "");
-        let news = told.news_of("Use green.", true);
+        assert_eq!(told.news_of("Use blue.", true, 1), "");
+        let news = told.news_of("Use green.", true, 1);
         assert_eq!(
             news,
             "[instructions]\nThe person rewrote their standing instructions. Only these count from now on:\nUse green.\n[/instructions]\n"
         );
-        assert_eq!(told.news_of("Use green.", true), "");
-        assert!(told.news_of("", true).contains("from now on:\nThey removed them.\n[/instructions]"));
+        assert_eq!(told.news_of("Use green.", true, 1), "");
+        assert!(told.news_of("", true, 1).contains("from now on:\nThey removed them.\n[/instructions]"));
         // Words that were dropped took the block with them, so it is told again, also when nothing changed since.
         told.unheard();
-        assert!(told.news_of("", true).contains("They removed them."));
-        assert_eq!(told.news_of("", true), "");
+        assert!(told.news_of("", true, 2).contains("They removed them."));
+        assert_eq!(told.news_of("", true, 3), "");
+        // Not so once it has read them: a stop of its answer drops nothing it was told, and neither do later words.
+        told.news_of("Use red.", true, 4);
+        told.reached(4, "");
+        told.unheard();
+        assert_eq!(told.news_of("Use red.", true, 5), "");
+        told.unheard();
+        assert_eq!(told.news_of("Use red.", true, 6), "");
         // An assistant that starts has them in its system prompt, so it is told nothing.
         told.woke("Use red.".into());
-        assert_eq!(told.news_of("Use red.", true), "");
+        assert_eq!(told.news_of("Use red.", true, 1), "");
     }
 
     #[test]
     fn an_assistant_that_started_again_is_told_once_how_the_conversation_went() {
         let mut told = Told::default();
         told.woke(String::new());
-        assert_eq!(told.news_of("", true), "");
+        assert_eq!(told.news_of("", true, 1), "");
         for turn in 0..30 {
-            told.heard(&format!("question {turn} {}", "x".repeat(500)));
+            told.reached(turn, &format!("question {turn} {}", "x".repeat(500)));
             told.said(&format!("answer {turn}"));
         }
         told.woke(String::new());
-        let news = told.news_of("", true);
+        let news = told.news_of("", true, 40);
         assert!(news.starts_with("[session]\nYou had to start again") && news.ends_with("[/session]\n"), "{news}");
         assert_eq!(news.lines().filter(|line| line.starts_with("Person: ") || line.starts_with("You: ")).count(), 24);
         assert!(!news.contains("question 17 ") && news.contains("Person: question 18 "), "{news}");
         assert!(news.contains("You: answer 29"), "{news}");
         assert!(news.lines().all(|line| line.chars().count() <= TURN_LENGTH + 8), "{news}");
-        assert_eq!(told.news_of("", true), "");
+        assert_eq!(told.news_of("", true, 40), "");
         // The words it came with were dropped: it comes again, once, and not after the assistant has answered.
         told.unheard();
-        assert!(told.news_of("", true).starts_with("[session]\n"));
-        told.reached();
+        let again = told.news_of("", true, 41);
+        assert!(again.starts_with("[session]\n"), "{again}");
+        // Words that were sent and taken back before it read them are no part of it. Those it read are.
+        assert_eq!(again, news);
+        told.reached(41, "what is here?");
         told.unheard();
-        assert!(!told.news_of("", true).contains("[session]"));
+        assert!(!told.news_of("", true, 42).contains("[session]"));
+        told.woke(String::new());
+        assert!(told.news_of("", true, 43).contains("Person: what is here?\n"));
         // With the switch off nothing of it is told, and it is not told later either.
         told.woke(String::new());
-        assert_eq!(told.news_of("", false), "");
-        assert_eq!(told.news_of("", true), "");
+        assert_eq!(told.news_of("", false, 1), "");
+        assert_eq!(told.news_of("", true, 1), "");
     }
 
     #[test]
@@ -533,10 +556,10 @@ mod tests {
         assert!(block.contains("from now on:\nCall the manager Sam.\nUse blue for risks.\n[/instructions]"), "{block}");
         assert_eq!(standing(&settings), "Call the manager Sam.\nUse blue for risks.");
         // The assistant heard of it with that block, so nothing more is due.
-        assert_eq!(told.news(&settings), "");
+        assert_eq!(told.news(&settings, 1), "");
         assert_eq!(told.forget(&settings), Some(Ok("Use blue for risks.".into())));
         assert_eq!(standing(&settings), "Call the manager Sam.");
-        assert!(told.news(&settings).contains("from now on:\nCall the manager Sam.\n"));
+        assert!(told.news(&settings, 1).contains("from now on:\nCall the manager Sam.\n"));
         assert_eq!(told.forget(&settings), None);
         // After two minutes "forget that" means something else.
         told.keep(&settings, "Use blue for risks.").unwrap();
@@ -561,7 +584,7 @@ mod tests {
         set(&settings, INSTRUCTIONS, json!("Call the manager Sam.")).unwrap();
         let block = told.keep(&settings, "Use blue for risks.").unwrap();
         assert!(block.contains("from now on:\nCall the manager Sam.\nUse blue for risks.\n"), "{block}");
-        assert_eq!(told.news(&settings), "");
+        assert_eq!(told.news(&settings, 1), "");
     }
 
     #[test]

@@ -723,10 +723,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return give_back(&self.hub, &utterance);
         }
         let view = utterance.view.as_deref().unwrap_or_default();
-        let news = self.told.news(&self.host.settings);
+        let news = self.told.news(&self.host.settings, self.prompts + 1);
         let context = self.context(view, &utterance.pointed);
         let message = format!("{before}{news}{context}The person says: {}", utterance.text.trim());
-        self.told.heard(&utterance.text);
         if self.open == 0 {
             self.asked = self.hub.begin();
         }
@@ -886,8 +885,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Heard if self.stopped > 0 => {} // Words from before the stop are not the ones that are waited for.
             Event::Heard => {
                 // From here on it answers the words it has read, which were said to that document and to no later one.
-                if let Some((.., turn)) = self.unheard.drain(..1.min(self.unheard.len())).next() {
+                if let Some((prompt, words, turn)) = self.unheard.drain(..1.min(self.unheard.len())).next() {
                     self.bound = turn;
+                    self.told.reached(prompt, &words.text);
                 }
                 self.unaware &= !self.unheard.is_empty();
             }
@@ -898,7 +898,6 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.speak(block, format!("{so_far}{delta}"), false);
             }
             Event::Said { block, text } => {
-                self.told.reached();
                 // What is said in a live call is not part of what a new start is told.
                 if !self.told_live() {
                     self.told.said(&text);
@@ -1091,6 +1090,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let unheard = self.unheard.iter().position(|(n, ..)| Some(*n) == prompt).map(|i| self.unheard.remove(i).1);
         let problem =
             problem.or_else(|| (dropped && unheard.is_some()).then(|| "The assistant did not get to that.".into()));
+        // It answered words without a sign that it read them. They have reached it all the same.
+        if let (None, Some(prompt), Some(words)) = (&problem, prompt, &unheard) {
+            self.told.reached(prompt, &words.text);
+        }
         self.missed |= problem.is_some();
         // The live voice tells only what answers live words, and what they were about is of no use to others.
         if !self.neopi.as_ref().is_some_and(NeoPi::answers_live) {
