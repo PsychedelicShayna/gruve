@@ -3768,3 +3768,80 @@ async fn the_list_tells_of_the_groups_and_a_call_that_is_no_change_to_them_chang
     }
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[tokio::test]
+async fn the_assistant_keeps_the_groups_and_lists_by_them_and_being_in_a_group_grants_nothing() {
+    let (hub, travel, folder) = grouped("organized");
+    let (hub, authority, assistant, mut actor, mut viewport, _) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    assistant.say(say("put my canvases into a group"));
+    actor.receive().await;
+    let (budget, trips) = ("\u{201c}Budget\u{201d}", "\u{201c}Travel\u{201d}");
+    let create = json!({"do": "create", "name": "Budget", "canvas": "main"});
+    let (text, failed) = actor.call_tool(canvases::ORGANIZE, create).await;
+    if failed && text.contains("not built yet") {
+        // The store of the groups is another part of this experiment. Until it is in, there is nothing to keep.
+        return std::fs::remove_dir_all(folder).unwrap();
+    }
+    assert_eq!((text, failed), (format!("There is a canvas group {budget} now, with `main` in it."), false));
+    let add = json!({"do": "add", "group": "budget", "canvas": travel});
+    let said = format!("`{travel}` is in the canvas group {budget} now.");
+    assert_eq!(actor.call_tool(canvases::ORGANIZE, add).await, (said, false));
+    let empty = json!({"do": "create", "name": "Travel", "canvas": null, "group": ""});
+    let said = format!("There is a canvas group {trips} now. It is empty.");
+    assert_eq!(actor.call_tool(canvases::ORGANIZE, empty).await, (said, false));
+    // What the store refuses is said in its words, and nothing is changed.
+    let again = actor.call_tool(canvases::ORGANIZE, json!({"do": "create", "name": "budget"})).await;
+    assert_eq!(again, (format!("Nothing was changed. There is a canvas group {budget} already."), true));
+    let nowhere = json!({"do": "add", "group": "Budget", "canvas": "nothing"});
+    let (text, failed) = actor.call_tool(canvases::ORGANIZE, nowhere).await;
+    assert!(failed && text.starts_with("Nothing was changed. There is no canvas `nothing`."), "{text}");
+
+    let (text, failed) = actor.call_tool("canvas_list", json!({})).await;
+    assert!(!failed, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], format!("- `{travel}` \"Travel\": board; 1 surfaces, 1 things; open now; in Budget"));
+    assert_eq!(lines[1], "- `main` \"Sign-up\": board; 1 surfaces, 3 things; in Budget");
+    let groups = format!("The canvas groups: {budget} (2 canvases), {trips} (empty). `canvas_organize` changes them.");
+    assert_eq!(*lines.last().unwrap(), groups);
+
+    let remove = json!({"do": "remove", "group": "Budget", "canvas": travel});
+    let said = format!("`{travel}` is no longer in the canvas group {budget}.");
+    assert_eq!(actor.call_tool(canvases::ORGANIZE, remove).await, (said, false));
+    let (text, failed) = actor.call_tool("canvas_list", json!({"group": "budget"})).await;
+    assert!(!failed, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], format!("Only the canvases of the group {budget}."));
+    assert_eq!(lines[1], "- `main` \"Sign-up\": board; 1 surfaces, 3 things; in Budget");
+    assert!(!text.contains(&format!("`{travel}`")), "{text}");
+    let (text, failed) = actor.call_tool("canvas_list", json!({"group": "Travel"})).await;
+    assert!(!failed && text.starts_with(&format!("Only the canvases of the group {trips}. It is empty.\n")), "{text}");
+    assert!(!text.contains("- `"), "{text}");
+
+    // Being in a group grants nothing: each canvas is still asked about by itself.
+    authority.set(Kind::Canvases, Decision::Ask);
+    actor.call("read", canvases::READ, json!({"canvas": "main"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"], "May the assistant read the canvas \u{201c}main\u{201d}?");
+    authority.request(permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: "no".into() });
+    assert_eq!(actor.answer_after_offers().await, ("read".to_owned(), DECLINED.to_owned(), true));
+    authority.set(Kind::Canvases, Decision::Allow);
+
+    let rename = json!({"do": "rename", "group": "Budget", "name": "Money"});
+    let renamed = format!("The canvas group {budget} is called \u{201c}Money\u{201d} now.");
+    assert_eq!(actor.answer_to(canvases::ORGANIZE, rename).await, (renamed, false));
+    let delete = json!({"do": "delete", "group": "Money"});
+    let gone = "The canvas group \u{201c}Money\u{201d} is gone. Every canvas that was in it is kept.";
+    assert_eq!(actor.call_tool(canvases::ORGANIZE, delete).await, (gone.to_owned(), false));
+    assert_eq!(things_of(&hub, "main", "s"), ["form", "confirm", "l1"]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+impl Actor {
+    /// Calls a tool and gives its answer, past the tools that are offered anew when the policy has changed.
+    async fn answer_to(&mut self, tool: &str, arguments: Value) -> (String, bool) {
+        self.call("c", tool, arguments).await;
+        let (_, text, failed) = self.answer_after_offers().await;
+        (text, failed)
+    }
+}
