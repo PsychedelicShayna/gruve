@@ -217,6 +217,10 @@ fn bytes(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     for four in text[..text.len() - pad].chunks(4) {
         let bits = four.iter().try_fold(0u32, |bits, b| Some(bits << 6 | six(*b)?))? << (6 * (4 - four.len()));
+        // The letters before the padding leave no bits over: there is one way to write a picture.
+        if bits.to_be_bytes()[four.len()..].iter().any(|over| *over != 0) {
+            return None;
+        }
         out.extend_from_slice(&bits.to_be_bytes()[1..four.len()]);
     }
     Some(out)
@@ -573,6 +577,7 @@ mod tests {
             // Letters of base64 that are no picture, padding alone, and a picture of another size than it says.
             (json!({"data": "aGVsbG8="}), "the window sent no picture"),
             (json!({"data": "===="}), "the window sent no picture"),
+            (json!({"data": png_of(1024, 512).replace("AAA=", "AAB=")}), "the window sent no picture"),
             (json!({"drawn": [640, 512]}), "the window sent no picture"),
             (json!({"data": "A".repeat(LONGEST + 1)}), "the picture is too large to pass on"),
             (json!({"width": 0}), "the window sent a picture without a size"),
