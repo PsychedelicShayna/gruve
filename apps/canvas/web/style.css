@@ -11,6 +11,9 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 
 #titles h1 { position: fixed; left: 0; top: 0; padding: 26px 34px 0; max-width: 60vw; font: 420 27px/1.2 Newsreader, serif; letter-spacing: -.01em; color: var(--ink); pointer-events: none; text-wrap: balance; }
 #titles h1.small { font-size: 20px; padding: 18px 24px 0; }
+/* The kind of surface, said quietly beside its title. */
+#titles .kind { font: 500 11px/1 Figtree, system-ui, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--soft); opacity: .75; white-space: nowrap; vertical-align: .25em; }
+#titles .kind:not(.alone) { margin-left: 1em; }
 
 #welcome { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; opacity: 0; transition: opacity .5s; }
 #welcome.on { opacity: 1; }
