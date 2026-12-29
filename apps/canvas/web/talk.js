@@ -51,7 +51,8 @@ export const talk = {
       }
     });
     // The words have the focus unless the person has moved it into something that may keep it, such as the settings.
-    const focus = () => document.activeElement?.closest?.('[data-keeps-focus]') || words.focus({ preventScroll: true });
+    // Part hands (browser lane): while a page has the hands, `talk.away` is set and the words give up the focus.
+    const focus = () => talk.away || document.activeElement?.closest?.('[data-keeps-focus]') || words.focus({ preventScroll: true });
     words.addEventListener('blur', () => setTimeout(focus));
     addEventListener('focus', focus);
     focus();

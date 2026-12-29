@@ -42,6 +42,8 @@ pub struct Hub {
     pub marks: crate::laser::Marks,
     /// Where pictures are kept, once someone said so. They follow the document that is open.
     pictures: OnceLock<&'static Assets>,
+    /// Browser lane: the pages and their private browser. Off unless the canvas was started with them.
+    pub browser: Arc<crate::browser::Browser>,
 }
 
 #[derive(Default)]
@@ -181,6 +183,8 @@ impl State {
                 names.insert(thing.id.clone(), stage.surface(source).map_or("", embed::title).into());
                 embeds.insert(thing.id.clone(), source.into());
             }
+            // Browser lane: which things are page tiles. What a page shows is never in here.
+            let pages = crate::browser::tile::among(s, &mut names);
             // chats (module): a chat is painted with the store in hand; it holds one feed and no embed. Beside another
             // surface its rows say that they are rows, since the things over there have numbers from 1 too.
             let chat = s.module == modules::chat::NAME;
@@ -189,7 +193,7 @@ impl State {
             let handles = interact::handles(s);
             json!({
                 "id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds,
-                "handles": handles,
+                "handles": handles, "pages": pages,
             })
         });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
@@ -288,6 +292,7 @@ impl Hub {
             models: Default::default(),
             marks: Default::default(),
             pictures: OnceLock::new(),
+            browser: crate::browser::Browser::new(),
         }
     }
 
@@ -359,6 +364,9 @@ impl Hub {
         state.feeds.put_away(); // chats (store)
         // What was drawn with the laser pointer was drawn on the canvas that is put away, and is gone with it.
         crate::laser::wipe(self);
+        // Browser lane: what was revealed was revealed on the canvas that is put away. On this one every page starts
+        // covered, also one that has a tile here.
+        crate::browser::cover::put_away(&self.browser);
         self.tell_stage(&mut state);
         Ok(())
     }
@@ -368,6 +376,8 @@ impl Hub {
         state.rev += 1;
         // Every change of what is kept in view comes by here, whoever made it. A draft is not kept.
         state.trail.saw(&state.doc, &state.stage, Instant::now());
+        // Browser lane: a page whose last tile is gone is covered again, so that a new tile for it starts covered.
+        crate::browser::cover::kept(&self.browser, &state.stage);
         // Nobody watching is fine.
         let _ = self.viewports.send(state.message());
     }
@@ -1002,6 +1012,48 @@ mod tests {
 
     fn position(hub: &Hub) -> [f32; 2] {
         hub.stage().current().unwrap().thing("a").unwrap().pos.unwrap()
+    }
+
+    // Browser lane: a page is revealed for the tiles the canvas has, and for the canvas that is open.
+    #[test]
+    fn a_page_is_covered_again_when_its_last_tile_goes_and_when_another_canvas_is_opened() {
+        use crate::browser::{Frame, SIZE, Setup, site};
+        let hub = Hub::open(None).unwrap();
+        let docs = site("docs=https://docs.example/start").unwrap();
+        hub.browser.start(Setup { program: "unused".into(), sites: vec![docs] }).unwrap();
+        // As a window does it: the cover comes off, and a still is kept.
+        let reveal = || {
+            let generation = hub.browser.change("docs", |p| (p.cover.covered = false, p.cover.generation).1).unwrap();
+            let (page, kind, bytes) = ("docs".to_owned(), "image/jpeg", vec![1]);
+            let still = Frame { page, generation, document: 1, n: 0, size: SIZE, live: false, kind, bytes };
+            assert!(hub.browser.show(still).is_some());
+        };
+        let shown = || hub.browser.see("docs", |p| (!p.cover.covered, p.still.is_some())).unwrap();
+        let tile = |id: &str| json!({"kind": "page", "id": id, "name": "docs"});
+        hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"}), tile("p"), tile("q")]).unwrap();
+        reveal();
+        // Whatever else changes, and one of two tiles going, leaves the page as it is.
+        hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form"})]).unwrap();
+        hub.edit(&[json!({"op": "remove", "id": "q"})]).unwrap();
+        assert_eq!(shown(), (true, true));
+        // The last tile goes: covered, with nothing kept, and a tile that is made for it afterwards starts covered.
+        hub.edit(&[json!({"op": "remove", "id": "p"})]).unwrap();
+        assert_eq!(shown(), (false, false));
+        hub.edit(&[tile("again")]).unwrap();
+        assert_eq!(shown(), (false, false));
+        // Undoing the tile takes it away like removing it does, and doing it again does not reveal the page.
+        reveal();
+        assert!(hub.step(true));
+        assert_eq!(shown(), (false, false));
+        assert!(hub.step(false));
+        assert_eq!(shown(), (false, false));
+        // Another canvas is opened that has a tile of the same page: it starts covered there.
+        reveal();
+        let other =
+            crate::library::Opened { id: "other".into(), stage: hub.stage(), file: None, lock: None, tag: None };
+        hub.switch(other).unwrap();
+        assert_eq!(shown(), (false, false));
+        assert!(crate::browser::tile::holds(&hub.stage(), "docs"));
     }
 
     #[test]

@@ -290,7 +290,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     // be meant. How the other voice reads aloud stays as it is.
                     Some(Action::Viewport("aloud")) => caller.page.tell(&json!({"type": "do", "what": "hear"})),
                     // They are talking already.
-                    Some(Action::Call) | None => {}
+                    Some(Action::Call) => {}
+                    // Part cover (browser lane): page words said in the live conversation of this window.
+                    None => drop(done && crate::browser::words::heard_live(&self.hub, text, Some(&caller.page))),
                     // The words of a live conversation belong to the window that owns the call.
                     Some(_) => drop(at_once(&self.hub, text, &[], Some(&caller.page))),
                 }
@@ -331,6 +333,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         // only the oldest of that number is meant, and the others stay for the words that follow. Numbers said
         // before it were left out by the live voice, which hands words on in the order they were said.
         // groups (store): its sentences count as done only where they act at once.
+        // Part cover (browser lane): page words that were carried out are done as well.
         let done: Vec<bool> = text
             .split("\n\n")
             .map(|said| {
@@ -338,6 +341,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 let at = number.and_then(|n| self.handed.iter().position(|(said, _)| *said == n));
                 at.is_some_and(|at| self.handed.drain(..=at).next_back().is_some_and(|(_, done)| done))
                     || instant::find(said).is_some_and(|action| super::acts(&self.hub, &action))
+                    || crate::browser::words::acted(&self.hub, said)
             })
             .collect();
         if idle && done.iter().all(|done| *done) {
