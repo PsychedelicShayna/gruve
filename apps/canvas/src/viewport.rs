@@ -109,6 +109,21 @@ impl Seen {
         })
         .collect()
     }
+
+    /// The scenes among these surfaces that turn by themselves, so that from where one was seen before no longer holds.
+    /// What the assistant was told of it is void, and it hears from where it is seen once it stands again, also if that
+    /// is the same side.
+    fn turned(&mut self, view: &[String]) {
+        let turns =
+            |report: &Report| report.camera.is_none() && report.frame.is_none() && view.contains(&report.surface);
+        let turning: Vec<String> =
+            self.reports().iter().filter(|report| turns(report)).map(|r| r.surface.clone()).collect();
+        for (surface, words) in &mut self.told {
+            if turning.contains(surface) {
+                words.clear();
+            }
+        }
+    }
 }
 
 impl Sight {
@@ -145,6 +160,7 @@ impl Sight {
     /// The same for the assistant itself. What it reads here it has been told, so `news` goes on from it.
     pub fn tell(&self, stage: &Stage, view: &[String]) -> String {
         let mut seen = self.seen();
+        seen.turned(view);
         let words = seen.words(stage, view);
         for (surface, words, matters) in &words {
             seen.told.retain(|(other, _)| other != surface);
@@ -159,6 +175,7 @@ impl Sight {
     /// told that something is out of view, it also hears when everything is back.
     pub fn news(&self, stage: &Stage, view: &[String]) -> Vec<String> {
         let mut seen = self.seen();
+        seen.turned(view);
         let mut news = Vec::new();
         for (surface, words, matters) in seen.words(stage, view) {
             let told = seen.told.iter().position(|(other, _)| *other == surface);
@@ -415,6 +432,12 @@ mod tests {
         // When it starts to turn by itself the page takes that back.
         sight.keep(&page, serde_json::from_value(json!({"surface": "s", "size": {"w": 1200, "h": 800}})).unwrap());
         assert_eq!(sight.look(&stage, &view()), "");
+        // The assistant looked while it turned, so the side it knew is void: stopped there again, it hears it again.
+        assert_eq!(sight.news(&stage, &view()), [""; 0]);
+        assert_eq!(seen(true).len(), 1);
+        // A turn it never looked at changes nothing for it.
+        sight.keep(&page, serde_json::from_value(json!({"surface": "s", "size": {"w": 1200, "h": 800}})).unwrap());
+        assert_eq!(seen(true), [""; 0]);
     }
 
     #[test]
