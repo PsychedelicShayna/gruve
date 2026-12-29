@@ -95,3 +95,25 @@ test('the folded part tells the same from what is the case now', () => {
   become('on');
   expect(section.summary()).toBe('Answers are only written · conversation open');
 });
+
+test('a sheet that is opened before the server has spoken offers nothing that cannot be done', () => {
+  const [section] = sections, before = globalThis.document;
+  const row = () => { const buttons = [{ disabled: false }]; return { buttons, show() {}, querySelectorAll: () => buttons }; };
+  const rows = [];
+  globalThis.document = { createElement: () => ({}) };
+  controls.settings = null;
+  live.there = false;
+  try {
+    const update = section.mount({ append() {} }, { field: () => rows[rows.push(row()) - 1] });
+    // Nobody asks the part to draw itself while there are no settings, so it has done so by itself.
+    expect(rows.map(made => made.buttons[0].disabled)).toEqual([true, false, true]);
+    // With an engine and an assistant, both can be pressed.
+    controls.settings = { values: { voice: 'phonon' } };
+    live.there = true;
+    update();
+    expect(rows.map(made => made.buttons[0].disabled)).toEqual([false, false, false]);
+  } finally {
+    globalThis.document = before;
+    voiceControls.changed();
+  }
+});

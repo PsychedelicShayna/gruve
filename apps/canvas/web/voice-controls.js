@@ -97,10 +97,13 @@ export const voiceControls = {
           unread.textContent = name ? '' : 'No engine runs, so answers are only written. Voice under Runtime sets one.';
           said.textContent = conversation(phase, live.there);
         };
+        // The sheet may be opened before the server has said anything, and asks nobody then: nothing is left to press
+        // that there is no engine or no assistant for.
+        redraw();
         return redraw;
       },
     });
-    // Words and other windows switch reading aloud as well, and the sheet shows what is the case.
+    // Words switch reading aloud as well, in this window, and the sheet shows what is the case here.
     const turn = voice.turn;
     voice.turn = function (on) { turn.call(this, on); show(); };
   },
