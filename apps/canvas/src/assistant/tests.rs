@@ -1,5 +1,6 @@
 //! The whole conversation against an assistant that is played by the test, over the real protocol.
 
+use std::collections::HashMap;
 use std::slice;
 use std::sync::Mutex;
 
@@ -13,6 +14,8 @@ use crate::voice::{Ear, Sound};
 struct Actor {
     input: Lines<BufReader<ReadHalf<DuplexStream>>>,
     output: WriteHalf<DuplexStream>,
+    /// How it answers a command, by the `type` of the command: with this data, or refusing with this error. See `plays`.
+    script: HashMap<String, Result<Value, String>>,
 }
 
 impl Actor {
@@ -34,6 +37,30 @@ impl Actor {
             assert_eq!(command["type"], expected);
             self.send(json!({"type": "response", "id": command["id"], "success": true})).await;
         }
+        // Then the canvas asks about the session.
+        for expected in ["get_state", "get_available_thinking_levels", "get_available_models"] {
+            assert_eq!(self.answer_command().await["type"], expected);
+        }
+    }
+
+    /// From now on it answers this command this way. Without that it has the three commands that ask about the session
+    /// and no other.
+    fn plays(&mut self, command: &str, answer: Result<Value, &str>) {
+        self.script.insert(command.into(), answer.map_err(str::to_owned));
+    }
+
+    /// Takes a command that the canvas sent with `NeoPi::command` and answers it by the script. Returns the command.
+    async fn answer_command(&mut self) -> Value {
+        let command = self.receive().await;
+        let name = command["type"].as_str().expect("no command");
+        assert!(command["id"].as_str().is_some_and(|id| id.starts_with("command-")), "{command}");
+        let mut response = json!({"type": "response", "id": command["id"], "command": name});
+        match self.script.get(name).cloned().unwrap_or_else(|| Err(format!("Unknown command: {name}"))) {
+            Ok(data) => (response["success"], response["data"]) = (json!(true), data),
+            Err(error) => (response["success"], response["error"]) = (json!(false), json!(error)),
+        }
+        self.send(response).await;
+        command
     }
 
     async fn update(&mut self, block: usize, update: Value) {
@@ -67,7 +94,14 @@ fn connection() -> (NeoPi, Actor) {
     let (read, write) = split(canvas);
     let neopi = NeoPi::over(BufReader::new(read), write);
     let (read, output) = split(actor);
-    (neopi, Actor { input: BufReader::new(read).lines(), output })
+    let model = |n: u8| json!({"provider": "stage", "id": format!("actor-{n}"), "name": format!("Actor {n}"), "reasoning": n > 1});
+    let script = [
+        ("get_state", json!({"model": model(1), "thinkingLevel": "low", "isStreaming": false})),
+        ("get_available_thinking_levels", json!({"levels": ["off", "low", "high"]})),
+        ("get_available_models", json!({"models": [model(1), model(2)]})),
+    ];
+    let script = script.into_iter().map(|(command, data)| (command.to_owned(), Ok(data))).collect();
+    (neopi, Actor { input: BufReader::new(read).lines(), output, script })
 }
 
 fn say(text: &str) -> Utterance {
@@ -1191,4 +1225,142 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     assert_eq!(broadcast()["type"], "heard");
     assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
     assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
+}
+
+/// Waits until the conversation has taken in what the assistant sent.
+async fn eventually(what: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if what() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it never came to that");
+}
+
+#[tokio::test]
+async fn after_it_started_the_canvas_knows_the_model_and_what_else_there_is() {
+    let (hub, _assistant, mut actor, _viewport) = start();
+    assert_eq!(hub.session(), Session::default());
+    actor.send(json!({"type": "ready", "capabilities": ["get_usage"]})).await;
+    for _ in 0..2 {
+        let command = actor.receive().await;
+        actor.send(json!({"type": "response", "id": command["id"], "success": true})).await;
+    }
+    assert_eq!(actor.answer_command().await, json!({"id": "command-1", "type": "get_state", "includeDump": false}));
+    actor.plays("get_available_models", Err("Unknown command: get_available_models"));
+    actor.answer_command().await;
+    actor.answer_command().await;
+    eventually(|| hub.session().has("get_available_models").is_some()).await;
+    let session = hub.session();
+    let model = session.model.as_ref().unwrap();
+    assert_eq!((model.provider.as_str(), model.id.as_str(), model.reasoning), ("stage", "actor-1", false));
+    assert_eq!(
+        (session.thinking.as_deref(), &session.levels[..]),
+        (Some("low"), &["off", "low", "high"].map(String::from)[..])
+    );
+    assert_eq!(session.capabilities, ["get_usage"]);
+    // An assistant without a command is no problem: the canvas knows that it is missing.
+    assert!(session.models.is_empty());
+    assert_eq!(["get_state", "get_available_models"].map(|name| session.has(name)), [Some(true), Some(false)]);
+}
+
+#[tokio::test]
+async fn a_command_is_answered_in_the_middle_of_an_answer_and_nothing_of_that_is_lost() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    actor.update(0, json!({"type": "text_delta", "delta": "One "})).await;
+
+    let chosen = json!({"provider": "stage", "id": "actor-2", "name": "Actor 2", "reasoning": true});
+    actor.plays("set_model", Ok(chosen.clone()));
+    let set = tokio::spawn(assistant.command(json!({"type": "set_model", "provider": "stage", "modelId": "actor-2"})));
+    let command = actor.receive().await;
+    assert_eq!((&command["type"], &command["modelId"]), (&json!("set_model"), &json!("actor-2")));
+    // The assistant goes on talking before it gets to the command.
+    actor.update(0, json!({"type": "text_delta", "delta": "two"})).await;
+    actor
+        .send(json!({"type": "response", "id": command["id"], "command": "set_model", "success": true, "data": chosen}))
+        .await;
+    // What was set is read back, because the assistant may have settled on something else.
+    actor.plays("get_state", Ok(json!({"model": chosen, "thinkingLevel": "high"})));
+    actor.plays("get_available_thinking_levels", Ok(json!({"levels": ["off", "high"]})));
+    assert_eq!(actor.answer_command().await["type"], "get_state");
+    assert!(!set.is_finished());
+    assert_eq!(actor.answer_command().await["type"], "get_available_thinking_levels");
+    assert_eq!(set.await.unwrap(), Ok(chosen));
+    let session = hub.session();
+    assert_eq!(session.model.map(|model| model.id).as_deref(), Some("actor-2"));
+    assert_eq!((session.thinking.as_deref(), session.levels.len()), (Some("high"), 2));
+    assert_eq!(session.models.len(), 2);
+
+    actor.update(0, json!({"type": "text_end", "content": "One two"})).await;
+    assert_eq!(see(&mut viewport, "say").await["text"], "One ");
+    assert_eq!(see(&mut viewport, "say").await["text"], "One two");
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn a_command_the_assistant_lacks_or_refuses_says_so() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let lacking = tokio::spawn(assistant.command(json!({"type": "set_fast_mode", "enabled": true})));
+    actor.answer_command().await;
+    assert_eq!(lacking.await.unwrap(), Err(Refusal::Unknown));
+    actor.plays("set_model", Err("Model not found: stage/actor-9"));
+    let refused =
+        tokio::spawn(assistant.command(json!({"type": "set_model", "provider": "stage", "modelId": "actor-9"})));
+    actor.answer_command().await;
+    assert_eq!(refused.await.unwrap(), Err(Refusal::Refused("Model not found: stage/actor-9".into())));
+    assert_eq!(
+        assistant.command(json!({"provider": "stage"})).await,
+        Err(Refusal::Refused("A command needs a `type`.".into()))
+    );
+    let session = hub.session();
+    assert_eq!(["set_fast_mode", "set_model"].map(|name| session.has(name)), [Some(false), Some(true)]);
+    // Nothing was set, so nothing is asked again.
+    assistant.say(say("hello"));
+    assert_eq!(actor.receive().await["type"], "prompt");
+}
+
+#[tokio::test]
+async fn whoever_waits_for_a_command_hears_that_the_assistant_is_gone() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    eventually(|| hub.session().model.is_some()).await;
+    let waiting = tokio::spawn(assistant.command(json!({"type": "get_messages"})));
+    assert_eq!(actor.receive().await["type"], "get_messages");
+    drop(actor);
+    assert_eq!(waiting.await.unwrap(), Err(Refusal::Away));
+    while see(&mut viewport, "mood").await["mood"] != "away" {}
+    // What it told is no longer true of the one that starts next.
+    assert_eq!(hub.session(), Session::default());
+    assert_eq!(assistant.command(json!({"type": "get_state"})).await, Err(Refusal::Away));
+}
+
+#[tokio::test]
+async fn a_command_that_gets_no_answer_is_given_up_and_one_that_was_cancelled_brings_nothing() {
+    let (mut neopi, mut actor) = connection();
+    neopi.patience = Duration::from_millis(30);
+    let late = neopi.command(json!({"type": "get_state"})).unwrap();
+    let first = actor.receive().await;
+    assert_eq!(
+        neopi.next().await,
+        Some(Event::Reply { id: late, command: "get_state".into(), result: Err(Refusal::Late) })
+    );
+
+    neopi.patience = Duration::from_secs(5);
+    let cancelled = neopi.command(json!({"type": "get_available_models"})).unwrap();
+    let kept = neopi.command(json!({"type": "get_state"})).unwrap();
+    assert!(neopi.cancel(cancelled) && !neopi.cancel(cancelled) && !neopi.cancel(late));
+    // Answers to both that nobody waits for any more, the late one included, and then the one that is waited for.
+    actor.send(json!({"type": "response", "id": first["id"], "success": true, "data": {"late": true}})).await;
+    actor.answer_command().await;
+    actor.answer_command().await;
+    let Some(Event::Reply { id, command, result }) = neopi.next().await else { panic!("no reply") };
+    assert_eq!((id, command.as_str()), (kept, "get_state"));
+    assert_eq!(result.unwrap()["thinkingLevel"], "low");
+    assert!(neopi.command(json!({"no": "type"})).is_err());
 }

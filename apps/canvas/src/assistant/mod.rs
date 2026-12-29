@@ -7,12 +7,13 @@ mod neopi;
 mod session;
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::hub::{Hub, Written};
 use crate::modules;
@@ -22,8 +23,8 @@ use draft::Draft;
 use instant::Action;
 use live::Phone;
 pub use live::{Caller, Page, refuse};
-pub use neopi::Launch;
 use neopi::{Event, NeoPi, Tool};
+pub use neopi::{Launch, Refusal};
 pub use session::Session;
 
 /// What a person says, and what they point at while saying it.
@@ -57,6 +58,21 @@ enum Ask {
     HangUp(Page, Option<u64>),
     /// What the person points at while they talk live. That replaces what they pointed at before.
     Point(Vec<Pointed>, Page),
+    /// A command for the assistant, and where its outcome goes.
+    Command(Value, Answer),
+}
+
+/// Where the outcome of a command goes.
+type Answer = oneshot::Sender<Result<Value, Refusal>>;
+
+/// Who waits for the outcome of a command.
+enum Waiter {
+    /// The canvas, which asks about the session once the assistant has started.
+    Start,
+    /// The canvas, which asks again after something was set. With the last of these questions goes the outcome of what
+    /// was set, so that whoever set it finds the session up to date.
+    Again(Option<(Answer, Value)>),
+    Outside(Answer),
 }
 
 /// The way into the conversation. It runs until this is dropped.
@@ -120,6 +136,17 @@ impl Assistant {
 
     pub fn point(&self, pointed: Vec<Pointed>, page: Page) {
         let _ = self.asks.send(Ask::Point(pointed, page));
+    }
+
+    /// Sends the assistant a command of its protocol while it runs, such as `{"type": "set_model", ...}`, and resolves
+    /// to the data of its response. It never waits for an answer the assistant is busy with, and gives up after half a
+    /// minute. Dropping the future gives up earlier. When a command that sets something has worked, `Hub::session` is up
+    /// to date by the time this resolves. Not for prompts, stopping or calls, which the conversation keeps track of.
+    #[allow(dead_code)] // The controls sheet and the model picker are its first users.
+    pub fn command(&self, payload: Value) -> impl Future<Output = Result<Value, Refusal>> + Send + 'static {
+        let (answer, outcome) = oneshot::channel();
+        let _ = self.asks.send(Ask::Command(payload, answer));
+        async move { outcome.await.unwrap_or(Err(Refusal::Away)) }
     }
 }
 
@@ -250,6 +277,10 @@ struct Conversation<C> {
     /// Such words came without what they are about: the surfaces in view and what was pointed at. It is told when it looks
     /// at the canvas or changes it.
     untold: Option<(Vec<String>, Vec<Pointed>)>,
+    /// Who waits for which command.
+    waiting: HashMap<u64, Waiter>,
+    /// When the assistant last started.
+    woke: Instant,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
@@ -274,6 +305,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             calls: 0,
             spoken: false,
             untold: None,
+            waiting: HashMap::new(),
+            woke: Instant::now(),
         }
     }
 
@@ -288,6 +321,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
                     Some(Ask::HangUp(page, call)) => self.hang_up(&page, call),
                     Some(Ask::Point(pointed, page)) => self.phone.point(pointed, &page),
+                    Some(Ask::Command(payload, answer)) => self.command(payload, Waiter::Outside(answer)),
                     None => return,
                 },
                 event = next_event(&mut self.neopi) => match event {
@@ -311,10 +345,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         };
         match tokio::time::timeout(Duration::from_secs(60), started).await {
             Ok(Ok(neopi)) => {
+                let capabilities = neopi.capabilities().to_vec();
+                self.hub.learn(|session| *session = Session { capabilities, ..Session::default() });
                 self.neopi = Some(neopi);
+                self.woke = Instant::now();
                 self.hub.forget_known();
                 self.feel(Mood::Idle);
-                true
+                // Before any words, which would otherwise have to wait for these answers as well.
+                Session::questions().into_iter().for_each(|question| self.command(question, Waiter::Start));
+                self.neopi.is_some()
             }
             Ok(Err(error)) => {
                 self.lost(&format!("The assistant could not start: {error:#}"));
@@ -327,8 +366,64 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
+    /// Sends a command. Its outcome comes back through `replied`.
+    fn command(&mut self, payload: Value, waiter: Waiter) {
+        let refuse = |waiter, why| {
+            if let Waiter::Outside(answer) | Waiter::Again(Some((answer, _))) = waiter {
+                let _ = answer.send(Err(why));
+            }
+        };
+        let Some(neopi) = &mut self.neopi else { return refuse(waiter, Refusal::Away) };
+        if !payload["type"].is_string() {
+            return refuse(waiter, Refusal::Refused("A command needs a `type`.".into()));
+        }
+        // Whoever stopped waiting makes room.
+        self.waiting.retain(|id, waiter| match waiter {
+            Waiter::Outside(answer) if answer.is_closed() => !neopi.cancel(*id),
+            _ => true,
+        });
+        match neopi.command(payload) {
+            Ok(id) => drop(self.waiting.insert(id, waiter)),
+            // That drops everyone who waits, and `waiter` with them.
+            Err(error) => self.check(Err(error)),
+        }
+    }
+
+    fn replied(&mut self, id: u64, command: &str, result: Result<Value, Refusal>) {
+        let Some(waiter) = self.waiting.remove(&id) else { return };
+        self.hub.learn(|session| session.learn(command, &result));
+        match waiter {
+            Waiter::Start => {
+                if !self.waiting.values().any(|waiter| matches!(waiter, Waiter::Start)) {
+                    let took = self.woke.elapsed().as_millis();
+                    eprintln!("{} It told that {took} ms after it was ready.", self.hub.session().summary());
+                }
+            }
+            Waiter::Again(set) => {
+                if let Some((answer, data)) = set {
+                    let _ = answer.send(Ok(data));
+                }
+            }
+            Waiter::Outside(answer) => match result {
+                Ok(data) if Session::changes(command) => {
+                    let mut questions = Session::questions_after_a_change();
+                    let last = questions.pop();
+                    questions.into_iter().for_each(|question| self.command(question, Waiter::Again(None)));
+                    match last {
+                        Some(last) => self.command(last, Waiter::Again(Some((answer, data)))),
+                        None => drop(answer.send(Ok(data))),
+                    }
+                }
+                result => drop(answer.send(result)),
+            },
+        }
+    }
+
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
+        // Whoever waits for a command hears that it is gone.
+        self.waiting.clear();
+        self.hub.learn(|session| *session = Session::default());
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
         (self.spoken, self.untold) = (false, None);
@@ -480,8 +575,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     fn hear(&mut self, event: Event) {
         match event {
-            // Nobody sends a command yet.
-            Event::Reply { .. } => {}
+            // Whatever the person stopped, this is not part of it.
+            Event::Reply { id, command, result } => self.replied(id, &command, result),
             Event::Call { id, .. } if self.stopped > 0 => {
                 if let Some(neopi) = &mut self.neopi {
                     let sent = neopi.answer(id, Err("The person said stop. Nothing was changed.".into()));
