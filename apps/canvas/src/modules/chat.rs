@@ -298,11 +298,22 @@ pub fn admit(feeds: &Feeds, before: &Stage, after: &Stage) -> Result<(), String>
     Ok(())
 }
 
-/// What the assistant is told when the person points at a row: which row of which feed, and never what it says. `None`
-/// if this is not a chat, so that the caller goes on as for any other thing.
-// skeleton (module): says nothing yet.
-pub fn pointing(_stage: &Stage, _feeds: &Feeds, _surface: &str, _id: &str, _part: Option<&str>) -> Option<String> {
-    None
+/// What the assistant is told when the person points at a row: which row of which chat, by its number on the page as
+/// it is now, and never what it says or who wrote it. `None` if this is not a chat, so that the caller goes on as for
+/// any other thing.
+pub fn pointing(stage: &Stage, feeds: &Feeds, surface: &str, _id: &str, part: Option<&str>) -> Option<String> {
+    let chat = stage.surface(surface).filter(|chat| chat.module == NAME)?;
+    let shown = feed_of(chat).filter(|feed| feeds.granted(feed, Grant::Show).is_ok());
+    let Some(feed) = shown else {
+        return Some(format!("The person points at the chat `{surface}`, which is not connected."));
+    };
+    let Some(part) = part else {
+        return Some(format!("The person points at the chat `{surface}`, and at none of its rows."));
+    };
+    Some(match feeds.page(surface, feed).rows.iter().find(|row| row.id == part) {
+        Some(row) => format!("The person points at row {} of the chat `{surface}`.", row.n),
+        None => format!("The person pointed at a row of the chat `{surface}` that is no longer on its page."),
+    })
 }
 
 /// The section about chats in the assistant's instructions and in `/guide`, written like those of the other modules.
@@ -568,6 +579,30 @@ mod tests {
         assert_eq!(hub.stage().surfaces.len(), 2);
         drop(hub);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn pointing_at_a_row_tells_its_number_and_never_its_words() {
+        let feeds = filled("team", &["Form", "Confirm", "Budget", "Plan", "Draft", "Review", "Send", "Quince"]);
+        let stage =
+            chat().apply(&[json!({"op": "open", "surface": "b", "module": "board", "title": "B"})]).unwrap().stage;
+        let page = feeds.page("team", "team");
+        assert_eq!(page.rows[3].id, "m6");
+        let told = pointing(&stage, &feeds, "team", "feed", Some("m6")).unwrap();
+        assert_eq!(told, "The person points at row 4 of the chat `team`.");
+        let last = pointing(&stage, &feeds, "team", "feed", Some("m8")).unwrap();
+        assert!(last.contains("row 6") && !last.contains("Quince") && !last.contains("Sam"));
+        // A message that is kept but not on the page is not a row, and neither is the header.
+        let gone = pointing(&stage, &feeds, "team", "feed", Some("m1")).unwrap();
+        assert!(gone.contains("no longer on its page") && !gone.contains("row 1"), "{gone}");
+        assert!(pointing(&stage, &feeds, "team", "feed", None).unwrap().contains("none of its rows"));
+        // Looking does not turn the page.
+        assert_eq!(feeds.page("team", "team"), page);
+        // Without its feed there are no rows to mean, and any other module answers for itself.
+        let off = pointing(&stage, &Feeds::default(), "team", "feed", Some("m6")).unwrap();
+        assert!(off.contains("not connected") && !off.contains("row"));
+        assert_eq!(pointing(&stage, &feeds, "b", "feed", Some("m6")), None);
+        assert_eq!(pointing(&stage, &feeds, "nowhere", "feed", Some("m6")), None);
     }
 
     #[test]
