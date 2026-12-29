@@ -32,7 +32,8 @@ enum List {
 }
 
 /// What a window says when a numbered list comes or goes: `{"type": "listed", "list": "home", "canvases": [[1, "a"]]}`.
-/// Without a `list`, none shows any more. Only Home brings `canvases`, and they stay when it closes.
+/// Without a `list`, none shows any more. The `canvases` are those of Home as it was shown last: they stay when it
+/// closes, and a window tells them again to a new connection.
 #[derive(Deserialize)]
 struct Told {
     list: Option<List>,
@@ -50,7 +51,7 @@ pub fn listed(page: &Page, message: Value) -> Result<(), String> {
     let Told { list, canvases } = serde_json::from_value(message).map_err(|e| e.to_string())?;
     let mut shown = page.lists.shown();
     shown.list = list;
-    if let Some(canvases) = canvases.filter(|_| list == Some(List::Home)) {
+    if let Some(canvases) = canvases.filter(|canvases| list == Some(List::Home) || !canvases.is_empty()) {
         shown.canvases = Some(canvases);
     }
     Ok(())
@@ -244,6 +245,11 @@ mod tests {
         assert!(open("open canvas 2", &one));
         assert_eq!(told(&mut own), [json!({"type": "do", "what": "said", "text": "open canvas 2"})]);
         assert_eq!(hub.doc().0, first);
+        // A new connection of a window is told the list it was shown last, though Home is closed there.
+        let (again, _own) = Page::new();
+        listed(&again, json!({"type": "listed", "canvases": [[5, second]]})).unwrap();
+        assert!(open("open canvas 5", &again));
+        assert_eq!(hub.doc().0, second);
         // A window that was never shown a list goes by the canvases as they are now: the one changed last first.
         let (fresh, _own) = Page::new();
         let now = library.read(&hub);

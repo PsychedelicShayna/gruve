@@ -4,12 +4,14 @@ import { Lists, first, shows } from './windows.js';
 
 test('the server is told which numbered list shows, and the canvases of Home by their numbers', () => {
   const home = { on: false, numbered: [[1, 'a'], [2, 'b']] }, switcher = { isOpen: false };
-  expect(shows({ home, switcher })).toEqual({ type: 'listed' });
+  expect(shows({ home, switcher })).toEqual({ type: 'listed', canvases: [[1, 'a'], [2, 'b']] });
+  // A window that was never shown Home has no such list.
+  expect(shows({ home: { on: false, numbered: [] }, switcher })).toEqual({ type: 'listed' });
   home.on = true;
   expect(shows({ home, switcher })).toEqual({ type: 'listed', list: 'home', canvases: [[1, 'a'], [2, 'b']] });
   home.on = false;
   switcher.isOpen = true;
-  expect(shows({ home, switcher })).toEqual({ type: 'listed', list: 'switcher' });
+  expect(shows({ home, switcher })).toEqual({ type: 'listed', list: 'switcher', canvases: [[1, 'a'], [2, 'b']] });
 });
 
 test('a list is told when it comes, changes or goes, and again to a new connection', () => {
@@ -18,7 +20,7 @@ test('a list is told when it comes, changes or goes, and again to a new connecti
   const lists = new Lists(message => open && sent.push(message) > 0, { home, switcher });
   lists.look();
   lists.look();
-  expect(sent).toEqual([{ type: 'listed' }]);
+  expect(sent).toEqual([{ type: 'listed', canvases: [[1, 'a']] }]);
   home.on = true;
   lists.look();
   // The same list with another canvas in it is another list.
@@ -36,9 +38,10 @@ test('a list is told when it comes, changes or goes, and again to a new connecti
   expect(sent.length).toBe(3);
   open = true;
   lists.look();
-  expect(sent[3]).toEqual({ type: 'listed' });
+  expect(sent[3]).toEqual({ type: 'listed', canvases: [[1, 'b'], [2, 'a']] });
+  // A new connection is told the canvases of the list that was shown last, though Home is closed.
   lists.forget();
-  expect(sent[4]).toEqual({ type: 'listed' });
+  expect(sent[4]).toEqual({ type: 'listed', canvases: [[1, 'b'], [2, 'a']] });
 });
 
 test('a word that every window is told is carried out by the first one only', () => {

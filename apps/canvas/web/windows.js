@@ -8,8 +8,9 @@
  */
 export function shows({ home, switcher }) {
   if (home?.on) return { type: 'listed', list: 'home', canvases: home.numbered };
-  if (switcher?.isOpen) return { type: 'listed', list: 'switcher' };
-  return { type: 'listed' };
+  // The canvases as Home showed them last go along, for a new connection: "open canvas two" still counts by them.
+  const last = home?.numbered?.length ? { canvases: home.numbered } : {};
+  return { type: 'listed', ...(switcher?.isOpen ? { list: 'switcher' } : {}), ...last };
 }
 
 /** Tells the server whenever that is something else than it was told last. `send` returns whether it went out. */
