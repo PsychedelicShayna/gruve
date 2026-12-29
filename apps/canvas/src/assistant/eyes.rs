@@ -60,7 +60,8 @@ impl Shot {
             Some(Rect { x, y, w: wide, h: high }) => format!(
                 "Picture of `{}`{theme}: region [{x:.0},{y:.0},{wide:.0},{high:.0}] in surface units, {w}x{h} pixels, 1 pixel = {:.2} units.",
                 self.surface,
-                wide / w as f32
+                // The page fits the region into the picture, so the longer way decides.
+                (wide / w as f32).max(high / h as f32)
             ),
             None => format!("Picture of `{}`{theme}: the whole scene in space, {w}x{h} pixels.", self.surface),
         }
@@ -124,14 +125,19 @@ fn picture_within(
     wait: Duration,
 ) -> oneshot::Receiver<Result<Shot, String>> {
     let (answer, answered) = oneshot::channel();
-    let request = || -> Result<(u64, Page, u64, Option<Rect>), String> {
+    let request = |answer| -> Result<u64, (String, oneshot::Sender<Result<Shot, String>>)> {
         // The opening first: if another canvas is opened from here on, the answer is refused.
         let (turn, stage) = (hub.turn(), hub.stage());
-        let found = stage.surface(surface).ok_or_else(|| format!("there is no surface `{surface}`"))?;
-        let report = hub.sight.report(surface);
-        let region = measure::region(&stage, found, of, report.as_ref())?;
+        let ready = || -> Result<_, String> {
+            let found = stage.surface(surface).ok_or_else(|| format!("there is no surface `{surface}`"))?;
+            let region = measure::region(&stage, found, of, shown(hub, &stage, surface).as_ref())?;
+            Ok((found, region, hub.sight.viewer().ok_or(NO_WINDOW)?))
+        };
+        let (found, region, page) = match ready() {
+            Ok(ready) => ready,
+            Err(problem) => return Err((problem, answer)),
+        };
         let [wide, high] = measure::pixels(region.as_ref(), width);
-        let page = hub.sight.viewer().ok_or(NO_WINDOW)?;
         let id = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
         let mut options = json!({"width": wide, "height": high, "format": "png"});
         if let Some(region) = &region {
@@ -139,12 +145,14 @@ fn picture_within(
         }
         // The scene travels along, so the page needs to know nothing, and a surface that is not in view can be drawn.
         let scene = embed::scene(&stage, found);
-        page.tell(&json!({"type": "render", "id": id, "surface": surface, "scene": scene, "options": options}));
-        Ok((id, page, turn, region))
+        let message = json!({"type": "render", "id": id, "surface": surface, "scene": scene, "options": options});
+        // Waited for before it is asked, so that an answer that comes at once finds who waits.
+        waiting().push(Waiting { id, page: page.clone(), turn, surface: surface.to_owned(), region, answer });
+        page.tell(&message);
+        Ok(id)
     };
-    match request() {
-        Ok((id, page, turn, region)) => {
-            waiting().push(Waiting { id, page, turn, surface: surface.to_owned(), region, answer });
+    match request(answer) {
+        Ok(id) => {
             tokio::spawn(async move {
                 tokio::time::sleep(wait).await;
                 if let Some(late) = take(id) {
@@ -152,9 +160,65 @@ fn picture_within(
                 }
             });
         }
-        Err(problem) => drop(answer.send(Err(problem))),
+        Err((problem, answer)) => drop(answer.send(Err(problem))),
     }
     answered
+}
+
+/// What the page whose view counts shows of a surface, if that surface is in view now. A page says nothing more about
+/// a surface it has turned away from, so what it said last of it is no longer what the person sees.
+fn shown(hub: &Hub, stage: &Stage, surface: &str) -> Option<crate::viewport::Report> {
+    hub.sight.report(surface).filter(|_| stage.shown.iter().any(|shown| shown == surface))
+}
+
+/// Whether a window is there that could draw a picture. Without one nobody needs to be asked whether it may be made.
+pub fn window(hub: &Hub) -> bool {
+    hub.sight.viewer().is_some()
+}
+
+/// What the assistant hears then.
+pub fn no_window() -> String {
+    no_picture(NO_WINDOW)
+}
+
+/// The answer to a call that was made for another opening of a document than the one that is open now.
+fn put_away(hub: &Hub, finish: &Finish) -> Option<String> {
+    (finish.turn() != hub.turn()).then(|| {
+        "The person opened another canvas since you asked, so nothing was read from it. What you asked was about the \
+         canvas that was put away: ask again only if the person wants it of this one."
+            .to_owned()
+    })
+}
+
+/// The bytes that strict base64 stands for: the usual letters, padded to fours, nothing after the padding.
+fn bytes(text: &str) -> Option<Vec<u8>> {
+    let text = text.as_bytes();
+    let pad = text.iter().rev().take_while(|b| **b == b'=').count();
+    if text.is_empty() || !text.len().is_multiple_of(4) || pad > 2 {
+        return None;
+    }
+    let six = |b: u8| match b {
+        b'A'..=b'Z' => Some(u32::from(b - b'A')),
+        b'a'..=b'z' => Some(u32::from(b - b'a') + 26),
+        b'0'..=b'9' => Some(u32::from(b - b'0') + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    for four in text[..text.len() - pad].chunks(4) {
+        let bits = four.iter().try_fold(0u32, |bits, b| Some(bits << 6 | six(*b)?))? << (6 * (4 - four.len()));
+        out.extend_from_slice(&bits.to_be_bytes()[1..four.len()]);
+    }
+    Some(out)
+}
+
+/// The sides of the picture these letters are, if they are a PNG.
+fn png(base64: &str) -> Option<[u32; 2]> {
+    match crate::assets::inspect(&bytes(base64)?)? {
+        (crate::assets::Format::Png, sides) => Some(sides),
+        _ => None,
+    }
 }
 
 /// A page has drawn a picture, or says why it could not. Whatever is not exactly what was asked of exactly this page is
@@ -168,15 +232,15 @@ pub fn rendered(hub: &Hub, page: &Page, reply: Rendered) {
         }
     }
     let Some(Waiting { turn, surface, region, answer, .. }) = take(reply.id) else { return };
-    let base64 = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
     let sides = |side: u32| (1..=LARGEST).contains(&side);
     let result = match reply.error {
         _ if hub.turn() != turn => Err("another canvas was opened in the meantime".to_owned()),
         Some(problem) => Err(problem.chars().take(200).collect()),
         None if reply.mime != "image/png" => Err("the window sent something that is not a PNG".into()),
-        None if reply.data.is_empty() || !base64(&reply.data) => Err("the window sent no picture".into()),
         None if reply.data.len() > LONGEST => Err("the picture is too large to pass on".into()),
         None if !(sides(reply.width) && sides(reply.height)) => Err("the window sent a picture without a size".into()),
+        // The picture itself has to be a PNG of the size the page says.
+        None if png(&reply.data) != Some([reply.width, reply.height]) => Err("the window sent no picture".into()),
         None => {
             let theme = if matches!(reply.theme.as_str(), "dark" | "light") { reply.theme } else { String::new() };
             let picture = Picture { mime: "image/png", base64: reply.data };
@@ -216,7 +280,7 @@ fn measured(hub: &Hub, arguments: &Value) -> Result<String, String> {
         Some(gap) => gap.as_f64().ok_or("`gap` is a number of surface units")? as f32,
         None => GAP,
     };
-    let report = hub.sight.report(&surface.id);
+    let report = shown(hub, &stage, &surface.id);
     Ok(measure::measure(&stage, surface, &things(arguments)?, gap, report)?.words())
 }
 
@@ -268,6 +332,9 @@ pub fn measure_tool() -> ToolSpec {
         }),
         needs: |_| (Operation::Look, String::new()),
         run: Run::Host(|host: &Host, arguments: Value, finish: Finish| {
+            if let Some(gone) = put_away(&host.hub, &finish) {
+                return finish.done(Err(gone));
+            }
             finish.done(measured(&host.hub, &arguments).map(Reply::from));
         }),
     }
@@ -289,6 +356,9 @@ pub fn picture_tool() -> ToolSpec {
         }),
         needs: |_| (Operation::Picture, String::new()),
         run: Run::Host(|host: &Host, arguments: Value, finish: Finish| {
+            if let Some(gone) = put_away(&host.hub, &finish) {
+                return finish.done(Err(gone));
+            }
             let (surface, region, width) = match wanted(&host.hub, &arguments) {
                 Ok(wanted) => wanted,
                 Err(problem) => return finish.done(Err(problem)),
@@ -339,14 +409,30 @@ pub fn routes() -> Router<Arc<crate::server::App>> {
 }
 
 /// The arguments of a tool from the query of an address. A number sign has to be written `%23` there, so a number
-/// alone means a thing's number.
+/// alone means a thing's number as well.
 fn asked(uri: &Uri) -> Value {
     let mut arguments = json!({});
+    // `%41` is the letter it stands for. What is no such thing stays as it is written.
+    let plain = |text: &str| {
+        let (mut out, mut rest) = (Vec::new(), text.as_bytes());
+        while let [first, more @ ..] = rest {
+            let hex = more.get(..2).and_then(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok());
+            match hex.filter(|_| *first == b'%') {
+                Some(byte) => (out.push(byte), rest = &more[2..]).1,
+                None => (out.push(*first), rest = more).1,
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
     let pairs = uri.query().unwrap_or_default().split('&').filter_map(|pair| pair.split_once('='));
-    for (name, value) in pairs.filter(|(_, value)| !value.is_empty()) {
+    for (name, value) in pairs.map(|(name, value)| (name, plain(value))).filter(|(_, value)| !value.is_empty()) {
+        let value = value.as_str();
         let numbers = || value.split(',').map(|n| n.parse::<f64>().map_or(Value::Null, |n| json!(n))).collect();
         arguments[name] = match name {
-            "things" => value.split(',').map(|one| one.parse::<u64>().map_or(json!(one), |n| json!(n))).collect(),
+            "things" => value
+                .split(',')
+                .map(|one| one.trim_start_matches('#').parse::<u64>().map_or(json!(one), |n| json!(n)))
+                .collect(),
             "region" => numbers(),
             "gap" => value.parse::<f64>().map_or(json!(value), |n| json!(n)),
             "width" => value.parse::<u64>().map_or(json!(value), |n| json!(n)),
@@ -355,6 +441,24 @@ fn asked(uri: &Uri) -> Value {
         };
     }
     arguments
+}
+
+/// The beginning of a PNG of this size, which is all that says what it is, in base64.
+#[cfg(test)]
+pub fn png_of(wide: u32, high: u32) -> String {
+    let mut head = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    head.extend([wide.to_be_bytes(), high.to_be_bytes()].concat());
+    head.extend([8, 6, 0, 0, 0]);
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in head.chunks(3) {
+        let bits = three.iter().fold(0u32, |bits, b| bits << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        let letters = (0..4).map(|i| LETTERS[(bits >> (18 - 6 * i) & 63) as usize] as char);
+        text.extend(letters.take(three.len() + 1));
+        text.extend(std::iter::repeat_n('=', 3 - three.len()));
+    }
+    assert_eq!(bytes(&text), Some(head));
+    text
 }
 
 #[cfg(test)]
@@ -384,8 +488,13 @@ mod tests {
     }
 
     fn reply(id: &Value, more: Value) -> Rendered {
+        let data = png_of(1024, 512);
         let mut reply =
-            json!({"id": id, "mime": "image/png", "data": "aGVsbG8=", "width": 1024, "height": 512, "theme": "dark"});
+            json!({"id": id, "mime": "image/png", "data": data, "width": 1024, "height": 512, "theme": "dark"});
+        if let Some([w, h]) = more.get("drawn").and_then(|drawn| serde_json::from_value::<[u32; 2]>(drawn.clone()).ok())
+        {
+            reply["data"] = json!(png_of(w, h));
+        }
         reply.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         serde_json::from_value(reply).unwrap()
     }
@@ -406,7 +515,7 @@ mod tests {
         assert_eq!(keys, ["a", "b"]);
         rendered(&hub, &page, reply(&asked["id"], json!({})));
         let shot = answered.await.unwrap().unwrap();
-        assert_eq!(shot.picture, Picture { mime: "image/png", base64: "aGVsbG8=".into() });
+        assert_eq!(shot.picture, Picture { mime: "image/png", base64: png_of(1024, 512) });
         assert_eq!(
             shot.words(),
             "Picture of `s` in the dark theme: region [0,0,200,100] in surface units, 1024x512 pixels, 1 pixel = 0.20 units."
@@ -453,6 +562,10 @@ mod tests {
             (json!({"mime": "image/svg+xml"}), "the window sent something that is not a PNG"),
             (json!({"data": ""}), "the window sent no picture"),
             (json!({"data": "<svg onload=alert(1)>"}), "the window sent no picture"),
+            // Letters of base64 that are no picture, padding alone, and a picture of another size than it says.
+            (json!({"data": "aGVsbG8="}), "the window sent no picture"),
+            (json!({"data": "===="}), "the window sent no picture"),
+            (json!({"drawn": [640, 512]}), "the window sent no picture"),
             (json!({"data": "A".repeat(LONGEST + 1)}), "the picture is too large to pass on"),
             (json!({"width": 0}), "the window sent a picture without a size"),
             (json!({"height": 5000}), "the window sent a picture without a size"),
@@ -511,6 +624,14 @@ mod tests {
         // As a script asks for it.
         let uri: Uri = "/picture?surface=s&things=1,b&width=512&region=".parse().unwrap();
         assert_eq!(asked(&uri), json!({"surface": "s", "things": [1, "b"], "width": 512}));
+        // Written as an address needs it: `#3`, a comma and a letter that is not ASCII.
+        let uri: Uri = "/measure?surface=caf%C3%A9&things=%233%2Cb".parse().unwrap();
+        assert_eq!(asked(&uri), json!({"surface": "café", "things": [3, "b"]}));
+        // A narrow, high region is fitted by its height, and the words say that scale.
+        let picture = Picture { mime: "image/png", base64: String::new() };
+        let region = Some(Rect::new(0.0, 0.0, 10.0, 10_000.0));
+        let shot = Shot { picture, surface: "s".into(), region, size: [16, 1280], theme: String::new() };
+        assert!(shot.words().ends_with("16x1280 pixels, 1 pixel = 7.81 units."), "{}", shot.words());
     }
 
     #[test]
@@ -524,5 +645,10 @@ mod tests {
         assert_eq!(measured(&hub, &json!({"things": [7]})).unwrap_err(), "there is no `#7` on surface `s`");
         assert_eq!(measured(&hub, &json!({"surface": "z"})).unwrap_err(), "there is no surface `z`");
         assert!(measured(&hub, &json!({"gap": "wide"})).is_err());
+        // Of a surface that is no longer in view, what the window said last is not what the person sees.
+        hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+        assert!(!hub.stage().shown.contains(&"s".to_owned()), "{:?}", hub.stage().shown);
+        let words = measured(&hub, &json!({"surface": "s"})).unwrap();
+        assert!(words.contains("\nView: unknown, no window has said what it shows."), "{words}");
     }
 }

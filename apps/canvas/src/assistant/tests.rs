@@ -2272,6 +2272,30 @@ async fn the_assistant_measures_and_moves_only_what_overlaps() {
 }
 
 #[tokio::test]
+async fn a_yes_to_a_picture_is_not_a_yes_to_one_of_a_canvas_opened_since() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[]).await;
+    tangled(&hub);
+    let (page, mut own) = Page::new();
+    let shows = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "fitted": true,
+        "frame": {"x": 0, "y": 0, "w": 800, "h": 600}});
+    hub.sight.keep(&page, serde_json::from_value(shows).unwrap());
+    assistant.say(say("how does it look"));
+    actor.receive().await;
+    actor.call("late", "canvas_picture", json!({})).await;
+    let ask = see(&mut viewport, "ask").await;
+    // Another canvas is opened while the question stands. It has a surface of the same name.
+    let other = crate::library::Opened { id: "other".into(), stage: hub.stage(), file: None, lock: None, tag: None };
+    hub.switch(other).unwrap();
+    authority.request(permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: "once".into() });
+    let (id, text, is_error) = actor.answer().await;
+    assert!(id == "late" && is_error && text.starts_with("The person opened another canvas since you asked"), "{text}");
+    // No page was asked to draw, and the numbers of the new canvas are not given for the old one either.
+    assert!(own.try_recv().is_err());
+    actor.call("late too", "canvas_measure", json!({})).await;
+    assert!(actor.answer().await.1.starts_with("The person opened another canvas since you asked"));
+}
+
+#[tokio::test]
 async fn the_person_is_asked_before_the_assistant_gets_a_picture() {
     let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[]).await;
     tangled(&hub);
@@ -2308,21 +2332,25 @@ async fn the_person_is_asked_before_the_assistant_gets_a_picture() {
     );
     assert_eq!(asked["scene"]["nodes"].as_array().unwrap().len(), 3);
     let (wide, high) = (asked["options"]["width"].clone(), asked["options"]["height"].clone());
-    let drawn = json!({"id": asked["id"], "mime": "image/png", "data": "aGVsbG8=", "width": wide, "height": high, "theme": "dark"});
+    let data = eyes::png_of(512, high.as_u64().unwrap() as u32);
+    let drawn =
+        json!({"id": asked["id"], "mime": "image/png", "data": data, "width": wide, "height": high, "theme": "dark"});
     eyes::rendered(&hub, &page, serde_json::from_value(drawn).unwrap());
     let answer = actor.receive().await;
     assert_eq!((&answer["id"], &answer["isError"]), (&json!("two"), &json!(false)));
     let content = answer["result"]["content"].as_array().unwrap();
-    assert_eq!(content[1], json!({"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}));
+    assert_eq!(content[1], json!({"type": "image", "data": data, "mimeType": "image/png"}));
     let text = content[0]["text"].as_str().unwrap();
     assert!(text.starts_with("Picture of `s` in the dark theme: region [") && text.contains(" 512x"), "{text}");
 
-    // Without a window there is nothing to wait for, and the assistant is pointed to the numbers.
+    // Without a window there is nothing to wait for and nobody to ask, and the assistant is pointed to the numbers.
     drop((page, own));
+    let none = "No picture: no window of the canvas is open, and only a window can draw one. canvas_measure gives the same in numbers.";
+    actor.call("blind", "canvas_picture", json!({})).await;
+    assert_eq!(actor.answer().await, ("blind".into(), none.into(), true));
     authority.set(Kind::Pictures, Decision::Allow);
     actor.call("three", "canvas_picture", json!({})).await;
     let (_, text, is_error) = actor.answer().await;
-    let none = "No picture: no window of the canvas is open, and only a window can draw one. canvas_measure gives the same in numbers.";
     assert_eq!((text.as_str(), is_error), (none, true));
     // What it asks for wrongly is said before anyone is asked to draw.
     actor.call("four", "canvas_picture", json!({"things": [1], "view": true})).await;

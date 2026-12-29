@@ -72,13 +72,26 @@ pub type Finished = (u64, Result<Reply, String>);
 /// answers with an error, so that the assistant never waits for nothing.
 pub struct Finish {
     call: Option<u64>,
+    /// The opening of the document, from `Hub::turn`, that the words were said to which this call answers.
+    turn: u64,
     finished: mpsc::UnboundedSender<Finished>,
     cancelled: Arc<AtomicBool>,
 }
 
 impl Finish {
-    pub(super) fn new(call: u64, finished: mpsc::UnboundedSender<Finished>, cancelled: Arc<AtomicBool>) -> Self {
-        Self { call: Some(call), finished, cancelled }
+    pub(super) fn new(
+        call: u64,
+        turn: u64,
+        finished: mpsc::UnboundedSender<Finished>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Self {
+        Self { call: Some(call), turn, finished, cancelled }
+    }
+
+    /// Which opening of a document the call is about. A tool that reads the open canvas compares it with `Hub::turn`,
+    /// so that a call that was allowed late does not answer about a canvas that was opened since.
+    pub fn turn(&self) -> u64 {
+        self.turn
     }
 
     pub fn done(mut self, result: Result<Reply, String>) {

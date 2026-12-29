@@ -615,8 +615,8 @@ mod tests {
         let answered = assistant::eyes::picture(&app.hub, "s", &Region::All, 512);
         let asked: Value = serde_json::from_str(&own.try_recv().unwrap()).unwrap();
         assert_eq!(asked["type"], "render");
-        let picture = json!({"type": "rendered", "id": asked["id"], "mime": "image/png", "data": "aGVsbG8=",
-            "width": 512, "height": 256, "theme": "light"});
+        let picture = json!({"type": "rendered", "id": asked["id"], "mime": "image/png",
+            "data": assistant::eyes::png_of(512, 256), "width": 512, "height": 256, "theme": "light"});
         send(&one, picture).unwrap();
         assert_eq!(answered.await.unwrap().unwrap().theme, "light");
         assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&other)));

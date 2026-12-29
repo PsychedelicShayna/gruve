@@ -78,7 +78,7 @@ Words count as an answer two seconds after the question appeared, because dictat
 NeoPi's own settings can still switch tools on that `--no-tools` leaves in, such as those for learning and memory. The canvas lays settings over them that switch these off, and does not rely on that: once NeoPi is ready it is asked which tools it has (`get_state`), and if there is one the canvas did not give it, or it does not say, the assistant is not started and the page says why.
 
 **What this cannot promise.**
-- So far only `paint` has tools. The other kinds are in the policy so that tools for them can be added; granting them changes nothing yet.
+- So far only `paint` and `pictures` have tools. The other kinds are in the policy so that tools for them can be added; granting them changes nothing yet.
 - `shell` can never be granted in part. Nothing confines a command once it runs: it can read files, reach the web and other sessions, and talk to the canvas itself. Allowing it means allowing everything.
 - Looking at this canvas has no switch, because the canvas is part of every message the assistant gets.
 - The canvas trusts every program on this machine that can reach its port. Such a program can answer the question as you would.
