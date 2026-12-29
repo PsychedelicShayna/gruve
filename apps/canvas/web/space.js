@@ -292,6 +292,22 @@ function engine() {
   }
 }
 
+/**
+ * How large the place is on which everything in space is drawn, as `[width, height]`, or nothing while there is none.
+ * It grows with the largest picture that is asked of it and does not get smaller by itself, so that two views of
+ * different sizes do not make it anew at every picture. Whoever draws something much larger than a window on it, such
+ * as an export in 4K, asks before and hands the answer to `shrink` afterwards.
+ */
+export const drawingSize = () => (gl ? [gl.canvas.width, gl.canvas.height] : null);
+
+/** Makes the place as small again as it was, or as small as a new one if there was none. It never makes it larger. */
+export function shrink(size) {
+  if (!gl) return;
+  const [wide, high] = size ?? [300, 150], { canvas } = gl;
+  if (canvas.width > wide) canvas.width = wide;
+  if (canvas.height > high) canvas.height = high;
+}
+
 function prepare(canvas, context) {
   const program = sources => {
     const made = context.createProgram();

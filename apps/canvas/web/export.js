@@ -333,7 +333,7 @@ async function page(scene, o) {
  * renderer's own, so `padding` does not count either.
  */
 async function space(scene, o) {
-  const { SpaceView } = await import('./space.js');
+  const { SpaceView, drawingSize, shrink } = await import('./space.js');
   const [width, height] = sides(o, SIZES['1080p']);
   const pixels = Math.min(width / 1440, height / 900), [w, h] = [width / pixels, height / pixels];
   const keep = scene.nodes.map(o.keys ? asked(new Set(o.keys)) : () => true);
@@ -344,6 +344,8 @@ async function space(scene, o) {
   if (o.keys) Object.assign(still.space, room(still));
   const canvas = (o.canvas ?? makeCanvas)(width, height), ctx = canvas.getContext('2d'), back = tone(o.background);
   const view = new SpaceView('export');
+  // All views in space draw on one place, which a picture in 4K makes far larger than the window needs it.
+  const before = drawingSize();
   try {
     view.update(still, 0, false);
     // The page keeps the bottom free for the conversation. Here it is a margin like the ones at the sides.
@@ -359,6 +361,7 @@ async function space(scene, o) {
     paintTitle(ctx, heading(o.title, pixels, 64 * pixels, width, o.measure), o.title);
   } finally {
     view.close();
+    shrink(before);
   }
   return toBlob(canvas, KINDS[o.format] ?? KINDS.png);
 }
