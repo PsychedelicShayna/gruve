@@ -191,18 +191,63 @@ impl Sight {
         news
     }
 
+    /// What the page whose view counts shows of this surface, if it has said.
+    pub fn report(&self, surface: &str) -> Option<Report> {
+        self.seen().reports().iter().find(|report| report.surface == surface).cloned()
+    }
+
+    /// The page whose view counts: the one whose person last spoke or typed, and before anyone did, or after that page
+    /// went, the one that reported last. `None` if no page that is still there has said what it shows.
+    pub fn viewer(&self) -> Option<Page> {
+        let seen = self.seen();
+        seen.speaker.clone().or_else(|| seen.pages.last().map(|(page, _)| page.clone()))
+    }
+
     /// For an assistant that has been told nothing yet.
     pub fn forget(&self) {
         self.seen().told.clear();
     }
+
+    /// Another document was opened. What the pages showed of the one before says nothing about this one, also where a
+    /// surface has the same name. The pages stay, and say anew what they show.
+    pub fn put_away(&self) {
+        let mut seen = self.seen();
+        seen.told.clear();
+        seen.pages.iter_mut().for_each(|(_, reports)| reports.clear());
+    }
 }
 
 /// How much of a thing a frame shows.
-#[derive(Clone, Copy, PartialEq)]
-enum Within {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Within {
     Full,
     Part,
     Not,
+}
+
+impl Within {
+    /// As it is said after a thing: `in full`, `in part`, `not in view`.
+    pub fn words(self) -> &'static str {
+        match self {
+            Within::Full => "in full",
+            Within::Part => "in part",
+            Within::Not => "not in view",
+        }
+    }
+}
+
+/// How much of what is drawn in `rect` a page with this report shows. `None` for a report without a frame, which is
+/// one of a scene in space.
+pub fn within(rect: &Rect, report: &Report) -> Option<Within> {
+    let frame = report.frame?;
+    let frame = Rect::new(frame.x, frame.y, frame.w, frame.h);
+    Some(match geometry::share(rect, &frame) {
+        // A view that fits itself shows everything, also what was painted after it reported.
+        _ if report.fitted => Within::Full,
+        share if share > 1.0 - EDGE => Within::Full,
+        share if share < EDGE && geometry::cover(rect, &frame) < EDGE => Within::Not,
+        _ => Within::Part,
+    })
 }
 
 /// A sentence about what a page shows of a surface, and whether the assistant would guess wrong without it.
@@ -219,20 +264,12 @@ fn describe(surface: &Surface, report: &Report) -> Option<(String, bool)> {
         let above = pitch.to_degrees();
         return Some((format!("The person sees `{id}` {side}, {above:.0}° above the floor."), moved));
     }
-    let (frame, zoom) = (report.frame?, report.zoom?);
-    let frame = Rect::new(frame.x, frame.y, frame.w, frame.h);
+    let zoom = report.zoom?;
     let scene = surface.module().paint(surface);
     // A link is in view as far as its ends are, and says nothing more.
     let numbered = |id: &str| surface.thing(id).filter(|thing| !thing.is_link()).map(|thing| thing.n);
-    let seen = |rect: &Rect| match geometry::share(rect, &frame) {
-        // A view that fits itself shows everything, also what was painted after it reported.
-        _ if report.fitted => Within::Full,
-        share if share > 1.0 - EDGE => Within::Full,
-        share if share < EDGE && geometry::cover(rect, &frame) < EDGE => Within::Not,
-        _ => Within::Part,
-    };
-    let mut things: Vec<(u32, Within)> =
-        geometry::of_things(&scene).into_iter().filter_map(|(id, rect)| Some((numbered(id)?, seen(&rect)))).collect();
+    let seen = |(id, rect): (&str, Rect)| Some((numbered(id)?, within(&rect, report)?));
+    let mut things: Vec<(u32, Within)> = geometry::of_things(&scene).into_iter().filter_map(seen).collect();
     if things.is_empty() {
         return None;
     }

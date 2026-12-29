@@ -54,7 +54,7 @@ Clicking something and saying "this" works here, too. The words then reach the a
 
 ## What the assistant may do
 
-Out of the box the assistant looks at this canvas and paints on it, and it asks before it gives you a picture of it. Nothing else. What more it may do is yours to set, one level for each kind of thing:
+Out of the box the assistant looks at this canvas and paints on it, asks before it takes a picture of it, and does nothing else. What more it may do is yours to set, one level for each kind of thing:
 
 | Kind | What it covers |
 | --- | --- |
@@ -63,6 +63,7 @@ Out of the box the assistant looks at this canvas and paints on it, and it asks 
 | `external` | data from outside, and the web |
 | `shell` | commands and files |
 | `messages` | messages to other agent sessions |
+| `pictures` | pictures of this canvas for the assistant |
 | `export` | a picture of this canvas for you: on your clipboard, or as a file in your downloads |
 
 A level is `allow`, `ask` or `deny`. `--grant KIND=LEVEL` sets one at the start, and it is kept with your settings, in `$XDG_CONFIG_HOME/gruve/canvas-permissions.json`, never beside a drawing. With `--no-file` nothing is read or kept. A file that cannot be read grants nothing beyond painting and is left as it is: the page says so, what you change lasts until the canvas ends, and saying **reset permissions** starts afresh and writes over the file.
@@ -84,7 +85,7 @@ Words answer only the question that was on the screen when they began. The page 
 NeoPi's own settings can still switch tools on that `--no-tools` leaves in, such as those for learning and memory. The canvas lays settings over them that switch these off, and does not rely on that: once NeoPi is ready it is asked which tools it has (`get_state`), and if there is one the canvas did not give it, or it does not say, the assistant is not started and the page says why.
 
 **What this cannot promise.**
-- So far only `paint` has tools. The other kinds are in the policy so that tools for them can be added; granting them changes nothing yet.
+- So far only `paint`, `pictures` and `export` have tools. The other kinds are in the policy so that tools for them can be added; granting them changes nothing yet.
 - `shell` can never be granted in part. Nothing confines a command once it runs: it can read files, reach the web and other sessions, and talk to the canvas itself. Allowing it means allowing everything.
 - Looking at this canvas has no switch, because the canvas is part of every message the assistant gets.
 - The canvas trusts every program on this machine that can reach its port. Such a program can answer the question as you would, and change a grant as the settings do.
@@ -106,7 +107,7 @@ NeoPi's own settings can still switch tools on that `--no-tools` leaves in, such
 
 **Things stay where they are.** New things are fitted in around the old ones. Only a person, or a request to tidy up, moves what has been placed.
 
-**The assistant is a separate process.** NeoPi runs without its coding tools and speaks RPC over its standard input and output ([`assistant/`](src/assistant)). The canvas gives it its tools from a small list ([`assistant/tools.rs`](src/assistant/tools.rs)): `canvas_paint` takes edits, and `canvas_look` returns the canvas in words.
+**The assistant is a separate process.** NeoPi runs without its coding tools and speaks RPC over its standard input and output ([`assistant/`](src/assistant)). The canvas gives it its tools from a small list ([`assistant/tools.rs`](src/assistant/tools.rs)): `canvas_paint` takes edits, and `canvas_look` returns the canvas in words. `canvas_measure` gives exact places from the layout the server computes ([`measure.rs`](src/measure.rs)): where each thing is drawn, which movable things overlap or stand closer than a gap, how far one has to go to be clear, and what of it the person has in view. `canvas_picture` gives a picture of a surface, a region, some things or the person's view ([`assistant/eyes.rs`](src/assistant/eyes.rs)). The server cannot draw, so it sends the scene to the window whose person last spoke or typed, which draws it off-screen in its own theme and sends back a PNG. With no window open, or none that answers within six seconds, the assistant is told at once that there is no picture and is pointed to the numbers. A picture is refused unless it is a PNG of the size asked for, from the window that was asked, for the canvas that is still open.
 
 **You see it paint.** Tool calls arrive piece by piece, and each edit shows as soon as it has been written. Until the call is complete this is only a draft: it is not saved, cannot be undone, and disappears if the call turns out to be wrong or you say stop.
 
@@ -163,7 +164,7 @@ Right-click a thing for a picture of it: *Copy as a picture* or *Save as a pictu
 
 Drop a picture on a board or a sketch, or paste one, and it becomes a thing like any other, with a number and a place. PNG, JPEG, WebP and GIF are taken, up to 12 MB each, and told by their bytes; anything else is refused, SVG too, because it can carry script. The assistant can show a picture again or move and size it, but it cannot bring one in.
 
-For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `GET /session` the assistant's model and what else it offers, `POST /edit` applies edits, and `POST /say` speaks to the assistant. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
+For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `GET /session` the assistant's model and what else it offers, `POST /edit` applies edits, and `POST /say` speaks to the assistant. `GET /measure?surface=&things=a,3&gap=` gives what `canvas_measure` answers, and `GET /picture?surface=&things=&region=x,y,w,h&view=1&width=` a picture as JSON with the PNG in base64, drawn by an open window. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
 
 ## Several canvases
 

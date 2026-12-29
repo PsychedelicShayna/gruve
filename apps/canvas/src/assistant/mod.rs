@@ -4,6 +4,7 @@ pub mod chat_tools;
 mod chunks;
 mod draft;
 pub mod export;
+pub mod eyes;
 mod instant;
 mod live;
 pub mod models;
@@ -904,6 +905,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         match self.host.authority.authorize(operation, &resource) {
             Decision::Allow => return self.carry_out(id, &tool, arguments, begun),
             Decision::Deny => self.reply(id, Err(refusal(operation))),
+            // Nobody is asked about a picture that no window could draw.
+            Decision::Ask if tool == eyes::PICTURE && !eyes::window(&self.hub) => {
+                self.reply(id, Err(eyes::no_window()));
+            }
+            // Nor about one of a canvas that was put away since, which would be refused after the answer anyway.
+            Decision::Ask if tool == eyes::PICTURE && begun.1 != self.hub.turn() => {
+                self.reply(id, Err(eyes::PUT_AWAY.into()));
+            }
             Decision::Ask => {
                 let stops = self.host.authority.stops();
                 let allowed = self.host.authority.ask_since(stops, operation, &resource);

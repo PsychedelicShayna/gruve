@@ -11,13 +11,14 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import { answer as picture } from './eyes.js';
 import { permissions } from './permissions.js';
 import { models } from './models.js';
 import { canvasRows } from './canvas-rows.js';
 import { numbers } from './numbers.js';
 import { voiceControls } from './voice-controls.js';
 import { mute } from './mute.js';
-import { pictures } from './export.js';
+import { pictures, render } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
@@ -55,6 +56,7 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
+    if (message.type === 'render') return void picture(message, send, render, () => document.documentElement.style.colorScheme);
     if (controls.hear(message) || models.hear(message)) return;
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
@@ -153,6 +155,8 @@ function update(message) {
     views.forEach(view => view.close());
     views.clear();
     if (doc !== undefined) { talk.wait(); returned.moved(); }
+    // The server has dropped what this page showed of the other canvas, so it is told anew.
+    sight.forget();
   }
   doc = message.doc;
   home.stage(message);
