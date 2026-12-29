@@ -720,3 +720,23 @@ test('Permissions is a folded part above Runtime, whose line says how it stands,
   expect([mine.body.contains(document.activeElement), document.activeElement.textContent]).toEqual([true, 'Allow']);
   controls.close();
 });
+
+test('the line of Runtime names the model that answers now, and not the one the run began with', async () => {
+  await import('./runtime.js');
+  const { models } = await import('./models.js');
+  const began = more => controls.hear(settings({ values: { ...settings().values, assistant: '/bin/assistant', model: 'provider/luna', ...more } }));
+  // Until the assistant has said what it runs, the line has what the run was started with.
+  models.hear({ type: 'models', now: null });
+  began();
+  controls.open();
+  const line = () => part('runtime').line.textContent;
+  expect(line()).toBe('provider/luna \u00b7 low \u00b7 no voice \u00b7 port 8790');
+  // After a change, by a click or by voice, the settings still say Luna: that is for the next start.
+  models.hear({ type: 'models', now: { entry: 'sol', name: 'Sol', serving: 'standard', effort: 'high' } });
+  controls.refresh();
+  expect(line()).toBe('Sol \u00b7 high thinking \u00b7 no voice \u00b7 port 8790');
+  began({ assistant: null });
+  expect(line()).toBe('no assistant \u00b7 no voice \u00b7 port 8790');
+  models.hear({ type: 'models', now: null });
+  controls.close();
+});
