@@ -183,7 +183,7 @@ impl State {
             "live": self.dragging.is_some(),
             "shown": shown.collect::<Vec<_>>(),
             "surfaces": all.collect::<Vec<_>>(),
-            "trail": self.trail.told(&self.doc, &self.stage),
+            "trail": self.trail.told_over(&self.doc, &self.stage, stage),
         })
         .to_string()
         .into()

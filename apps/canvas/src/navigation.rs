@@ -136,11 +136,25 @@ impl Trail {
     }
 
     /// For the pages: what the nearest place each way is called.
+    #[cfg(test)]
     pub fn told(&self, doc: &str, stage: &Stage) -> Value {
+        self.told_over(doc, stage, stage)
+    }
+
+    /// The same while the pages show `picture` instead of what is kept. Back says where `go` would lead from there.
+    pub fn told_over(&self, doc: &str, stage: &Stage, picture: &Stage) -> Value {
         let nearest =
             |places: &[Place]| places.iter().rev().find(|place| place.reachable(doc, stage)).map(|p| p.title.clone());
-        json!({"back": nearest(&self.back), "forward": nearest(&self.forward)})
+        let kept = drafted_away(stage, picture).then(|| Place::of(doc, stage).title);
+        json!({"back": kept.or_else(|| nearest(&self.back)), "forward": nearest(&self.forward)})
     }
+}
+
+/// What the assistant is still writing has changed the view, and nothing of that is kept yet. Then back is what is
+/// kept, if the picture still has all of it: a draft that closes a surface would only take it out of view again.
+fn drafted_away(kept: &Stage, picture: &Stage) -> bool {
+    let there = kept.shown.iter().all(|id| picture.surface(id).is_some());
+    !kept.shown.is_empty() && picture.shown != kept.shown && there
 }
 
 fn put(places: &mut Vec<Place>, place: Place) {
@@ -168,10 +182,10 @@ pub fn go(hub: &Hub, to: Go) -> Result<(), String> {
             return hub.show(&[id]);
         }
     };
-    // What the assistant is still writing has changed the view, and nothing of that is kept yet. Back is what is kept.
-    let kept = hub.stage().shown;
-    if back && !kept.is_empty() && hub.view() != kept {
-        return hub.show(&kept);
+    // Back from what is only written yet is what is kept. It takes nothing from the trail.
+    let kept = hub.stage();
+    if back && drafted_away(&kept, &hub.picture()) {
+        return hub.show(&kept.shown);
     }
     let mut forgot = false;
     loop {
@@ -195,6 +209,8 @@ pub fn go(hub: &Hub, to: Go) -> Result<(), String> {
                 // It is still there, and so is the way to it: only not now.
                 Err(problem) => {
                     hub.trail(|trail, _, _| trail.held(back, place));
+                    // The pages may have been told the trail with the step in it, or without a place that is gone.
+                    hub.retell();
                     return Err(problem.text());
                 }
             }
@@ -360,10 +376,11 @@ mod tests {
         hub.edit(&[board("b", "Budget")]).unwrap();
         assert_eq!(trail(&hub), json!({"back": "Form", "forward": null}));
         stay(&hub);
-        // What the assistant only writes yet is no place.
+        // What the assistant only writes yet is no place. While it shows, back is what is kept.
         hub.draft(vec![crate::hub::Written { call: hub.begin(), turn: hub.turn(), edits: vec![board("c", "Plan")] }]);
-        assert_eq!(trail(&hub), json!({"back": "Form", "forward": null}));
+        assert_eq!(trail(&hub), json!({"back": "Budget", "forward": null}));
         hub.draft(vec![]);
+        assert_eq!(trail(&hub), json!({"back": "Form", "forward": null}));
         assert_eq!(go(&hub, Go::Back), Ok(()));
         assert_eq!(hub.stage().shown, ["a"]);
         assert_eq!(trail(&hub), json!({"back": null, "forward": "Budget"}));
@@ -424,9 +441,17 @@ mod tests {
         // Another canvas has the one in between open.
         let path = folder.join("canvases").join(format!("{second}.json"));
         let lock = crate::hub::lock(&path).unwrap();
+        let (_, mut told) = hub.watch();
         let problem = go(&hub, Go::Back).unwrap_err();
         assert!(problem.starts_with("That canvas is open somewhere else"), "{problem}");
         assert_eq!(trail(&hub), json!({"back": "Trip", "forward": null}));
+        // A page that listens is told the trail as it is again, whatever it heard on the way.
+        let mut last = None;
+        while let Ok(message) = told.try_recv() {
+            let message = serde_json::from_str::<Value>(&message).unwrap();
+            last = if message["type"] == "stage" { Some(message) } else { last };
+        }
+        assert_eq!(last.unwrap()["trail"], json!({"back": "Trip", "forward": null}));
         drop(lock);
         assert_eq!(go(&hub, Go::Back), Ok(()));
         assert_eq!(hub.doc().0, second);
@@ -447,10 +472,29 @@ mod tests {
         assert_eq!(hub.view(), ["b"]);
         assert_eq!(go(&hub, Go::Surface(3)), Ok(()));
         assert_eq!(hub.view(), ["c"]);
-        // Back from what is only written yet is what is kept. It takes nothing from the trail.
+        // Back from what is only written yet is what is kept, and that is what the pages call it. It takes nothing
+        // from the trail.
+        assert_eq!(trail(&hub), json!({"back": "Budget", "forward": null}));
         assert_eq!(go(&hub, Go::Back), Ok(()));
         assert_eq!((hub.view(), hub.stage().shown), (vec!["b".to_owned()], vec!["b".to_owned()]));
         assert_eq!(trail(&hub), json!({"back": "Form", "forward": null}));
+    }
+
+    #[test]
+    fn back_passes_over_what_is_kept_when_the_assistant_is_closing_it() {
+        let hub = Hub::open(None).unwrap();
+        hub.edit(&[board("a", "Form"), board("b", "Budget"), board("c", "Plan")]).unwrap();
+        hub.show(&["a".into()]).unwrap();
+        stay(&hub);
+        hub.show(&["b".into()]).unwrap();
+        stay(&hub);
+        let close = vec![json!({"op": "close", "surface": "b"}), json!({"op": "show", "surfaces": ["c"]})];
+        hub.draft(vec![crate::hub::Written { call: hub.begin(), turn: hub.turn(), edits: close }]);
+        assert_eq!(hub.view(), ["c"]);
+        // Budget is kept, but the picture has it no more: going there would show Plan again and call that done.
+        assert_eq!(trail(&hub), json!({"back": "Form", "forward": null}));
+        assert_eq!(go(&hub, Go::Back), Ok(()));
+        assert_eq!(hub.view(), ["a"]);
     }
 
     #[test]
