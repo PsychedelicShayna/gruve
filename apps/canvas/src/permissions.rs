@@ -177,6 +177,19 @@ impl Operation {
     }
 }
 
+/// What opening this canvas is called in a question: by its title, which is what a person knows it by, and with the
+/// name of its file only if another canvas has the same title. `None` for a name that is no canvas, which is asked
+/// about as it was given.
+fn opening(hub: &Hub, id: &str) -> Option<String> {
+    let list = hub.library().read(hub);
+    let canvases: Vec<&Value> =
+        list["canvases"].as_array()?.iter().filter(|canvas| canvas["problem"].is_null()).collect();
+    let title = canvases.iter().find(|canvas| canvas["id"] == id)?["title"].as_str()?;
+    let twice = canvases.iter().filter(|canvas| canvas["title"] == title).count() > 1;
+    let file = hub.library().file_name(id).filter(|_| twice).map(|file| format!(" ({})", shown(&file)));
+    Some(format!("open the canvas \u{201c}{}\u{201d}{}", shown(title), file.unwrap_or_default()))
+}
+
 /// A resource as a person reads it: all of it, with a mark for every character that would not show. A yes is for what
 /// the question says, so nothing may be left out of it.
 fn shown(resource: &str) -> String {
@@ -399,11 +412,17 @@ struct Question {
     /// Since when a person can see it. Only the first one is shown.
     since: Option<Instant>,
     waiting: oneshot::Sender<Verdict>,
+    /// What the question calls the resource, if a person knows it by another name: a canvas by its title. The yes is
+    /// still for the resource.
+    called: Option<String>,
 }
 
 impl Question {
     fn message(&self) -> Value {
-        let text = self.operation.question(&self.resource);
+        let text = match &self.called {
+            Some(called) => format!("May the assistant {called}?"),
+            None => self.operation.question(&self.resource),
+        };
         json!({"type": "ask", "id": self.id, "kind": self.operation.kind(), "text": text})
     }
 }
@@ -544,6 +563,8 @@ impl Authority {
     /// together with putting the question, so none can fall between the two: the call is stopped and nothing is shown.
     pub fn ask_since(&self, stops: u64, operation: Operation, resource: &str) -> oneshot::Receiver<Verdict> {
         let (waiting, answered) = oneshot::channel();
+        // Read before the lock is taken: it looks at the files of the library.
+        let called = (operation == Operation::OpenCanvas).then(|| opening(&self.hub, resource)).flatten();
         let mut state = self.state();
         if state.stops != stops {
             let _ = waiting.send(Verdict::Stopped);
@@ -555,7 +576,7 @@ impl Authority {
         }
         state.asked += 1;
         let (id, resource) = (state.asked, resource.to_owned());
-        state.questions.push_back(Question { id, operation, resource, since: None, waiting });
+        state.questions.push_back(Question { id, operation, resource, since: None, waiting, called });
         self.advance(&mut state);
         answered
     }

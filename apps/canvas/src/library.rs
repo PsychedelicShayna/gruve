@@ -167,6 +167,11 @@ impl Library {
         is_id(id).then(|| self.folder().map(|folder| folder.join(format!("{id}.json")))).flatten()
     }
 
+    /// The name of a document's file, to tell two documents of the same title apart.
+    pub fn file_name(&self, id: &str) -> Option<String> {
+        Some(self.path(id)?.file_name()?.to_string_lossy().into_owned())
+    }
+
     /// The documents that have a file, the one changed last first.
     fn files(&self) -> Vec<(String, PathBuf, SystemTime)> {
         let mut files = Vec::new();

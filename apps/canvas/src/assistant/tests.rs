@@ -2899,9 +2899,11 @@ async fn an_assistant_that_may_lists_the_canvases_and_opens_one_and_paints_there
     assert!(!is_error && text.starts_with("That canvas is open already."), "{text}");
     actor.finish(&first).await;
 
-    // What the person says next is said to the canvas that is open now, and is painted there.
+    // What the person says next is said to the canvas that is open now, and is painted there. The assistant opened
+    // it, so it is not told that the person did.
     assistant.say(say("add a note"));
-    actor.receive().await;
+    let next = actor.receive().await;
+    assert!(!next["message"].as_str().unwrap().contains("opened another canvas"), "{next}");
     // It may still have been busy when they were said. Then it answers them from where it has read them.
     actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
     actor.call("next", "canvas_paint", paint("next")).await;
@@ -2935,6 +2937,8 @@ async fn an_answer_follows_only_a_canvas_it_opened_itself_and_still_needs_leave_
     // to the canvas it opened, and not to whatever is open.
     assistant.say(say("open the trip and add a note"));
     let second = actor.receive().await;
+    // An opening that the person made is still news.
+    assert!(second["message"].as_str().unwrap().contains("The person opened another canvas, `Budget`."), "{second}");
     actor.send(heard.clone()).await;
     actor.call("open", "canvas_open", json!({"canvas": trip})).await;
     assert!(!actor.answer().await.2);
@@ -3042,15 +3046,28 @@ async fn the_person_is_asked_before_the_assistant_opens_a_canvas_and_a_no_leaves
     actor.call("open", "canvas_open", json!({"canvas": "main"})).await;
     let ask = see(&mut viewport, "ask").await;
     assert_eq!(ask["kind"], "canvases");
+    // The question names the canvas as the person knows it, by its title and not by the name of its file.
+    assert_eq!(ask["text"], "May the assistant open the canvas \u{201c}Budget\u{201d}?");
     assert_eq!(hub.doc().0, trip);
     authority.request(permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: "no".into() });
     let (_, text, is_error) = actor.answer().await;
     assert_eq!((text.as_str(), is_error), (DECLINED, true));
     assert_eq!(hub.doc().0, trip);
     assert_eq!(see(&mut viewport, "ask").await["done"], true);
+    // A name that is no canvas is asked about as it was given.
+    actor.call("unknown", "canvas_open", json!({"canvas": "nothing"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"], "May the assistant open the canvas \u{201c}nothing\u{201d}?");
+    authority.request(permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: "no".into() });
+    actor.answer().await;
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+    // Two canvases with one title are told apart by their files, and only then.
+    let renamed = json!({"op": "open", "surface": "t", "module": "board", "title": "Budget"});
+    hub.edit(&[renamed, json!({"op": "close", "surface": "s"})]).unwrap();
     // And a yes opens it.
     actor.call("again", "canvas_open", json!({"canvas": "main"})).await;
     let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"], "May the assistant open the canvas \u{201c}Budget\u{201d} (canvas.json)?");
     authority.request(permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: "once".into() });
     assert!(!actor.answer().await.2);
     assert_eq!(hub.doc().0, "main");

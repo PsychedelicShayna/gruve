@@ -495,6 +495,15 @@ impl Hub {
         doc.is_none_or(|doc| doc == state.doc).then_some(state.turn)
     }
 
+    /// The assistant opened this document itself, with its own tool, which told it so. The news that another canvas
+    /// was opened is for an opening it did not make. `turn` is the opening it led to: a later one is not meant.
+    pub fn led(&self, turn: u64) {
+        let mut state = self.state();
+        if state.turn == turn {
+            state.opened = None;
+        }
+    }
+
     /// Shows calls that the assistant is still writing, or stops showing them.
     pub fn draft(&self, calls: Vec<Written>) {
         let mut state = self.state();
@@ -1638,6 +1647,14 @@ mod tests {
         assert_eq!(news(&hub), ["The person sees `o`."]);
         // The other canvas is put away with all that belonged to it.
         assert!(!hub.step(true));
+        // An opening that the assistant made itself, with its tool, is no news of what the person did.
+        hub.switch(Opened { id: "third".into(), ..another("Third") }).unwrap();
+        hub.led(hub.turn() - 1);
+        assert!(news(&hub).concat().contains("The person opened another canvas, `Third`."));
+        hub.switch(another("Other")).unwrap();
+        hub.led(hub.turn());
+        let heard = news(&hub);
+        assert!(!heard.concat().contains("opened another canvas") && heard.concat().contains("board"), "{heard:?}");
     }
 
     #[test]

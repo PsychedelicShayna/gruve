@@ -97,6 +97,8 @@ pub fn opened(host: &Host, arguments: &Value, may: impl FnOnce(u64) -> bool) -> 
         Ok(Came::Led(turn, title)) => {
             // Home has done what it was there for, as when the person opens one.
             host.hub.tell(json!({"type": "do", "what": "no-home"}));
+            // It reads below what is on that canvas, so the news that someone opened it is not for it.
+            host.hub.led(turn);
             let look = host.hub.look();
             // Openings only count up, so what was read is of this one if it is still the one that is there.
             if host.hub.turn() != turn {
