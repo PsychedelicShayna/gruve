@@ -436,18 +436,16 @@ const fileName = (title, format, size) => `${(title || 'canvas').toLowerCase().r
  * view. `download: false` keeps it from being saved as a file. Everything else goes to `render`: `keys`, `crop`,
  * `width`, `height`, `padding`, `background`.
  *
- * A scene in space is seen as it was set up, like every other export. `turned: true` shows it from where the person has
- * turned it to in this window.
+ * A flat surface is exported whole and fitted, wherever the camera of the window is. A scene in space is exported as the
+ * person has turned it in this window, which is what they are looking at. `turned: false` shows it as it was set up.
  */
-export async function exportCanvas({ format = 'png', size = '1080p', surface, download = true, turned = false, ...more } = {}) {
+export async function exportCanvas({ format = 'png', size = '1080p', surface, download = true, turned = true, ...more } = {}) {
   const found = stage?.shown.find(s => surface === undefined || s.id === surface);
   if (!found || !found.scene.nodes.length) {
     tell('There is nothing to export yet.', 3000);
     return null;
   }
-  let { scene } = found;
-  const aim = turned && views?.get(found.id)?.aim;
-  if (scene.space && aim?.yaw !== undefined) scene = { ...scene, space: { ...scene.space, view: [aim.yaw, aim.pitch] } };
+  const scene = turned ? asTurned(found.scene, views?.get(found.id)) : found.scene;
   // A part of the surface is not the surface, so it does not carry its title.
   const options = { format, title: more.keys || more.crop ? undefined : found.title || undefined, ...more };
   if (format !== 'svg' && format !== 'html' && !more.width && !more.height) {
@@ -471,6 +469,16 @@ export async function exportCanvas({ format = 'png', size = '1080p', surface, do
     tell(`That could not be exported. ${error.message}`, 7000);
     return null;
   }
+}
+
+/**
+ * The scene as the view of a window shows it: a scene in space from where it has been turned to there. A flat scene is
+ * the same from everywhere, and so is one that no view has shown yet.
+ */
+export function asTurned(scene, view) {
+  const aim = view?.aim;
+  if (!scene.space || !Number.isFinite(aim?.yaw) || !Number.isFinite(aim?.pitch)) return scene;
+  return { ...scene, space: { ...scene.space, view: [aim.yaw, aim.pitch] } };
 }
 
 const STYLE = `

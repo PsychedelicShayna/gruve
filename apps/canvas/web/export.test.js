@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
 const { setTheme } = await import('./palette.js');
-const { SIZES, extent, layout, pending, picked, pictures, render, room } = await import('./export.js');
+const { SIZES, asTurned, extent, layout, pending, picked, pictures, render, room } = await import('./export.js');
 setTheme('dark');
 
 const words = (text, more = {}) => ({ shape: 'text', at: [-60, -10], lines: [text], size: 16, leading: 1.3, weight: 500, font: 'body', fill: 'ink', align: 'left', ...more });
@@ -323,6 +323,18 @@ test('a picture that the canvas has lost is a frame with a stroke through it, as
   } finally {
     stand.done();
   }
+});
+
+test('a scene in space is exported as the window has turned it, and a flat one as it is', () => {
+  const scene = { nodes: [], space: { view: [0.6, 0.4], turn: true, spots: [] } };
+  // What the person looks at: the way the view faces now, not the way the scene was set up.
+  expect(asTurned(scene, { aim: { yaw: 2.5, pitch: 0.1, far: 9 } }).space).toEqual({ view: [2.5, 0.1], turn: true, spots: [] });
+  expect(scene.space.view).toEqual([0.6, 0.4]);
+  // Before a view has shown it there is nothing to follow.
+  expect(asTurned(scene, undefined)).toBe(scene);
+  expect(asTurned(scene, { aim: {} })).toBe(scene);
+  // A flat surface stays whole and fitted, wherever the camera of the window is.
+  expect(asTurned(board, { aim: { x: 900, y: 900, zoom: 4, yaw: 1, pitch: 1 } })).toBe(board);
 });
 
 test('the room of a scene in space is the room of the bodies that are in it', () => {
