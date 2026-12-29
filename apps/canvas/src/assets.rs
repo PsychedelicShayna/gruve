@@ -92,8 +92,8 @@ impl fmt::Display for Refused {
     }
 }
 
-/// What kind of picture these bytes begin, and how large it is. `None` for anything else, also for a picture whose
-/// size cannot be read or is not sensible.
+/// What kind of picture these bytes begin, and how large it is as a browser shows it. `None` for anything else, also
+/// for a picture whose size cannot be read or is not sensible.
 pub fn inspect(bytes: &[u8]) -> Option<(Format, [u32; 2])> {
     let be16 = |at: usize| Some(u32::from(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?)));
     let le16 = |at: usize| Some(u32::from(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?)));
@@ -117,6 +117,7 @@ pub fn inspect(bytes: &[u8]) -> Option<(Format, [u32; 2])> {
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         // A chain of segments. One of the frame headers says the size.
         let mut at = 2;
+        let mut turned = false;
         loop {
             if *bytes.get(at)? != 0xff {
                 return None;
@@ -129,9 +130,18 @@ pub fn inspect(bytes: &[u8]) -> Option<(Format, [u32; 2])> {
                 // The picture itself begins, or the file ends, without a size.
                 0xd9 | 0xda => return None,
                 0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
-                    break (Format::Jpeg, [be16(at + 7)?, be16(at + 5)?]);
+                    let (wide, high) = (be16(at + 7)?, be16(at + 5)?);
+                    break (Format::Jpeg, if turned { [high, wide] } else { [wide, high] });
                 }
-                _ => at += 2 + be16(at + 2)? as usize,
+                _ => {
+                    let next = at + 2 + be16(at + 2)? as usize;
+                    // A camera held upright stores the picture lying down and says so. A browser shows it upright.
+                    if marker == 0xe1 && bytes.get(at + 4..at + 10) == Some(b"Exif\0\0") {
+                        let within = bytes.get(at + 10..next.min(bytes.len())).unwrap_or_default();
+                        turned = matches!(orientation(within), Some(5..=8));
+                    }
+                    at = next;
+                }
             }
         }
     } else {
@@ -139,6 +149,24 @@ pub fn inspect(bytes: &[u8]) -> Option<(Format, [u32; 2])> {
     };
     let [wide, high] = found.1;
     (wide > 0 && high > 0 && u64::from(wide) * u64::from(high) <= MAX_PIXELS).then_some(found)
+}
+
+/// Which way up a picture is, according to the description a camera wrote into it: 1 to 8, as EXIF counts them.
+fn orientation(tiff: &[u8]) -> Option<u16> {
+    let little = match tiff.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let short = |at: usize| {
+        let two: [u8; 2] = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if little { u16::from_le_bytes(two) } else { u16::from_be_bytes(two) })
+    };
+    let long = |at: usize| Some(if little { short(at)? as usize } else { short(at + 2)? as usize });
+    // Offsets beyond 64 KB cannot be in a segment, so the low half of one is all of it.
+    let list = long(4)?;
+    let mut entries = (0..usize::from(short(list)?)).map(|i| list + 2 + i * 12);
+    short(entries.find(|&entry| short(entry) == Some(0x0112))? + 8)
 }
 
 /// Whether a text can be the name of a picture. Names become file names, so nothing else may get through.
@@ -375,6 +403,23 @@ pub mod samples {
         bytes
     }
 
+    /// As a camera writes it that was held another way up: `orientation` is what EXIF calls it, 1 to 8.
+    pub fn jpeg_turned(wide: u16, high: u16, orientation: u8, little: bool) -> Vec<u8> {
+        let mut bytes = vec![0xff, 0xd8, 0xff, 0xe1, 0, 34];
+        bytes.extend(b"Exif\0\0");
+        if little {
+            bytes.extend(b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0");
+            bytes.extend([orientation, 0, 0, 0]);
+        } else {
+            bytes.extend(b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01");
+            bytes.extend([0, orientation, 0, 0]);
+        }
+        bytes.extend([0, 0, 0, 0, 0xff, 0xc0, 0, 11, 8]);
+        bytes.extend(high.to_be_bytes());
+        bytes.extend(wide.to_be_bytes());
+        bytes
+    }
+
     pub fn webp(wide: u32, high: u32) -> Vec<u8> {
         let mut bytes = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0".to_vec();
         bytes.extend(&(wide - 1).to_le_bytes()[..3]);
@@ -409,6 +454,22 @@ mod tests {
         assert_eq!(inspect(&samples::gif(32, 16)), Some((Format::Gif, [32, 16])));
         assert_eq!(inspect(&samples::jpeg(4000, 3000)), Some((Format::Jpeg, [4000, 3000])));
         assert_eq!(inspect(&samples::webp(1200, 800)), Some((Format::WebP, [1200, 800])));
+    }
+
+    #[test]
+    fn a_photo_that_was_taken_upright_is_as_large_as_it_is_shown() {
+        for little in [false, true] {
+            for upright in 5..=8 {
+                assert_eq!(inspect(&samples::jpeg_turned(4000, 3000, upright, little)).unwrap().1, [3000, 4000]);
+            }
+            for lying in 1..=4 {
+                assert_eq!(inspect(&samples::jpeg_turned(4000, 3000, lying, little)).unwrap().1, [4000, 3000]);
+            }
+        }
+        // A description that is cut off or says nonsense changes nothing.
+        let mut odd = samples::jpeg_turned(4000, 3000, 6, false);
+        odd[16..20].copy_from_slice(&[0xff; 4]);
+        assert_eq!(inspect(&odd).unwrap().1, [4000, 3000]);
     }
 
     #[test]
