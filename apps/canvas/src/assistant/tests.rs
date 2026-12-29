@@ -2253,10 +2253,12 @@ async fn the_assistant_measures_and_moves_only_what_overlaps() {
     let (_, text, is_error) = actor.answer().await;
     assert!(!is_error && text.contains("\nOverlaps: #1 and #2 by "), "{text}");
     assert!(!text.contains("#3 and") && !text.contains("and #3"), "{text}");
-    // It moves the second card as far along x as it was told, and no other.
-    let clear = text.split("clear after ").nth(1).and_then(|rest| rest.split(' ').next()).unwrap();
-    let clear: f32 = clear.parse().unwrap();
-    let edits = json!([{"op": "set", "id": "b", "at": [30.0 + clear + 1.0, 0]}]);
+    // It moves the one card that is named to the free place it was given, exactly as that was written.
+    let free = text.split("free: #").nth(1).and_then(|rest| rest.split(']').next()).unwrap();
+    let (n, at) = free.split_once(" at:[").unwrap();
+    let at: Vec<f32> = at.split(',').map(|side| side.parse().unwrap()).collect();
+    assert_eq!(n, "2", "{text}");
+    let edits = json!([{"op": "set", "id": "b", "at": at}]);
     actor.call("move", "canvas_paint", json!({"surface": "s", "edits": edits})).await;
     let (_, text, is_error) = actor.answer().await;
     assert!(!is_error, "{text}");

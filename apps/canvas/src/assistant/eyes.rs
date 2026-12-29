@@ -257,7 +257,7 @@ fn no_picture(why: &str) -> String {
 pub fn measure_tool() -> ToolSpec {
     ToolSpec {
         name: MEASURE,
-        description: "Exact places and sizes of the things on a surface, which of them overlap or stand too close, and what the person has in view. Call it before you move, align or space things out, and when asked to untangle: then move only what it names, with `set` and `at`. `tidy` would arrange everything anew and lose the person's own arrangement.",
+        description: "Exact places and sizes of the things on a surface, which of them overlap or stand too close, and what the person has in view. Call it before you move, align or space things out, and when asked to untangle: then move only what it names, with `set` and `at`, best to the `free` place it gives, and measure again until nothing is left. `tidy` would arrange everything anew and lose the person's own arrangement.",
         parameters: json!({
             "type": "object",
             "properties": {

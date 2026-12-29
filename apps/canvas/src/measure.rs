@@ -52,6 +52,9 @@ pub struct Pair {
     pub apart: f32,
     /// How far one of them has to go along x, or along y, until `gap` lies between them.
     pub clear: [f32; 2],
+    /// The nearest place for one of the two, by its number and its new `at`, where it is `gap` clear of everything
+    /// that can be moved, as things stand now. `None` if a single straight move of one of them finds no such place.
+    pub free: Option<(u32, [f32; 2])>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,11 +112,12 @@ pub fn measure(
             let into = [a.right().min(b.right()) - a.x.max(b.x), a.bottom().min(b.bottom()) - a.y.max(b.y)];
             // The shorter of the two ways apart along an axis: one of them goes left or right, up or down.
             let clear = [(a.right() - b.x).min(b.right() - a.x) + gap, (a.bottom() - b.y).min(b.bottom() - a.y) + gap];
-            let pair = Pair { a: one.n, b: other.n, overlap: [0.0; 2], apart: 0.0, clear };
+            let pair = Pair { a: one.n, b: other.n, overlap: [0.0; 2], apart: 0.0, clear, free: None };
+            let free = || free((one, a), (other, b), gap, &placed);
             if into[0] > 0.0 && into[1] > 0.0 {
-                overlaps.push(Pair { overlap: into, ..pair });
+                overlaps.push(Pair { overlap: into, free: free(), ..pair });
             } else if a.grow(gap).overlaps(b) {
-                close.push(Pair { apart: (-into[0]).max(-into[1]).max(0.0), ..pair });
+                close.push(Pair { apart: (-into[0]).max(-into[1]).max(0.0), free: free(), ..pair });
             }
         }
     }
@@ -123,6 +127,31 @@ pub fn measure(
     let things: Vec<Seen> = all.into_iter().filter(|seen| chosen.is_empty() || chosen.contains(&seen.id)).collect();
     let bounds = whole(&scene.bounds, drawn.iter().map(|(_, rect)| *rect));
     Ok(Facts { head: surface.describe_head(), bounds, report, space, things, gap, overlaps, close })
+}
+
+/// The nearest place for one of two things that is `gap` clear of every movable thing: one of them goes straight left,
+/// right, up or down past the other. The second of the two is moved if that is no further. The way is a unit longer
+/// than it has to be, so that a place that is said in whole units is still clear.
+fn free(one: (&Seen, &Rect), other: (&Seen, &Rect), gap: f32, placed: &[(&Seen, Rect)]) -> Option<(u32, [f32; 2])> {
+    let mut ways: Vec<(f32, u32, [f32; 2])> = Vec::new();
+    for ((moved, rect), (_, stays)) in [(other, one), (one, other)] {
+        let Some([x, y]) = moved.at else { continue };
+        let steps = [
+            [stays.right() + gap - rect.x, 0.0],
+            [-(rect.right() - stays.x + gap), 0.0],
+            [0.0, stays.bottom() + gap - rect.y],
+            [0.0, -(rect.bottom() - stays.y + gap)],
+        ];
+        for step in steps {
+            let [dx, dy] = step.map(|d: f32| if d == 0.0 { 0.0 } else { d.signum() * (d.abs().ceil() + 1.0) });
+            let there = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h).grow(gap);
+            if placed.iter().all(|(thing, taken)| thing.n == moved.n || !there.overlaps(taken)) {
+                ways.push((dx.abs() + dy.abs(), moved.n, [(x + dx).round(), (y + dy).round()]));
+            }
+        }
+    }
+    // The first of the shortest, and those of the second thing come first.
+    ways.into_iter().reduce(|best, way| if way.0 < best.0 { way } else { best }).map(|(_, n, at)| (n, at))
 }
 
 /// The box around what a module wants in view and everything that is drawn.
@@ -185,7 +214,14 @@ impl Facts {
             }
             parts.join(". ")
         };
-        let clear = |pair: &Pair| format!("clear after {:.0} along x or {:.0} along y", pair.clear[0], pair.clear[1]);
+        let clear = |pair: &Pair| {
+            let [x, y] = pair.clear.map(f32::ceil);
+            let free = match pair.free {
+                Some((n, [x, y])) => format!("free: #{n} at:[{x:.0},{y:.0}]"),
+                None => "no free place one straight move away".to_owned(),
+            };
+            format!("clear after {x:.0} along x or {y:.0} along y, {free}")
+        };
         if !self.overlaps.is_empty() {
             let one = |pair: &Pair| {
                 let [w, h] = pair.overlap;
@@ -199,6 +235,9 @@ impl Facts {
         }
         if !self.space && self.overlaps.is_empty() && self.close.is_empty() {
             text += &format!("\nNothing that can be moved overlaps or stands closer than {:.0}.", self.gap);
+        } else if !self.space {
+            text +=
+                "\nA `free` place is clear of everything as it stands now. Move one thing there, then measure again.";
         }
         text
     }
@@ -312,6 +351,10 @@ mod tests {
         // Gone that far along x, nothing is left to say.
         let apart = facts(&cards(30.0 + pair.clear[0] + 0.5), &[], GAP, None).unwrap();
         assert_eq!((apart.overlaps.len(), apart.close.len()), (0, 0), "{apart:?}");
+        // The free place is the shortest way out: the second card, straight down or up past the first.
+        let (n, [x, y]) = pair.free.unwrap();
+        assert_eq!((n, x), (2, 30.0));
+        assert!((y.abs() - (card.h + GAP).ceil() - 1.0).abs() < 1.0, "{pair:?}");
         assert!(apart.words().ends_with("\nNothing that can be moved overlaps or stands closer than 20."));
     }
 
@@ -331,9 +374,54 @@ mod tests {
         assert!((pair.apart - 10.0).abs() < 0.01 && (pair.clear[0] - 10.0).abs() < 0.01, "{pair:?}");
         assert!(close.overlaps.is_empty());
         assert!(close.words().contains("\nCloser than 20: #1 and #2, 10 apart, clear after 10 along x"));
+        let width = card.w.ceil();
+        assert_eq!(pair.free, Some((2, [(card.w + 10.0 + 11.0).round(), 0.0])), "{width}");
         // With less room asked for, they are far enough.
         assert!(facts(&near, &[], 5.0, None).unwrap().close.is_empty());
         assert!(facts(&near, &[], -1.0, None).is_err() && facts(&near, &[], f32::NAN, None).is_err());
+    }
+
+    #[test]
+    fn a_free_place_is_clear_of_the_neighbours_too() {
+        // Three in a row. The one in the middle lies on the left one and has a neighbour close on its right, so going
+        // right would only move the trouble along.
+        let row = |middle: [f32; 2]| {
+            board(json!([
+                {"kind": "card", "id": "a", "title": "Form", "at": [0, 0]},
+                {"kind": "card", "id": "b", "title": "Form", "at": middle},
+                {"kind": "card", "id": "c", "title": "Form", "at": [330, 0]},
+            ]))
+        };
+        let found = facts(&row([150.0, 0.0]), &[], GAP, None).unwrap();
+        let [pair] = &found.overlaps[..] else { panic!("{found:?}") };
+        let (n, at) = pair.free.unwrap();
+        // Along x the shortest ways end too close to a neighbour, so it is sent up or down instead, or another goes.
+        let stage = match n {
+            1 => board(json!([
+                {"kind": "card", "id": "a", "title": "Form", "at": at},
+                {"kind": "card", "id": "b", "title": "Form", "at": [150, 0]},
+                {"kind": "card", "id": "c", "title": "Form", "at": [330, 0]},
+            ])),
+            2 => row(at),
+            n => panic!("#{n} is not one of the two"),
+        };
+        let after = facts(&stage, &[&format!("#{n}")], GAP, None).unwrap();
+        assert_eq!((after.overlaps.len(), after.close.len()), (0, 0), "{}", after.words());
+        assert!(found.words().contains(&format!(", free: #{n} at:[{:.0},{:.0}]", at[0], at[1])), "{}", found.words());
+        assert!(found.words().ends_with("Move one thing there, then measure again."));
+        // Hemmed in on every side, there is no such place, and that is said.
+        let mut things = vec![json!({"kind": "card", "id": "m", "title": "Form", "at": [0, 0]})];
+        things.push(json!({"kind": "card", "id": "n", "title": "Form", "at": [10, 0]}));
+        for (i, at) in [[-170, 0], [180, 0], [0, -100], [10, 100], [-170, -100], [180, 100], [-170, 100], [180, -100]]
+            .iter()
+            .enumerate()
+        {
+            things.push(json!({"kind": "card", "id": format!("w{i}"), "title": "Form", "at": at}));
+        }
+        let hemmed = facts(&board(Value::Array(things)), &["m"], GAP, None).unwrap();
+        let pair = hemmed.overlaps.iter().find(|pair| (pair.a, pair.b) == (1, 2)).unwrap();
+        assert_eq!(pair.free, None, "{}", hemmed.words());
+        assert!(hemmed.words().contains("no free place one straight move away"));
     }
 
     #[test]
@@ -441,12 +529,14 @@ mod tests {
              View: unknown, no window has said what it shows.\n\
              #1 form card at:[0,0] bounds:{}\n\
              #2 mail card at:[40,10] bounds:{}\n\
-             Overlaps: #1 and #2 by {w:.0}x{h:.0}, clear after {:.0} along x or {:.0} along y.",
+             Overlaps: #1 and #2 by {w:.0}x{h:.0}, clear after {:.0} along x or {:.0} along y, free: #2 at:[40,{:.0}].\n\
+             A `free` place is clear of everything as it stands now. Move one thing there, then measure again.",
             list(&facts.bounds),
             list(&a),
             list(&b),
-            w + GAP,
-            h + GAP
+            (w + GAP).ceil(),
+            (h + GAP).ceil(),
+            10.0 + (h + GAP).ceil() + 1.0
         );
         assert_eq!(facts.words(), expected);
     }
