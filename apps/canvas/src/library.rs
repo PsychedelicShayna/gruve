@@ -199,7 +199,6 @@ impl Library {
 
     /// groups (tools): does something while no document is opened or made here, so that the one that is open stays
     /// the open one from the first step to the last. Nothing in `work` may open a document itself.
-    #[allow(dead_code, reason = "skeleton: the transfer between canvases calls it")]
     pub(crate) fn steady<T>(&self, work: impl FnOnce() -> T) -> T {
         let _turn = self.turning.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         work()

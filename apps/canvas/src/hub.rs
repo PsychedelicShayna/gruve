@@ -653,7 +653,6 @@ impl Hub {
     /// answers words said to the opening `turn`: `Err(None)` if another document was opened since. `seen` is the
     /// surface as it was when the things were taken up. If it is another one by now, nothing is removed, because the
     /// other canvas has what was there then, and not what a person has made of it since.
-    #[allow(dead_code, reason = "skeleton: `canvas_transfer` calls it")]
     pub fn part_with(
         &self,
         turn: u64,
