@@ -98,25 +98,31 @@ pub fn paint(surface: &Surface, feeds: &Feeds) -> Scene {
 }
 
 const HEAD: Style = Style::body(17.0, 600);
-const NUMBER: Style = Style::body(30.0, 700);
+const NUMBER: Style = Style::body(32.0, 700);
 const SENDER: Style = Style::body(16.0, 640);
 const TIME: Style = Style::body(14.0, 520);
-const TEXT: Style = Style::body(16.0, 420);
+const TEXT: Style = Style::body(17.0, 420);
 const LEADING: f32 = 1.35;
 
-const WIDE: f32 = 620.0;
-const HEAD_HIGH: f32 = 48.0;
-const ROW_PAD: f32 = 12.0;
-/// The line with the sender and the time.
-const TOP_LINE: f32 = 24.0;
+const WIDE: f32 = 720.0;
+const HEAD_HIGH: f32 = 44.0;
+const ROW_PAD: f32 = 10.0;
 /// The lines of a message that a row shows. What is longer ends in "…" and is read by opening the row.
 const LINES: usize = 4;
-const ROW_HIGH: f32 = 2.0 * ROW_PAD + TOP_LINE + LINES as f32 * 16.0 * LEADING;
+/// A page is as high as a window lets it be, so a row is no higher than its four lines: who wrote it stands beside them.
+const ROW_HIGH: f32 = 2.0 * ROW_PAD + LINES as f32 * TEXT.size * LEADING;
 const ROW_GAP: f32 = 8.0;
 const BODY_HIGH: f32 = ROWS as f32 * ROW_HIGH + (ROWS as f32 - 1.0) * ROW_GAP;
 /// Where the words of a row begin: right of its number.
-const LEFT: f32 = 66.0;
-const ROOM: f32 = WIDE - LEFT - 18.0;
+const LEFT: f32 = 58.0;
+/// The room for the sender and the time, between the number and the message.
+const WHO: f32 = 124.0;
+const EDGE: f32 = 16.0;
+/// The room for a message beside its sender, and for one below it in an open row.
+const ROOM: f32 = WIDE - LEFT - WHO - 14.0 - EDGE;
+const OPEN_ROOM: f32 = WIDE - LEFT - EDGE;
+/// The line with the sender and the time in an open row.
+const TOP_LINE: f32 = 26.0;
 /// Every page has the same size, so that turning one never zooms or moves the picture.
 const BOUNDS: Rect = Rect::new(0.0, 0.0, WIDE, HEAD_HIGH + BODY_HIGH);
 
@@ -185,6 +191,7 @@ fn paint_row(thing: &str, row: &Row, open: bool) -> Node {
         false => (HEAD_HIGH + (row.n - 1) as f32 * (ROW_HIGH + ROW_GAP), ROW_HIGH),
     };
     let message = row.kind == RowKind::Message;
+    let strong = if message { "ink" } else { "ink/45" };
     let mut shapes = vec![Shape::Rect {
         rect: Rect::new(0.0, 0.0, WIDE, high),
         r: 14.0,
@@ -194,36 +201,37 @@ fn paint_row(thing: &str, row: &Row, open: bool) -> Node {
         lift: false,
     }];
     let number = row.n.to_string();
-    let middle = if open { ROW_PAD + 2.0 } else { (high - NUMBER.size * LEADING) / 2.0 };
+    let middle = if open { ROW_PAD } else { (high - NUMBER.size * LEADING) / 2.0 };
     let at = [(LEFT - text::width(&number, NUMBER)) / 2.0, middle];
-    shapes.push(Shape::text(at, vec![number], NUMBER, LEADING, if message { "ink" } else { "ink/45" }));
-    let most = if open { ((high - 2.0 * ROW_PAD - TOP_LINE) / (TEXT.size * LEADING)) as usize } else { LINES };
+    shapes.push(Shape::text(at, vec![number], NUMBER, LEADING, strong));
+    // Where the message begins, and how much room it has.
+    let (mut at, mut room) = ([LEFT + WHO + 14.0, ROW_PAD], ROOM);
+    if row.kind == RowKind::Gap {
+        (at, room) = ([LEFT, ROW_PAD], OPEN_ROOM);
+    } else {
+        let time = row.at.as_deref().and_then(when).unwrap_or_default();
+        let time_wide = text::width(&time, TIME);
+        let sender_room = if open { OPEN_ROOM - time_wide - 16.0 } else { WHO };
+        let sender = text::clip(&plain(&row.from, 200), SENDER, sender_room);
+        shapes.push(Shape::text([LEFT, ROW_PAD + 1.0], vec![sender], SENDER, LEADING, strong));
+        let time_at = if open { [LEFT + OPEN_ROOM - time_wide, ROW_PAD + 3.0] } else { [LEFT, ROW_PAD + 26.0] };
+        if !time.is_empty() {
+            shapes.push(Shape::text(time_at, vec![time], TIME, LEADING, "ink/55"));
+        }
+        if open {
+            (at, room) = ([LEFT, ROW_PAD + TOP_LINE + 6.0], OPEN_ROOM);
+        }
+    }
+    let most = if open { ((high - at[1] - ROW_PAD) / (TEXT.size * LEADING)) as usize } else { LINES };
     let (lines, ink) = match row.kind {
-        RowKind::Message => (lines(&row.text, most, open), "ink/80"),
+        RowKind::Message => (lines(&row.text, most, room, open), "ink/80"),
         RowKind::Gone => (vec!["This message was withdrawn.".to_owned()], "ink/45"),
         RowKind::Gap => {
             let gap = "The source stopped and came back here. Messages in between may be missing.";
-            (text::wrap(gap, TEXT, ROOM), "ink/45")
+            (text::wrap(gap, TEXT, room), "ink/45")
         }
     };
-    let mut top_line = ROW_PAD;
-    if row.kind != RowKind::Gap {
-        let time = row.at.as_deref().and_then(when).unwrap_or_default();
-        let time_wide = text::width(&time, TIME);
-        let sender = text::clip(&plain(&row.from, 200), SENDER, ROOM - time_wide - 16.0);
-        shapes.push(Shape::text(
-            [LEFT, top_line],
-            vec![sender],
-            SENDER,
-            LEADING,
-            if message { "ink" } else { "ink/45" },
-        ));
-        if !time.is_empty() {
-            shapes.push(Shape::text([LEFT + ROOM - time_wide, top_line + 2.0], vec![time], TIME, LEADING, "ink/55"));
-        }
-        top_line += TOP_LINE;
-    }
-    shapes.push(Shape::text([LEFT, top_line], lines, TEXT, LEADING, ink));
+    shapes.push(Shape::text(at, lines, TEXT, LEADING, ink));
     Node {
         key: key(thing, row, open),
         thing: Some(thing.to_owned()),
@@ -256,12 +264,12 @@ fn plain(text: &str, most: usize) -> String {
 }
 
 /// The lines of a message, at most `most` of them. What does not fit ends in "…".
-fn lines(message: &str, most: usize, open: bool) -> Vec<String> {
+fn lines(message: &str, most: usize, room: f32, open: bool) -> Vec<String> {
     // More than this cannot be on the lines, however narrow its letters are, so the rest is never measured.
-    let longest = most * 160;
+    let longest = most * 200;
     let shown = plain(message, longest + 1);
     let mut cut = shown.chars().count() > longest;
-    let mut lines = text::wrap(shown.trim(), TEXT, ROOM);
+    let mut lines = text::wrap(shown.trim(), TEXT, room);
     if !open {
         // Four lines are few: an empty one would hide what is said.
         lines.retain(|line| !line.trim().is_empty());
@@ -269,7 +277,7 @@ fn lines(message: &str, most: usize, open: bool) -> Vec<String> {
     cut |= lines.len() > most;
     lines.truncate(most);
     if let Some(last) = lines.last_mut().filter(|_| cut) {
-        while !last.is_empty() && text::width(&format!("{last} …"), TEXT) > ROOM {
+        while !last.is_empty() && text::width(&format!("{last} …"), TEXT) > room {
             last.pop();
         }
         *last = format!("{} …", last.trim_end());
@@ -418,7 +426,8 @@ mod tests {
             painted(Page { open: true, rows: vec![row(2, RowKind::Message, &long.repeat(40))], ..Page::default() });
         let shown = words(&endless.nodes[1]);
         assert!(shown.last().unwrap().ends_with('…'));
-        assert!(TOP_LINE + shown[3..].len() as f32 * TEXT.size * LEADING <= BODY_HIGH - 2.0 * ROW_PAD);
+        assert!(TOP_LINE + 6.0 + shown[3..].len() as f32 * TEXT.size * LEADING <= BODY_HIGH - 2.0 * ROW_PAD);
+        assert!(shown[3..].iter().all(|line| text::width(line, TEXT) <= OPEN_ROOM));
     }
 
     #[test]
@@ -493,7 +502,7 @@ mod tests {
         assert!(
             shown.iter().all(|line| !line.chars().any(|c| c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c)))
         );
-        assert!(shown[1].ends_with('…') && text::width(shown[1], SENDER) <= ROOM);
+        assert!(shown[1].ends_with('…') && text::width(shown[1], SENDER) <= WHO);
         assert_eq!((shown[2], shown[3], shown[4]), ("Tue 09:01", "Form", "Confirm Budget"));
         assert_eq!(shown.len(), 3 + LINES);
         // Keys are short and differ even where a source repeats an id.
