@@ -557,9 +557,10 @@ impl Door {
 pub fn start(hub: Arc<Hub>, settings: Arc<Settings>, assistant: Option<Assistant>) {
     let taken = hub.models.taken.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
     let Some(mut wishes) = taken else { return };
+    // What a page is told is compared whole: that the assistant has gone changes nothing in its session. It is taken
+    // here and not in the task, which may first run after the assistant has gone.
+    let mut told = message(&hub, &settings);
     tokio::spawn(async move {
-        // What a page is told is compared whole: that the assistant has gone changes nothing in its session.
-        let mut told = message(&hub, &settings);
         loop {
             let asked = tokio::select! {
                 asked = wishes.recv() => asked,
