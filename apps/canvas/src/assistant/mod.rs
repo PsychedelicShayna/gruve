@@ -1,5 +1,6 @@
 //! The conversation: what a person says goes to the assistant, and what the assistant says and paints comes back.
 
+mod canvases;
 pub mod chat_tools;
 mod chunks;
 mod draft;
@@ -164,6 +165,8 @@ impl Assistant {
         // chats (tools): its tools are in the registry only where a feed was started, after the ones that are always
         // there. Without a feed the registry is what it is without this line.
         let tools: Vec<ToolSpec> = tools.into_iter().chain(chat_tools::specs(&hub.feeds())).collect();
+        // groups (tools): with that experiment on, `canvas_list` knows groups and three tools follow. Else nothing.
+        let tools = canvases::with(tools, &hub);
         authority.serves(tools.iter().filter_map(|tool| (tool.needs)(&Value::Null).0.kind()));
         let host = Host { hub: hub.clone(), authority: authority.clone() };
         tokio::spawn(Conversation::new(host, voice.clone(), tools, connect, quiet).run(heard));

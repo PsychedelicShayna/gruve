@@ -627,6 +627,28 @@ impl Hub {
         Ok(self.apply(state, applied))
     }
 
+    /// groups (tools): puts a surface that was carried over from another canvas on this one, as one step that can be
+    /// undone, and tells every viewport. It answers words said to the opening `turn`, and does nothing if another
+    /// document was opened since: `Err(None)` then. What is in view stays in view.
+    #[allow(dead_code, reason = "skeleton: `canvas_transfer` calls it")]
+    pub fn adopt(&self, turn: u64, carried: &crate::transfer::Carried) -> Result<Adopted, Option<String>> {
+        let state = &mut *self.state();
+        if state.turn != turn {
+            return Err(None);
+        }
+        let landed = crate::transfer::land(&state.stage, &state.names, carried).map_err(Some)?;
+        modules::chat::admit(&state.feeds, &state.stage, &landed.stage).map_err(Some)?;
+        state.let_go();
+        // Its things keep the numbers they had, and the surface is one that was here from now on.
+        for surface in landed.stage.surfaces.iter().filter(|surface| state.stage.surface(&surface.id).is_none()) {
+            surface.things.iter().for_each(|thing| state.names.give(&surface.id, &thing.id, thing.n));
+            state.names.close(&surface.id);
+        }
+        state.advance(landed.stage);
+        let unsaved = self.publish(state).err();
+        Ok(Adopted { surface: landed.surface, renamed: landed.renamed, unsaved })
+    }
+
     /// Takes over an applied batch and reports, in words, what the assistant needs to know about it.
     fn apply(&self, state: &mut State, applied: Applied) -> String {
         state.let_go();
@@ -789,8 +811,27 @@ impl Hub {
     }
 }
 
+/// groups (tools): what came of `Hub::adopt`.
+#[allow(dead_code, reason = "skeleton: `canvas_transfer` reads it")]
+#[derive(Debug, PartialEq)]
+pub struct Adopted {
+    /// The id the surface got on this canvas.
+    pub surface: String,
+    /// Surfaces that got another id than they had, old and new.
+    pub renamed: Vec<(String, String)>,
+    /// Why it is on the canvas and not in its file, if that is so. A move must not go on then.
+    pub unsaved: Option<String>,
+}
+
+/// groups (tools): saves a document that is not open into its file, the way the open one is saved. `id` is what the
+/// file says it is (`Opened::tag`). The caller holds the lock of that file.
+#[allow(dead_code, reason = "skeleton: `canvas_transfer` calls it")]
+pub(crate) fn keep(path: &Path, id: Option<&str>, stage: &Stage) -> anyhow::Result<()> {
+    save(path, &Saved { id, stage })
+}
+
 /// The path with something added to its full name, so that `a.v1` and `a.v2` stay apart.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     name.into()

@@ -22,6 +22,7 @@ mod server;
 mod settings;
 mod stage;
 mod text;
+mod transfer;
 mod viewport;
 mod voice;
 
