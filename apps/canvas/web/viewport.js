@@ -75,8 +75,15 @@ export class Reporter {
     }
   }
 
-  /** The server knows nothing any more, as after a new connection. The next drawing tells it again. */
+  /**
+   * The server knows nothing any more, as after a new connection or when another canvas was opened. The next drawing
+   * tells it again. A report that waited for its moment of rest is dropped with the rest: it was of what was drawn
+   * before, and sent now it would be taken for the canvas that came.
+   */
   forget() {
     this.sent.clear();
+    this.now = new Map();
+    if (this.timer !== null) this.never(this.timer);
+    this.timer = null;
   }
 }

@@ -793,6 +793,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_page_that_still_shows_the_canvas_that_was_left_says_nothing_about_the_one_that_came() {
+        let app = app();
+        let board = json!({"op": "open", "surface": "s", "module": "board"});
+        app.hub.edit(&[board.clone(), json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+        let (page, _own) = Page::new();
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        // Far from the card, so that there is something to tell.
+        let report = |doc: &str| {
+            json!({"type": "viewport", "doc": doc, "surface": "s", "zoom": 1, "size": {"w": 800, "h": 600},
+            "frame": {"x": 2000, "y": 0, "w": 800, "h": 600}})
+        };
+        send(report("main")).unwrap();
+        assert!(app.hub.sight.report("s").is_some());
+        // Another canvas with a surface of the same name. The report of the old one is gone with it.
+        let stage = crate::stage::tests::stage(json!([board, {"kind": "card", "id": "b", "title": "Confirm"}]));
+        let other = crate::library::Opened { id: "other".into(), stage, file: None, lock: None, tag: None };
+        app.hub.switch(other).unwrap();
+        assert!(app.hub.sight.report("s").is_none());
+        // The window has not drawn the new canvas yet and reports what it still shows: that is not kept against it.
+        send(report("main")).unwrap();
+        assert!(app.hub.sight.report("s").is_none() && !app.hub.look().contains("Out of view"));
+        send(report("other")).unwrap();
+        assert!(app.hub.sight.report("s").is_some() && app.hub.look().contains("Out of view"));
+    }
+
     #[tokio::test]
     async fn a_page_that_sends_a_picture_is_not_used_by_that() {
         use crate::measure::Region;

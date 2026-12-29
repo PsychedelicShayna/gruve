@@ -119,3 +119,17 @@ test('what could not be sent, or was sent to a server that is gone, is told agai
   rest();
   expect(sent.length).toBe(2);
 });
+
+test('a report that was waiting when another canvas came is not sent under its name', () => {
+  const { reporter, sent, rest } = watch();
+  // The camera has come to rest on the canvas that is about to be left, and its report waits for the moment of rest.
+  reporter.seen([show('s')]);
+  // Another canvas is opened: the page forgets what it told, before anything of the new one is drawn.
+  reporter.forget();
+  rest();
+  expect(sent).toEqual([]);
+  // What is drawn of the canvas that came is told as ever, also where its camera stands as the old one did.
+  reporter.seen([show('s')]);
+  rest();
+  expect(sent.length).toBe(1);
+});
