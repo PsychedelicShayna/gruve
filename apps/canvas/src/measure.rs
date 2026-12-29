@@ -56,7 +56,8 @@ pub struct Pair {
     /// How far one of them has to go along x, or along y, until `gap` lies between them.
     pub clear: [f32; 2],
     /// The nearest place for one of the two, by its number and its new `at`, where it is `gap` clear of everything
-    /// that can be moved, as things stand now. `None` if a single straight move of one of them finds no such place.
+    /// that can be moved, as things stand now. `None` if a single straight move of one of them finds no such place, and
+    /// for a pair beyond the `PAIRS` that are named.
     pub free: Option<(u32, [f32; 2])>,
 }
 
@@ -110,7 +111,9 @@ pub fn measure(
     let arranged = ARRANGED.contains(&surface.module.as_str());
     let free_to_go = |s: &&Seen| s.movable && !arranged;
     let placed: Vec<(&Seen, Rect)> = all.iter().filter(free_to_go).filter_map(|s| Some((s, s.bounds?))).collect();
-    // A part lies on its whole on purpose (`on`, as in a sketch), directly or through other parts.
+    // A part lies on its whole on purpose (`on`, as in a sketch), directly or through other parts. Most surfaces have
+    // no such thing, and then nothing is looked up.
+    let nested = surface.things.iter().any(|thing| !thing.text("on").is_empty());
     let part = |part: &Seen, whole: &Seen| {
         let mut at = surface.thing(&part.id);
         for _ in 0..surface.things.len() {
@@ -123,10 +126,11 @@ pub fn measure(
         }
         false
     };
-    let joined = |one: &Seen, other: &Seen| part(one, other) || part(other, one);
+    let joined = |one: &Seen, other: &Seen| nested && (part(one, other) || part(other, one));
     for (i, (one, a)) in placed.iter().enumerate() {
-        for (other, b) in &placed[i + 1..] {
-            if !(is_chosen(one) || is_chosen(other)) || joined(one, other) {
+        for (j, (other, b)) in placed.iter().enumerate().skip(i + 1) {
+            // The boxes first: that is cheap, and most pairs have nothing to do with each other.
+            if !(is_chosen(one) || is_chosen(other)) || !a.grow(gap).overlaps(b) || joined(one, other) {
                 continue;
             }
             // How far they reach into each other along each axis. Below zero, that much room is between them.
@@ -134,17 +138,26 @@ pub fn measure(
             // The shorter of the two ways apart along an axis: one of them goes left or right, up or down.
             let clear = [(a.right() - b.x).min(b.right() - a.x) + gap, (a.bottom() - b.y).min(b.bottom() - a.y) + gap];
             let pair = Pair { a: one.n, b: other.n, overlap: [0.0; 2], apart: 0.0, clear, free: None };
-            let free = || free((one, a), (other, b), gap, &placed, &joined);
             if into[0] > 0.0 && into[1] > 0.0 {
-                overlaps.push(Pair { overlap: into, free: free(), ..pair });
-            } else if a.grow(gap).overlaps(b) {
-                close.push(Pair { apart: (-into[0]).max(-into[1]).max(0.0), free: free(), ..pair });
+                overlaps.push((Pair { overlap: into, ..pair }, i, j));
+            } else {
+                close.push((Pair { apart: (-into[0]).max(-into[1]).max(0.0), ..pair }, i, j));
             }
         }
     }
     let area = |pair: &Pair| pair.overlap[0] * pair.overlap[1];
-    overlaps.sort_by(|one, other| area(other).total_cmp(&area(one)));
-    close.sort_by(|one, other| one.apart.total_cmp(&other.apart));
+    overlaps.sort_by(|one, other| area(&other.0).total_cmp(&area(&one.0)));
+    close.sort_by(|one, other| one.0.apart.total_cmp(&other.0.apart));
+    // A free place is looked for only for the pairs that are named: each search goes through everything that is placed.
+    let with_places = |pairs: Vec<(Pair, usize, usize)>| -> Vec<Pair> {
+        let place = |(at, (pair, i, j)): (usize, (Pair, usize, usize))| {
+            let ((one, a), (other, b)) = (&placed[i], &placed[j]);
+            let free = if at < PAIRS { free((one, a), (other, b), gap, &placed, &joined) } else { None };
+            Pair { free, ..pair }
+        };
+        pairs.into_iter().enumerate().map(place).collect()
+    };
+    let (overlaps, close) = (with_places(overlaps), with_places(close));
     let things: Vec<Seen> = all.into_iter().filter(|seen| chosen.is_empty() || chosen.contains(&seen.id)).collect();
     let bounds = whole(&scene.bounds, drawn.iter().map(|(_, rect)| *rect));
     Ok(Facts { head: surface.describe_head(), bounds, report, space, things, arranged, gap, overlaps, close })
@@ -176,7 +189,7 @@ fn free(
             let (far, at) = (dx.abs() + dy.abs(), [(x + dx).round(), (y + dy).round()]);
             let there = Rect::new(rect.x + at[0] - x, rect.y + at[1] - y, rect.w, rect.h).grow(gap);
             let beside = |thing: &Seen| thing.n == moved.n || joined(thing, moved);
-            if placed.iter().all(|(thing, taken)| beside(thing) || !there.overlaps(taken)) {
+            if placed.iter().all(|(thing, taken)| !there.overlaps(taken) || beside(thing)) {
                 ways.push((far, moved.n, at));
             }
         }
@@ -480,6 +493,18 @@ mod tests {
         assert_eq!((pair.free, found.close.len()), (Some((1, [0.0, -step])), 0), "{found:?}");
         let after = facts(&cards([10.0, (0.75 + step).round()]), &[], GAP, None).unwrap();
         assert_eq!(after.close.len(), 1, "the place straight down is too close to the third: {after:?}");
+    }
+
+    #[test]
+    fn a_heap_of_things_is_counted_whole_but_places_are_sought_only_for_the_pairs_that_are_named() {
+        let notes: Vec<Value> =
+            (0..40).map(|i| json!({"kind": "note", "id": format!("n{i}"), "text": "x", "at": [0, 0]})).collect();
+        let facts = facts(&board(Value::Array(notes)), &[], GAP, None).unwrap();
+        assert_eq!(facts.overlaps.len(), 40 * 39 / 2);
+        // Each of the first ones can leave the heap in one move. Beyond them nothing is sought, and the words count them.
+        assert!(facts.overlaps[..PAIRS].iter().all(|pair| pair.free.is_some()));
+        assert!(facts.overlaps[PAIRS..].iter().all(|pair| pair.free.is_none()));
+        assert!(facts.words().contains(&format!("and {} more", 40 * 39 / 2 - PAIRS)));
     }
 
     #[test]
