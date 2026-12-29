@@ -54,7 +54,7 @@ Clicking something and saying "this" works here, too. The words then reach the a
 
 ## What the assistant may do
 
-Out of the box the assistant looks at this canvas and paints on it, and nothing else. What more it may do is yours to set, one level for each kind of thing:
+Out of the box the assistant looks at this canvas and paints on it, and it asks before it gives you a picture of it. Nothing else. What more it may do is yours to set, one level for each kind of thing:
 
 | Kind | What it covers |
 | --- | --- |
@@ -63,6 +63,7 @@ Out of the box the assistant looks at this canvas and paints on it, and nothing 
 | `external` | data from outside, and the web |
 | `shell` | commands and files |
 | `messages` | messages to other agent sessions |
+| `export` | a picture of this canvas for you: on your clipboard, or as a file in your downloads |
 
 A level is `allow`, `ask` or `deny`. `--grant KIND=LEVEL` sets one at the start, and it is kept with your settings, in `$XDG_CONFIG_HOME/gruve/canvas-permissions.json`, never beside a drawing. With `--no-file` nothing is read or kept. A file that cannot be read grants nothing beyond painting and is left as it is: the page says so, what you change lasts until the canvas ends, and saying **reset permissions** starts afresh and writes over the file.
 
@@ -157,6 +158,8 @@ The programs are in [`feeds/`](feeds/README.md): a played file, the answers of o
 Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans. What you have clicked can be taken: with several things clicked, dragging one of them moves them all; a clicked group moves with everything in it, and a clicked kanban column goes to the slot you drop it in, with its tasks. A card, note or frame dropped inside a group joins it. A clicked box or oval of a sketch, or a frame on a board, shows a dot at its lower right corner, and dragging the dot changes the size. Each of these is one step for `Ctrl+Z`. Scrolling zooms, and a double click brings everything into view, or opens what an embed shows. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant. On a board, `Alt+L` or the word "connect" lets you draw a link yourself: drag from one thing to another, or click the first and then the second. `Escape`, `Alt+L` again or "connect off" leaves, and that `Escape` does nothing else.
 
 Say or type *export*, or press `Ctrl+E`, and choose with a number, a click or a word what the surface in view becomes: a picture in 1080p (1920 × 1080), 2K (2560 × 1440) or 4K (3840 × 2160), a web page, or a vector drawing. *Export 4K*, *export HTML* and *export SVG* do it right away. A flat surface is painted whole for the size of the picture and not copied from the window, so it does not matter where the camera is. The web page is one file with its fonts inside and no script: it looks like the canvas and does nothing. Flat surfaces become real shapes in the web page and the SVG. A surface in three dimensions is the picture its renderer makes, also inside those two, and it is seen as you have turned it. Pictures on a surface are in every export: the web page and the SVG carry their bytes, so they need nothing from the canvas.
+
+Right-click a thing for a picture of it: *Copy as a picture* or *Save as a picture*, by a click or with `1` and `2`. The menu opens with the first row under the pointer, or wholly above it where there is no room below. Click a few things first and the menu on one of them, or on empty canvas, is about all of them. A column brings its tasks, a group its members, an embed what it shows, and a link comes along when both of its ends are in the picture. The things need not be in view. The assistant can do the same by number, as in *save a picture of cards two and three*, and the canvas asks you first. If the browser does not let the picture onto the clipboard, one line offers Enter to copy it.
 
 Drop a picture on a board or a sketch, or paste one, and it becomes a thing like any other, with a number and a place. PNG, JPEG, WebP and GIF are taken, up to 12 MB each, and told by their bytes; anything else is refused, SVG too, because it can carry script. The assistant can show a picture again or move and size it, but it cannot bring one in.
 

@@ -1535,11 +1535,11 @@ async fn the_menu_has_a_line_for_what_the_tools_of_the_assistant_need() {
         let lines = menu["kinds"].as_array().unwrap().iter();
         lines.map(|line| line["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
     };
-    // Out of the box the assistant looks, which needs no grant, and paints.
+    // Out of the box the assistant looks, which needs no grant, paints, and makes pictures for the person.
     let (_hub, assistant, _actor, _viewport) = start();
-    assert_eq!(kinds(&assistant.authority), ["paint"]);
+    assert_eq!(kinds(&assistant.authority), ["paint", "export"]);
     let (_hub, authority, _assistant, _actor, _viewport, _) = start_under(&[]).await;
-    assert_eq!(kinds(&authority), ["paint", "canvases", "external", "shell", "messages"]);
+    assert_eq!(kinds(&authority), ["paint", "canvases", "external", "shell", "messages", "export"]);
 }
 
 /// A conversation under these grants, with the tools of the tests. Returns the names of the tools it was offered.
@@ -1625,7 +1625,7 @@ fn notes(hub: &Hub) -> usize {
 #[tokio::test]
 async fn out_of_the_box_the_assistant_gets_painting_and_looking_and_nothing_else() {
     let (.., offered) = start_under(&[]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_export"]);
 }
 
 #[tokio::test]
@@ -1654,7 +1654,7 @@ async fn a_tool_that_was_not_granted_is_refused_and_does_not_run() {
 async fn an_assistant_that_may_not_paint_changes_nothing_and_shows_nothing() {
     let (hub, _authority, assistant, mut actor, mut viewport, offered) =
         start_under(&[(Kind::Paint, Decision::Deny)]).await;
-    assert_eq!(offered, ["canvas_look"]);
+    assert_eq!(offered, ["canvas_look", "canvas_export"]);
     assistant.say(say("draw"));
     actor.receive().await;
     actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
@@ -1677,7 +1677,7 @@ async fn an_assistant_that_may_not_paint_changes_nothing_and_shows_nothing() {
 async fn a_question_is_asked_before_painting_and_the_answer_decides() {
     let (hub, authority, assistant, mut actor, mut viewport, offered) =
         start_under(&[(Kind::Paint, Decision::Ask)]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_export"]);
     assistant.say(say("draw"));
     actor.receive().await;
     let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
@@ -1998,7 +1998,7 @@ async fn a_call_the_assistant_gave_up_is_neither_asked_about_nor_answered() {
 async fn a_tool_can_answer_later_and_with_a_picture() {
     let (_hub, _authority, assistant, mut actor, _viewport, offered) =
         start_under(&[(Kind::Canvases, Decision::Allow)]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_export", "read_canvas"]);
     assistant.say(say("look at the budget"));
     actor.receive().await;
 
@@ -2033,12 +2033,12 @@ async fn a_tool_can_answer_later_and_with_a_picture() {
 #[tokio::test]
 async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
     let (_hub, authority, assistant, mut actor, mut viewport, offered) = start_under(&[]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_export"]);
     assistant.say(say("hello"));
     actor.receive().await;
 
     authority.set(Kind::Canvases, Decision::Ask);
-    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "canvas_export", "read_canvas"]);
     // An answer that is remembered changes the policy, but not what is offered.
     actor.call("one", "read_canvas", json!({"mark": "granted", "name": "budget"})).await;
     let ask = see(&mut viewport, "ask").await;
@@ -2047,7 +2047,7 @@ async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
     assert_eq!(actor.answer().await, ("one".into(), "ran granted".into(), false));
 
     authority.set(Kind::Canvases, Decision::Deny);
-    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look"]);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "canvas_export"]);
     // It may still think it has the tool. Then it is refused, whatever was remembered.
     actor.call("two", "read_canvas", json!({"mark": "revoked", "name": "budget"})).await;
     let (_, text, is_error) = actor.answer().await;
@@ -2326,6 +2326,132 @@ async fn an_answer_too_long_for_one_line_comes_in_pieces() {
     actor.update(0, json!({"type": "text_end", "content": "Hello."})).await;
     assert_eq!(see(&mut viewport, "say").await["text"], "Hello.");
     actor.finish(&prompt).await;
+}
+
+const CARDS: &str = r#"[{"op":"open","surface":"s","module":"board","title":"Sign-up"},{"kind":"card","id":"form","title":"Form"},{"kind":"card","id":"confirm","title":"Confirm"},{"kind":"link","id":"l1","from":"form","to":"confirm"}]"#;
+
+/// What a window was told, if anything.
+fn ordered(own: &mut mpsc::Receiver<Arc<str>>) -> Option<Value> {
+    own.try_recv().ok().map(|text| serde_json::from_str(&text).unwrap())
+}
+
+#[tokio::test]
+async fn a_picture_for_the_person_is_asked_about_before_any_window_hears_of_it() {
+    let (hub, authority, assistant, mut actor, mut viewport, offered) = start_under(&[]).await;
+    assert!(offered.contains(&"canvas_export".to_owned()));
+    hub.edit(&serde_json::from_str::<Vec<Value>>(CARDS).unwrap()).unwrap();
+    let (page, mut own) = Page::new();
+    hub.exports.uses(&page);
+    assistant.say(say("copy cards one and two"));
+    actor.receive().await;
+    let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
+
+    // The question names where the picture would go, and until it is answered no window is told anything.
+    actor.call("one", "canvas_export", json!({"things": ["#1", "#2"], "to": "clipboard"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(
+        (&ask["kind"], &ask["text"]),
+        (&json!("export"), &json!("May the assistant put a picture of the canvas into “the clipboard”?"))
+    );
+    actor.nothing_but_a_look().await;
+    assert_eq!(ordered(&mut own), None);
+
+    // No: the assistant hears it, and still no window is told.
+    answer(1, "no");
+    let (id, text, is_error) = actor.answer().await;
+    assert_eq!((id.as_str(), text.as_str(), is_error), ("one", DECLINED, true));
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+    assert_eq!(ordered(&mut own), None);
+
+    // Yes for this once: the window that was used last is asked, with what comes along, for this canvas as it is.
+    actor.call("two", "canvas_export", json!({"things": ["#1", "#2"], "to": "clipboard"})).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 2);
+    answer(2, "once");
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+    actor.nothing_but_a_look().await;
+    let (doc, rev) = hub.doc();
+    let order = ordered(&mut own).unwrap();
+    assert_eq!(
+        order,
+        json!({"type": "export", "id": 1, "doc": doc, "rev": rev, "surface": "s",
+            "things": ["form", "confirm"], "keys": ["form", "confirm", "l1"], "to": "clipboard"})
+    );
+    // What the window says of it is what the assistant hears.
+    hub.exports.done(&page, 1, Some(&doc), rev, Ok("Copied a picture.".into()));
+    assert_eq!(actor.answer().await, ("two".into(), "Copied a picture.".into(), false));
+
+    // A yes was for that one picture, and for the clipboard. A file is another question.
+    actor.call("three", "canvas_export", json!({"things": ["form"]})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"], "May the assistant put a picture of the canvas into “a file in the downloads”?");
+    answer(3, "once");
+    actor.nothing_but_a_look().await;
+    assert_eq!(ordered(&mut own).unwrap()["to"], "file");
+    // A window that says it failed is an error for the assistant.
+    hub.exports.done(&page, 2, Some(&doc), rev, Err("That could not be exported.".into()));
+    assert_eq!(actor.answer().await, ("three".into(), "That could not be exported.".into(), true));
+}
+
+#[tokio::test]
+async fn a_yes_to_a_picture_of_one_canvas_does_not_export_the_canvas_opened_since() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[]).await;
+    let cards = serde_json::from_str::<Vec<Value>>(CARDS).unwrap();
+    hub.edit(&cards).unwrap();
+    let (page, mut own) = Page::new();
+    hub.exports.uses(&page);
+    assistant.say(say("save card one"));
+    actor.receive().await;
+    actor.call("one", "canvas_export", json!({"things": ["#1"]})).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 1);
+    // Another canvas is opened while the question still shows. It has a card one of its own.
+    let other =
+        crate::library::Opened { id: "other".into(), stage: Default::default(), file: None, lock: None, tag: None };
+    hub.switch(other).unwrap();
+    hub.edit(&cards).unwrap();
+    authority.request(permissions::Request::Answer { id: 1, answer: "once".into() });
+    let (id, text, is_error) = actor.answer().await;
+    assert!(id == "one" && is_error && text.contains("opened another canvas"), "{text}");
+    assert_eq!(ordered(&mut own), None);
+    // A picture that is simply allowed from now on does not carry the old words over to this canvas either.
+    authority.set(Kind::Export, Decision::Allow);
+    actor.call("two", "canvas_export", json!({"things": ["#1"]})).await;
+    let (id, text, is_error) = actor.answer_after_offers().await;
+    assert!(id == "two" && is_error && text.contains("opened another canvas"), "{text}");
+    assert_eq!(ordered(&mut own), None);
+}
+
+#[tokio::test]
+async fn a_picture_that_cannot_be_made_or_is_not_allowed_reaches_no_window() {
+    let (hub, authority, assistant, mut actor, _viewport, _) = start_under(&[(Kind::Export, Decision::Allow)]).await;
+    hub.edit(&serde_json::from_str::<Vec<Value>>(CARDS).unwrap()).unwrap();
+    assistant.say(say("save card one"));
+    actor.receive().await;
+
+    // Nobody could paint it.
+    actor.call("alone", "canvas_export", json!({"things": ["#1"]})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(is_error && text.starts_with("There is no window"), "{text}");
+
+    let (page, mut own) = Page::new();
+    hub.exports.uses(&page);
+    // Things that are not there, a surface that is not in view, and no things at all.
+    for arguments in [json!({"things": ["#9"]}), json!({"things": ["#1"], "surface": "x"}), json!({}), json!(null)] {
+        actor.call("wrong", "canvas_export", arguments.clone()).await;
+        assert!(actor.answer().await.2, "{arguments}");
+    }
+    assert_eq!(ordered(&mut own), None);
+    // A number is a call number, also as a number.
+    actor.call("number", "canvas_export", json!({"things": [2]})).await;
+    actor.nothing_but_a_look().await;
+    assert_eq!(ordered(&mut own).unwrap()["keys"], json!(["confirm"]));
+
+    // Denied: it is no longer offered, and a call is refused without a window hearing of it.
+    authority.set(Kind::Export, Decision::Deny);
+    actor.call("denied", "canvas_export", json!({"things": ["#1"]})).await;
+    let (id, text, is_error) = actor.answer_after_offers().await;
+    assert_eq!((id.as_str(), is_error), ("denied", true));
+    assert!(text.starts_with("Not allowed: the person has not granted export."), "{text}");
+    assert_eq!(ordered(&mut own), None);
 }
 
 /// An assistant on an account with three of the listed models, and the settings in a file of this test's own.
@@ -2682,7 +2808,9 @@ async fn a_row_of_a_chat_is_nowhere_until_it_is_copied_and_one_undo_takes_it_bac
     let saved = || std::fs::read_to_string(&file).unwrap();
     // The tools are offered because a feed was started.
     let offered = actor.offered().await;
-    assert_eq!(offered, [PAINT, LOOK, chat_tools::PAGE, chat_tools::COPY]);
+    // After the tools that are always there, whatever those come to be.
+    assert_eq!(offered[..2], [PAINT, LOOK]);
+    assert_eq!(offered[offered.len() - 2..], [chat_tools::PAGE, chat_tools::COPY]);
 
     let copy = || (chat_tools::COPY, json!({"rows": [2], "surface": "today"}));
     let (told, said, failed) = actor

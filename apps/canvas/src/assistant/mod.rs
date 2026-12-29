@@ -3,6 +3,7 @@
 pub mod chat_tools;
 mod chunks;
 mod draft;
+pub mod export;
 mod instant;
 mod live;
 pub mod models;
@@ -947,7 +948,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             tokio::time::sleep(TOOL_LIMIT).await;
             let _ = late.send((number, Err("The tool took too long. Nothing came of it.".into())));
         });
-        run(&self.host, arguments, Finish::new(self.runs, self.finished.0.clone(), cancelled));
+        let finish = Finish::new(self.runs, self.finished.0.clone(), cancelled).said_to(begun.1);
+        run(&self.host, arguments, finish);
     }
 
     /// A tool has its answer, or has run out of time. If nobody waits for it any more, it is thrown away. Either way
