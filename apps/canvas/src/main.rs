@@ -2,6 +2,7 @@
 
 mod assistant;
 mod embed;
+mod geometry;
 mod hub;
 mod modules;
 mod names;
@@ -12,6 +13,7 @@ mod schema;
 mod server;
 mod stage;
 mod text;
+mod viewport;
 mod voice;
 
 use std::net::{Ipv4Addr, SocketAddr};

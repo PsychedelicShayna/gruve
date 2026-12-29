@@ -6,6 +6,7 @@ import { returned } from './returned.js';
 import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
+import { Reporter } from './viewport.js';
 import { live } from './live.js';
 import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
@@ -32,7 +33,7 @@ let socket, retry = 400;
 function connect() {
   socket = new WebSocket(`ws://${location.host}/live`);
   socket.binaryType = 'arraybuffer';
-  socket.onopen = () => { retry = 400; notice(''); };
+  socket.onopen = () => { retry = 400; notice(''); sight.forget(); };
   socket.onmessage = ({ data }) => {
     if (data instanceof ArrayBuffer) return voice.play(data);
     const message = JSON.parse(data);
@@ -90,6 +91,8 @@ function send(message) {
   socket.send(JSON.stringify(message));
   return true;
 }
+/** Tells the server what is on the screen, whenever that has come to rest. */
+const sight = new Reporter(send);
 
 let noticeTimer;
 function notice(text, duration) {
@@ -138,7 +141,9 @@ function arrange() {
     const [, y, , h] = all[i];
     const view = views.get(id);
     // At least half of a frame stays for the picture. A caption that comes or goes during a drag must not move it.
-    view.place(all[i], tools.dragging ? view.floor : y + h < innerHeight ? 44 : Math.min(h / 2, talk.height()));
+    const covered = y + h < innerHeight ? 44 : talk.height();
+    view.place(all[i], tools.dragging ? view.floor : Math.min(h / 2, covered));
+    view.covered = covered;   // all of it, for what is told of the view
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);
@@ -173,6 +178,7 @@ function draw() {
   for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers, pixels }) || moving;
   if (shown.length > 1) divide();
   tools.draw(ctx, { pixels });
+  sight.seen(shown.map(id => views.get(id)));
   drawing = moving;
   if (moving) requestAnimationFrame(draw);
 }

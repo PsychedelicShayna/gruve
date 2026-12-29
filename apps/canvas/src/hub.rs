@@ -26,6 +26,8 @@ pub struct Hub {
     file: Option<PathBuf>,
     /// Held for as long as the canvas is open.
     _lock: Option<File>,
+    /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
+    pub sight: crate::viewport::Sight,
 }
 
 #[derive(Default)]
@@ -220,7 +222,7 @@ impl Hub {
             _ => Stage::default(),
         };
         let state = Mutex::new(State { names: Names::of(&stage), stage, mood: "away", ..State::default() });
-        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock })
+        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock, sight: Default::default() })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -292,7 +294,7 @@ impl Hub {
     pub fn look(&self) -> String {
         let state = &mut *self.state();
         state.untold.retain(|id| !state.stage.shown.contains(id));
-        state.stage.describe()
+        state.stage.describe() + &self.sight.tell(&state.stage, &state.stage.shown)
     }
 
     /// Gives a call that the assistant begins to write its place in time.
@@ -369,6 +371,7 @@ impl Hub {
 
     /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
+        self.sight.forget();
         self.state().known = None;
     }
 
