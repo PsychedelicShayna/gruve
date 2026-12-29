@@ -84,6 +84,17 @@ impl Problem {
     }
 }
 
+/// What came of an opening that was only wanted from certain openings.
+#[derive(Debug, PartialEq)]
+pub enum Came {
+    /// Another opening was there by then, so nothing was opened.
+    Overtaken,
+    /// The document was open, so there is no new opening.
+    Already,
+    /// It was opened, and this is the opening, as `Hub::turn` counts them.
+    Led(u64),
+}
+
 /// What a person asks of the library in a word.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
@@ -266,13 +277,24 @@ impl Library {
 
     /// Opens a document for every viewport. If it cannot be opened, the open one stays as it is. Returns its title.
     pub fn open(&self, hub: &Hub, id: &str) -> Result<String, Problem> {
+        self.open_from(hub, id, |_| true).map(|_| title(&hub.stage()).to_owned())
+    }
+
+    /// Opens it for someone who decided at an earlier opening, only if `may` says so of the opening that is there
+    /// now. That is asked where no other opening can come in between, and the opening it led to is read there too.
+    pub fn open_from(&self, hub: &Hub, id: &str, may: impl FnOnce(u64) -> bool) -> Result<Came, Problem> {
         let _turn = self.turning.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !may(hub.turn()) {
+            return Ok(Came::Overtaken);
+        }
+        let mut came = Came::Already;
         if hub.doc().0 != id {
             let opened = self.prepare(id)?;
             hub.switch(opened).map_err(Problem::Unkept)?;
+            came = Came::Led(hub.turn());
         }
         self.chosen.store(true, Relaxed);
-        Ok(title(&hub.stage()).to_owned())
+        Ok(came)
     }
 
     /// The person goes on with the document that is open, which is their choice of it. Nothing is opened for this: if
@@ -592,6 +614,22 @@ mod tests {
         hub.library().open(&hub, &two).unwrap();
         assert_eq!(hub.stage().current().unwrap().things.len(), 1);
         done(&main);
+    }
+
+    #[test]
+    fn an_opening_that_is_only_wanted_from_another_opening_opens_nothing() {
+        let main = scratch("from");
+        let hub = start(&main);
+        hub.edit(&board("Budget")).unwrap();
+        let trip = hub.library().create(&hub).unwrap();
+        hub.edit(&board("Trip")).unwrap();
+        let now = hub.turn();
+        assert_eq!(hub.library().open_from(&hub, "main", |turn| turn != now), Ok(Came::Overtaken));
+        assert_eq!((hub.doc().0, hub.turn()), (trip.clone(), now));
+        assert_eq!(hub.library().open_from(&hub, &trip, |turn| turn == now), Ok(Came::Already));
+        assert_eq!(hub.library().open_from(&hub, "main", |turn| turn == now), Ok(Came::Led(now + 1)));
+        assert_eq!(hub.doc().0, "main");
+        std::fs::remove_dir_all(main.parent().unwrap()).unwrap();
     }
 
     #[test]

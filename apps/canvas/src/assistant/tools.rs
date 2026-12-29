@@ -27,7 +27,7 @@ pub struct ToolSpec {
 }
 
 pub enum Run {
-    /// Painting and looking, which need what the conversation knows.
+    /// Painting, looking and opening a canvas, which need what the conversation knows.
     Inside,
     /// Anything else. It answers through `Finish`, now or later.
     Host(fn(&Host, Value, Finish)),
@@ -90,6 +90,7 @@ impl Finish {
     /// Nobody waits for the answer any more: the person stopped, the assistant gave up or is gone, or it took too long.
     /// Work that goes on after this is wasted, and whatever it answers is thrown away. A tool that takes its time
     /// must look here before it does anything that cannot be taken back.
+    #[allow(dead_code, reason = "the first tool that works for a while comes with another lane")]
     pub fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }

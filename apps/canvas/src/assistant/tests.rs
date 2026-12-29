@@ -2354,6 +2354,33 @@ async fn an_opening_that_comes_after_the_person_opened_a_canvas_themselves_opens
 }
 
 #[tokio::test]
+async fn an_answer_that_opened_a_canvas_may_open_another_but_not_after_the_person_opened_one() {
+    let (hub, trip, folder) = two_canvases("led");
+    let (hub, _authority, assistant, mut actor, _viewport, _) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    assistant.say(say("open the budget"));
+    actor.receive().await;
+    // A name that is no canvas, and the canvas that is open, lead nowhere. The answer still goes on from where it was.
+    for wrong in ["nothing", trip.as_str()] {
+        actor.call("nowhere", "canvas_open", json!({"canvas": wrong})).await;
+        actor.answer().await;
+    }
+    actor.call("first", "canvas_open", json!({"canvas": "main"})).await;
+    assert!(!actor.answer().await.2);
+    // It took the wrong one, and goes on to another from where that led.
+    actor.call("second", "canvas_open", json!({"canvas": trip})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error && text.starts_with("Opened \"Trip\"."), "{text}");
+    // Now the person opens one. The answer does not open another over that.
+    let plan = hub.library().create(&hub).unwrap();
+    actor.call("late", "canvas_open", json!({"canvas": "main"})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert_eq!((text.as_str(), is_error), (super::navigation::OVERTAKEN, true));
+    assert_eq!(hub.doc().0, plan);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
 async fn the_person_is_asked_before_the_assistant_opens_a_canvas_and_a_no_leaves_it() {
     let (hub, trip, folder) = two_canvases("asked");
     let (hub, authority, assistant, mut actor, mut viewport, _) =

@@ -4,7 +4,8 @@
 
 use serde_json::{Value, json};
 
-use super::tools::{Finish, Host, Run, ToolSpec};
+use super::tools::{Host, Run, ToolSpec};
+use crate::library::Came;
 use crate::permissions::Operation;
 
 pub const LIST: &str = "canvas_list";
@@ -41,7 +42,8 @@ pub fn open() -> ToolSpec {
             "required": ["canvas"],
         }),
         needs: |arguments| (Operation::OpenCanvas, arguments["canvas"].as_str().unwrap_or_default().to_owned()),
-        run: Run::Host(opened),
+        // It needs to know which opening the words were said to, and that is with the conversation.
+        run: Run::Inside,
     }
 }
 
@@ -67,24 +69,23 @@ fn listed(host: &Host) -> String {
     lines.join("\n")
 }
 
-fn opened(host: &Host, arguments: Value, finish: Finish) {
+/// Opens the canvas if `may` says so of the opening that is there when it comes to it. Also gives the opening this
+/// led to, if it opened one: the assistant may go on from there, and from no opening that a person made.
+pub fn opened(host: &Host, arguments: &Value, may: impl FnOnce(u64) -> bool) -> (Result<String, String>, Option<u64>) {
     let Some(id) = arguments["canvas"].as_str().filter(|id| !id.is_empty()) else {
-        return finish.done(Err(format!("`canvas` must be the name of a canvas, from `{LIST}`")));
+        return (Err(format!("`canvas` must be the name of a canvas, from `{LIST}`")), None);
     };
-    // The person may have stopped while they were asked.
-    if finish.cancelled() {
-        return;
-    }
-    if host.hub.doc().0 == id {
-        return finish.done(Ok(format!("That canvas is open already.\n{}", host.hub.look()).into()));
-    }
-    let done = match host.hub.library().open(&host.hub, id) {
-        Ok(title) => {
+    match host.hub.library().open_from(&host.hub, id, may) {
+        Ok(Came::Overtaken) => (Err(OVERTAKEN.into()), None),
+        Ok(Came::Already) => (Ok(format!("That canvas is open already.\n{}", host.hub.look())), None),
+        Ok(Came::Led(turn)) => {
             // Home has done what it was there for, as when the person opens one.
             host.hub.tell(json!({"type": "do", "what": "no-home"}));
-            Ok(format!("Opened {title:?}. {AFTER}\n{}", host.hub.look()).into())
+            let title = crate::library::title(&host.hub.stage()).to_owned();
+            (Ok(format!("Opened {title:?}. {AFTER}\n{}", host.hub.look())), Some(turn))
         }
-        Err(problem) => Err(format!("{} Nothing was opened. `{LIST}` names the canvases there are.", problem.text())),
-    };
-    finish.done(done);
+        Err(problem) => {
+            (Err(format!("{} Nothing was opened. `{LIST}` names the canvases there are.", problem.text())), None)
+        }
+    }
 }

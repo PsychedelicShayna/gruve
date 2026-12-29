@@ -872,11 +872,6 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// Only for a call that is allowed.
     fn carry_out(&mut self, id: String, tool: &str, arguments: Value, begun: (u64, u64)) {
-        let opens = tool == navigation::OPEN;
-        let now = self.hub.turn();
-        if opens && begun.1 != now && self.led != Some(now) {
-            return self.reply(id, Err(navigation::OVERTAKEN.into()));
-        }
         let run = self.tools.iter().find(|spec| spec.name == tool).and_then(|spec| match spec.run {
             Run::Inside => None,
             Run::Host(run) => Some(run),
@@ -895,9 +890,6 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             let _ = late.send((number, Err("The tool took too long. Nothing came of it.".into())));
         });
         run(&self.host, arguments, Finish::new(self.runs, self.finished.0.clone(), cancelled));
-        if opens {
-            self.led = Some(self.hub.turn());
-        }
     }
 
     /// A tool has its answer, or has run out of time. If nobody waits for it any more, it is thrown away. Either way
@@ -1026,6 +1018,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(context) => format!("{report}\n{context}"),
                     None => report,
                 })
+            }
+            navigation::OPEN => {
+                // From the opening the words were said to, or from one that this answer opened itself: not from one
+                // that the person made since. That is decided where no opening of theirs can come in between.
+                let led = self.led;
+                let (answer, came) = navigation::opened(&self.host, arguments, |now| now == turn || led == Some(now));
+                self.led = came.or(self.led);
+                answer
             }
             LOOK => {
                 let named = arguments["surface"].as_str();
