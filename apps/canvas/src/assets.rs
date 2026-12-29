@@ -16,6 +16,14 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path as Named};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde_json::json;
+
 /// The largest picture that is taken. A photo from a phone fits, a film does not.
 pub const MAX_BYTES: usize = 12 * 1024 * 1024;
 /// How much is kept at most when the pictures are only in memory.
@@ -256,6 +264,45 @@ pub fn keep_beside(file: Option<&Path>) {
 /// ask here how large a picture is without being handed the store.
 pub fn store() -> &'static Assets {
     STORE.get_or_init(Assets::default)
+}
+
+/// `POST /assets` takes the bytes of a picture and answers with its hash. `GET /assets/HASH` gives them back.
+pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
+    Router::new()
+        .route("/assets", post(upload).layer(DefaultBodyLimit::max(MAX_BYTES)))
+        .route("/assets/{hash}", get(download))
+}
+
+async fn upload(bytes: Bytes) -> Response {
+    match store().put(&bytes) {
+        Ok(Picture { hash, format, size }) => {
+            // `size` is how large it is shown unless a size is asked for, so that a page can make room for it.
+            let shown = crate::modules::picture::fitting(size);
+            let about =
+                json!({"asset": hash, "format": format.name(), "width": size[0], "height": size[1], "size": shown});
+            axum::Json(about).into_response()
+        }
+        Err(refused) => {
+            let status = match refused {
+                Refused::TooBig => StatusCode::PAYLOAD_TOO_LARGE,
+                Refused::NotAPicture => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Refused::NoRoom | Refused::Disk(_) => StatusCode::INSUFFICIENT_STORAGE,
+            };
+            (status, refused.to_string()).into_response()
+        }
+    }
+}
+
+async fn download(Named(hash): Named<String>) -> Response {
+    let Some((format, bytes)) = store().get(&hash) else { return StatusCode::NOT_FOUND.into_response() };
+    let headers = [
+        (header::CONTENT_TYPE, format.mime()),
+        // The bytes behind a hash never change. A browser must also not take them for anything but a picture.
+        (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
+    ];
+    (headers, Bytes::from_owner(bytes)).into_response()
 }
 
 /// SHA-256 as lowercase hex. Written out here because the canvas has no dependency that offers it.
