@@ -3102,12 +3102,20 @@ async fn a_picture_that_cannot_be_made_or_is_not_allowed_reaches_no_window() {
 async fn with_models(
     name: &str,
 ) -> (Arc<Hub>, Arc<crate::settings::Settings>, Actor, Receiver<Arc<str>>, std::path::PathBuf) {
+    let (hub, settings, _assistant, actor, viewport, folder) = with_models_and_a_line(name).await;
+    (hub, settings, actor, viewport, folder)
+}
+
+/// The same, with the assistant itself, for whoever calls it up.
+async fn with_models_and_a_line(
+    name: &str,
+) -> (Arc<Hub>, Arc<crate::settings::Settings>, Assistant, Actor, Receiver<Arc<str>>, std::path::PathBuf) {
     let (hub, assistant, mut actor, viewport) = start_quiet();
     let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let kept = Some(folder.join("canvas-settings.json"));
     let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &crate::settings::Values::new()));
-    models::start(hub.clone(), settings.clone(), Some(assistant));
+    models::start(hub.clone(), settings.clone(), Some(assistant.clone()));
     let listed = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol-ultra"].map(|id| listed_model("openai-codex", id));
     actor.plays("get_state", Ok(json!({"model": listed[0], "thinkingLevel": "medium"})));
     actor.plays("get_available_thinking_levels", Ok(json!({"levels": ["off", "low", "medium", "high"]})));
@@ -3115,7 +3123,7 @@ async fn with_models(
     actor.greet().await;
     actor.answer_models().await;
     eventually(|| hub.session().models.len() == 3).await;
-    (hub, settings, actor, viewport, folder)
+    (hub, settings, assistant, actor, viewport, folder)
 }
 
 fn listed_model(provider: &str, id: &str) -> Value {
@@ -3367,6 +3375,95 @@ async fn without_an_assistant_a_wish_is_kept_for_the_next_start() {
     let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
     assert!(problem["text"].as_str().unwrap().starts_with("No assistant is running. Choose the model again"));
     assert_eq!(settings.next("model"), "openai-codex/gpt-6.3-astra-fast");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// What every page was told since `viewport` began to listen, without waiting for more. A page that fell behind has
+/// missed something, and then nothing can be said about all of it.
+fn told_so_far(viewport: &mut Receiver<Arc<str>>) -> Vec<Value> {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut all = Vec::new();
+    loop {
+        match viewport.try_recv() {
+            Ok(message) => all.push(serde_json::from_str(&message).unwrap()),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return all,
+            Err(TryRecvError::Lagged(missed)) => panic!("{missed} messages to the pages were missed"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_wish_said_in_a_live_conversation_changes_the_model_that_works_and_the_call_goes_on() {
+    let (hub, settings, assistant, mut actor, mut viewport, folder) = with_models_and_a_line("live").await;
+    let (_page, mut own) = call_up(&assistant, &mut actor).await;
+    // Hears everything from here on: the searches below pass over what they do not look for.
+    let mut whole = hub.watch().1;
+    actor.transcript("user", 1, "Use", false).await;
+    actor.transcript("user", 1, "Use Sol.", true).await;
+    // The wish is carried out when it has been said, before the live voice hands anything over.
+    let command = actor.receive().await;
+    assert_eq!(
+        (&command["type"], &command["modelId"], &command["thinkingLevel"]),
+        (&json!("set_model"), &json!("gpt-6.2-sol"), &json!("low"))
+    );
+    // The live voice hands the words over as it does all words, and the assistant is not to answer them.
+    actor.delegate("Use Sol.").await;
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    actor.end().await;
+    actor.plays("get_state", Ok(json!({"model": listed_model("openai-codex", "gpt-6.2-sol"), "thinkingLevel": "low"})));
+    actor.send(json!({"type": "response", "id": command["id"], "command": "set_model", "success": true})).await;
+    for expected in ["get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    let news =
+        every_page_heard(&mut viewport, |message| message["type"] == "models" && message["now"]["entry"] == "sol")
+            .await;
+    assert_eq!(news["note"], "Sol · low thinking");
+    assert_eq!(hub.session().model.map(|model| model.id).as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(settings.next("model"), json!("openai-codex/gpt-6.2-sol"));
+
+    // The call is still open: nothing ended it, and what is said next is heard as part of it.
+    assert!(actor.hears_nothing(Duration::from_millis(150)).await);
+    assert!(hub.talking() && own.try_recv().is_err());
+    actor.transcript("user", 2, "Draw a house", true).await;
+    assert_eq!(see(&mut viewport, "heard").await["live"], "1-2");
+    // Nobody was asked for leave, and nothing went wrong, from the wish to the words after it.
+    let all = told_so_far(&mut whole);
+    assert!(
+        all.iter().any(|message| message["type"] == "models") && all.iter().any(|message| message["live"] == "1-2")
+    );
+    assert!(all.iter().all(|message| message["type"] != "ask" && message["type"] != "problem"), "{all:?}");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn a_wish_in_the_middle_of_an_answer_is_carried_out_and_the_work_goes_on() {
+    let (hub, _settings, assistant, mut actor, mut viewport, folder) = with_models_and_a_line("live-busy").await;
+    let _call = call_up(&assistant, &mut actor).await;
+    actor.transcript("user", 1, "Draw a house", true).await;
+    actor.delegate("Draw a house").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+
+    actor.transcript("user", 2, "Think harder.", true).await;
+    let command = actor.receive().await;
+    assert_eq!((&command["type"], &command["level"]), (&json!("set_thinking_level"), &json!("high")));
+    actor.plays("get_state", Ok(json!({"model": listed_model("openai-codex", "gpt-6-luna"), "thinkingLevel": "high"})));
+    actor
+        .send(json!({"type": "response", "id": command["id"], "command": "set_thinking_level", "success": true}))
+        .await;
+    for expected in ["get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    every_page_heard(&mut viewport, |message| message["type"] == "models" && message["now"]["effort"] == "high").await;
+    // The words reach the assistant behind the work it is busy with, and that work is not stopped for them.
+    actor.delegate("Think harder.").await;
+    assert!(actor.hears_nothing(Duration::from_millis(150)).await);
+    let (report, failed) = actor.call_tool(PAINT, serde_json::from_str(EDITS).unwrap()).await;
+    assert!(!failed, "{report}");
+    assert_eq!(hub.stage().surfaces[0].things.len(), 1);
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    assert!(hub.talking());
     let _ = std::fs::remove_dir_all(folder);
 }
 

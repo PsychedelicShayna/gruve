@@ -396,10 +396,12 @@ export const controls = {
 
   /**
    * Opens the sheet with every part folded, or with the part `section` open. With `focus` a row gets the keyboard, for
-   * whoever opens the sheet by a key.
+   * whoever opens the sheet by a key. `from` is the click that asked for it, if one did.
    */
-  open({ focus = false, section = null } = {}) {
+  open({ focus = false, section = null, from = null } = {}) {
     build();
+    // A row that opens a part moves the sheet under the pointer, as a click on the part's own line does.
+    if (from?.detail) { moved = from.timeStamp; movedAt = [from.clientX ?? 0, from.clientY ?? 0]; }
     const fresh = !opened;
     opened = true;
     mountAll();

@@ -14,10 +14,11 @@ import './runtime.js';
 import './session-context.js';
 import { answer as picture } from './eyes.js';
 import { permissions } from './permissions.js';
-import { models } from './models.js';
+import { models, summary as modelLine } from './models.js';
 import { canvasRows } from './canvas-rows.js';
 import { numbers } from './numbers.js';
 import { voiceControls } from './voice-controls.js';
+import { liveModel } from './live-model.js';
 import { mute } from './mute.js';
 import { pictures, render } from './export.js';
 import * as images from './images.js';
@@ -372,7 +373,8 @@ live.start({
     talk.wake();
   },
 });
-voiceControls.start({ controls, live, voice });
+liveModel.start({ controls, works: modelLine, later: () => models.later, watch: follow => models.watch(follow) });
+voiceControls.start({ controls, live, voice, worker: liveModel });
 
 talk.start({
   changed: () => numbers.typed(talk.typing),
