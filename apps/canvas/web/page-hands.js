@@ -50,7 +50,7 @@ export const hands = {
 
   /** Called once. `where` stands in for the window in tests. */
   start(pages, where = globalThis) {
-    Object.assign(this, { page: null, lease: null, asked: null, shown: null, rect: null, moved: null, pacing: false, last: null, layer: null, picture: null, where });
+    Object.assign(this, { page: null, lease: null, asked: null, shown: null, rect: null, moved: null, pacing: false, last: null, layer: null, picture: null, sink: null, where });
     this.buttons.clear();
     // Before the canvas and the words hear a key.
     where.addEventListener?.('keydown', event => this.key(pages, event, true), true);
@@ -132,7 +132,7 @@ export const hands = {
     this.layer.dataset.layer = LAYER;
     if (pages.talk) pages.talk.away = true;
     this.where?.document?.activeElement?.blur?.();
-    this.layer.focus?.({ preventScroll: true });
+    this.sink.focus?.({ preventScroll: true });
     pages.notice(`${page}: your hands. Escape or "done" lets go.`, 4000);
   },
 
@@ -191,7 +191,7 @@ export const hands = {
     const { button } = event;
     if (kind === 'down') {
       if (!inside || !(button >= 0 && button <= 2)) return;
-      this.layer?.focus?.({ preventScroll: true });
+      this.sink?.focus?.({ preventScroll: true });
       this.layer?.setPointerCapture?.(event.pointerId);
       this.buttons.add(button);
       // A second press at the same place soon after is a double click to the page.
@@ -233,6 +233,22 @@ export const hands = {
     this.input(pages, { kind: 'key', down, key: event.key, code: event.code, vk: event.keyCode, text, repeat: Boolean(event.repeat), mods: mods(event) });
     return true;
   },
+
+  /**
+   * Words that arrive whole and not key by key, as dictation and other ways of writing without keys do. They land in a
+   * field nobody sees, which has the focus while the page is used, and go on to wherever the page's own focus is.
+   */
+  written(pages, event, kind) {
+    const { sink } = this;
+    // What comes from the clipboard stays here: the page and the clipboard are kept apart for now.
+    if (kind === 'beforeinput') return void (/^insertFrom(Paste|Drop|Yank)/.test(event.inputType ?? '') && event.preventDefault());
+    if (kind === 'input' && event.isComposing) return;
+    const text = sink.value;
+    sink.value = '';
+    if (!text) return;
+    this.flush(pages);
+    this.input(pages, { kind: 'text', text });
+  },
 };
 
 /** Whether something is open above the page, which gets the keys then. */
@@ -244,14 +260,16 @@ function above(where) {
 function build(hands, pages) {
   const made = pages.host?.ownerDocument?.createElement;
   if (!made) return null;
-  const layer = pages.host.ownerDocument.createElement('div'), picture = pages.host.ownerDocument.createElement('canvas');
+  const make = tag => pages.host.ownerDocument.createElement(tag);
+  const layer = make('div'), picture = make('canvas'), sink = make('textarea');
   layer.className = 'hands';
-  layer.tabIndex = -1;
   layer.hidden = true;
   Object.assign(picture, { width: 1, height: 1 });
-  layer.append(picture);
+  Object.assign(sink, { tabIndex: -1, autocomplete: 'off', spellcheck: false, ariaLabel: 'Text for the page' });
+  layer.append(picture, sink);
   pages.host.append(layer);
-  hands.picture = picture;
+  Object.assign(hands, { picture, sink });
+  for (const kind of ['beforeinput', 'input', 'compositionend']) sink.addEventListener?.(kind, event => hands.written(pages, event, kind));
   const on = (type, heard, how) => layer.addEventListener?.(type, heard, how);
   on('pointerdown', event => hands.pointer(pages, event, 'down'));
   on('pointermove', event => hands.pointer(pages, event, 'move'));

@@ -39,8 +39,8 @@ function inHands() {
   hands.heard(pages, { type: 'lease', page: 'docs', lease: 7, size: [960, 500] });
   hands.frame(pages, live(12), bitmap(12));
   sent.length = 0;
-  const [layer] = pages.host.children, [picture] = layer.children;
-  return { ...all, layer, picture };
+  const [layer] = pages.host.children, [picture, sink] = layer.children;
+  return { ...all, layer, picture, sink };
 }
 
 const live = (frame, more = {}) => ({ page: 'docs', generation: 0, document: 3, frame, size: [960, 500], live: true, kind: 'image/jpeg', ...more });
@@ -104,8 +104,8 @@ test('with the lease the page takes the window and the words give up the focus, 
   const { pages, sent, said, words, active } = window_();
   hands.take(pages, 'docs');
   hands.heard(pages, { type: 'lease', page: 'docs', lease: 7, size: [960, 500] });
-  const [layer] = pages.host.children, [picture] = layer.children;
-  expect([hands.page, hands.lease, layer.hidden, layer.dataset.layer, layer.focused, pages.talk.away, active.blurred]).toEqual(['docs', 7, false, 10, 1, true, 1]);
+  const [layer] = pages.host.children, [picture, sink] = layer.children;
+  expect([hands.page, hands.lease, layer.hidden, layer.dataset.layer, sink.focused, pages.talk.away, active.blurred]).toEqual(['docs', 7, false, 10, 1, true, 1]);
   expect(said.at(-1)).toContain('Escape');
   hands.frame(pages, live(12), bitmap(12));
   expect(picture.width).toBe(1920);
@@ -207,6 +207,25 @@ test('every key goes to the page and to nothing else, but Escape is not swallowe
   where.open = [{ dataset: { layer: '30' } }];
   const above = event({ key: 'a', code: 'KeyA', keyCode: 65 });
   expect([heard.keydown(above), above.stopped, sent.length]).toEqual([false, 0, 4]);
+});
+
+test('words that arrive whole, as dictated ones do, go to the page, and the clipboard does not', () => {
+  const { pages, sent, sink } = inHands();
+  // No key went down: the words are simply there, in the field nobody sees.
+  sink.value = 'Budget for May';
+  sink.heard.input(event({ inputType: 'insertText' }));
+  expect([sent, sink.value]).toEqual([[{ ...aimed, kind: 'text', text: 'Budget for May' }], '']);
+  // Words that are still being put together wait until they are.
+  sink.value = 'Bud';
+  sink.heard.input(event({ isComposing: true }));
+  expect(sent.length).toBe(1);
+  sink.value = 'Budget';
+  sink.heard.compositionend(event({}));
+  expect([sent.at(-1).text, sink.value]).toEqual(['Budget', '']);
+  const paste = event({ inputType: 'insertFromPaste' }), typed = event({ inputType: 'insertText' });
+  sink.heard.beforeinput(paste);
+  sink.heard.beforeinput(typed);
+  expect([paste.stopped, typed.stopped, sent.length]).toEqual([1, 0, 2]);
 });
 
 test('going back and loading again name the lease', () => {

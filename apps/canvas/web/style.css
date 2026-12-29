@@ -17,9 +17,10 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #pages .page canvas { position: absolute; left: 20px; top: 44px; width: calc(100% - 40px); height: calc(100% - 64px); object-fit: cover; object-position: left top; border-radius: 6px; }
 #pages .page canvas[hidden] { display: none; }
 /* Part hands (browser lane): the page that fills the window while it is used goes here. */
-#pages .hands { position: absolute; inset: 0; pointer-events: auto; background: var(--canvas); outline: none; touch-action: none; cursor: default; }
+#pages .hands { position: absolute; inset: 0; pointer-events: auto; background: var(--canvas); touch-action: none; cursor: default; }
 #pages .hands[hidden] { display: none; }
 #pages .hands canvas { position: absolute; border-radius: 6px; }
+#pages .hands textarea { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
 
 #titles h1 { position: fixed; left: 0; top: 0; padding: 26px 34px 0; max-width: 60vw; font: 420 27px/1.2 Newsreader, serif; letter-spacing: -.01em; color: var(--ink); pointer-events: none; text-wrap: balance; }
 #titles h1.small { font-size: 20px; padding: 18px 24px 0; }

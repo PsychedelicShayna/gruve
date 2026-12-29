@@ -17,7 +17,8 @@
 //! - `{"type":"navigate","lease":L,"how":"back"|"reload"}`.
 //! - `{"type":"input","lease":L,"document":D,"frame":F,"kind":KIND,…}`, aimed at the picture `F` of the document `D`:
 //!   `move`, `down` and `up` with `"at":[x,y]` in the page's points, `"button":0|1|2`, `"count":N`, `"mods":M`;
-//!   `wheel` with `"at"` and `"by":[dx,dy]`; `key` with `"down":bool`, `"key"`, `"code"`, `"vk"`, `"text"`, `"repeat"`.
+//!   `wheel` with `"at"` and `"by":[dx,dy]`; `key` with `"down":bool`, `"key"`, `"code"`, `"vk"`, `"text"`, `"repeat"`;
+//!   `text` with `"text"`, for words that arrive whole and not key by key, as dictation does.
 //!   `mods` is a sum of 1 Alt, 2 Control, 4 Meta, 8 Shift.
 //!
 //! What only the holder hears: `{"type":"lease","page":NAME,"lease":L,"size":[w,h]}` when it has the hands, and
@@ -46,6 +47,8 @@ const QUALITY: u32 = 72;
 const WHEEL: f64 = 4000.0;
 /// The most a browser is believed to draw around a page, in points.
 const AROUND: u64 = 400;
+/// The most text that arrives in one piece, in bytes.
+const TEXT: usize = 4000;
 /// The most keys that are remembered as held.
 const KEYS: usize = 32;
 
@@ -364,6 +367,7 @@ fn pressed(message: &Value) -> bool {
     match message["kind"].as_str() {
         Some("down") => true,
         Some("key") => message["down"] == true && message["repeat"] != true,
+        Some("text") => true,
         _ => false,
     }
 }
@@ -386,13 +390,14 @@ fn input(browser: &Browser, viewer: &Viewer, message: &Value) -> Result<(), Refu
     live.input.send(input).map_err(|_| Refusal::NoLease)
 }
 
-/// What a person did, as the page is to hear it.
+/// What a person did, as the page is to hear it. `Text` is words that arrive whole, where the page's focus is.
 #[derive(Clone, Debug, PartialEq)]
 enum Input {
     Move { at: [f64; 2], mods: u64 },
     Button { down: bool, at: [f64; 2], button: u64, count: u64, mods: u64 },
     Wheel { at: [f64; 2], by: [f64; 2], mods: u64 },
     Key { down: bool, key: String, code: String, vk: u64, text: Option<String>, repeat: bool, mods: u64 },
+    Text(String),
 }
 
 /// A button as the browser names it and as it counts among the buttons that are down.
@@ -433,6 +438,7 @@ impl Input {
                 repeat: message["repeat"] == true,
                 mods,
             },
+            "text" => Input::Text(short(&message["text"], TEXT).filter(|text| !text.is_empty())?),
             _ => return None,
         })
     }
@@ -499,6 +505,7 @@ impl Down {
                 }
                 ("Input.dispatchKeyEvent", event)
             }
+            Input::Text(text) => ("Input.insertText", json!({"text": text})),
         }
     }
 
@@ -1092,6 +1099,9 @@ mod tests {
         ] {
             assert_eq!(read(none.clone()), None, "{none}");
         }
+        let said = read(json!({"kind": "text", "text": "Budget for May"})).unwrap();
+        assert_eq!(Down::default().hear(&said), ("Input.insertText", json!({"text": "Budget for May"})));
+        assert_eq!(read(json!({"kind": "text", "text": ""})), None);
         // A key without text of its own is a raw key, and a movement with a button down says which.
         let mut down = Down::default();
         let tab = read(json!({"kind": "key", "down": true, "key": "Tab", "code": "Tab", "vk": 9})).unwrap();
