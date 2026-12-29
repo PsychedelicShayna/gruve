@@ -1,0 +1,14 @@
+/* The switcher: where one can go from here. It lies under the title, which says where one is. */
+#switcher { position: fixed; left: 26px; top: 78px; width: min(420px, calc(100vw - 52px)); max-height: calc(100vh - 308px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; padding: 10px; border-radius: 22px; background: var(--panel); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(-8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }
+#switcher.on { opacity: 1; visibility: visible; transform: none; transition: opacity .25s, transform .25s; }
+#switcher h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 12px 12px 6px; font: 500 14px/1.2 Figtree, sans-serif; color: var(--soft); }
+#switcher h3 small { font: inherit; text-align: right; }
+#switcher p { padding: 14px 12px; color: var(--soft); }
+/* All of a row is the target, so that it takes no aiming. */
+#switcher button { position: relative; display: flex; align-items: center; gap: 6px; width: 100%; min-height: 56px; padding: 0 14px 0 4px; border: 0; border-radius: 14px; background: none; color: var(--ink); font: 500 18px Figtree, sans-serif; text-align: left; cursor: pointer; outline: 2px solid transparent; outline-offset: -2px; transition: outline-color .15s; }
+#switcher button:hover, #switcher button:focus-visible, #switcher button.at { outline-color: var(--ink); }
+#switcher .n { flex: none; display: grid; place-items: center; width: 48px; font: 400 27px/1 Newsreader, serif; color: var(--soft); }
+#switcher .n svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#switcher b { flex: 1; min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#switcher button small { flex: none; font-size: 14px; color: var(--soft); }
+#switcher button[aria-current]::before { content: ''; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 2px; background: var(--ink); }

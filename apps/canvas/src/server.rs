@@ -70,12 +70,15 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/edit", post(edit))
         .route("/look", get(look))
         .route("/session", get(async |State(app): State<Arc<App>>| Json(app.hub.session())))
+        .route("/session/now", get(crate::assistant::session_context::now))
         .route("/say", post(say))
         .route("/guide", get(guide))
         // Browser lane: the one socket on which pages are seen and used. It lets in only who has the code.
         .route("/pages", get(crate::browser::door::open))
         .merge(crate::library::routes())
+        .merge(crate::navigation::routes())
         .merge(crate::assets::routes())
+        .merge(assistant::eyes::routes())
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
         .with_state(app)
@@ -134,15 +137,19 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "asking.js" "text/javascript; charset=utf-8"
     "controls.css" "text/css; charset=utf-8"
     "controls.js" "text/javascript; charset=utf-8"
+    "session-context.js" "text/javascript; charset=utf-8"
     "connect-tool.js" "text/javascript; charset=utf-8"
     "context-menu.js" "text/javascript; charset=utf-8"
     "embed.js" "text/javascript; charset=utf-8"
     "handle-tool.js" "text/javascript; charset=utf-8"
     "export.js" "text/javascript; charset=utf-8"
+    "eyes.js" "text/javascript; charset=utf-8"
     "images.js" "text/javascript; charset=utf-8"
     "home.css" "text/css; charset=utf-8"
     "home.js" "text/javascript; charset=utf-8"
     "laser.js" "text/javascript; charset=utf-8"
+    "navigation.css" "text/css; charset=utf-8"
+    "navigation.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
     "models.js" "text/javascript; charset=utf-8"
@@ -408,8 +415,15 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
     let message: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if message["type"] == "viewport" {
         // Where its camera has come to rest. That happens by itself, too, so it is not the person using this viewport.
+        let doc = message["doc"].as_str().map(str::to_owned);
         let report: Report = serde_json::from_value(message).map_err(|e| e.to_string())?;
-        app.hub.sight.keep(back, report);
+        app.hub.sees(back, doc.as_deref(), report);
+        return Ok(());
+    }
+    if message["type"] == "rendered" {
+        // A picture that the assistant asked this page for. The page drew it by itself, so nobody used the page.
+        let reply = serde_json::from_value(message).map_err(|e| e.to_string())?;
+        assistant::eyes::rendered(&app.hub, back, reply);
         return Ok(());
     }
     let message = serde_json::from_value(message).map_err(|e| e.to_string())?;
@@ -609,9 +623,9 @@ mod tests {
         send(json!({"type": "permit", "do": "open", "kind": "shell"})).unwrap_err();
         for operation in Operation::ALL {
             let expected = match operation.kind() {
-                None | Some(Kind::Paint) => Decision::Allow,
-                Some(Kind::Export) => Decision::Ask,
-                Some(_) => Decision::Deny,
+                // Whoever keeps a standing instruction asks about each one, whatever is granted.
+                _ if operation == Operation::Instruct => Decision::Ask,
+                kind => kind.map_or(Decision::Allow, Kind::unset),
             };
             assert_eq!(app.authority.authorize(operation, "x"), expected, "{operation:?}");
         }
@@ -741,6 +755,34 @@ mod tests {
             seen.ends_with("\nOn `s` the person sees none of its things, only an empty part of it. Out of view: #1."),
             "{seen}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_that_sends_a_picture_is_not_used_by_that() {
+        use crate::measure::Region;
+        let app = app();
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+        let ((one, mut own), (other, _others)) = (Page::new(), Page::new());
+        let send = |page: &Page, message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), page);
+        let shows = json!({"type": "viewport", "surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "fitted": true,
+            "frame": {"x": 0, "y": 0, "w": 800, "h": 600}});
+        // The other one was used last and reported last, but the person spoke at the first.
+        send(&one, shows.clone()).unwrap();
+        send(&other, shows).unwrap();
+        // Without an assistant the words go nowhere, but they were said at this page.
+        send(&one, json!({"type": "say", "text": "how does it look"})).unwrap_err();
+        app.pages.uses(&other);
+        let answered = assistant::eyes::picture(&app.hub, app.hub.stage_at(), "s", &Region::All, 512);
+        let asked: Value = serde_json::from_str(&own.try_recv().unwrap()).unwrap();
+        assert_eq!(asked["type"], "render");
+        let picture = json!({"type": "rendered", "id": asked["id"], "mime": "image/png",
+            "data": assistant::eyes::png_of(512, 256), "width": 512, "height": 256, "theme": "light"});
+        send(&one, picture).unwrap();
+        assert_eq!(answered.await.unwrap().unwrap().theme, "light");
+        assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&other)));
+        // What is no answer at all is a problem of the page that sent it, and of nobody else.
+        send(&one, json!({"type": "rendered", "id": "seven"})).unwrap_err();
     }
 
     #[test]

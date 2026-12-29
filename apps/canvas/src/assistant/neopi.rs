@@ -29,6 +29,8 @@ pub struct Launch {
     pub model: Option<String>,
     pub thinking: String,
     pub instructions: String,
+    /// Where it writes a transcript of the session. Without one it keeps nothing of it.
+    pub sessions: Option<PathBuf>,
 }
 
 impl Launch {
@@ -41,9 +43,15 @@ impl Launch {
     fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         // The canvas gives the assistant its only tools and its whole context. Nothing of the coding agent is needed.
-        command.args(["--mode", "rpc", "--no-session", "--no-title", "--no-tools", "--no-lsp"]);
+        command.args(["--mode", "rpc", "--no-title", "--no-tools", "--no-lsp"]);
         command.args(["--no-extensions", "--no-skills", "--no-rules", "--no-context-files"]);
-        if self.program.file_name() != Some(Path::new("omp").as_os_str()) {
+        let omp = self.program.file_name() == Some(Path::new("omp").as_os_str());
+        // Every start begins a new session, kept or not: nothing here resumes one. OMP is not known to take the folder.
+        match self.sessions.as_ref().filter(|_| !omp) {
+            Some(folder) => command.arg("--session-dir").arg(folder),
+            None => command.arg("--no-session"),
+        };
+        if !omp {
             // OMP does not have these. It still ends when its input closes.
             command.args(["--no-mcp", "--exit-with-parent"]);
         }
@@ -577,5 +585,33 @@ fn understand(frame: &Value) -> Option<Event> {
         }
         "host_tool_cancel" => Some(Event::Cancel { id: text(&frame["targetId"]) }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(program: &str, sessions: Option<&str>) -> Vec<String> {
+        let launch = Launch {
+            program: program.into(),
+            model: None,
+            thinking: "low".into(),
+            instructions: "Paint.".into(),
+            sessions: sessions.map(PathBuf::from),
+        };
+        launch.command().as_std().get_args().map(|argument| argument.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn a_session_is_kept_only_in_a_folder_that_was_asked_for() {
+        let plain = arguments("npi", None);
+        assert!(plain.contains(&"--no-session".to_owned()) && !plain.contains(&"--session-dir".to_owned()));
+        let kept = arguments("npi", Some("/kept/sessions"));
+        assert!(!kept.contains(&"--no-session".to_owned()), "{kept:?}");
+        let at = kept.iter().position(|argument| argument == "--session-dir").expect("it names the folder");
+        assert_eq!(kept[at + 1], "/kept/sessions");
+        // OMP is not known to take a folder, so it keeps nothing.
+        assert!(arguments("omp", Some("/kept/sessions")).contains(&"--no-session".to_owned()));
     }
 }
