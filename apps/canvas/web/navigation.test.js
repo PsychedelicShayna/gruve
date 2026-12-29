@@ -118,6 +118,13 @@ test('"open two" means a row only while the switcher shows, and going anywhere c
   navigation.open();
   await new Promise(resolve => setTimeout(resolve));
   expect(navigation.said('open the canvas four')).toBe(false);
+  // Words in another script are words too, and a number with a zero before it is that number.
+  expect(navigation.said('open canvas five 明天')).toBe(false);
+  expect(navigation.said('open canvas 00')).toBe(false);
+  expect(navigation.said('open canvas 05')).toBe(true);
+  expect(done.slice(6)).toEqual([['open', 'plan']]);
+  navigation.open();
+  await new Promise(resolve => setTimeout(resolve));
   // The canvases are listed without the numbers of Home being given out anew.
   expect(fetched.every(([path]) => path === '/go/canvases')).toBe(true);
 

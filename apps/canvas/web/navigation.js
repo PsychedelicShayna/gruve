@@ -1,12 +1,13 @@
 // Navigation: the way back, and the switcher, which lists where one can go from here: back to where one was, the
 // surfaces of this canvas, and the canvases used last. Every row is one large target with a number that can be said
 // ("open two") or pressed, so nothing here takes a precise movement.
-import { home, spoken } from './home.js';
+import { home } from './home.js';
 
 /** The switcher is one of the lists that lie over the canvas one at a time, under the settings and under a question. */
 const LAYER = 20;
 /** Other canvases named in the switcher. All of them are in Home. */
 const RECENT = 4;
+const SPOKEN = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(' ');
 
 /**
  * The rows of the switcher, from the last picture of the canvas and the list of canvases as it was fetched. Surfaces
@@ -177,9 +178,11 @@ export const navigation = {
    */
   said(text) {
     if (!navigation.isOpen) return false;
-    const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(word => word && word !== 'please');
+    const words = text.toLowerCase().split(/[^\p{Alphabetic}\p{N}]+/u).filter(word => word && word !== 'please');
     const canvas = words.length === 3 && words[1] === 'canvas';
-    const n = spoken(canvas ? `${words[0]} ${words[2]}` : text);
+    if (words[0] !== 'open' || !(canvas || words.length === 2)) return false;
+    const word = words.at(-1);
+    const n = SPOKEN.indexOf(word) + 1 || (/^\d{1,2}$/.test(word) ? Number(word) : 0);
     if (!n) return false;
     // Under a question or the settings it chooses nothing, and it must not go on to choose from a list out of sight.
     if (covered()) return true;
