@@ -3168,3 +3168,40 @@ async fn nothing_of_a_row_reaches_the_assistant_by_looking_pointing_the_laser_or
     silent(&seen, "canvas_look at the chat");
     actor.finish(&prompt).await;
 }
+
+// Part cover (browser lane): the words about pages, said in a live conversation.
+#[tokio::test]
+async fn page_words_in_a_live_conversation_are_carried_out_once_and_not_answered() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let docs = crate::browser::site("docs=https://docs.example/start").unwrap();
+    hub.browser.start(crate::browser::Setup { program: "unused".into(), sites: vec![docs] }).unwrap();
+    hub.browser.change("docs", |p| p.cover.covered = false).unwrap();
+    let (_caller, mut own) = call_up(&assistant, &mut actor).await;
+
+    // Words that are still being said hide nothing yet.
+    actor.transcript("user", 1, "Hide the pages", false).await;
+    assert_eq!(see(&mut viewport, "heard").await["live"], "1-1");
+    assert_eq!(hub.browser.see("docs", |p| p.cover.covered), Ok(false));
+    actor.transcript("user", 1, "Hide the pages.", true).await;
+    actor.delegate("Hide the pages.").await;
+    // The assistant is not needed for that.
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assert_eq!(hub.browser.see("docs", |p| (p.cover.covered, p.cover.generation)), Ok((true, 1)));
+    actor.end().await;
+
+    // Taking the hands is passed on to the window that is talking, which asks for them itself.
+    actor.transcript("user", 2, "Use the page docs.", true).await;
+    assert_eq!(told(&mut own).await, json!({"type": "page-word", "word": "hands", "page": "docs"}));
+    actor.delegate("Use the page docs.").await;
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assert_eq!(hub.browser.see("docs", |p| p.cover.covered), Ok(true));
+    actor.end().await;
+
+    // No page has the hands, so "done" is an ordinary word and the assistant gets it.
+    actor.transcript("user", 3, "Done.", true).await;
+    actor.delegate("Done.").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
