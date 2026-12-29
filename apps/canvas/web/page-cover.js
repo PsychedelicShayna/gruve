@@ -26,6 +26,16 @@ export function merged(before, told) {
   return { ...told, least, covered: told.covered || told.generation < least };
 }
 
+/**
+ * Says on the element of the tiles whether a page is revealed, so that Escape elsewhere goes to whatever is open on top.
+ * The spine calls this whenever the state of the pages may have changed.
+ */
+export function layered(pages) {
+  if (!pages.host?.dataset) return;
+  if (pages.revealed) pages.host.dataset.layer = LAYER;
+  else delete pages.host.dataset.layer;
+}
+
 /** Whether something is open above the pages, which Escape closes first. */
 const above = where => [...where.document.querySelectorAll('[data-layer]')].some(open => Number(open.dataset.layer) > LAYER);
 

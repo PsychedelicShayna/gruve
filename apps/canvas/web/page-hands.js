@@ -26,6 +26,9 @@ export const hands = {
   /** Every way out ends here: Escape, the word, a blur. Releases what is held and tells the server. Must do nothing without the hands. */
   leave(_pages) {},
 
+  /** Sends the page back or loads it again, `how` being `back` or `reload`. Must do nothing without the hands. */
+  travel(_pages, _how) {},
+
   /** The connection is gone, and with it the lease. Nothing can be told to the server any more. */
   lost(_pages) { this.page = this.lease = null; },
 

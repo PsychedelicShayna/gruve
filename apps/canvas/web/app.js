@@ -228,7 +228,7 @@ canvas.addEventListener('pointerup', event => tools.up(event));
 canvas.addEventListener('pointercancel', event => tools.cancel(event));
 canvas.addEventListener('contextmenu', event => tools.context(event));
 // Browser lane: started before the keys below, so that Escape covers a page before it leaves a tool.
-pages.start({ host: $('pages'), wake, notice });
+pages.start({ host: $('pages'), wake, notice, talk });
 // Escape leaves a tool and does nothing else then, unless something is open over the canvas, which it closes first.
 addEventListener('keydown', event => {
   const above = () => [...document.querySelectorAll('[data-layer]')].some(open => Number(open.dataset.layer) > LAYER);

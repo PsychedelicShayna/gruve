@@ -4,7 +4,7 @@
 //
 // This file is the spine: the code, the socket, the state of the pages and where their pictures go. Using a page is in
 // page-hands.js, hiding it and the words about it are in page-cover.js.
-import { coverHere, mayDraw, merged, startCover, word } from './page-cover.js';
+import { coverHere, layered, mayDraw, merged, startCover, word } from './page-cover.js';
 import { hands } from './page-hands.js';
 
 /** The room above the picture, where the caption is, and beside and below it. The server's tile knows the same two. */
@@ -75,10 +75,11 @@ export class Pages {
 
   /**
    * `host` is the element the tiles are drawn in, `wake()` asks for a new picture of the canvas, `notice(text, ms)`
-   * tells the person something. The rest stands in for the browser in tests.
+   * tells the person something, and `talk` is the place for words, which gives up the focus while a page is used. The
+   * rest stands in for the browser in tests.
    */
-  start({ host, wake = () => {}, notice = () => {}, connect, decode, later = setTimeout, where = globalThis } = {}) {
-    Object.assign(this, { host, wake, notice, later });
+  start({ host, wake = () => {}, notice = () => {}, talk = {}, connect, decode, later = setTimeout, where = globalThis } = {}) {
+    Object.assign(this, { host, wake, notice, talk, later });
     this.connect = connect ?? (() => new WebSocket(`ws://${where.location.host}/pages`));
     this.decode = decode ?? (({ header, bytes }) => createImageBitmap(new Blob([bytes], { type: header.kind })));
     this.code = takeCode({ location: where.location, history: where.history, storage: where.sessionStorage });
@@ -114,6 +115,7 @@ export class Pages {
     hands.lost(this);
     this.wipe();
     this.known.clear();
+    layered(this);
     this.wake();
   }
 
@@ -136,6 +138,7 @@ export class Pages {
     const before = this.known;
     this.known = new Map(pages.map(page => [page.name, merged(before.get(page.name), page)]));
     for (const name of this.pictures.keys()) if (!mayDraw(this.known.get(name), this.pictures.get(name).header)) this.wipe(name);
+    layered(this);
   }
 
   /** A picture has arrived. It is drawn only if its page is still as uncovered as when it was taken. */
@@ -171,6 +174,7 @@ export class Pages {
     for (const [page, known] of this.known) if (name == null || page === name) coverHere(known);
     hands.leave(this);
     this.wipe(name);
+    layered(this);
     this.send(name == null ? { type: 'cover' } : { type: 'cover', page: name });
     this.wake();
   }

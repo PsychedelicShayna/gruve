@@ -22,7 +22,7 @@ const state = (more = {}) => JSON.stringify({ type: 'pages', pages: [{ name: 'do
 
 /** An element that remembers what was done to it. */
 function element() {
-  const made = { style: {}, children: [], hidden: false, removed: false, drawn: 0 };
+  const made = { style: {}, dataset: {}, children: [], hidden: false, removed: false, drawn: 0 };
   return Object.assign(made, {
     ownerDocument: { createElement: element },
     append: (...children) => made.children.push(...children),
@@ -117,13 +117,13 @@ test('a window with the code enrols, reveals, shows the still, and covers here b
   socket.onmessage({ data: still(0) });
   await decoded();
   pages.place([view], 10000);
-  expect([picture.hidden, picture.width, picture.drawn, pages.revealed]).toEqual([false, 1920, 1, true]);
+  expect([picture.hidden, picture.width, picture.drawn, pages.revealed, host.dataset.layer]).toEqual([false, 1920, 1, true, 10]);
 
   // The picture is gone from the screen and from memory when the message leaves.
   socket.send = text => socket.sent.push({ ...JSON.parse(text), hidden: picture.hidden, kept: pages.pictures.size });
   pages.cover();
   expect(socket.sent.at(-1)).toEqual({ type: 'cover', hidden: true, kept: 0 });
-  expect([picture.width, pages.revealed]).toEqual([1, false]);
+  expect([picture.width, pages.revealed, host.dataset.layer]).toEqual([1, false, undefined]);
 });
 
 test('a picture of an older generation is never drawn, wherever it was when the page was covered', async () => {
