@@ -367,6 +367,37 @@ test('of several changes of one field the last one counts', async () => {
   expect(error.textContent).toBe('Taken.');
 });
 
+test('an older answer does not put its value back into a field that was corrected since', async () => {
+  let row;
+  controls.section({ id: 'corrected', title: 'Corrected', order: 4, mount(body, { field }) {
+    row = field({ kind: 'text', label: 'Port', key: 'port' });
+    body.append(row);
+    return state => row.show(state);
+  } });
+  controls.open();
+  const input = find(row, node => node.classList.contains('controls-text'));
+  const enter = text => { input.value = text; input.tell('keydown', { key: 'Enter' }); };
+  const port = (reply, value, revision) => settings({ run: 8, revision, reply, values: { port: 8790, thinking: 'low', quiet: false }, capabilities: { saves: true, options: { port: option('next-start', { next: value }) } } });
+  const settle = async () => { for (let i = 0; i < 4; i++) await null; };
+  controls.hear(port(undefined, 8790, 0));
+  const before = sent.length;
+  input.focus();
+  enter('9000');
+  enter('8790');
+  // The first answer comes while the field still has the keyboard, and the field is left before the second one.
+  controls.hear(port(sent[before].id, 9000, 1));
+  await settle();
+  expect(input.value).toBe('8790');
+  input.blur();
+  expect(sent.slice(before).map(message => message.patch.port)).toEqual(['9000', '8790']);
+  controls.hear(port(sent[before + 1].id, 8790, 2));
+  await settle();
+  expect(input.value).toBe('8790');
+  // Once the last answer is there, the field follows the news again.
+  controls.hear(port(undefined, 9100, 3));
+  expect(input.value).toBe('9100');
+});
+
 test('a change that comes as its answer and as news is told once', () => {
   const told = [];
   const end = controls.watch(state => told.push(state.revision));

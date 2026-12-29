@@ -331,7 +331,11 @@ export const controls = {
         if (text === (wanted ?? (current ?? '').toString())) return;
         wanted = text;
         const asked = set(text || null), mine = turn;
-        Promise.resolve(asked).then(() => { if (mine === turn) wanted = undefined; });
+        Promise.resolve(asked).then(() => {
+          if (mine !== turn) return;
+          wanted = undefined;
+          if (state) row.show(state);
+        });
       };
       control.addEventListener('change', commit);
       control.addEventListener('blur', () => { commit(); pointed = false; });
@@ -383,9 +387,11 @@ export const controls = {
         control.setAttribute('aria-checked', String(Boolean(current)));
         control.disabled = disabled;
       } else if (kind === 'text') {
-        // What is being typed stays, whatever news comes in the meantime.
+        // What is being typed stays, whatever news comes in the meantime, and so does what was asked for last while its
+        // answer is awaited: the answer to an older change must not put its value back into the field.
         const text = (current ?? '').toString(), typing = document.activeElement === control && (control.value !== shown || error.textContent !== '');
-        if (!typing) control.value = text;
+        const awaited = wanted !== undefined && control.value.trim() === wanted;
+        if (!typing && !awaited) control.value = text;
         shown = text;
         control.disabled = disabled;
       } else {
