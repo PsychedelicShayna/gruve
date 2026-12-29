@@ -2,6 +2,7 @@
 
 mod chunks;
 mod draft;
+pub mod eyes;
 mod instant;
 mod live;
 mod neopi;

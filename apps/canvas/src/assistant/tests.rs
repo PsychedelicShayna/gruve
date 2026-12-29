@@ -1533,9 +1533,9 @@ fn notes(hub: &Hub) -> usize {
 }
 
 #[tokio::test]
-async fn out_of_the_box_the_assistant_gets_painting_and_looking_and_nothing_else() {
+async fn out_of_the_box_the_assistant_paints_looks_and_measures_and_may_ask_for_a_picture() {
     let (.., offered) = start_under(&[]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_measure", "canvas_picture"]);
 }
 
 #[tokio::test]
@@ -1564,7 +1564,7 @@ async fn a_tool_that_was_not_granted_is_refused_and_does_not_run() {
 async fn an_assistant_that_may_not_paint_changes_nothing_and_shows_nothing() {
     let (hub, _authority, assistant, mut actor, mut viewport, offered) =
         start_under(&[(Kind::Paint, Decision::Deny)]).await;
-    assert_eq!(offered, ["canvas_look"]);
+    assert_eq!(offered, ["canvas_look", "canvas_measure", "canvas_picture"]);
     assistant.say(say("draw"));
     actor.receive().await;
     actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
@@ -1587,7 +1587,7 @@ async fn an_assistant_that_may_not_paint_changes_nothing_and_shows_nothing() {
 async fn a_question_is_asked_before_painting_and_the_answer_decides() {
     let (hub, authority, assistant, mut actor, mut viewport, offered) =
         start_under(&[(Kind::Paint, Decision::Ask)]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_measure", "canvas_picture"]);
     assistant.say(say("draw"));
     actor.receive().await;
     let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
@@ -1902,7 +1902,7 @@ async fn a_call_the_assistant_gave_up_is_neither_asked_about_nor_answered() {
 async fn a_tool_can_answer_later_and_with_a_picture() {
     let (_hub, _authority, assistant, mut actor, _viewport, offered) =
         start_under(&[(Kind::Canvases, Decision::Allow)]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_measure", "canvas_picture", "read_canvas"]);
     assistant.say(say("look at the budget"));
     actor.receive().await;
 
@@ -1937,12 +1937,15 @@ async fn a_tool_can_answer_later_and_with_a_picture() {
 #[tokio::test]
 async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
     let (_hub, authority, assistant, mut actor, mut viewport, offered) = start_under(&[]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_measure", "canvas_picture"]);
     assistant.say(say("hello"));
     actor.receive().await;
 
     authority.set(Kind::Canvases, Decision::Ask);
-    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(
+        names(&actor.receive().await),
+        ["canvas_paint", "canvas_look", "canvas_measure", "canvas_picture", "read_canvas"]
+    );
     // An answer that is remembered changes the policy, but not what is offered.
     actor.call("one", "read_canvas", json!({"mark": "granted", "name": "budget"})).await;
     let ask = see(&mut viewport, "ask").await;
@@ -1951,7 +1954,7 @@ async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
     assert_eq!(actor.answer().await, ("one".into(), "ran granted".into(), false));
 
     authority.set(Kind::Canvases, Decision::Deny);
-    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look"]);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "canvas_measure", "canvas_picture"]);
     // It may still think it has the tool. Then it is refused, whatever was remembered.
     actor.call("two", "read_canvas", json!({"mark": "revoked", "name": "budget"})).await;
     let (_, text, is_error) = actor.answer().await;
@@ -2230,4 +2233,103 @@ async fn an_answer_too_long_for_one_line_comes_in_pieces() {
     actor.update(0, json!({"type": "text_end", "content": "Hello."})).await;
     assert_eq!(see(&mut viewport, "say").await["text"], "Hello.");
     actor.finish(&prompt).await;
+}
+
+/// A board with two cards that lie on each other and one that stands apart.
+fn tangled(hub: &Hub) {
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board", "title": "Sign-up"})]).unwrap();
+    for (id, title, x) in [("a", "Form", 0), ("b", "Confirm", 30), ("c", "Welcome", 600)] {
+        hub.edit(&[json!({"kind": "card", "id": id, "title": title, "at": [x, 0]})]).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_assistant_measures_and_moves_only_what_overlaps() {
+    let (hub, _authority, assistant, mut actor, _viewport, _) = start_under(&[]).await;
+    tangled(&hub);
+    assistant.say(say("the cards overlap, pull them apart"));
+    actor.receive().await;
+    actor.call("first", "canvas_measure", json!({})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error && text.contains("\nOverlaps: #1 and #2 by "), "{text}");
+    assert!(!text.contains("#3 and") && !text.contains("and #3"), "{text}");
+    // It moves the second card as far along x as it was told, and no other.
+    let clear = text.split("clear after ").nth(1).and_then(|rest| rest.split(' ').next()).unwrap();
+    let clear: f32 = clear.parse().unwrap();
+    let edits = json!([{"op": "set", "id": "b", "at": [30.0 + clear + 1.0, 0]}]);
+    actor.call("move", "canvas_paint", json!({"surface": "s", "edits": edits})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error, "{text}");
+    actor.call("second", "canvas_measure", json!({"things": [2]})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error && text.ends_with("\nNothing that can be moved overlaps or stands closer than 20."), "{text}");
+    assert!(text.contains("\n#2 b card at:[") && !text.contains("\n#1 "), "{text}");
+    // What it cannot measure, it is told plainly.
+    actor.call("wrong", "canvas_measure", json!({"surface": "z"})).await;
+    assert_eq!(actor.answer().await, ("wrong".into(), "there is no surface `z`".into(), true));
+}
+
+#[tokio::test]
+async fn the_person_is_asked_before_the_assistant_gets_a_picture() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[]).await;
+    tangled(&hub);
+    let (page, mut own) = Page::new();
+    let shows = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "fitted": true,
+        "frame": {"x": 0, "y": 0, "w": 800, "h": 600}});
+    hub.sight.keep(&page, serde_json::from_value(shows).unwrap());
+    assistant.say(say("how does it look"));
+    actor.receive().await;
+    let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
+
+    // A no: the assistant hears it, and no page was asked to draw anything.
+    actor.call("one", "canvas_picture", json!({"things": [1]})).await;
+    let ask = see(&mut viewport, "ask").await;
+    let question = "May the assistant take a picture of the canvas?";
+    assert_eq!(ask, json!({"type": "ask", "id": 1, "kind": "pictures", "text": question}));
+    actor.nothing_but_a_look().await;
+    assert!(own.try_recv().is_err());
+    answer(1, "no");
+    let (id, text, is_error) = actor.answer().await;
+    assert_eq!((id.as_str(), text.as_str(), is_error), ("one", DECLINED, true));
+    assert_eq!(see(&mut viewport, "ask").await, json!({"type": "ask", "id": 1, "done": true}));
+    assert!(own.try_recv().is_err());
+
+    // A yes: the page that counts draws what was asked for, and its picture is the answer.
+    actor.call("two", "canvas_picture", json!({"things": [1], "width": 512})).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 2);
+    answer(2, "once");
+    let asked = tokio::time::timeout(Duration::from_secs(5), own.recv()).await.unwrap().unwrap();
+    let asked: Value = serde_json::from_str(&asked).unwrap();
+    assert_eq!(
+        (&asked["type"], &asked["surface"], &asked["options"]["width"]),
+        (&json!("render"), &json!("s"), &json!(512))
+    );
+    assert_eq!(asked["scene"]["nodes"].as_array().unwrap().len(), 3);
+    let (wide, high) = (asked["options"]["width"].clone(), asked["options"]["height"].clone());
+    let drawn = json!({"id": asked["id"], "mime": "image/png", "data": "aGVsbG8=", "width": wide, "height": high, "theme": "dark"});
+    eyes::rendered(&hub, &page, serde_json::from_value(drawn).unwrap());
+    let answer = actor.receive().await;
+    assert_eq!((&answer["id"], &answer["isError"]), (&json!("two"), &json!(false)));
+    let content = answer["result"]["content"].as_array().unwrap();
+    assert_eq!(content[1], json!({"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}));
+    let text = content[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("Picture of `s` in the dark theme: region [") && text.contains(" 512x"), "{text}");
+
+    // Without a window there is nothing to wait for, and the assistant is pointed to the numbers.
+    drop((page, own));
+    authority.set(Kind::Pictures, Decision::Allow);
+    actor.call("three", "canvas_picture", json!({})).await;
+    let (_, text, is_error) = actor.answer().await;
+    let none = "No picture: no window of the canvas is open, and only a window can draw one. canvas_measure gives the same in numbers.";
+    assert_eq!((text.as_str(), is_error), (none, true));
+    // What it asks for wrongly is said before anyone is asked to draw.
+    actor.call("four", "canvas_picture", json!({"things": [1], "view": true})).await;
+    assert_eq!(actor.answer().await.1, "Give at most one of `things`, `region` and `view`.");
+
+    // Switched off, it is not offered, and refused if called all the same.
+    authority.set(Kind::Pictures, Decision::Deny);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "canvas_measure"]);
+    actor.call("five", "canvas_picture", json!({})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(is_error && text.starts_with("Not allowed: the person has not granted pictures."), "{text}");
 }
