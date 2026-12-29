@@ -18,11 +18,11 @@ Some words act at once, without the assistant, when they are all you say: *stop*
 
 ## Settings
 
-The glyph beside the words, `Ctrl+,` or the word *settings* opens a sheet with everything the command line sets. Opened by the glyph or the word, it leaves the focus in the words, so you can go on dictating; opened by the key, the focus is inside, `Tab` goes round its controls and the arrows go through a row of choices. `Escape` or *close settings* closes it. A click anywhere but in a field of the sheet asks for what was typed there and gives the focus back to the words.
+The glyph beside the words, `Ctrl+,` or the word *settings* opens a sheet. It is folded: every part is one row with its name and a line that says how it stands, a click on the row opens it, and opening one closes the other, so the sheet stays short. *Canvas* has a large row for each thing the page does that has no button, such as drawing a link, exporting, the laser pointer or Home; *Runtime* has everything the command line sets. Opened by the glyph or the word, the sheet leaves the focus in the words, so you can go on dictating; opened by the key, the focus is inside. The up and down arrows go from row to row, from the empty words too, `Enter` or `Space` opens and closes a row, `Tab` goes round the controls of the open part and the arrows go through a row of choices. `Escape` or *close settings* closes it. A click anywhere but in a field of the sheet asks for what was typed there and gives the focus back to the words.
 
 The model, how long it thinks, the voice and the port are kept for the next start in `$XDG_CONFIG_HOME/gruve/canvas-settings.json`. An option on the command line comes before what is kept, for that run, and the sheet says so. Where the canvas is saved, which assistant runs and where the page comes from are only ever set on the command line; the sheet shows them with the option that sets them, and a click on it copies the command line. With `--no-file` nothing is kept, the settings neither. Several canvases share the one file, and each changes only the setting it was asked to; of two changes made in the same instant, the later one is kept. A saved port that cannot be used does not keep the canvas from starting: it says so and listens on the usual one.
 
-Other parts of the page add their own sections and dock buttons through [`web/controls.js`](web/controls.js), and their own settings through [`src/settings.rs`](src/settings.rs).
+Other parts of the page add their own sections, rows of *Canvas* and dock buttons through [`web/controls.js`](web/controls.js), and their own settings through [`src/settings.rs`](src/settings.rs).
 
 ## Voice
 

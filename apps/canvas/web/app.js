@@ -11,6 +11,7 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import { canvasRows } from './canvas-rows.js';
 import { numbers } from './numbers.js';
 import { voiceControls } from './voice-controls.js';
 import { mute } from './mute.js';
@@ -251,11 +252,13 @@ Object.assign(tools, {
   settled: () => arrange(),
   wake: () => wake(),
   // The canvas says that a tool is on, so that Escape goes to whatever is open on top.
-  changed: () => (tools.special ? canvas.dataset.layer = LAYER : delete canvas.dataset.layer),
+  changed: () => { tools.special ? canvas.dataset.layer = LAYER : delete canvas.dataset.layer; controls.refresh(); },
 });
 tools.register('move', handleTool(moveTool({ send, point: held => point(held), cursor, wake }), { send, views: () => shown.map(id => views.get(id)), cursor, wake }));
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
 laser.start({ tools, send, say: notice, wake, cursor, hold: on => talk.gesture(on), still: () => still.matches, view: id => views.get(id) });
+// What has no button of its own is a row of the settings. After the tools are there, which the rows ask how they stand.
+for (const row of canvasRows({ tools, pictures, laser, home })) controls.row(row);
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
 canvas.addEventListener('mousedown', event => event.preventDefault());
