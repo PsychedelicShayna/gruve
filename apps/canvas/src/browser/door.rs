@@ -101,8 +101,10 @@ fn text(message: &Value) -> Message {
 fn heard(browser: &Arc<Browser>, viewer: &Viewer, said: &str) {
     let Ok(message) = serde_json::from_str::<Value>(said) else { return };
     let (what, page) = (message["type"].as_str().unwrap_or_default().to_owned(), message["page"].as_str());
-    let refuse = |viewer: &Viewer, what: &str, page: Option<&str>, refusal: Refusal| {
-        viewer.tell(&json!({"type": "refused", "what": what, "page": page, "why": refusal.to_string()}));
+    // `ask` is the window's own number for a request for the hands, said back with whatever is refused at once too.
+    let ask = message["ask"].as_u64();
+    let refuse = move |viewer: &Viewer, what: &str, page: Option<&str>, refusal: Refusal| {
+        viewer.tell(&json!({"type": "refused", "what": what, "page": page, "why": refusal.to_string(), "ask": ask}));
     };
     let done = match what.as_str() {
         "reveal" => {
@@ -172,11 +174,15 @@ mod tests {
         );
         heard(&browser, &viewer, &json!({"type": "cover", "page": "elsewhere"}).to_string());
         heard(&browser, &viewer, "not json");
+        // What is refused at once says which request for the hands it answers, as what is refused later does.
+        heard(&browser, &viewer, &json!({"type": "hands", "page": "elsewhere", "ask": 5}).to_string());
+        let why = "There is no page called elsewhere.";
         let refused = said(&mut own);
         assert_eq!(
             refused,
             [
-                json!({"type": "refused", "what": "cover", "page": "elsewhere", "why": "There is no page called elsewhere."})
+                json!({"type": "refused", "what": "cover", "page": "elsewhere", "why": why, "ask": null}),
+                json!({"type": "refused", "what": "hands", "page": "elsewhere", "why": why, "ask": 5}),
             ]
         );
     }

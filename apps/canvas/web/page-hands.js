@@ -129,9 +129,13 @@ export const hands = {
       this.exit(pages, message.why);
     }
     // Only the answer to the latest request: an older one that was refused late says nothing of the one that waits.
-    if (message.type === 'refused' && message.what === 'hands' && (message.ask == null || message.ask === this.asking)) this.asked = null;
+    if (message.type === 'refused' && message.what === 'hands' && message.ask === this.asking) this.asked = null;
     // A page that was covered, by whomever, is not in anybody's hands.
-    if (message.type === 'pages' && this.page != null && pages.known.get(this.page)?.covered) this.exit(pages);
+    if (message.type === 'pages' && this.page != null && pages.known.get(this.page)?.covered) {
+      // The server ends the lease as well and says so after this: that answers nothing that is asked for meanwhile.
+      this.dropped.add(this.lease);
+      this.exit(pages);
+    }
   },
 
   /** A live picture that may be drawn. Only the newest counts, and each is acknowledged, so that the next one comes. */
