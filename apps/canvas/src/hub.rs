@@ -286,7 +286,7 @@ impl Hub {
     pub fn look(&self) -> String {
         let state = &mut *self.state();
         state.untold.retain(|id| !state.stage.shown.contains(id));
-        state.stage.describe() + &self.sight.look(&state.stage, &state.stage.shown)
+        state.stage.describe() + &self.sight.tell(&state.stage, &state.stage.shown)
     }
 
     /// Gives a call that the assistant begins to write its place in time.

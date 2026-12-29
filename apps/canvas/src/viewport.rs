@@ -137,6 +137,19 @@ impl Sight {
         words.into_iter().map(|(_, words, _)| format!("\n{words}")).collect()
     }
 
+    /// The same for the assistant itself. What it reads here it has been told, so `news` goes on from it.
+    pub fn tell(&self, stage: &Stage, view: &[String]) -> String {
+        let mut seen = self.seen();
+        let words = seen.words(stage, view);
+        for (surface, words, matters) in &words {
+            seen.told.retain(|(other, _)| other != surface);
+            if *matters {
+                seen.told.push((surface.clone(), words.clone()));
+            }
+        }
+        words.into_iter().map(|(_, words, _)| format!("\n{words}")).collect()
+    }
+
     /// What the assistant has to hear about it now: only what matters, and only what it has not been told. Once it was
     /// told that something is out of view, it also hears when everything is back.
     pub fn news(&self, stage: &Stage, view: &[String]) -> Vec<String> {
@@ -321,6 +334,28 @@ mod tests {
         let (new, _news) = Page::new();
         sight.speaks(&new);
         assert_eq!(sight.look(&stage, &view()), "");
+    }
+
+    #[test]
+    fn what_the_assistant_reads_when_it_looks_counts_as_told() {
+        let (sight, stage) = (Sight::default(), board());
+        let (page, _own) = Page::new();
+        sight.keep(&page, looks_at([1000.0, 0.0], 1.0));
+        let moved = "\nOn `s` the person sees #3 in full and #2 in part, and not #1.";
+        // A script that looks takes nothing away from the assistant.
+        assert_eq!(sight.look(&stage, &view()), moved);
+        assert_eq!(sight.tell(&stage, &view()), moved);
+        assert_eq!(sight.news(&stage, &view()), [""; 0]);
+        // It believes that now, so it hears when that is over.
+        sight.keep(&page, looks_at([400.0, 0.0], 1.0));
+        assert_eq!(sight.news(&stage, &view()), ["On `s` the person sees everything."]);
+        // And what it read as everything is no longer what it was told before.
+        sight.keep(&page, looks_at([1000.0, 0.0], 1.0));
+        assert_eq!(sight.news(&stage, &view()).len(), 1);
+        sight.keep(&page, looks_at([400.0, 0.0], 1.0));
+        assert_eq!(sight.tell(&stage, &view()), "\nOn `s` the person sees everything.");
+        sight.keep(&page, looks_at([1000.0, 0.0], 1.0));
+        assert_eq!(sight.news(&stage, &view()).len(), 1);
     }
 
     #[test]
