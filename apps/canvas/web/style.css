@@ -28,10 +28,11 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 @media (max-height: 760px) { #heard { --lines: 1; } #said { --lines: 2; } }
 #wave { width: min(560px, 80vw); height: 54px; }
 /* The words share one row with what stands beside them. The sides take the room their buttons need and the words take
-   the rest, so nothing lies on typed text at any window size. Buttons stand on the row's floor and may rise above it. */
+   the rest, so nothing lies on typed text at any window size. Buttons stand on the row's floor and may rise above it.
+   Only the buttons take the pointer: the empty room beside them leaves it to the canvas. */
 #composer { justify-self: stretch; min-width: 0; height: 40px; display: flex; align-items: flex-end; gap: 12px; }
-#composer .side { flex: 1 1 0; display: flex; align-items: flex-end; gap: 10px; pointer-events: auto; }
-#composer .side:empty { pointer-events: none; }
+#composer .side { flex: 1 1 0; display: flex; align-items: flex-end; gap: 10px; }
+#composer .side > * { pointer-events: auto; }
 #composer .side.after { justify-content: flex-end; }
 #words { flex: 0 1 900px; min-width: 0; height: 40px; border: 0; outline: 0; background: none; color: var(--ink); font: 500 22px Figtree, sans-serif; text-align: center; caret-color: transparent; pointer-events: auto; }
 #talk.typing #words { caret-color: var(--ink); }
