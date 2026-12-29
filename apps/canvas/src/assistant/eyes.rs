@@ -176,7 +176,7 @@ fn picture_within(
 
 /// Whether a surface is a chat, by the test the chats themselves use. What others wrote there is not the assistant's to
 /// see before the person copies it, so neither a picture nor a measurement holds anything of its rows.
-fn chat(surface: &Surface) -> bool {
+pub(super) fn chat(surface: &Surface) -> bool {
     surface.module == crate::modules::chat::NAME
 }
 

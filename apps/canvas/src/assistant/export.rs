@@ -78,6 +78,19 @@ fn framing(arguments: &Value) -> Result<Option<Value>, String> {
     Ok((!frame.is_empty()).then_some(Value::Object(frame)))
 }
 
+/// A picture that the assistant asked for holds nothing of a chat, by the test its own pictures use: what others wrote
+/// there is not its to hand on. A picture that the person frames or exports with their own hand may show it.
+fn withheld(assistant: bool, on: &Surface) -> Result<(), String> {
+    if assistant && super::eyes::chat(on) {
+        return Err(format!(
+            "`{}` is a {}. Nothing was exported: the person can export it themselves.",
+            on.id,
+            super::eyes::CHAT
+        ));
+    }
+    Ok(())
+}
+
 /// The things a thing cannot be without: what its `Ref` and `End` fields name.
 fn anchors<'a>(surface: &Surface, thing: &'a Thing) -> Vec<&'a str> {
     let kinds = surface.module().kinds();
@@ -234,6 +247,8 @@ impl Exports {
         }
         let (surface, things) = resolve(&stage, surface, things)?;
         let on = stage.surface(&surface).ok_or("That surface is gone.")?;
+        // No window asked, so the assistant did: a chat is left out of its pictures, framed or not.
+        withheld(page.is_none(), on)?;
         let keys = expand(on, &things);
         let mut state = self.state();
         let last = state.used.iter().rev().find(|page| !page.is_gone());
@@ -434,6 +449,21 @@ mod tests {
         let asked = told(&mut own).unwrap();
         assert_eq!((&asked["to"], &asked["keys"]), (&json!("frame"), &json!(["form", "confirm", "l1"])));
         assert!(asked.get("frame").is_none());
+    }
+
+    #[test]
+    fn a_chat_is_left_out_of_a_picture_that_the_assistant_asked_for() {
+        let stage = stage(json!([
+            {"op": "open", "surface": "team", "module": "chat", "title": "Team"},
+            {"kind": "feed", "id": "feed", "source": "team"},
+            {"op": "open", "surface": "s", "module": "board", "title": "Sign-up"},
+            {"kind": "card", "id": "form", "title": "Form"},
+        ]));
+        let (team, board) = (stage.surface("team").unwrap(), stage.surface("s").unwrap());
+        let refused = withheld(true, team).unwrap_err();
+        assert!(refused.starts_with("`team` is a chat, not shown to the assistant."), "{refused}");
+        // The person's own hand may frame or export it, and any other surface is the assistant's to export.
+        assert_eq!((withheld(false, team), withheld(true, board)), (Ok(()), Ok(())));
     }
 
     fn hub_with(edits: Value) -> Hub {
