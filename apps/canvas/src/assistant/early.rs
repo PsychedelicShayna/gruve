@@ -18,10 +18,13 @@ use std::time::Duration;
 use anyhow::bail;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::time::Instant;
 
+use super::instant;
+use super::live::Phone;
 use super::neopi::{Event, NeoPi};
 use super::tally::{Stopped, Tally, Timings};
-use super::{Assistant, Conversation, Page, Pointed, Utterance};
+use super::{Assistant, Conversation, LOOK, Mood, Page, Pointed, Utterance};
 use crate::voice::Ear;
 
 /// How eager the canvas is, as `--eager` says.
@@ -202,16 +205,85 @@ pub fn decide(early: &Armed, last: &Utterance, context: &Context) -> Verdict {
 pub const PATIENCE: Duration = Duration::from_secs(3);
 
 /// The early turn, if there is one, with everything it has produced so far and that is held back.
-#[derive(Default)]
+///
+/// The books of the conversation know nothing of an early turn: it is no open prompt, its words are not among the
+/// unheard ones, and the mood stays as it is. Only when its final words confirm it does it enter them, as if it had
+/// been asked for at that moment.
 pub(super) struct Gate {
-    // skeleton (part gate): the early prompt's own slot, the held calls by their id, the held text, and since when.
+    turn: Option<Turn>,
+    /// How long an early turn waits for its final words.
+    pub(super) patience: Duration,
+    /// The prompts of early turns that were dropped before the assistant was done with them. It still reports how they
+    /// ended, and that never reaches the books.
+    dropped: Vec<u64>,
+    /// The assistant was told to stop a dropped turn and has not said yet that it did: why that turn was dropped. What
+    /// it does until then belongs to that turn, as after a stop by the person.
+    draining: Option<Why>,
+    /// What was held back is being carried out, so it passes.
+    passing: bool,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self { turn: None, patience: PATIENCE, dropped: vec![], draining: None, passing: false }
+    }
+}
+
+/// A turn that the assistant began on words that were not sent yet.
+struct Turn {
+    armed: Armed,
+    /// The viewport that reported them, and its ear, by which its final words are known.
+    page: Page,
+    ear: Arc<Ear>,
+    /// The number of its prompt.
+    prompt: u64,
+    /// When the wait for its final words ends.
+    until: Instant,
+    /// What the assistant did for it, in order, and that waits to be carried out or dropped.
+    held: Vec<Event>,
+    /// The assistant took back a call that was held.
+    cancelled: bool,
+    /// The assistant is done with it, so there is nothing to stop.
+    done: bool,
+}
+
+impl Turn {
+    fn holds_a_call(&self) -> bool {
+        self.held.iter().any(|event| matches!(event, Event::Call { .. }))
+    }
+
+    /// Keeps what the assistant did. Pieces of one text or one call become one piece, so that it is carried out in as
+    /// few steps as it can be.
+    fn hold(&mut self, event: Event) {
+        match (self.held.last_mut(), event) {
+            (Some(Event::Say { block, delta }), Event::Say { block: same, delta: more }) if *block == same => {
+                delta.push_str(&more);
+            }
+            (Some(Event::CallGrows { block, delta }), Event::CallGrows { block: same, delta: more })
+                if *block == same =>
+            {
+                delta.push_str(&more);
+            }
+            (_, event) => self.held.push(event),
+        }
+    }
 }
 
 impl Gate {
-    /// Resolves when the early turn has waited `PATIENCE` for its final words. Never without an early turn.
+    /// Resolves when the early turn has waited long enough for its final words. Never without an early turn.
     pub(super) async fn expired(&self) {
-        // skeleton (part gate)
-        std::future::pending().await
+        match &self.turn {
+            Some(turn) => tokio::time::sleep_until(turn.until).await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// What the assistant is told about a call that was held and is not carried out.
+fn refusal(why: Why) -> String {
+    match why {
+        Why::Stopped => "The person said stop. Nothing was changed.".into(),
+        _ => "The person had not finished speaking. Nothing was changed, and what they say next counts instead.".into(),
     }
 }
 
@@ -219,28 +291,193 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// A viewport reports about words that are not sent yet: they are armed, which may start an early turn, or their
     /// fuse was stopped, which drops it.
     pub(super) async fn early_report(&mut self, report: Report, page: Page, ear: Arc<Ear>) {
-        // skeleton (part gate)
-        let _ = (report, page, ear, &self.gate);
+        let held = self.gate.turn.as_ref().filter(|turn| Arc::ptr_eq(&turn.ear, &ear)).map(|turn| turn.armed.stamp());
+        match report {
+            Report::Armed(armed) => {
+                // Its fuse burns anew, so the words it reported before are not the ones that will be sent.
+                if held.is_some() {
+                    self.drop_early(Why::Withdrawn);
+                }
+                self.start_early(armed, page, ear);
+            }
+            Report::Withdrawn { request, revision, .. } if held == Some(Stamp { request, revision }) => {
+                self.drop_early(Why::Withdrawn);
+            }
+            // Words that are not held, and numbers, which `Early::hear` keeps.
+            Report::Withdrawn { .. } | Report::Timings(_) => {}
+        }
+    }
+
+    /// Lets the assistant begin on words that are about to be sent, if it has nothing else to do. They go to it as final
+    /// words would, with what the canvas has to tell, but nothing here counts them as said.
+    fn start_early(&mut self, armed: Armed, page: Page, ear: Arc<Ear>) {
+        let text = armed.text.trim();
+        let free = self.open == 0 && self.gate.turn.is_none() && self.engaged.is_none();
+        let wanted = self.early.mode == Eager::Ready && !text.is_empty() && instant::find(text).is_none();
+        if !wanted || !free || !matches!(self.phone, Phone::Free) || self.neopi.is_none() {
+            return;
+        }
+        let message = format!("{}The person says: {text}", self.context(&armed.view, &armed.pointed));
+        self.prompts += 1;
+        let (prompt, until) = (self.prompts, Instant::now() + self.gate.patience);
+        self.gate.turn = Some(Turn { armed, page, ear, prompt, until, held: vec![], cancelled: false, done: false });
+        self.early.tally.started();
+        if let Some(neopi) = &mut self.neopi {
+            let sent = neopi.prompt(prompt, message);
+            self.check(sent);
+        }
     }
 
     /// Takes what the assistant does for an early turn and holds it back. Returns what is not for the gate.
     pub(super) fn withhold(&mut self, event: Event) -> Option<Event> {
-        // skeleton (part gate)
-        Some(event)
+        if self.gate.passing {
+            return Some(event);
+        }
+        match &event {
+            Event::Answered { prompt: Some(prompt), .. } if self.gate.dropped.contains(prompt) => {
+                self.gate.dropped.retain(|dropped| dropped != prompt);
+                // Like a stop by the person: once all that was stopped has ended, what follows is something else.
+                self.gate.draining.take_if(|_| self.gate.dropped.is_empty());
+                return None;
+            }
+            // The conversation counts its own stops by this too.
+            Event::Stopped => {
+                self.gate.draining = None;
+                return Some(event);
+            }
+            Event::Live(_) => return Some(event),
+            _ => {}
+        }
+        if let Some(why) = self.gate.draining {
+            return match event {
+                // A call always waits for an answer, also one that comes too late.
+                Event::Call { id, .. } => {
+                    self.refuse_early(id, why);
+                    None
+                }
+                Event::Answered { .. } | Event::Spoken { .. } => Some(event),
+                _ => None,
+            };
+        }
+        let Some(turn) = &mut self.gate.turn else {
+            // Without a turn that holds it, a call that is taken back was answered long ago.
+            return Some(event).filter(|event| !matches!(event, Event::Cancelled { .. }));
+        };
+        match event {
+            Event::Answered { prompt, ref problem, dropped } if prompt == Some(turn.prompt) => {
+                turn.done = true;
+                if problem.is_some() || dropped {
+                    // Nothing is said about it: the person has not asked for anything yet. Their final words go the
+                    // ordinary way, and if that fails too, they hear it and get all of them back.
+                    self.drop_early(Why::Failed);
+                } else {
+                    turn.hold(event);
+                }
+            }
+            Event::Answered { .. } => return Some(event),
+            Event::Cancelled { id } => {
+                let before = turn.held.len();
+                turn.held.retain(|held| !matches!(held, Event::Call { id: other, .. } if *other == id));
+                turn.cancelled |= turn.held.len() < before;
+            }
+            // Reading changes nothing that a person could see, and the assistant may need it to prepare the rest. After
+            // a call that is held it would read what that call has not changed yet, so then it waits with it.
+            Event::Call { id, tool, arguments, .. } if tool == LOOK && !turn.holds_a_call() => {
+                let result = self.call(&tool, &arguments, 0);
+                if let Some(neopi) = &mut self.neopi {
+                    let sent = neopi.answer(id, result);
+                    self.check(sent);
+                }
+            }
+            event => turn.hold(event),
+        }
+        None
     }
 
     /// The final words meet the early turn, and `decide` says what becomes of it. Returns the words if they still have
     /// to go to the assistant the ordinary way, and nothing if what was prepared answers them.
     pub(super) fn meet(&mut self, utterance: Utterance, view: &[String], ear: Option<&Arc<Ear>>) -> Option<Utterance> {
-        // skeleton (part gate)
-        let _ = (view, ear);
-        Some(utterance)
+        let Some(turn) = &self.gate.turn else { return Some(utterance) };
+        let last = Utterance { view: Some(view.to_vec()), ..utterance };
+        let context = Context {
+            same_page: ear.is_some_and(|ear| Arc::ptr_eq(ear, &turn.ear)),
+            news: self.hub.has_news(view),
+            cancelled: turn.cancelled,
+        };
+        match decide(&turn.armed, &last, &context) {
+            Verdict::Confirm => {
+                self.confirm(last, ear);
+                None
+            }
+            Verdict::Drop(why) => {
+                self.drop_early(why);
+                Some(last)
+            }
+        }
+    }
+
+    /// The early turn becomes the answer to the final words: it enters the books as `say` would enter them, and what
+    /// was held back is carried out in the order it came, by the same code that carries out any other answer.
+    fn confirm(&mut self, last: Utterance, ear: Option<&Arc<Ear>>) {
+        let Some(turn) = self.gate.turn.take() else { return };
+        self.hush();
+        self.phone.outdone();
+        self.answer(ear.cloned());
+        // An early turn only begins while nothing else is open, and any other words would have ended it.
+        self.asked = self.hub.begin();
+        self.open += 1;
+        // Until the assistant has heard them, they come back if it fails: the final words, never the early ones.
+        self.unheard.push((turn.prompt, last));
+        self.feel(Mood::Thinking);
+        self.early.tally.said();
+        self.early.tally.ended(Verdict::Confirm);
+        self.gate.passing = true;
+        for event in turn.held {
+            // Carrying out a call can show that the assistant is gone, and then the rest has nobody to answer to.
+            if self.neopi.is_none() {
+                break;
+            }
+            self.hear(event);
+        }
+        self.gate.passing = false;
     }
 
     /// Drops the early turn unseen: refuses the held calls, stops the assistant, forgets what it knows.
     pub(super) fn drop_early(&mut self, why: Why) {
-        // skeleton (part gate)
-        let _ = why;
+        let Some(turn) = self.gate.turn.take() else { return };
+        self.early.tally.ended(Verdict::Drop(why));
+        // What the early words told about the canvas is taken back with them, so the next words tell it again.
+        self.hub.forget_known();
+        for event in turn.held {
+            if let Event::Call { id, .. } = event {
+                self.refuse_early(id, why);
+            }
+        }
+        if turn.done {
+            return;
+        }
+        if let Some(neopi) = &mut self.neopi {
+            self.gate.dropped.push(turn.prompt);
+            self.gate.draining = Some(why);
+            let sent = neopi.stop();
+            self.check(sent);
+        }
+    }
+
+    fn refuse_early(&mut self, call: String, why: Why) {
+        if let Some(neopi) = &mut self.neopi {
+            let sent = neopi.answer(call, Err(refusal(why)));
+            self.check(sent);
+        }
+    }
+
+    /// The assistant is gone, and with it the early turn and whatever it still owed.
+    pub(super) fn lose_early(&mut self) {
+        if self.gate.turn.take().is_some() {
+            self.early.tally.ended(Verdict::Drop(Why::Failed));
+        }
+        self.gate.dropped.clear();
+        self.gate.draining = None;
     }
 }
 

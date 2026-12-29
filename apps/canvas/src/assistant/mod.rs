@@ -361,6 +361,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
+        // Part gate: an early turn goes with the assistant, and nothing is said about it.
+        self.lose_early();
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
         (self.spoken, self.untold) = (false, None);
