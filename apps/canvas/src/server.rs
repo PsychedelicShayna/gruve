@@ -470,7 +470,10 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             | FromViewport::Export { .. }
             | FromViewport::Laser(_)
     );
-    if acts && meant.as_deref().is_some_and(|doc| doc != app.hub.doc().0) {
+    // The opening is read with the check, in one step, and goes along with the words and the hand.
+    let said_to = app.hub.said_to(meant.as_deref());
+    let turn = said_to.unwrap_or_else(|| app.hub.turn());
+    if acts && said_to.is_none() {
         if let FromViewport::Say(utterance) = &message {
             goes_on();
             assistant::give_back(&app.hub, utterance);
@@ -485,7 +488,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         }
         FromViewport::Say(utterance) => match assistant() {
             Ok(_) if utterance.text.trim().is_empty() => goes_on(),
-            Ok(assistant) => assistant.say_from(utterance, Some(ear.clone())),
+            Ok(assistant) => assistant.say_at(utterance, Some(ear.clone()), turn),
             Err(problem) => {
                 goes_on();
                 assistant::give_back(&app.hub, &utterance);
@@ -500,11 +503,11 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             }
         },
         FromViewport::Move { surface, id, to, live, with } => {
-            let hand = take(held, app.hub.turn(), &surface, &id, live);
+            let hand = take(held, turn, &surface, &id, live);
             app.hub.gesture_with(&hand, &surface, &id, &with, Gesture::Move(to), live)?;
         }
         FromViewport::Size { surface, id, size, live } => {
-            let hand = take(held, app.hub.turn(), &surface, &id, live);
+            let hand = take(held, turn, &surface, &id, live);
             app.hub.gesture(&hand, &surface, &id, Gesture::Resize(size), live)?;
         }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,

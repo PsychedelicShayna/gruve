@@ -199,7 +199,13 @@ impl Assistant {
     }
 
     /// `ear` is told when the voice has fallen silent for these words.
-    pub fn say_from(&self, mut utterance: Utterance, ear: Option<Arc<Ear>>) {
+    pub fn say_from(&self, utterance: Utterance, ear: Option<Arc<Ear>>) {
+        self.say_at(utterance, ear, self.hub.turn());
+    }
+
+    /// `said_to` is the opening of the document the words were accepted for, from `Hub::said_to`: read together with
+    /// the check that they are for the open one, and not here, where another canvas may have been opened since.
+    pub fn say_at(&self, mut utterance: Utterance, ear: Option<Arc<Ear>>, said_to: u64) {
         if utterance.text.trim().is_empty() {
             return;
         }
@@ -224,7 +230,7 @@ impl Assistant {
         // The receiver only goes away with the process.
         // chats (tools): the chat pages as they are now, when the words arrive, and not when the assistant is awake.
         let seen = chat_tools::note(&self.hub, &view, &utterance.pointed, Some(utterance.text.trim()));
-        let _ = self.asks.send(Ask::Say(utterance, view, ear, self.hub.turn(), seen));
+        let _ = self.asks.send(Ask::Say(utterance, view, ear, said_to, seen));
     }
 
     pub fn stop(&self, ear: Option<Arc<Ear>>) {

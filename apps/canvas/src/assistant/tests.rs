@@ -622,6 +622,25 @@ async fn an_answer_is_painted_only_on_the_canvas_its_words_were_said_to() {
 }
 
 #[tokio::test]
+async fn words_stay_with_the_opening_they_were_accepted_for() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    // A page's words were checked against the open canvas, and the opening was noted in the same step.
+    let accepted = hub.said_to(Some("main")).unwrap();
+    // Before they get to the conversation, another canvas is opened, as the assistant's own tool can do now.
+    let other =
+        crate::library::Opened { id: "other".into(), stage: Default::default(), file: None, lock: None, tag: None };
+    hub.switch(other).unwrap();
+    assistant.say_at(say("make it red"), None, accepted);
+    // They are not taken for words about the canvas that came: they come back to be said again.
+    assert_eq!(see(&mut viewport, "unsaid").await["text"], "make it red");
+    assert!(actor.hears_nothing(Duration::from_millis(200)).await);
+    // Words accepted for the opening that is there go on as ever.
+    assistant.say_at(say("make it blue"), None, hub.said_to(Some("other")).unwrap());
+    assert!(actor.receive().await["message"].as_str().unwrap().contains("make it blue"));
+}
+
+#[tokio::test]
 async fn a_finished_call_replaces_its_beginning_whatever_it_was_called() {
     let (hub, assistant, mut actor, mut viewport) = start();
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();

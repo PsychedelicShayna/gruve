@@ -487,6 +487,14 @@ impl Hub {
         self.state().turn
     }
 
+    /// Which opening this is, if `doc` is the document that is open. A page names the document its words or its hand
+    /// are for, and one that names none means the open one. Both are read at once: whoever checks the document first
+    /// and reads the opening afterwards can bind words to a canvas that was opened in between.
+    pub fn said_to(&self, doc: Option<&str>) -> Option<u64> {
+        let state = self.state();
+        doc.is_none_or(|doc| doc == state.doc).then_some(state.turn)
+    }
+
     /// Shows calls that the assistant is still writing, or stops showing them.
     pub fn draft(&self, calls: Vec<Written>) {
         let mut state = self.state();
@@ -1533,6 +1541,23 @@ mod tests {
         let now: Value = serde_json::from_str(&hub.watch().0[0]).unwrap();
         assert_eq!((now["doc"].as_str().unwrap(), now["rev"].as_u64().unwrap()), (seen[4].0.as_str(), seen[4].1));
         assert_eq!(hub.doc(), seen[4]);
+    }
+
+    #[test]
+    fn words_are_taken_for_a_document_together_with_its_opening() {
+        let hub = hub();
+        assert_eq!(
+            (hub.said_to(Some("main")), hub.said_to(None), hub.said_to(Some("other"))),
+            (Some(0), Some(0), None)
+        );
+        hub.switch(another("Other")).unwrap();
+        assert_eq!(
+            (hub.said_to(Some("main")), hub.said_to(None), hub.said_to(Some("other"))),
+            (None, Some(1), Some(1))
+        );
+        // The same document, opened again, is another opening: what was accepted before does not count for it.
+        hub.switch(Opened { id: "main".into(), ..another("Main") }).unwrap();
+        assert_eq!(hub.said_to(Some("main")), Some(2));
     }
 
     #[test]
