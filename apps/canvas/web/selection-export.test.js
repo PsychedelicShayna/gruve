@@ -176,6 +176,10 @@ test('a clipboard that refuses keeps the picture for one key', async () => {
   expect(line().children[0].textContent).toBe('The picture is ready.');
   expect(line().children[1].children.map(button => button.textContent)).toEqual(['Copy · enter', 'Save · shift enter', 'Leave it · esc']);
   expect(line().attributes['data-layer']).toBe(40);
+  // A right click on the line does not bring the browser's own menu.
+  let kept = 0;
+  line().tell('contextmenu', { preventDefault: () => kept++ });
+  expect(kept).toBe(1);
 
   // Enter with words in the field sends the words, and from another field it means that field.
   words.value = 'make it red';
