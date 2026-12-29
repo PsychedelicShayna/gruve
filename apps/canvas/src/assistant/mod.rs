@@ -5,6 +5,7 @@ mod draft;
 pub mod export;
 mod instant;
 mod live;
+pub mod models;
 mod neopi;
 mod session;
 pub mod tools;
@@ -13,10 +14,10 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +46,9 @@ pub struct Utterance {
     /// The surfaces they had in view. Only the viewport they used knows this for sure; without one it is what is in view
     /// when the words arrive.
     pub view: Option<Vec<String>>,
+    /// The question that was on the screen when these words began, if one was. Only that one can they answer.
+    #[serde(default)]
+    pub question: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -89,13 +93,18 @@ enum Waiter {
 /// may take seconds to find them all, and words that come meanwhile would have to wait for that.
 const QUIET: Duration = Duration::from_secs(3);
 
-/// The way into the conversation. It runs until this is dropped.
+/// The way into the conversation. It runs until every copy of this is dropped.
+#[derive(Clone)]
 pub struct Assistant {
     hub: Arc<Hub>,
     voice: Option<Arc<Voice>>,
     authority: Arc<Authority>,
     asks: mpsc::UnboundedSender<Ask>,
+    chosen: Chosen,
 }
+
+/// The model and the thinking chosen in this run, for when the assistant has to start again within it.
+type Chosen = Arc<Mutex<Option<(Option<String>, Option<String>)>>>;
 
 impl Assistant {
     /// Starts the conversation. The assistant itself starts right away, so that the first words do not wait for it.
@@ -104,7 +113,29 @@ impl Assistant {
     /// However the policy is set, NeoPi is started without any tool of its own. Whatever the assistant can do is a tool
     /// of the canvas, and `authority` decides about each call.
     pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, authority: Arc<Authority>, launch: Launch) -> Self {
-        Self::over(hub, voice, authority, tools::all(), move || NeoPi::launch(&launch), QUIET)
+        let chosen = Chosen::default();
+        let again = chosen.clone();
+        let connect = move || {
+            let mut launch = launch.clone();
+            if let Some((model, thinking)) = again.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
+                launch.model = model.or(launch.model);
+                launch.thinking = thinking.unwrap_or(launch.thinking);
+            }
+            NeoPi::launch(&launch)
+        };
+        Self { chosen, ..Self::over(hub, voice, authority, tools::all(), connect, QUIET) }
+    }
+
+    /// What the assistant starts with if it has to start again within this run: what was chosen while it ran, and not
+    /// what the run began with.
+    /// Without a model, only the thinking is another, and the model is the one the run began with.
+    pub fn begin_with(&self, model: Option<String>, thinking: Option<String>) {
+        *self.chosen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((model, thinking));
+    }
+
+    /// What was chosen in this run for when the assistant starts again, if anything was.
+    pub fn begins_with(&self) -> Option<(Option<String>, Option<String>)> {
+        self.chosen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     /// With the policy and the tools it has out of the box.
@@ -128,9 +159,10 @@ impl Assistant {
         quiet: Duration,
     ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
+        authority.serves(tools.iter().filter_map(|tool| (tool.needs)(&Value::Null).0.kind()));
         let host = Host { hub: hub.clone(), authority: authority.clone() };
         tokio::spawn(Conversation::new(host, voice.clone(), tools, connect, quiet).run(heard));
-        Self { hub, voice, authority, asks }
+        Self { hub, voice, authority, asks, chosen: Arc::default() }
     }
 
     pub fn say(&self, utterance: Utterance) {
@@ -144,7 +176,7 @@ impl Assistant {
         }
         // A microphone that hears the canvas speak must not say yes for the person.
         let speaking = self.voice.as_ref().is_some_and(|voice| voice.busy());
-        if self.authority.hears(&utterance.text, speaking) != Heard::Other {
+        if self.authority.hears(&utterance.text, speaking, utterance.question) != Heard::Other {
             // The assistant does not get these words, so what is pointed at stays for the ones it does get.
             self.hub.tell(json!({"type": "heard", "text": utterance.text.trim()}));
             if let (Some(voice), Some(ear)) = (&self.voice, ear) {
@@ -197,7 +229,6 @@ impl Assistant {
     /// When a command that can change the session has worked, the session is read back before this resolves, which may
     /// take as long again. `Hub::session` then tells what the assistant settled on. If reading back failed, it has no
     /// model or no levels instead of the old ones, until the assistant tells them after all.
-    #[allow(dead_code)] // The controls sheet and the model picker are its first users.
     pub fn command(&self, payload: Value) -> impl Future<Output = Result<Value, Refusal>> + Send + 'static {
         let (answer, outcome) = oneshot::channel();
         let _ = self.asks.send(Ask::Command(payload, answer));
@@ -215,12 +246,25 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
     let moved = match action {
         Action::Undo => hub.step(true),
         Action::Redo => hub.step(false),
+        // Here and now, or the words that follow would still carry the strokes, and without a page they would stay.
+        Action::Viewport("wipe-laser") => {
+            crate::laser::wipe(hub);
+            true
+        }
         Action::Viewport(what) => {
             // During a live conversation "mute" is meant for that one, whichever window has it, and none changes how it
             // reads aloud. Otherwise this comes before what follows, or a page that has just ended its call would take it
             // for that setting.
             let all = if what == "silent" && hub.talking() { "hang-up" } else { what };
-            hub.tell(json!({"type": "do", "what": all}));
+            // Every window gets its own copy, and those of one browser keep some choices in one place: `at` tells them
+            // that it is the same word, so that a copy that comes late does not count a second time.
+            // Two words can come within one millisecond, and each has to get a time of its own.
+            static LAST: AtomicU64 = AtomicU64::new(0);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+            let earlier =
+                LAST.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| Some(now.max(last + 1))).unwrap_or(now);
+            let at = now.max(earlier + 1);
+            hub.tell(json!({"type": "do", "what": all, "at": at}));
             if what == "silent" {
                 // It also closes a microphone, and that has to come after a call that is still on its way.
                 pages.iter().for_each(|page| page.tell(&json!({"type": "do", "what": "hang-up"})));
@@ -234,6 +278,11 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             if pages.is_empty() && action == Action::Call {
                 hub.tell(json!({"type": "problem", "text": "There is no window that could listen."}));
             }
+            true
+        }
+        // What comes of it is told when the assistant has answered.
+        Action::Model(wish) => {
+            hub.models.ask(wish, None);
             true
         }
         Action::Library(ask) => {
@@ -254,7 +303,7 @@ pub fn is_call(text: &str) -> bool {
 }
 
 /// Gives words back to the viewport that nobody could take, so that they need not be said again.
-pub fn give_back(hub: &Hub, Utterance { text, pointed, view }: &Utterance) {
+pub fn give_back(hub: &Hub, Utterance { text, pointed, view, .. }: &Utterance) {
     hub.tell(json!({"type": "unsaid", "text": text.trim(), "pointed": pointed, "view": view}));
 }
 
@@ -474,6 +523,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.offered = offered.iter().map(|tool| tool.name).collect();
                 let capabilities = neopi.capabilities().to_vec();
                 self.hub.learn(|session| *session = Session { capabilities, ..Session::default() });
+                self.hub.models.away(false);
                 self.neopi = Some(neopi);
                 self.woke = Instant::now();
                 self.hub.forget_known();
@@ -571,6 +621,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.waiting.clear();
         self.models = None;
         self.hub.learn(|session| *session = Session::default());
+        self.hub.models.away(true);
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
         (self.spoken, self.untold) = (false, None);
@@ -629,6 +680,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
         news.extend(self.hub.sight.news(&stage, view));
+        news.extend(crate::laser::tell(&self.hub, &stage, view));
         for Pointed { surface, id, part } in pointed {
             let thing = stage.surface(surface).and_then(|s| s.thing(id));
             let known = |thing: &&Thing| match part {
@@ -1016,7 +1068,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
                 if self.untold.is_some() {
                     // Then this says how everything in view is now, and not only what changed.
-                    self.hub.forget_known();
+                    self.hub.describe_anew();
                 }
                 let context = self.catch_up();
                 match named {

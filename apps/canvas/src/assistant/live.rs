@@ -265,8 +265,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                         caller.over(None);
                         self.end_call();
                     }
+                    // The voice is on already, but this window may have muted what it hears, and only this one can
+                    // be meant. How the other voice reads aloud stays as it is.
+                    Some(Action::Viewport("aloud")) => caller.page.tell(&json!({"type": "do", "what": "hear"})),
                     // They are talking already.
-                    Some(Action::Call | Action::Viewport("aloud")) | None => {}
+                    Some(Action::Call) | None => {}
                     Some(_) => drop(at_once(&self.hub, text, &[])),
                 }
             }
@@ -324,7 +327,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         // Words can follow others before the assistant has looked, and it still has to know what those were about.
         let mut all = self.untold.take().map(|(_, pointed)| pointed).unwrap_or_default();
         all.extend(pointed);
-        if !all.is_empty() || self.hub.has_news(&view) {
+        if !all.is_empty() || self.hub.has_news(&view) || self.hub.marks.waiting(&view) {
             self.untold = Some((view, all));
         }
         self.feel(Mood::Thinking);
