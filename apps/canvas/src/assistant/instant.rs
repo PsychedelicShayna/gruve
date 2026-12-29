@@ -42,8 +42,17 @@ fn export(words: &str) -> Option<&'static str> {
     if !matches!(rest.next(), Some("export" | "exports")) {
         return None;
     }
-    let small = ["as", "a", "an", "the", "to", "in", "this", "it", "canvas"];
-    let what: Vec<&str> = rest.filter(|word| !small.contains(word)).collect();
+    let all: Vec<&str> = rest.collect();
+    // "Export this image to the canvas" names where something should go, which is for the assistant.
+    if all.windows(2).any(|pair| pair[0] == "to" && matches!(pair[1], "the" | "this" | "it" | "canvas")) {
+        return None;
+    }
+    let small = ["as", "a", "an", "the", "to", "in", "this", "it", "canvas", "file"];
+    let mut what: Vec<&str> = all.into_iter().filter(|word| !small.contains(word)).collect();
+    // "A 4K picture" and "in 4K as a PNG" are the size, and "a vector image" is the vector.
+    if what.len() > 1 {
+        what.retain(|word| !matches!(*word, "picture" | "image" | "png"));
+    }
     Some(match what.join(" ").as_str() {
         "" => "export",
         "1080p" | "1080 p" | "1080" | "hd" | "full hd" | "png" | "picture" | "image" => "export-1080p",
@@ -77,10 +86,24 @@ mod tests {
             ("Export the canvas as a web page.", "export-html"),
             ("export to SVG", "export-svg"),
             ("Export 2 K", "export-2k"),
+            ("Export as an HTML file", "export-html"),
+            ("export as a PNG file", "export-1080p"),
+            ("export an SVG file", "export-svg"),
+            ("Export as a 4K picture.", "export-4k"),
+            ("export in 4K as a PNG", "export-4k"),
+            ("export as a vector image", "export-svg"),
         ] {
             assert_eq!(find(text), Some(Action::Viewport(what)), "{text}");
         }
-        for text in ["export the cards to a list", "exported", "can you export this", "export 8k"] {
+        for text in [
+            "export the cards to a list",
+            "exported",
+            "can you export this",
+            "export 8k",
+            "export this image to the canvas",
+            "export this to the canvas",
+            "export 4k 2k",
+        ] {
             assert_eq!(find(text), None, "{text}");
         }
     }
