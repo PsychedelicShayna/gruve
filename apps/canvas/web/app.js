@@ -10,6 +10,7 @@ import { Reporter } from './viewport.js';
 import { live } from './live.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import { numbers } from './numbers.js';
 import { pictures } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
@@ -22,7 +23,7 @@ const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
 let shown = [], surfaces = [];
-let numbers = 0, numbersAim = 0, numbersKept = false;
+let shade = 0, shadeAim = 0;
 let drawing = false, last = 0;
 /** What is talked about lights up at that moment. */
 const listener = new Listener(({ surface, key }) => { views.get(surface)?.light(key); wake(); });
@@ -53,6 +54,7 @@ function connect() {
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
     talk.hear(message);
+    numbers.hear(message);
   };
   socket.onclose = () => {
     voice.lost();
@@ -75,8 +77,8 @@ function takeBack({ text, pointed: at, view }) {
 
 /** What a viewport does by itself when it is told in a word. */
 const DO = {
-  numbers: () => { numbersKept = true; look(); },
-  'no-numbers': () => { numbersKept = false; look(); },
+  numbers: () => numbers.say('always'),
+  'no-numbers': () => numbers.say('off'),
   fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
   light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
   aloud: () => { voice.turn(true); notice('Voice on', 1500); },
@@ -184,9 +186,9 @@ function draw() {
   // The clock used by messages can be a moment ahead of the frame's own time.
   const clock = performance.now(), elapsed = Math.min(clock - last, 60);
   last = clock;
-  numbers += (numbersAim - numbers) * (1 - Math.exp(-elapsed / 70));
-  let moving = Math.abs(numbersAim - numbers) > 0.01;
-  for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers, pixels }) || moving;
+  shade += (shadeAim - shade) * (1 - Math.exp(-elapsed / 70));
+  let moving = Math.abs(shadeAim - shade) > 0.01;
+  for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers: shade, pixels }) || moving;
   if (shown.length > 1) divide();
   tools.draw(ctx, { pixels });
   sight.seen(shown.map(id => views.get(id)));
@@ -287,9 +289,10 @@ images.start({
 // ---------- words ----------
 /** The numbers show as long as the person is putting something into words, which is when they are needed. */
 function look() {
-  numbersAim = numbersKept || talk.typing ? 1 : 0;
+  shadeAim = numbers.shown ? 1 : 0;
   wake();
 }
+numbers.start({ changed: look, notice, controls, levels: () => live.levels() });
 
 voice.start({ began: () => talk.wake(), hushed: () => talk.hushed(), blocked: () => notice('Press any key to hear the voice.', 7000) });
 
@@ -318,13 +321,14 @@ live.start({
     button.setAttribute('aria-label', state === 'off' ? 'Talk' : 'Stop listening');
     button.setAttribute('aria-pressed', String(state !== 'off'));
     if (state === 'off') talk.ended();
+    numbers.listen(state === 'on');
     talk.wake();
   },
 });
 $('call').addEventListener('click', () => live.toggle());
 
 talk.start({
-  changed: look,
+  changed: () => numbers.typed(talk.typing),
   spoken: line => listener.hear(line),
   resized: arrange,
   say(text) {
