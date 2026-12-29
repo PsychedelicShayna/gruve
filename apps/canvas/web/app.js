@@ -8,6 +8,7 @@ import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { live } from './live.js';
 import { controls } from './controls.js';
+import './runtime.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
