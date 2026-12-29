@@ -48,19 +48,26 @@ pub fn open() -> ToolSpec {
 }
 
 fn listed(host: &Host) -> String {
+    listed_with(host, |_| Some(String::new()))
+}
+
+/// The list, for whoever knows more about the canvases. `more` says what follows the line of a canvas, by its name,
+/// or leaves that canvas out with `None`.
+pub(super) fn listed_with(host: &Host, more: impl Fn(&str) -> Option<String>) -> String {
     let list = host.hub.library().read(&host.hub);
     let mut lines = Vec::new();
     for canvas in list["canvases"].as_array().into_iter().flatten() {
         let (id, title) = (canvas["id"].as_str().unwrap_or_default(), canvas["title"].as_str().unwrap_or_default());
+        let Some(more) = more(id) else { continue };
         if !canvas["problem"].is_null() {
-            lines.push(format!("- `{id}`: cannot be opened"));
+            lines.push(format!("- `{id}`: cannot be opened{more}"));
             continue;
         }
         let kinds: Vec<&str> = canvas["kinds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let kinds = if kinds.is_empty() { "empty".to_owned() } else { kinds.join(", ") };
         let open = if list["active"] == canvas["id"] { "; open now" } else { "" };
         let (surfaces, things) = (&canvas["surfaces"], &canvas["things"]);
-        lines.push(format!("- `{id}` {title:?}: {kinds}; {surfaces} surfaces, {things} things{open}"));
+        lines.push(format!("- `{id}` {title:?}: {kinds}; {surfaces} surfaces, {things} things{open}{more}"));
     }
     lines.push(format!(
         "The most recent comes first. Open one with `{OPEN}`. The surfaces of the open canvas are no canvases: show \

@@ -649,6 +649,34 @@ impl Hub {
         Ok(Adopted { surface: landed.surface, renamed: landed.renamed, unsaved })
     }
 
+    /// groups (tools): takes away what a move has carried to another canvas, as one step that can be undone. It
+    /// answers words said to the opening `turn`: `Err(None)` if another document was opened since. `seen` is the
+    /// surface as it was when the things were taken up. If it is another one by now, nothing is removed, because the
+    /// other canvas has what was there then, and not what a person has made of it since.
+    pub fn part_with(
+        &self,
+        turn: u64,
+        seen: &crate::stage::Surface,
+        carried: &crate::transfer::Carried,
+        whole: bool,
+    ) -> Result<String, Option<String>> {
+        let state = &mut *self.state();
+        if state.turn != turn {
+            return Err(None);
+        }
+        if state.stage.surface(&seen.id) != Some(seen) {
+            return Err(Some(format!("`{}` was changed while it was being moved", seen.id)));
+        }
+        let edits = crate::transfer::removal(carried, whole);
+        let applied = state.stage.apply_after(&state.names, &edits).map_err(Some)?;
+        let lost = crate::transfer::lost(&state.stage, &applied.stage, carried);
+        if !lost.is_empty() {
+            return Err(Some(format!("that would also take {}, which did not cross", lost.join(", "))));
+        }
+        modules::chat::admit(&state.feeds, &state.stage, &applied.stage).map_err(Some)?;
+        Ok(self.apply(state, applied))
+    }
+
     /// Takes over an applied batch and reports, in words, what the assistant needs to know about it.
     fn apply(&self, state: &mut State, applied: Applied) -> String {
         state.let_go();
@@ -1757,5 +1785,86 @@ mod tests {
         assert_eq!(size(), json!([200.0, 90.0]));
         assert!(hub.step(true));
         assert_eq!(size(), json!([100, 80]));
+    }
+    /// groups (tools): a board with two cards, taken up from another canvas.
+    fn carried() -> crate::transfer::Carried {
+        let from = crate::stage::tests::stage(json!([
+            {"op": "open", "surface": "s", "module": "board", "title": "Sign-up"},
+            {"kind": "card", "id": "form", "title": "Form"},
+            {"kind": "card", "id": "confirm", "title": "Confirm"},
+        ]));
+        crate::transfer::carry(&from, "s", None).unwrap()
+    }
+
+    #[test]
+    fn what_comes_from_another_canvas_is_one_undo_step_is_saved_and_does_nothing_after_another_opening() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let file = folder.join("canvas.json");
+        let hub = Hub::open(Some(file.clone())).unwrap();
+        hub.edit(&[open("s"), note("s", "a")]).unwrap();
+        // This canvas has an `s` of its own, so what comes is called otherwise, and what is in view stays in view.
+        let adopted = hub.adopt(hub.turn(), &carried()).unwrap();
+        let renamed = vec![("s".to_owned(), "s-2".to_owned())];
+        assert_eq!(adopted, Adopted { surface: "s-2".into(), renamed, unsaved: None });
+        assert_eq!(hub.stage().shown, ["s"]);
+        assert_eq!(hub.stage().surface("s-2").unwrap().things.len(), 2);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\"Confirm\""));
+        // Its things keep their numbers, and the next one goes on from them.
+        let report = hub.edit(&[json!({"surface": "s-2", "kind": "note", "id": "b", "text": "b"})]).unwrap();
+        assert_eq!(report, "Done. New: #3 b.");
+        // One step back for the note, and one for all that came.
+        assert!(hub.step(true) && hub.step(true));
+        assert!(hub.stage().surface("s-2").is_none());
+        assert_eq!(hub.stage().surface("s").unwrap().things.len(), 1);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("\"Confirm\""));
+        // What was said about `s-2` must not come to mean something else.
+        assert_eq!(hub.adopt(hub.turn(), &carried()).unwrap().surface, "s-3");
+        // Words that were said to this canvas bring nothing to the next one.
+        let before = hub.turn();
+        hub.switch(another("Other")).unwrap();
+        assert_eq!(hub.adopt(before, &carried()), Err(None));
+        assert_eq!(hub.stage().surfaces.len(), 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_came_and_could_not_be_saved_is_there_and_says_so() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-adopt-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let hub = Hub::open(Some(folder.join("canvas.json"))).unwrap();
+        // A folder in the place of the file makes saving fail, whoever runs the test.
+        std::fs::create_dir_all(folder.join("canvas.json")).unwrap();
+        let adopted = hub.adopt(hub.turn(), &carried()).unwrap();
+        assert!(adopted.unsaved.is_some_and(|why| why.starts_with("The canvas could not be saved")));
+        assert_eq!(hub.stage().surface("s").unwrap().things.len(), 2);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_move_takes_away_only_what_is_still_as_it_was_taken_up() {
+        let hub = Hub::open(None).unwrap();
+        hub.edit(&[open("s"), note("s", "a"), note("s", "b")]).unwrap();
+        let take = || {
+            let stage = hub.stage();
+            let carried = crate::transfer::carry(&stage, "s", Some(&["a".to_owned()])).unwrap();
+            (stage.surface("s").unwrap().clone(), carried)
+        };
+        let notes = || hub.stage().current().unwrap().things.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        // The person changes the note while it is on its way. The other canvas has the old one, so this one stays.
+        let (seen, carried) = take();
+        hub.edit(&[json!({"op": "set", "id": "a", "text": "Budget"})]).unwrap();
+        let refused = hub.part_with(hub.turn(), &seen, &carried, false).unwrap_err().unwrap();
+        assert!(refused.contains("was changed while it was being moved"), "{refused}");
+        assert_eq!(notes(), ["a", "b"]);
+        // Words said to another opening take nothing away.
+        let (seen, carried) = take();
+        assert_eq!(hub.part_with(hub.turn() + 1, &seen, &carried, false), Err(None));
+        assert_eq!(notes(), ["a", "b"]);
+        // As it was taken up, it goes, in one step that can be undone.
+        hub.part_with(hub.turn(), &seen, &carried, false).unwrap();
+        assert_eq!(notes(), ["b"]);
+        assert!(hub.step(true));
+        assert_eq!(notes(), ["a", "b"]);
     }
 }
