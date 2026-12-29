@@ -112,7 +112,8 @@ test('a window with the code enrols, reveals, shows the still, and covers here b
 
   expect(pages.opened(view, 500, 400)).toBe(true);
   expect(pages.opened(view, 5, 5)).toBe(false);
-  expect(socket.sent.at(-1)).toEqual({ type: 'reveal', page: 'docs' });
+  // A double-click asks for the hands, which reveals the page as well.
+  expect(socket.sent.at(-1)).toMatchObject({ type: 'hands', page: 'docs' });
   socket.onmessage({ data: state({ covered: false, stage: 'open' }) });
   socket.onmessage({ data: still(0) });
   await decoded();
