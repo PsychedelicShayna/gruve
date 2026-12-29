@@ -144,6 +144,21 @@ async fn an_assistant_with_other_tools_is_refused() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_explicit_interrupt_aborts_and_replaces_in_one_request() {
+    let (mut assistant, mut script) = assistant(None).await;
+    assistant
+        .prompt(FIRST, "Take this one.", Delivery::AbortAndPrompt, CAUSE)
+        .await
+        .unwrap();
+    assert_eq!(
+        script.hear().await,
+        json!({
+            "id": "prompt-7-41", "type": "abort_and_prompt", "message": "Take this one."
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_requested_corner_is_attached_only_to_the_matching_prompt() {
     let (mut assistant, mut script) = assistant(None).await;
     assistant

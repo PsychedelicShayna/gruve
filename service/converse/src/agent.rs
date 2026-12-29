@@ -129,6 +129,75 @@ impl Unfinished {
     }
 }
 
+/// Only a separate word at the start of the actual order controls dispatch.
+/// A model's proposed transcript repair can never turn a request into an abort.
+fn delivery_prefix(text: &str) -> Option<(Delivery, &str)> {
+    let text = text.trim_start();
+    let split = text.find(|c: char| c.is_whitespace() || ",:;.!?–—".contains(c))?;
+    let directive = text[..split].to_ascii_lowercase();
+    let body =
+        text[split..].trim_start_matches(|c: char| c.is_whitespace() || ",:;.!?–—".contains(c));
+    if body.is_empty() {
+        return None;
+    }
+    let delivery = match directive.as_str() {
+        "queue" | "q" | "cue" => Delivery::AfterTurn,
+        "steer" => Delivery::Interrupt,
+        "interrupt" => Delivery::AbortAndPrompt,
+        _ => return None,
+    };
+    Some((delivery, body))
+}
+
+fn route(body: &mut Prompting) -> Delivery {
+    let Prompting::Order(order) = body else {
+        return Delivery::AfterTurn;
+    };
+    let Some((delivery, text)) = delivery_prefix(&order.raw) else {
+        return Delivery::Interrupt;
+    };
+    order.raw = text.to_owned();
+    // If a correction removed or changed the dispatch word, keep the person's
+    // original payload rather than interpreting the directive a second time.
+    order.cleaned = order.cleaned.as_deref().and_then(|cleaned| {
+        let (mode, payload) = delivery_prefix(cleaned)?;
+        (mode == delivery).then(|| payload.to_owned())
+    });
+    delivery
+}
+
+#[cfg(test)]
+#[test]
+fn delivery_words_must_start_an_order_and_leave_a_request() {
+    for raw in [
+        "Q: what changed",
+        "queue, what changed",
+        "Cue — what changed",
+    ] {
+        assert_eq!(
+            delivery_prefix(raw),
+            Some((Delivery::AfterTurn, "what changed"))
+        );
+    }
+    assert_eq!(
+        delivery_prefix("Steer: stop soon"),
+        Some((Delivery::Interrupt, "stop soon"))
+    );
+    assert_eq!(
+        delivery_prefix("Interrupt. Stop!"),
+        Some((Delivery::AbortAndPrompt, "Stop!"))
+    );
+    for text in [
+        "interrupt",
+        "interruptions happen",
+        "please queue this",
+        "queue: ",
+        "Q&A time",
+    ] {
+        assert_eq!(delivery_prefix(text), None);
+    }
+}
+
 async fn run_errand(
     assistant: &mut Assistant,
     errand: Errand,
@@ -137,7 +206,7 @@ async fn run_errand(
     match errand {
         Errand::Prompt {
             prompt,
-            body,
+            mut body,
             data_mark,
             target,
             image,
@@ -162,10 +231,7 @@ async fn run_errand(
                 data_mark,
                 ..Surroundings::default()
             };
-            let delivery = match &*body {
-                Prompting::Order(_) => Delivery::Interrupt,
-                Prompting::News(_) => Delivery::AfterTurn,
-            };
+            let delivery = route(&mut body);
             if gruve_orders::offers_window_step(&body, &surroundings) {
                 // The hook starts before a model receipt. Record the chance of
                 // a side effect before handing these bytes to the subprocess.
@@ -546,6 +612,7 @@ fn belongs_to_a_turn(event: &Event) -> bool {
             | Event::PromptRefused { .. }
             | Event::PromptDone { .. }
             | Event::TurnStarted
+            | Event::AgentBackground { .. }
             | Event::TurnEnded { .. }
             | Event::AgentRetry { .. }
             | Event::ShellStarted { .. }
