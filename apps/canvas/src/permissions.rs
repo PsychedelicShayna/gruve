@@ -35,12 +35,16 @@ pub enum Kind {
     Shell,
     /// Messages to other agent sessions, and what others wrote in a chat that is shown beside the canvas.
     Messages,
+    /// Pictures of this canvas for the assistant. A picture shows whatever is on the canvas, photographs included, to
+    /// the service behind the assistant, which the words about the canvas do not.
+    Pictures,
     /// Pictures of this canvas for the person: a file in their downloads, or their clipboard.
     Export,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages, Kind::Export];
+    pub const ALL: [Kind; 7] =
+        [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages, Kind::Pictures, Kind::Export];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -49,16 +53,18 @@ impl Kind {
             Kind::External => "external",
             Kind::Shell => "shell",
             Kind::Messages => "messages",
+            Kind::Pictures => "pictures",
             Kind::Export => "export",
         }
     }
 
-    /// The level out of the box. Only painting is allowed without a word, and only a picture for the person is asked
-    /// about: it changes nothing on the canvas, and nothing reaches their clipboard or downloads without a yes.
-    fn unset(self) -> Decision {
+    /// The level out of the box. Only painting is allowed without a word, and only pictures are asked about: one for
+    /// the person changes nothing on the canvas, and nothing reaches their clipboard or downloads without a yes; one
+    /// for the assistant shows more than the words about the canvas do.
+    pub fn unset(self) -> Decision {
         match self {
             Kind::Paint => Decision::Allow,
-            Kind::Export => Decision::Ask,
+            Kind::Pictures | Kind::Export => Decision::Ask,
             _ => Decision::Deny,
         }
     }
@@ -71,6 +77,7 @@ impl Kind {
             Kind::External => "Fetch from outside and the web",
             Kind::Shell => "Run commands and use files",
             Kind::Messages => "Message other sessions",
+            Kind::Pictures => "Take pictures of this canvas for itself",
             Kind::Export => "Save or copy pictures of this canvas",
         }
     }
@@ -88,8 +95,8 @@ impl Kind {
 #[serde(rename_all = "snake_case")]
 #[allow(dead_code, reason = "the tools for most of these come later, each with the lane that owns it")]
 pub enum Operation {
-    /// Reading this canvas: its words, its geometry, a picture of it. That is in every prompt anyway, so no switch
-    /// could keep it away.
+    /// Reading this canvas: its words and its geometry. That is in every prompt anyway, so no switch could keep it
+    /// away.
     Look,
     Paint,
     ReadCanvas,
@@ -99,6 +106,8 @@ pub enum Operation {
     ReadFile,
     WriteFile,
     Message,
+    /// A picture of this canvas, rendered for the assistant.
+    Picture,
     /// chats: making rows of a chat page into things of this canvas, where the assistant reads them from then on.
     CopyMessages,
     /// Putting a picture of this canvas into the person's downloads or onto their clipboard.
@@ -107,7 +116,7 @@ pub enum Operation {
 
 impl Operation {
     #[allow(dead_code, reason = "for whoever lists them, such as the menu")]
-    pub const ALL: [Operation; 11] = [
+    pub const ALL: [Operation; 12] = [
         Operation::Look,
         Operation::Paint,
         Operation::ReadCanvas,
@@ -117,6 +126,7 @@ impl Operation {
         Operation::ReadFile,
         Operation::WriteFile,
         Operation::Message,
+        Operation::Picture,
         Operation::CopyMessages,
         Operation::Export,
     ];
@@ -130,6 +140,7 @@ impl Operation {
             Operation::Fetch => Kind::External,
             Operation::Run | Operation::ReadFile | Operation::WriteFile => Kind::Shell,
             Operation::Message | Operation::CopyMessages => Kind::Messages,
+            Operation::Picture => Kind::Pictures,
             Operation::Export => Kind::Export,
         })
     }
@@ -152,6 +163,7 @@ impl Operation {
             Operation::ReadFile => ("read a file", "read the file"),
             Operation::WriteFile => ("write a file", "write the file"),
             Operation::Message => ("send a message to another session", "send a message to"),
+            Operation::Picture => ("take a picture of the canvas", "take a picture of"),
             Operation::CopyMessages => ("copy messages of a chat to the canvas", "copy messages of the chat"),
             Operation::Export => ("export a picture of the canvas", "put a picture of the canvas into"),
         };
@@ -254,6 +266,8 @@ impl Default for Policy {
 }
 
 impl Policy {
+    /// A kind that the file does not name is never allowed. One that asks out of the box still asks: a file from before
+    /// that kind existed must not switch it off, and the person is the one who answers.
     fn level(&self, kind: Kind) -> Decision {
         let missing = || match kind.unset() {
             Decision::Allow => Decision::Deny,
@@ -851,6 +865,8 @@ mod tests {
         for operation in Operation::ALL {
             let expected = match operation {
                 Operation::Look | Operation::Paint => Decision::Allow,
+                // A picture shows more than the words do, so the person is asked.
+                Operation::Picture => Decision::Ask,
                 // A picture for the person is asked about, and never made without a yes.
                 Operation::Export => Decision::Ask,
                 _ => Decision::Deny,
@@ -918,6 +934,10 @@ mod tests {
         assert_eq!(authority.authorize(Operation::Export, "the clipboard"), Decision::Ask);
         assert!(authority.offers(Operation::Export));
         assert_eq!(greeting["grants"]["export"], "ask");
+        // So is a picture for the assistant, which the file does not name either.
+        assert_eq!(authority.authorize(Operation::Picture, ""), Decision::Ask);
+        assert!(authority.offers(Operation::Picture));
+        assert_eq!(greeting["grants"]["pictures"], "ask");
         authority.serves([Kind::Export]);
         let line: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
         assert_eq!(line["kinds"][0]["kind"], "export");
@@ -936,7 +956,9 @@ mod tests {
         let policy: Policy =
             serde_json::from_str(r#"{"version":1,"grants":{"canvases":"yes","everything":"allow"}}"#).unwrap();
         for operation in Operation::ALL.into_iter().filter(|operation| *operation != Operation::Look) {
-            let expected = if operation == Operation::Export { Decision::Ask } else { Decision::Deny };
+            // What asks out of the box still asks when the file does not name it, and is never allowed by that.
+            let asks = [Operation::Picture, Operation::Export].contains(&operation);
+            let expected = if asks { Decision::Ask } else { Decision::Deny };
             assert_eq!(policy.authorize(operation, "x"), expected, "{operation:?}");
         }
         let files = [

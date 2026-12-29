@@ -119,7 +119,15 @@ impl Drop for Finish {
 
 /// Every tool there is. Which of them the assistant is offered depends on what the person has granted.
 pub fn all() -> Vec<ToolSpec> {
-    vec![paint(), look(), super::navigation::list(), super::navigation::open(), super::export::tool()]
+    vec![
+        paint(),
+        look(),
+        super::navigation::list(),
+        super::navigation::open(),
+        super::eyes::measure_tool(),
+        super::eyes::picture_tool(),
+        super::export::tool(),
+    ]
 }
 
 fn paint() -> ToolSpec {

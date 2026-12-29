@@ -347,6 +347,7 @@ impl Hub {
         if let Some(pictures) = self.pictures.get() {
             pictures.turn_to(state.file.as_deref().map(assets::folder_of));
         }
+        self.sight.put_away();
         self.sight.forget();
         state.feeds.put_away(); // chats (store)
         // What was drawn with the laser pointer was drawn on the canvas that is put away, and is gone with it.
@@ -438,6 +439,22 @@ impl Hub {
 
     pub fn stage(&self) -> Stage {
         self.state().stage.clone()
+    }
+
+    /// The stage and which opening of a document it is of, read at once: whoever reads them one after the other can get
+    /// the count of one canvas and the stage of the next.
+    pub fn stage_at(&self) -> (u64, Stage) {
+        let state = self.state();
+        (state.turn, state.stage.clone())
+    }
+
+    /// What a page says it shows of a surface of the document `doc`. A report that was on its way when another document
+    /// was opened says nothing about this one, so it is dropped. A page that names none means the open one.
+    pub fn sees(&self, page: &crate::assistant::Page, doc: Option<&str>, report: crate::viewport::Report) {
+        let state = self.state();
+        if doc.is_none_or(|doc| doc == state.doc) {
+            self.sight.keep(page, report);
+        }
     }
 
     /// What the person sees: the stage with the edits that are still being written.
