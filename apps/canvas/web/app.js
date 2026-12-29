@@ -8,6 +8,7 @@ import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { Reporter } from './viewport.js';
 import { live } from './live.js';
+import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
 import { mute } from './mute.js';
@@ -18,11 +19,12 @@ import { moveTool } from './move-tool.js';
 import { connectTool } from './connect-tool.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
+import { home } from './home.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
-let shown = [], surfaces = [];
+let shown = [], surfaces = [], doc;
 let numbers = 0, numbersAim = 0, numbersKept = false;
 let drawing = false, last = 0;
 /** What is talked about lights up at that moment. */
@@ -53,11 +55,13 @@ function connect() {
     if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
+    asking.hear(message, send);
     talk.hear(message);
   };
   socket.onclose = () => {
     voice.lost();
     live.lost();
+    asking.hear({ type: 'ask', done: true });
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -90,6 +94,8 @@ const DO = {
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+  home: () => home.show(),
+  'no-home': () => home.leave(),
   // Words from elsewhere reach every page, and only the one the person looks at opens.
   settings: () => { if (document.visibilityState === 'visible') controls.open(); },
   'no-settings': () => controls.close(),
@@ -98,10 +104,12 @@ const DO = {
   'no-connect': () => tools.activate(),
 };
 
-/** Returns whether there is a connection to send it on. */
+/** Returns whether there is a connection to send it on, and `'here'` for words that the page carried out itself. */
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
-  socket.send(JSON.stringify(message));
+  if (message.type === 'say' && home.said(message.text)) return 'here';
+  // Which canvas this is about, in case another one is opened before it arrives.
+  socket.send(JSON.stringify({ ...message, doc }));
   return true;
 }
 /** Tells the server what is on the screen, whenever that has come to rest. */
@@ -118,6 +126,16 @@ function notice(text, duration) {
 // ---------- surfaces ----------
 function update(message) {
   const now = performance.now();
+  // Another canvas shares nothing with this one, not even where the same name stood.
+  if (message.doc !== doc) {
+    // A drag or dictated words that were under way were for the canvas that is gone, and the words stay to be sent.
+    tools.drop();
+    views.forEach(view => view.close());
+    views.clear();
+    if (doc !== undefined) { talk.wait(); returned.moved(); }
+  }
+  doc = message.doc;
+  home.stage(message);
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
   pictures.see(message, views);
@@ -334,9 +352,11 @@ talk.start({
   resized: arrange,
   say(text) {
     const all = returned.again(text, { pointed: pointed(), view: shown });
-    if (!all.every(words => send({ type: 'say', ...words }))) return false;
+    const sent = [];
+    if (!all.every(words => sent.push(send({ type: 'say', ...words })) && sent.at(-1))) return false;
     returned.forget();
-    return true;
+    // The server answers only what reached it.
+    return sent.every(how => how === 'here') ? 'here' : true;
   },
   edited,
   /** Escape stops the assistant, or else takes back what was pointed at. */
@@ -370,6 +390,7 @@ addEventListener('keydown', event => {
 });
 
 mute.start();
+home.start({ notice, wait: talk.wait });
 controls.start({ send, notice, hold: () => talk.hold() });
 
 addEventListener('resize', arrange);

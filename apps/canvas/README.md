@@ -50,6 +50,43 @@ It needs a NeoPi with `live_connect` and an account that has a live voice. That 
 
 Clicking something and saying "this" works here, too. The words then reach the assistant without what you point at and what changed. So it is told when it looks at the canvas, or, if it tries to change something without looking, its first attempt is refused with that information.
 
+## What the assistant may do
+
+Out of the box the assistant looks at this canvas and paints on it, and nothing else. What more it may do is yours to set, one level for each kind of thing:
+
+| Kind | What it covers |
+| --- | --- |
+| `paint` | changing this canvas |
+| `canvases` | reading and opening other canvases |
+| `external` | data from outside, and the web |
+| `shell` | commands and files |
+| `messages` | messages to other agent sessions |
+
+A level is `allow`, `ask` or `deny`. `--grant KIND=LEVEL` sets one at the start, and it is kept with your settings, in `$XDG_CONFIG_HOME/gruve/canvas-permissions.json`, never beside a drawing. With `--no-file` nothing is read or kept. A file that cannot be read grants nothing beyond painting and is left as it is: the page says so, what you change lasts until the canvas ends, and saying **reset permissions** starts afresh and writes over the file.
+
+```sh
+gruve-canvas --grant paint=ask
+```
+
+With `ask`, one line appears above the words: *May the assistant paint on the canvas?* Say or type **yes**, **always**, **no** or **never** as your only words, or press Enter for yes, Shift and Enter for always, Escape for no. A yes is for that one call. "Always" and "never" are remembered for exactly that operation on exactly that thing: a yes to reading a file is none to writing it. The question shows all of what it is about; something too long to show is refused without asking. No answer within a minute is a no. Until you have answered, nothing is done and nothing is shown, not even a draft.
+
+Words count as an answer two seconds after the question appeared, because dictated words arrive late and may be older than it; before that they go to the assistant. While the canvas is speaking, a no counts and a yes does not, since a microphone may be hearing the canvas itself: the page tells you to say it again. The same holds for **reset permissions**, and a "never" said then is a no for that one call and is not remembered. Enter answers only from the empty composer, and Enter and a click on yes only once the question has been there for a moment. "Stop" ends every open question with a no, and a yes that was given just before it is not carried out either.
+
+**Where it is decided.** One function on the server, `authorize` in [`permissions.rs`](src/permissions.rs), decides about every call of a tool before anything is carried out ([`assistant/tools.rs`](src/assistant/tools.rs)). A page only shows the question and carries the answer back. Denying wins: a kind that is switched off is refused whatever was remembered, its tools are not even offered to the assistant, and a call that comes anyway is refused all the same.
+
+**What NeoPi has to do with it.** Nothing, on purpose. NeoPi can restrict its own tools (`--tools a,b`), but a session started that way refuses the tools of its host, and painting is one. So NeoPi is always started without any tool of its own (`--no-tools`), whatever you grant, and everything the assistant can do is a tool that the canvas carries out after asking `authorize`. A grant never becomes a NeoPi flag.
+
+NeoPi's own settings can still switch tools on that `--no-tools` leaves in, such as those for learning and memory. The canvas lays settings over them that switch these off, and does not rely on that: once NeoPi is ready it is asked which tools it has (`get_state`), and if there is one the canvas did not give it, or it does not say, the assistant is not started and the page says why.
+
+**What this cannot promise.**
+- So far only `paint` has tools. The other kinds are in the policy so that tools for them can be added; granting them changes nothing yet.
+- `shell` can never be granted in part. Nothing confines a command once it runs: it can read files, reach the web and other sessions, and talk to the canvas itself. Allowing it means allowing everything.
+- Looking at this canvas has no switch, because the canvas is part of every message the assistant gets.
+- The canvas trusts every program on this machine that can reach its port. Such a program can answer the question as you would.
+- In a live conversation the spoken answer goes to the live voice, not to the question. Use a key there.
+- NeoPi's tools are checked when it starts, not again before every message. The canvas never changes NeoPi's settings while it runs.
+- A tool that takes longer than a minute is told that nobody waits any more. Whether it stops is up to the tool.
+
 ## Design
 
 **Surfaces and things.** The canvas holds surfaces. A surface is painted by one module and holds *things*: a card, a link, a series of numbers. Everything about addressing, checking, undo, storage and animation works on things and is shared by all modules.
@@ -64,7 +101,7 @@ Clicking something and saying "this" works here, too. The words then reach the a
 
 **Things stay where they are.** New things are fitted in around the old ones. Only a person, or a request to tidy up, moves what has been placed.
 
-**The assistant is a separate process.** NeoPi runs without its coding tools and speaks RPC over its standard input and output ([`assistant/`](src/assistant)). The canvas gives it two tools: `canvas_paint` takes edits, and `canvas_look` returns the canvas in words.
+**The assistant is a separate process.** NeoPi runs without its coding tools and speaks RPC over its standard input and output ([`assistant/`](src/assistant)). The canvas gives it its tools from a small list ([`assistant/tools.rs`](src/assistant/tools.rs)): `canvas_paint` takes edits, and `canvas_look` returns the canvas in words.
 
 **You see it paint.** Tool calls arrive piece by piece, and each edit shows as soon as it has been written. Until the call is complete this is only a draft: it is not saved, cannot be undone, and disappears if the call turns out to be wrong or you say stop.
 
@@ -104,6 +141,16 @@ Drop a picture on a board or a sketch, or paste one, and it becomes a thing like
 
 For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `GET /session` the assistant's model and what else it offers, `POST /edit` applies edits, and `POST /say` speaks to the assistant. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
 
-The server listens on this machine only and refuses requests from other websites. The canvas is saved in `~/.local/share/gruve/canvas.json` after every change. Pictures are not part of that file: they are kept beside it in `canvas.json.assets`, each as a file named by the SHA-256 of its bytes, and a thing names its picture by that hash. `POST /assets` takes the bytes of a picture and answers with its hash, `GET /assets/HASH` gives them back.
+## Several canvases
+
+Say *home*, or press `Home` while nothing is typed, to see every canvas you have: the one changed last first, each with a small picture, its title, when it changed and which kinds of surfaces it holds. Every canvas has a number. While Home shows, say *open three*, press `3`, or click anywhere on its tile; *open canvas three* works from anywhere. *New canvas* makes an empty one. `Escape` or *close home* goes back. Home comes up by itself when the page loads, there are several canvases, and nobody has chosen one since the canvas was started. Until then the canvas that was changed last is open, or with `--file PATH` the one in that file. Going on with the open canvas, by speaking to the assistant for example, is a choice of it, and Home steps aside.
+
+One canvas is open at a time, in every window. Opening another puts away the undo history of the one before. The conversation with the assistant goes on, and the assistant is told which canvas it now sees. A canvas does not remember its own conversation.
+
+The canvas you always had is saved in `~/.local/share/gruve/canvas.json` after every change, in the format it always had. Further canvases are files in the folder `canvases` beside it, one each, in the same format with an `id` added, so each can be copied or given to `--file` by itself. With `--file PATH` that folder is beside `PATH`. With `--no-file` there is one canvas and nothing is kept. Pictures are not part of those files: they are kept beside each in a folder called like the file with `.assets` added (`canvas.json.assets`), each as a file named by the SHA-256 of its bytes, and a thing names its picture by that hash. A canvas shows the pictures beside its own file.
+
+For scripts, `GET /canvases` lists them, `POST /canvases` makes one and opens it, and `POST /canvases/{id}/open` opens one. `/edit` and `/look` are about the canvas that is open. Stage messages on `/live` name it in `doc` and count up in `rev`. A page may send `doc` with what it does, and is refused if another canvas was opened since. `POST /assets` takes the bytes of a picture for the open canvas and answers with its hash, `GET /assets/HASH` gives them back.
+
+The server listens on this machine only and refuses requests from other websites.
 
 The fonts in `web/fonts` are Figtree, Newsreader and Patrick Hand, under the SIL Open Font License.

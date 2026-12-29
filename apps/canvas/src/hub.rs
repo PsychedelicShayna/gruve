@@ -5,14 +5,16 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use anyhow::{Context, anyhow};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
+use crate::assets::{self, Assets};
 use crate::assistant::Session;
 use crate::embed;
+use crate::library::{self, Library, Opened};
 use crate::modules::Gesture;
 use crate::names::Names;
 use crate::news;
@@ -24,15 +26,33 @@ const HISTORY: usize = 200;
 pub struct Hub {
     state: Mutex<State>,
     viewports: broadcast::Sender<Arc<str>>,
-    file: Option<PathBuf>,
-    /// Held for as long as the canvas is open.
-    _lock: Option<File>,
+    /// The other documents this canvas can turn to.
+    library: Arc<Library>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// Where pictures are kept, once someone said so. They follow the document that is open.
+    pictures: OnceLock<&'static Assets>,
 }
 
 #[derive(Default)]
 struct State {
+    /// Which document of the library this is.
+    doc: String,
+    /// Counts the stage messages that went to the viewports, over all documents, so that none is taken for an older one.
+    rev: u64,
+    /// Where the document is saved, if anywhere.
+    file: Option<PathBuf>,
+    /// Held for as long as the document is open.
+    _lock: Option<File>,
+    /// What the saved file says it is, if it says so. The file a person already had is never given such a name.
+    tag: Option<String>,
+    /// How many times another document was opened. What the assistant writes carries the number that stood here when
+    /// the words it answers were said, so that an answer about one document is never painted on another.
+    turn: u64,
+    /// The last change could not be saved, so the file is behind what is shown.
+    unsaved: bool,
+    /// The title of this document, until the assistant is told that it was opened in place of another.
+    opened: Option<String>,
     stage: Stage,
     names: Names,
     past: Vec<Stage>,
@@ -93,10 +113,17 @@ struct Drag {
 pub struct Written {
     /// From `Hub::begin`.
     pub call: u64,
+    /// From `Hub::turn`, when the words it answers were said.
+    pub turn: u64,
     pub edits: Vec<Value>,
 }
 
 impl State {
+    /// A document that was just opened: nothing has happened to it yet.
+    fn of(Opened { id, stage, file, lock, tag }: Opened) -> Self {
+        Self { names: Names::of(&stage), stage, doc: id, file, _lock: lock, tag, ..Self::default() }
+    }
+
     fn advance(&mut self, next: Stage) {
         let before = std::mem::replace(&mut self.stage, next);
         self.remember(before);
@@ -146,6 +173,8 @@ impl State {
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
             "type": "stage",
+            "doc": self.doc,
+            "rev": self.rev,
             // The pointer is in charge during a drag, so the painter follows it instead of gliding after it.
             "live": self.dragging.is_some(),
             "shown": shown.collect::<Vec<_>>(),
@@ -165,7 +194,7 @@ impl State {
     /// Shows as many of the edits as already work, on top of the current stage.
     fn redraft(&mut self, calls: Vec<Written>) {
         let mut stage = self.stage.clone();
-        for Written { call, edits } in &calls {
+        for Written { call, edits, .. } in &calls {
             // The last edit may name something that is yet to come, and then the picture before it is the best there is.
             let best = (1..=edits.len()).rev().find_map(|n| self.imagine(&stage, *call, &edits[..n]).ok());
             if let Some(applied) = best {
@@ -213,19 +242,88 @@ fn mood_message(mood: &str) -> Arc<str> {
 
 impl Hub {
     /// Opens the canvas saved in `file`, or an empty one. Without a file nothing is saved.
+    #[cfg(test)]
     pub fn open(file: Option<PathBuf>) -> anyhow::Result<Self> {
-        let lock = file.as_deref().map(lock).transpose()?;
-        let stage = match &file {
-            Some(path) if path.exists() => {
-                let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-                // Starting empty would overwrite the file with the next change, so a damaged one stops here instead.
-                Stage::load(&text)
-                    .map_err(|e| anyhow!("{} is not a canvas this version can open: {e}", path.display()))?
-            }
-            _ => Stage::default(),
+        let library = Arc::new(Library::beside(file)?);
+        let main = library.main()?;
+        Ok(Self::with(library, main))
+    }
+
+    /// Begins with a document of `library` that was prepared completely.
+    pub fn with(library: Arc<Library>, opened: Opened) -> Self {
+        let state = Mutex::new(State { mood: "away", ..State::of(opened) });
+        Self {
+            state,
+            viewports: broadcast::channel(64).0,
+            library,
+            sight: Default::default(),
+            pictures: OnceLock::new(),
+        }
+    }
+
+    /// Says where the pictures of this canvas are kept. From now on they are read and written beside the file of the
+    /// document that is open, and follow when another one is opened.
+    pub fn keeps_pictures(&self, pictures: &'static Assets) {
+        let state = self.state();
+        if self.pictures.set(pictures).is_ok() {
+            pictures.turn_to(state.file.as_deref().map(assets::folder_of));
+        }
+    }
+
+    pub fn library(&self) -> &Arc<Library> {
+        &self.library
+    }
+
+    /// The document that is open, and the number of the last stage message about it.
+    pub fn doc(&self) -> (String, u64) {
+        let state = self.state();
+        (state.doc.clone(), state.rev)
+    }
+
+    /// Whether the open document has anything in it or on disk, which is when it is worth keeping.
+    pub fn is_blank(&self) -> bool {
+        let state = self.state();
+        state.stage.surfaces.is_empty() && !state.file.as_ref().is_some_and(|file| file.exists())
+    }
+
+    /// Puts the open document away and takes another in its place, for every viewport. What was prepared in `opened`
+    /// cannot fail any more, so there is always a document. The conversation goes on and hears about it. A document
+    /// whose last change is not in its file stays open instead, because putting it away would lose that change.
+    pub fn switch(&self, opened: Opened) -> Result<(), String> {
+        let mut state = self.state();
+        // A drag is saved when it ends, and this ends it.
+        if state.take_away() || state.unsaved {
+            self.publish(&mut state)?;
+        }
+        let title = library::title(&opened.stage).to_owned();
+        let old = std::mem::take(&mut *state);
+        // Names, the history, drafts and what the assistant knows belong to the document that is put away.
+        *state = State {
+            mood: old.mood,
+            said: old.said,
+            talking: old.talking,
+            calls: old.calls,
+            rev: old.rev,
+            turn: old.turn + 1,
+            opened: Some(title),
+            // The assistant is the same one, whatever it looks at.
+            session: old.session,
+            ..State::of(opened)
         };
-        let state = Mutex::new(State { names: Names::of(&stage), stage, mood: "away", ..State::default() });
-        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock, sight: Default::default() })
+        // Its pictures are beside its own file. What the pages showed of the other document says nothing about this one.
+        if let Some(pictures) = self.pictures.get() {
+            pictures.turn_to(state.file.as_deref().map(assets::folder_of));
+        }
+        self.sight.forget();
+        self.tell_stage(&mut state);
+        Ok(())
+    }
+
+    /// Sends the picture to every viewport, with a number that no earlier one had.
+    fn tell_stage(&self, state: &mut State) {
+        state.rev += 1;
+        // Nobody watching is fine.
+        let _ = self.viewports.send(state.message());
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -316,9 +414,17 @@ impl Hub {
         state.calls
     }
 
+    /// Which opening of a document this is. Words are bound to it when they are said, and what answers them with it.
+    pub fn turn(&self) -> u64 {
+        self.state().turn
+    }
+
     /// Shows calls that the assistant is still writing, or stops showing them.
     pub fn draft(&self, calls: Vec<Written>) {
         let mut state = self.state();
+        // What answers words that were said to another document is not shown on this one.
+        let turn = state.turn;
+        let calls: Vec<_> = calls.into_iter().filter(|written| written.turn == turn).collect();
         if calls.is_empty() && state.draft.is_none() {
             return;
         }
@@ -327,7 +433,7 @@ impl Hub {
         if !calls.is_empty() {
             state.redraft(calls);
         }
-        let _ = self.viewports.send(state.message());
+        self.tell_stage(&mut state);
     }
 
     /// Everything the assistant should hear about since it last did. After that it counts as known. `view` is what the
@@ -338,6 +444,9 @@ impl Hub {
         now.shown = view.iter().filter(|id| now.surface(id).is_some()).cloned().collect();
         let known = state.known.replace(now.clone());
         let mut news = news::since(known.as_ref(), &now, &std::mem::take(&mut state.held));
+        if let Some(title) = state.opened.take() {
+            news.insert(0, format!("The person opened another canvas, `{title}`."));
+        }
         // What is new to it was just described.
         state.untold.retain(|id| known.as_ref().is_some_and(|known| known.surface(id).is_some()));
         let hidden = |id: &String| !now.shown.contains(id);
@@ -372,6 +481,7 @@ impl Hub {
     pub fn has_news(&self, view: &[String]) -> bool {
         let state = self.state();
         match &state.known {
+            _ if state.opened.is_some() => true,
             None => !state.stage.surfaces.is_empty(),
             Some(known) => {
                 known.shown != view
@@ -391,6 +501,16 @@ impl Hub {
     /// it. `rest` is what it has written beyond this call, which stays a draft.
     pub fn paint(&self, written: &Written, rest: Vec<Written>) -> Result<String, String> {
         let mut state = self.state();
+        if written.turn != state.turn {
+            let title = library::title(&state.stage);
+            return Err(format!(
+                "The person opened another canvas, `{title}`, so nothing was painted. The words you are answering \
+                 were said before that and were about the canvas that was put away: do not carry them out here \
+                 unless the person asks again."
+            ));
+        }
+        // What it still writes for another canvas is no draft here, as in `draft`.
+        let rest: Vec<_> = rest.into_iter().filter(|rest| rest.turn == state.turn).collect();
         let result = state.imagine(&state.stage, written.call, &written.edits);
         state.names.end(|call| call != written.call);
         match result {
@@ -422,7 +542,7 @@ impl Hub {
                     if !rest.is_empty() {
                         state.redraft(rest);
                     }
-                    let _ = self.viewports.send(state.message());
+                    self.tell_stage(&mut state);
                 }
                 Err(problem)
             }
@@ -552,13 +672,15 @@ impl Hub {
     fn publish(&self, state: &mut State) -> Result<(), String> {
         state.refresh_draft();
         state.stage.count_on(&state.names);
-        // Nobody watching is fine.
-        let _ = self.viewports.send(state.message());
+        self.tell_stage(state);
         if state.dragging.is_some() {
             return Ok(());
         }
-        let Some(path) = &self.file else { return Ok(()) };
-        save(path, &state.stage).map_err(|error| {
+        let Some(path) = &state.file else { return Ok(()) };
+        let id = state.tag.as_deref();
+        let saved = save(path, &Saved { id, stage: &state.stage });
+        state.unsaved = saved.is_err();
+        saved.map_err(|error| {
             let problem = format!("The canvas could not be saved: {error:#}");
             eprintln!("{problem}");
             let _ = self.viewports.send(json!({"type": "problem", "text": problem}).to_string().into());
@@ -575,7 +697,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Keeps a second canvas away from the same file, because each would overwrite what the other saved.
-fn lock(path: &Path) -> anyhow::Result<File> {
+pub(crate) fn lock(path: &Path) -> anyhow::Result<File> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -598,9 +720,18 @@ fn lock(path: &Path) -> anyhow::Result<File> {
     Ok(file)
 }
 
+/// What a file holds: the stage as it always was, and in the library also which document it is.
+#[derive(serde::Serialize)]
+struct Saved<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<&'a str>,
+    #[serde(flatten)]
+    stage: &'a Stage,
+}
+
 /// Writes beside the file and renames, so that a crash leaves the old or the new canvas and never half of one. It waits
 /// for the disk, so that this also holds when the power fails.
-fn save(path: &Path, stage: &Stage) -> anyhow::Result<()> {
+fn save(path: &Path, stage: &Saved) -> anyhow::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -635,7 +766,7 @@ mod tests {
     }
 
     fn written(call: u64, edits: &[Value]) -> Written {
-        Written { call, edits: edits.to_vec() }
+        Written { call, edits: edits.to_vec(), turn: 0 }
     }
 
     fn open(surface: &str) -> Value {
@@ -1251,6 +1382,112 @@ mod tests {
         hub.show(&["s".into()]).unwrap();
         assert!(news(&hub).concat().contains("note text:\"a\""));
         assert_eq!(news(&hub), ["The person sees `s`."]);
+    }
+
+    fn another(title: &str) -> Opened {
+        let stage =
+            crate::stage::tests::stage(json!([{"op": "open", "surface": "o", "module": "board", "title": title}]));
+        Opened { id: "other".into(), stage, file: None, lock: None, tag: Some("other".into()) }
+    }
+
+    #[test]
+    fn every_picture_names_its_document_and_none_has_the_number_of_an_earlier_one() {
+        let hub = hub();
+        let mut later = hub.watch().1;
+        let mut seen = Vec::new();
+        let mut pictures = |seen: &mut Vec<(String, u64)>| {
+            let messages = std::iter::from_fn(|| later.try_recv().ok());
+            let stages = messages.map(|message| serde_json::from_str::<Value>(&message).unwrap());
+            let stages = stages.filter(|message| message["type"] == "stage");
+            seen.extend(
+                stages.map(|stage| (stage["doc"].as_str().unwrap().to_owned(), stage["rev"].as_u64().unwrap())),
+            );
+        };
+        hub.edit(&[note("s", "b")]).unwrap();
+        hub.draft(vec![written(hub.begin(), &[note("s", "c")])]);
+        hub.draft(vec![]);
+        hub.switch(another("Other")).unwrap();
+        hub.edit(&[note("o", "d")]).unwrap();
+        pictures(&mut seen);
+        let docs: Vec<_> = seen.iter().map(|(doc, _)| doc.as_str()).collect();
+        assert_eq!(docs, ["main", "main", "main", "other", "other"]);
+        assert!(seen.windows(2).all(|pair| pair[0].1 < pair[1].1), "{seen:?}");
+        // A page that comes later is told the same as the last one.
+        let now: Value = serde_json::from_str(&hub.watch().0[0]).unwrap();
+        assert_eq!((now["doc"].as_str().unwrap(), now["rev"].as_u64().unwrap()), (seen[4].0.as_str(), seen[4].1));
+        assert_eq!(hub.doc(), seen[4]);
+    }
+
+    #[test]
+    fn what_answers_words_for_another_canvas_is_not_painted_on_this_one() {
+        let hub = hub();
+        let said_to = |turn: u64, edits: &[Value]| Written { turn, ..written(hub.begin(), edits) };
+        let before = hub.turn();
+        hub.draft(vec![said_to(before, &[note("s", "b")])]);
+        hub.switch(another("Other")).unwrap();
+        assert_ne!(hub.turn(), before);
+        // It goes on writing, and begins new calls for the same words, and none of that shows or is carried out,
+        // however often it tries.
+        for _ in 0..2 {
+            let late = said_to(before, &[open("s"), note("s", "b")]);
+            hub.draft(vec![late.clone()]);
+            assert_eq!(hub.picture(), hub.stage());
+            let refused = hub.paint(&late, vec![]).unwrap_err();
+            assert!(refused.contains("another canvas, `Other`,"), "{refused}");
+            assert!(refused.contains("unless the person asks again"), "{refused}");
+            assert!(hub.stage().surface("s").is_none());
+        }
+        // What answers words that were said to this canvas is painted, also if nothing was begun since it was opened.
+        let meant = Written { call: 1, ..said_to(hub.turn(), &[note("o", "c")]) };
+        hub.draft(vec![meant.clone()]);
+        assert_ne!(hub.picture(), hub.stage());
+        hub.paint(&meant, vec![]).unwrap();
+        assert_eq!(hub.stage().current().unwrap().things.len(), 1);
+        // What it still writes for the canvas that was put away does not come back as a draft behind that.
+        let more = Written { call: 2, ..said_to(hub.turn(), &[note("o", "e")]) };
+        hub.paint(&more, vec![said_to(before, &[open("s"), note("s", "b")])]).unwrap();
+        assert_eq!(hub.picture(), hub.stage());
+        let wrong = Written { call: 3, ..said_to(hub.turn(), &[json!({"op": "nonsense"})]) };
+        hub.draft(vec![Written { call: 3, ..said_to(hub.turn(), &[note("o", "f")]) }]);
+        assert_ne!(hub.picture(), hub.stage());
+        hub.paint(&wrong, vec![said_to(before, &[open("s")])]).unwrap_err();
+        assert_eq!(hub.picture(), hub.stage());
+        // The first canvas again is another opening of it: what was said to it before is still not for now.
+        hub.switch(Opened { id: "main".into(), ..another("Main") }).unwrap();
+        hub.paint(&said_to(before, &[note("o", "d")]), vec![]).unwrap_err();
+    }
+
+    #[test]
+    fn a_canvas_that_cannot_be_saved_is_not_put_away() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-unkept-{}", std::process::id()));
+        let hub = Hub::open(Some(folder.join("canvas.json"))).unwrap();
+        // A folder in the place of the file makes saving fail, whoever runs the test.
+        std::fs::create_dir_all(folder.join("canvas.json")).unwrap();
+        hub.edit(&[open("s"), note("s", "a")]).unwrap();
+        let refused = hub.switch(another("Other")).unwrap_err();
+        assert!(refused.starts_with("The canvas could not be saved"), "{refused}");
+        assert_eq!((hub.doc().0.as_str(), hub.stage().surfaces.len()), ("main", 1));
+        // Once it can be saved, it is, and then the other one comes.
+        std::fs::remove_dir(folder.join("canvas.json")).unwrap();
+        hub.switch(another("Other")).unwrap();
+        assert_eq!(hub.doc().0, "other");
+        assert!(std::fs::read_to_string(folder.join("canvas.json")).unwrap().contains("\"a\""));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_assistant_hears_once_that_another_canvas_was_opened() {
+        let hub = hub();
+        news(&hub);
+        assert!(!hub.has_news(&hub.view()));
+        hub.switch(another("Other")).unwrap();
+        assert!(hub.has_news(&hub.view()));
+        let heard = news(&hub);
+        assert_eq!(heard[0], "The person opened another canvas, `Other`.");
+        assert!(heard.concat().contains("board"), "{heard:?}");
+        assert_eq!(news(&hub), ["The person sees `o`."]);
+        // The other canvas is put away with all that belonged to it.
+        assert!(!hub.step(true));
     }
 
     #[test]

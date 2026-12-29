@@ -83,6 +83,8 @@ pub enum Phone {
         /// What the person said last, by its turn, and what they had in view when they began to say it.
         turn: Option<u64>,
         view: Vec<String>,
+        /// Which opening of a document they began to say it to.
+        said_to: u64,
         /// What the voice is just saying: the line and the words so far.
         saying: Option<(String, String)>,
     },
@@ -169,6 +171,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     pointed,
                     turn: None,
                     view: self.hub.view(),
+                    said_to: self.hub.turn(),
                     saying: None,
                 };
             }
@@ -226,7 +229,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return;
         }
         // What still comes from a conversation that is over does not count.
-        let Phone::Busy { caller, call: current, nth, turn: last, view, saying, .. } = &mut self.phone else { return };
+        let Phone::Busy { caller, call: current, nth, turn: last, view, said_to, saying, .. } = &mut self.phone else {
+            return;
+        };
         let (caller, nth) = (caller.clone(), *nth);
         match event {
             Live::Answer { call, .. } if call != *current => {}
@@ -242,7 +247,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             }
             Live::Transcript { person: true, turn, text, done } => {
                 if last.replace(turn) != Some(turn) {
-                    *view = self.hub.view();
+                    (*view, *said_to) = (self.hub.view(), self.hub.turn());
                     // Its words make way for those of the person.
                     *saying = None;
                 }
@@ -288,6 +293,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if idle {
             self.asked = self.hub.begin();
         }
+        // Live words are handed over later than they were said, and another canvas may have been opened in between. So
+        // they count for the one that was open when the person began to say them, and what is painted from here on
+        // answers them, as with typed words that the assistant reads while it is busy.
+        self.bound = match &self.phone {
+            Phone::Busy { said_to, .. } => *said_to,
+            _ => self.hub.turn(),
+        };
         if begins {
             self.open += 1;
         }
