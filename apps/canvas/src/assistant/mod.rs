@@ -76,6 +76,10 @@ enum Waiter {
     Outside(Answer),
 }
 
+/// How long nothing must have been said before the assistant is asked for its models. It does one thing at a time and
+/// may take seconds to find them all, and words that come meanwhile would have to wait for that.
+const QUIET: Duration = Duration::from_secs(3);
+
 /// The way into the conversation. It runs until this is dropped.
 pub struct Assistant {
     hub: Arc<Hub>,
@@ -86,16 +90,17 @@ impl Assistant {
     /// Starts the conversation. The assistant itself starts right away, so that the first words do not wait for it.
     /// With a voice, what it says can also be heard.
     pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, launch: Launch) -> Self {
-        Self::with(hub, voice, move || NeoPi::launch(&launch))
+        Self::with(hub, voice, move || NeoPi::launch(&launch), QUIET)
     }
 
     fn with(
         hub: Arc<Hub>,
         voice: Option<Arc<Voice>>,
         connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
+        quiet: Duration,
     ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
-        tokio::spawn(Conversation::new(hub.clone(), voice, connect).run(heard));
+        tokio::spawn(Conversation::new(hub.clone(), voice, connect, quiet).run(heard));
         Self { hub, asks }
     }
 
@@ -140,9 +145,13 @@ impl Assistant {
     }
 
     /// Sends the assistant a command of its protocol while it runs, such as `{"type": "set_model", ...}`, and resolves
-    /// to the data of its response. It never waits for an answer the assistant is busy with, and gives up after half a
-    /// minute. Dropping the future gives up earlier. When a command that sets something has worked, `Hub::session` is up
-    /// to date by the time this resolves. Not for prompts, stopping or calls, which the conversation keeps track of.
+    /// to the data of its response. It never waits for an answer the assistant is busy with, and gives up half a minute
+    /// after the command was sent, with `Late`. Dropping the future only stops listening: the assistant still does it,
+    /// and the session is still kept up to date. Not for prompts, stopping or calls, which the conversation keeps track of.
+    ///
+    /// When a command that can change the session has worked, the session is read back before this resolves, which may
+    /// take as long again. `Hub::session` then tells what the assistant settled on. If reading back failed, it has no
+    /// model or no levels instead of the old ones, until the assistant tells them after all.
     #[allow(dead_code)] // The controls sheet and the model picker are its first users.
     pub fn command(&self, payload: Value) -> impl Future<Output = Result<Value, Refusal>> + Send + 'static {
         let (answer, outcome) = oneshot::channel();
@@ -282,10 +291,14 @@ struct Conversation<C> {
     waiting: HashMap<u64, Waiter>,
     /// When the assistant last started.
     woke: Instant,
+    /// How long nothing must have been said before the models are asked for.
+    quiet: Duration,
+    /// When to ask for the models, while that is still to do.
+    models: Option<tokio::time::Instant>,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
-    fn new(hub: Arc<Hub>, voice: Option<Arc<Voice>>, connect: C) -> Self {
+    fn new(hub: Arc<Hub>, voice: Option<Arc<Voice>>, connect: C, quiet: Duration) -> Self {
         Self {
             hub,
             voice,
@@ -308,6 +321,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             untold: None,
             waiting: HashMap::new(),
             woke: Instant::now(),
+            quiet,
+            models: None,
         }
     }
 
@@ -330,6 +345,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(event) => self.hear(event),
                     None => self.lost("The assistant stopped. It starts again when you speak."),
                 },
+                () = neopi::until(self.models), if self.open == 0 && !self.spoken => {
+                    self.models = None;
+                    self.command(Session::models_question(), Waiter::Start);
+                }
             }
         }
     }
@@ -352,7 +371,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.woke = Instant::now();
                 self.hub.forget_known();
                 self.feel(Mood::Idle);
-                // Before any words, which would otherwise have to wait for these answers as well.
+                // Before any words, because these are answered at once. The models are not, so they wait for a quiet moment.
+                self.models = Some(tokio::time::Instant::now() + self.quiet);
                 Session::questions().into_iter().for_each(|question| self.command(question, Waiter::Start));
                 self.neopi.is_some()
             }
@@ -378,11 +398,6 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if !payload["type"].is_string() {
             return refuse(waiter, Refusal::Refused("A command needs a `type`.".into()));
         }
-        // Whoever stopped waiting makes room.
-        self.waiting.retain(|id, waiter| match waiter {
-            Waiter::Outside(answer) if answer.is_closed() => !neopi.cancel(*id),
-            _ => true,
-        });
         match neopi.command(payload) {
             Ok(id) => drop(self.waiting.insert(id, waiter)),
             // That drops everyone who waits, and `waiter` with them.
@@ -391,14 +406,20 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     fn replied(&mut self, id: u64, command: &str, result: Result<Value, Refusal>) {
-        let Some(waiter) = self.waiting.remove(&id) else { return };
         self.hub.learn(|session| session.learn(command, &result));
+        let Some(waiter) = self.waiting.remove(&id) else {
+            // It answered after all what was given up as late. What that set is read back like anything else.
+            if result.is_ok() && Session::changes(command) {
+                self.read_back(None);
+            }
+            return;
+        };
         match waiter {
             Waiter::Start => {
                 if let Err(why) = &result {
                     eprintln!("The assistant did not answer `{command}`: {why}");
                 }
-                if !self.waiting.values().any(|waiter| matches!(waiter, Waiter::Start)) {
+                if self.models.is_none() && !self.waiting.values().any(|waiter| matches!(waiter, Waiter::Start)) {
                     let took = self.woke.elapsed().as_millis();
                     eprintln!("{} It told that {took} ms after it was ready.", self.hub.session().summary());
                 }
@@ -409,24 +430,26 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
             }
             Waiter::Outside(answer) => match result {
-                Ok(data) if Session::changes(command) => {
-                    let mut questions = Session::questions_after_a_change();
-                    let last = questions.pop();
-                    questions.into_iter().for_each(|question| self.command(question, Waiter::Again(None)));
-                    match last {
-                        Some(last) => self.command(last, Waiter::Again(Some((answer, data)))),
-                        None => drop(answer.send(Ok(data))),
-                    }
-                }
+                // Also if nobody listens any more: the assistant did it all the same.
+                Ok(data) if Session::changes(command) => self.read_back(Some((answer, data))),
                 result => drop(answer.send(result)),
             },
         }
+    }
+
+    /// Asks again what a change may have changed. `set` is the outcome of that change and who waits for it.
+    fn read_back(&mut self, set: Option<(Answer, Value)>) {
+        let mut questions = Session::questions_after_a_change();
+        let last = questions.pop().expect("there are questions");
+        questions.into_iter().for_each(|question| self.command(question, Waiter::Again(None)));
+        self.command(last, Waiter::Again(set));
     }
 
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
         // Whoever waits for a command hears that it is gone.
         self.waiting.clear();
+        self.models = None;
         self.hub.learn(|session| *session = Session::default());
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
@@ -465,6 +488,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         self.open += 1;
         self.prompts += 1;
+        // These words come first, and what follows them soon after.
+        self.models = self.models.map(|_| tokio::time::Instant::now() + self.quiet);
         self.unheard.push((self.prompts, utterance));
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {

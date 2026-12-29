@@ -110,7 +110,8 @@ pub enum Event {
         begins: bool,
     },
     Live(Live),
-    /// How a `command` went. Each gets exactly one of these unless it was cancelled, however late the assistant is.
+    /// How a `command` went: its response, or `Late` when none came in time. A response that still comes after that
+    /// is told as well, so a command can get two of these.
     Reply {
         id: u64,
         /// Its `type`, as it was sent.
@@ -148,7 +149,12 @@ struct Pending {
     id: u64,
     command: String,
     until: Instant,
+    /// It was given up, and is only kept to recognise its response if that still comes.
+    late: bool,
 }
+
+/// How many commands that were given up are kept. An assistant that answers none of them is not kept track of forever.
+const LATE: usize = 32;
 
 /// How long a command may take. Listing the models waits until the assistant has found them all.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -284,16 +290,9 @@ impl NeoPi {
         self.commands += 1;
         payload["id"] = format!("{COMMAND}{}", self.commands).into();
         self.write(&payload)?;
-        self.pending.push(Pending { id: self.commands, command, until: Instant::now() + self.patience });
+        let until = Instant::now() + self.patience;
+        self.pending.push(Pending { id: self.commands, command, until, late: false });
         Ok(self.commands)
-    }
-
-    /// Gives up on a command: no `Reply` comes for it any more. It cannot be taken back from the assistant, so what it
-    /// was for may still happen. Returns whether it was still waiting.
-    pub fn cancel(&mut self, id: u64) -> bool {
-        let before = self.pending.len();
-        self.pending.retain(|pending| pending.id != id);
-        self.pending.len() < before
     }
 
     /// The optional features this assistant announced when it became ready.
@@ -344,19 +343,28 @@ impl NeoPi {
             return Some(event);
         }
         loop {
-            let late = self.pending.iter().map(|pending| pending.until).min();
+            let late = self.pending.iter().filter(|pending| !pending.late).map(|pending| pending.until).min();
             let frame = tokio::select! {
                 biased;
-                // Dropped halfway by `select!`, this loses nothing: the reader keeps an unfinished line.
-                frame = self.read() => frame.ok()?,
+                // First, or an assistant that keeps talking would keep a command waiting for as long as it does.
                 () = until(late) => {
-                    let i = self.pending.iter().position(|pending| Some(pending.until) == late)?;
-                    let Pending { id, command, .. } = self.pending.remove(i);
+                    let i = self.pending.iter().position(|pending| !pending.late && Some(pending.until) == late)?;
+                    self.pending[i].late = true;
+                    let (id, command) = (self.pending[i].id, self.pending[i].command.clone());
+                    if self.pending.iter().filter(|pending| pending.late).count() > LATE {
+                        // The oldest of them is the first.
+                        self.pending.retain({
+                            let mut first = true;
+                            move |pending| !(pending.late && std::mem::take(&mut first))
+                        });
+                    }
                     return Some(Event::Reply { id, command, result: Err(Refusal::Late) });
                 }
+                // Dropped halfway by `select!`, this loses nothing: the reader keeps an unfinished line.
+                frame = self.read() => frame.ok()?,
             };
             if let Some(id) = command(&frame) {
-                // One that was cancelled or came too late has nobody waiting.
+                // One that is not waited for was given up too long ago.
                 if let Some(i) = self.pending.iter().position(|pending| pending.id == id) {
                     let Pending { id, command, .. } = self.pending.remove(i);
                     return Some(Event::Reply { id, command, result: reply(&frame) });
@@ -426,7 +434,7 @@ const STOP: &str = "stop";
 const COMMAND: &str = "command-";
 
 /// Never resolves without a time, so that `select!` keeps waiting for the assistant.
-async fn until(time: Option<Instant>) {
+pub async fn until(time: Option<Instant>) {
     match time {
         Some(time) => tokio::time::sleep_until(time).await,
         None => std::future::pending().await,

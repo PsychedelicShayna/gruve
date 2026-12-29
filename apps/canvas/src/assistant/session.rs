@@ -61,11 +61,14 @@ pub struct Session {
 }
 
 impl Session {
-    /// What to ask at the start. The models come last: they take longest, and the assistant does one thing at a time.
+    /// What to ask at the start. The assistant answers these at once.
     pub fn questions() -> Vec<Value> {
-        let mut questions = Self::questions_after_a_change();
-        questions.push(json!({"type": MODELS}));
-        questions
+        Self::questions_after_a_change()
+    }
+
+    /// Asks for the models. The assistant only answers once it has found them all, and does nothing else meanwhile.
+    pub fn models_question() -> Value {
+        json!({"type": MODELS})
     }
 
     /// What to ask again when something was set, because the assistant may have settled on something else.
@@ -87,7 +90,13 @@ impl Session {
             // That says nothing about the command.
             Err(Refusal::Late | Refusal::Away) => None,
         };
-        let Ok(data) = result else { return };
+        // Without an answer, the model and the levels are unknown instead of what they were before: `Null` has neither.
+        // The models stay, because nothing that is set changes them.
+        let data = match result {
+            Ok(data) => data,
+            Err(_) if command != MODELS => &Value::Null,
+            Err(_) => return,
+        };
         match command {
             STATE => {
                 self.model = Model::read(&data["model"]);
@@ -169,5 +178,22 @@ mod tests {
         assert!(session.summary().ends_with("It lacks get_state."), "{}", session.summary());
         assert!(Session::changes("set_thinking_level") && Session::changes("cycle_model") && !Session::changes(STATE));
         assert!(Session::changes("select_mixture") && Session::changes("fork") && !Session::changes("get_messages"));
+    }
+
+    #[test]
+    fn a_question_that_failed_leaves_nothing_stale_behind() {
+        let mut session = Session::default();
+        let model = json!({"provider": "p", "id": "m-1"});
+        session.learn(STATE, &Ok(json!({"model": model, "thinkingLevel": "low"})));
+        session.learn(LEVELS, &Ok(json!({"levels": ["off", "low"]})));
+        session.learn(MODELS, &Ok(json!({"models": [model]})));
+        session.learn(STATE, &Err(Refusal::Late));
+        session.learn(LEVELS, &Err(Refusal::Refused("no".into())));
+        session.learn(MODELS, &Err(Refusal::Late));
+        assert_eq!((&session.model, &session.thinking, session.levels.len()), (&None, &None, 0));
+        assert_eq!(session.models.len(), 1);
+        // An answer that comes after all is taken in.
+        session.learn(STATE, &Ok(json!({"model": model, "thinkingLevel": "low"})));
+        assert_eq!(session.thinking.as_deref(), Some("low"));
     }
 }
