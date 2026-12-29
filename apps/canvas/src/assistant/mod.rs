@@ -4,6 +4,7 @@ mod draft;
 mod instant;
 mod live;
 mod neopi;
+mod session;
 
 use std::cmp::Reverse;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use live::Phone;
 pub use live::{Caller, Page, refuse};
 pub use neopi::Launch;
 use neopi::{Event, NeoPi, Tool};
+pub use session::Session;
 
 /// What a person says, and what they point at while saying it.
 #[derive(Debug, Deserialize)]
