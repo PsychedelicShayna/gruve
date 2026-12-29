@@ -289,6 +289,11 @@ impl Hub {
         }
     }
 
+    /// Where the pictures are kept, once someone said so.
+    pub fn pictures(&self) -> Option<&'static Assets> {
+        self.pictures.get().copied()
+    }
+
     /// Says where the pictures of this canvas are kept. From now on they are read and written beside the file of the
     /// document that is open, and follow when another one is opened.
     pub fn keeps_pictures(&self, pictures: &'static Assets) {
