@@ -32,10 +32,9 @@ export function pressed({ key, ctrlKey, metaKey, altKey, shiftKey, isComposing, 
   const empty = focused && typed === '';
   if (altKey) {
     const meant = { ArrowLeft: 'back', ArrowRight: 'forward', ArrowDown: 'toggle' }[key];
-    // A key that is held a little too long goes back once, and the rest of it does not reach the browser's history.
-    if (meant && repeat) return 'nothing';
     if (!empty || (beside && !on)) return undefined;
-    return meant;
+    // A key that is held a little too long goes back once, and the rest of it does not reach the browser's history.
+    return meant && repeat ? 'nothing' : meant;
   }
   if (!on) return undefined;
   if (key === 'Escape') return 'hide';
@@ -174,12 +173,16 @@ export const navigation = {
   /**
    * "open two" while the switcher shows: the row with that number, as it stands there. "open canvas four" is the
    * canvas with that number here, and not the fourth of a list that is not showing. Returns whether it was that.
+   * The words are read as the server reads them, so that "Please open canvas four." means the same row.
    */
   said(text) {
-    if (!navigation.isOpen || covered()) return false;
-    const canvas = /^\W*open\s+canvas\b/i.test(text);
-    const n = spoken(canvas ? text.replace(/canvas/i, '') : text);
+    if (!navigation.isOpen) return false;
+    const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(word => word && word !== 'please');
+    const canvas = words.length === 3 && words[1] === 'canvas';
+    const n = spoken(canvas ? `${words[0]} ${words[2]}` : text);
     if (!n) return false;
+    // Under a question or the settings it chooses nothing, and it must not go on to choose from a list out of sight.
+    if (covered()) return true;
     const meant = list.find(row => row.n === n && (!canvas || row.kind === 'canvas'));
     if (meant) take(meant);
     else given.notice?.(`There is no ${canvas ? 'canvas ' : ''}${n} in the switcher.`, 7000);
@@ -191,7 +194,8 @@ export const navigation = {
     if (navigation.isOpen) return;
     const mine = ++asked;
     // Whatever list is up makes way: it sees the switcher come. Home would take it for the one it was opened over.
-    if (home.on) home.hide();
+    // Also one that is still on its way, which would come up over the switcher.
+    home.hide();
     under = others().filter(element => layer(element) === LAYER);
     navigation.isOpen = true;
     canvases = [];

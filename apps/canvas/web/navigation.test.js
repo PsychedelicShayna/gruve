@@ -53,6 +53,8 @@ test('Alt and an arrow go back and forward and open the switcher, only from the 
   // Held a little too long, it goes back once, and the rest does not reach the browser's own history.
   expect(pressed({ key: 'ArrowLeft', altKey: true, repeat: true }, state)).toBe('nothing');
   expect(pressed({ key: 'l', altKey: true, repeat: true }, state)).toBeUndefined();
+  // A held key that was not ours to begin with stays with the field it is typed in.
+  expect(pressed({ key: 'ArrowLeft', altKey: true, repeat: true }, { ...state, typed: 'a word' })).toBeUndefined();
   expect(pressed({ key: 'ArrowLeft' }, state)).toBeUndefined();
   // Not while a question or the settings lie over the canvas, and not behind another list.
   expect(pressed({ key: 'ArrowLeft', altKey: true }, { ...state, above: true })).toBeUndefined();
@@ -110,13 +112,22 @@ test('"open two" means a row only while the switcher shows, and going anywhere c
   await new Promise(resolve => setTimeout(resolve));
   expect(navigation.said('Open canvas two.')).toBe(true);
   expect(done.slice(3)).toEqual([['open', 'trip'], ['notice', 'There is no canvas 2 in the switcher.']]);
+  // However it was transcribed, it is the same row, as the server would read the words.
+  expect(navigation.said('Please open canvas five.')).toBe(true);
+  expect(done.slice(5)).toEqual([['open', 'plan']]);
+  navigation.open();
+  await new Promise(resolve => setTimeout(resolve));
+  expect(navigation.said('open the canvas four')).toBe(false);
   // The canvases are listed without the numbers of Home being given out anew.
   expect(fetched.every(([path]) => path === '/go/canvases')).toBe(true);
 
   // Under a question or the settings nothing is taken, by word or by a click that still gets through.
   layers.push({ dataset: { layer: '40' } });
-  expect(navigation.said('open two')).toBe(false);
-  expect(navigation.isOpen).toBe(true);
+  const before = done.length;
+  // The words are taken all the same, so that they do not go on to open the canvas of a list that is out of sight.
+  for (const text of ['open two', 'Open canvas four, please.']) expect(navigation.said(text)).toBe(true);
+  expect(navigation.said('add a card')).toBe(false);
+  expect([navigation.isOpen, done.length]).toEqual([true, before]);
   layers.length = 0;
 
   // It stays through a picture of the same view, and closes when the view goes elsewhere, whoever moved it.
@@ -125,4 +136,18 @@ test('"open two" means a row only while the switcher shows, and going anywhere c
   navigation.stage(stage(['b']));
   expect(navigation.isOpen).toBe(false);
   expect(navigation.button.state()).toEqual({ on: false, hidden: false });
+});
+
+test('the switcher takes the place of a Home that is still on its way', async () => {
+  const { home } = await import('./home.js');
+  const hide = home.hide;
+  let hidden = 0;
+  home.hide = () => { hidden++; hide(); };
+  navigation.close();
+  // Home is not up yet: its list was asked for and has not come. It must not come up over the switcher.
+  expect(home.on).toBeFalsy();
+  navigation.open();
+  expect(hidden).toBe(1);
+  navigation.close();
+  home.hide = hide;
 });
