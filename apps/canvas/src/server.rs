@@ -58,6 +58,12 @@ impl Pages {
         pages.push(page.clone());
     }
 
+    /// A window that only connected was not used yet: a tab in the background connects again by itself. It comes
+    /// before those that were used, until it says that it is in front of the person.
+    fn joins(&self, page: &Page) {
+        self.all().insert(0, page.clone());
+    }
+
     /// Who does what these words from elsewhere say about talking live. Only one microphone may open, that of the viewport
     /// that was used last, and whichever is open closes.
     fn meant(&self, text: &str) -> Vec<Page> {
@@ -240,6 +246,8 @@ const NO_ASSISTANT: &str = "There is no assistant. Install NeoPi and start the c
 enum FromViewport {
     Say(Utterance),
     Stop,
+    /// It is in front of the person: it can be seen, or it got the focus. That is using it, and nothing else.
+    Seen,
     /// A thing was dragged. `live` while the pointer is still down.
     Move {
         surface: String,
@@ -326,7 +334,7 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
 async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     let (mut held, ear) = (None, Arc::new(Ear::default()));
     let (back, own) = Page::new();
-    app.pages.uses(&back);
+    app.pages.joins(&back);
     // A window that was only opened can already paint what the assistant orders.
     app.hub.exports.uses(&back);
     talk(&app, socket, &mut held, &ear, back.clone(), own).await;
@@ -562,6 +570,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
         FromViewport::Laser(sent) => crate::laser::hear(&app.hub, sent)?,
         FromViewport::Early(_) => {} // Answered above.
+        FromViewport::Seen => {}     // Using the window is all it says, and that is noted above.
         FromViewport::Permit(request) => app.authority.request(request),
         // The person asked with their own hand, so nothing is asked of them. The window that asked paints.
         FromViewport::Export { surface, things, to, .. } => {
@@ -771,6 +780,23 @@ mod tests {
         assert!(last_used(&one));
         drop(own);
         assert!(last_used(&other));
+    }
+
+    #[test]
+    fn a_window_that_only_connected_is_not_the_one_used_last_until_it_is_seen() {
+        let app = app();
+        let ((one, _own), (other, _others)) = (Page::new(), Page::new());
+        let last = |page: &Page| app.pages.last().is_some_and(|last| last.is(page));
+        app.pages.joins(&one);
+        assert!(last(&one));
+        handle(&app, r#"{"type": "undo"}"#, &mut None, &Arc::default(), &one).unwrap_err();
+        // A tab in the background connects, as all do after the canvas was started again. Words from elsewhere
+        // that act on a window still act where the person is.
+        app.pages.joins(&other);
+        assert!(last(&one));
+        // Until that one comes to the front.
+        handle(&app, r#"{"type": "seen"}"#, &mut None, &Arc::default(), &other).unwrap();
+        assert!(last(&other));
     }
 
     #[test]

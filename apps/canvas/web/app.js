@@ -55,7 +55,7 @@ let socket, retry = 400;
 function connect() {
   socket = new WebSocket(`ws://${location.host}/live`);
   socket.binaryType = 'arraybuffer';
-  socket.onopen = () => { retry = 400; notice(''); sight.forget(); lists.forget(); };
+  socket.onopen = () => { retry = 400; notice(''); sight.forget(); lists.forget(); seen(); };
   // Preparing early (early.js): only a canvas that asks on this connection is told anything.
   socket.addEventListener('open', () => early.hear({}));
   socket.onmessage = ({ data }) => {
@@ -145,6 +145,10 @@ function send(message) {
   socket.send(JSON.stringify({ doc, ...message }));
   return true;
 }
+/** Words from elsewhere that act on a window act in the one that is in front of the person: this one says when. */
+const seen = () => document.visibilityState === 'visible' && send({ type: 'seen' });
+addEventListener('focus', seen);
+document.addEventListener('visibilitychange', seen);
 /** Tells the server what is on the screen, whenever that has come to rest. */
 const sight = new Reporter(send);
 /** And which numbered list is up, so that a spoken number reaches the window that shows it. */
