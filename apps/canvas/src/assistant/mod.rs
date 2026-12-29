@@ -1324,8 +1324,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 // What it showed so far is still in view.
                 let edits: Vec<Value> = edits.inspect_err(|_| self.hub.draft(self.written()))?;
                 // Written before the canvas was there that this answer opened itself: to be written again, and not
-                // given up as words for a canvas that the person left.
-                if self.led == Some((turn, self.hub.turn())) {
+                // given up as words for a canvas that the person left. Only while the answer goes on there: words
+                // said to the canvas before it and read since are refused below, since writing again cannot help.
+                if self.led == Some((turn, self.hub.turn())) && self.bound == self.hub.turn() {
                     self.hub.draft(self.written());
                     return Err(navigation::EARLY.into());
                 }
@@ -1348,7 +1349,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             navigation::OPEN => {
                 // From the opening the words were said to, or from one that this answer opened itself: not from one
                 // that the person made since. That is decided where no opening of theirs can come in between.
-                let led = self.led;
+                // Only the answer that is going on there: other words said to the same opening, which it reads
+                // later, do not go on from where this answer led.
+                let led = self.led.filter(|led| self.bound == led.1);
                 let (answer, came) = navigation::opened(&self.host, arguments, |now| navigation::may(turn, led, now));
                 self.led = came.map(|came| (turn, came)).or(self.led);
                 // The rest of the answer that opened it is for the canvas that came. An answer to other words, and

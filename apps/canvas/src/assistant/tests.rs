@@ -4022,6 +4022,38 @@ async fn an_answer_follows_only_a_canvas_it_opened_itself_and_still_needs_leave_
 }
 
 #[tokio::test]
+async fn words_said_before_the_assistant_opened_a_canvas_are_refused_there_and_not_asked_for_again() {
+    let (hub, trip, folder) = two_canvases("queued");
+    let (hub, _authority, assistant, mut actor, _viewport, _) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    let heard = json!({"type": "message_start", "message": {"role": "user"}});
+    assistant.say(say("open the budget"));
+    actor.receive().await;
+    actor.send(heard.clone()).await;
+    // They add something before the canvas has come. Those words were said to the canvas that is still open.
+    assistant.say(say("and add a note"));
+    actor.receive().await;
+    actor.call("open", "canvas_open", json!({"canvas": "main"})).await;
+    assert!(!actor.answer().await.2);
+    // The assistant reads them only now. What it paints for them is for the canvas that was left: it is refused
+    // for good, and not with a request to write it again, which could never succeed.
+    actor.send(heard).await;
+    for id in ["queued", "again"] {
+        actor.call(id, "canvas_paint", paint(id)).await;
+        let (_, text, is_error) = actor.answer().await;
+        assert!(is_error && text.contains("The person opened another canvas"), "{text}");
+        assert_ne!(text, super::navigation::EARLY);
+    }
+    assert_eq!((hub.doc().0.as_str(), notes(&hub)), ("main", 1));
+    // Nor do they go on to yet another canvas from where the first answer led: only that answer could.
+    actor.call("on", "canvas_open", json!({"canvas": trip})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert_eq!((text.as_str(), is_error), (super::navigation::OVERTAKEN, true));
+    assert_eq!(hub.doc().0, "main");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
 async fn a_tool_the_person_said_never_to_is_no_longer_offered_until_they_take_that_back() {
     let (hub, trip, folder) = two_canvases("never");
     let (hub, authority, assistant, mut actor, mut viewport, offered) =
