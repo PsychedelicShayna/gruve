@@ -121,7 +121,8 @@ function update(message) {
     views.get(id).update(scene, now, message.live);
     Object.assign(views.get(id), { names, module, embeds });
   }
-  listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
+  // A row of a chat is no name: what its part says is the id of a message, which nobody says.
+  listener.among(message.shown.flatMap(({ id, module }) => module === 'chat' ? [] : views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(surface => heading(surface)));
   for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
   live.point(pointed());
