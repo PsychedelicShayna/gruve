@@ -1752,6 +1752,26 @@ async fn a_page_hears_that_the_assistant_could_not_start_and_choices_add_up_unti
 }
 
 #[tokio::test]
+async fn asked_which_model_runs_an_assistant_that_cannot_tell_is_not_called_gone() {
+    let (hub, _settings, mut actor, mut viewport, folder) = with_models("untold").await;
+    // After a change the assistant does not say what it runs, and not when it is asked again either.
+    actor.plays("set_thinking_level", Ok(json!({})));
+    actor.plays("get_state", Err("Not now"));
+    assert!(at_once(&hub, "think high", &[]));
+    for expected in ["set_thinking_level", "get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert!(at_once(&hub, "which model", &[]));
+    for expected in ["get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert_eq!(problem["text"], "The assistant has not told which model runs now. Try again in a moment.");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
 async fn a_level_for_the_next_start_is_one_of_the_model_that_starts() {
     let hub = Arc::new(Hub::open(None).unwrap());
     let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-level", std::process::id()));

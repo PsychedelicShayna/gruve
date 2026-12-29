@@ -616,6 +616,9 @@ async fn carry(
         session = hub.session();
     }
     if wish.tell {
+        if there.is_some() && session.model.is_none() {
+            return Err("The assistant has not told which model runs now. Try again in a moment.".into());
+        }
         let known = session.model.is_some() || !settings.next("model").is_null();
         return known.then_some(None).ok_or_else(|| "No assistant is running, and no model is chosen.".into());
     }
