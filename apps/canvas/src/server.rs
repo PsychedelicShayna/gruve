@@ -69,6 +69,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/edit", post(edit))
         .route("/look", get(look))
         .route("/session", get(async |State(app): State<Arc<App>>| Json(app.hub.session())))
+        .route("/session/now", get(crate::assistant::session_context::now))
         .route("/say", post(say))
         .route("/guide", get(async || modules::guide()))
         .merge(crate::library::routes())

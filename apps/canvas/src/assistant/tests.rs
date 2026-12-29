@@ -1463,7 +1463,8 @@ async fn start_under(
     let connection = Mutex::new(Some(neopi));
     let viewport = hub.watch().1;
     let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
-    let assistant = Assistant::over(hub.clone(), None, authority.clone(), probes(), connect, QUIET);
+    let settings = plain_settings(&hub);
+    let assistant = Assistant::over(hub.clone(), None, authority.clone(), settings, probes(), connect, QUIET);
     let offered = actor.offered().await;
     (hub, authority, assistant, actor, viewport, offered)
 }
@@ -1535,7 +1536,10 @@ fn notes(hub: &Hub) -> usize {
 #[tokio::test]
 async fn out_of_the_box_the_assistant_gets_painting_and_looking_and_nothing_else() {
     let (.., offered) = start_under(&[]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_session"]);
+    // Of the tools the canvas has itself, one more reads: what the assistant may know of its session.
+    let own: Vec<_> = tools::all().iter().map(|tool| (tool.name, (tool.needs)(&Value::Null).0)).collect();
+    assert_eq!(own[2..], [("canvas_session", Operation::Look)]);
 }
 
 #[tokio::test]
@@ -1564,7 +1568,7 @@ async fn a_tool_that_was_not_granted_is_refused_and_does_not_run() {
 async fn an_assistant_that_may_not_paint_changes_nothing_and_shows_nothing() {
     let (hub, _authority, assistant, mut actor, mut viewport, offered) =
         start_under(&[(Kind::Paint, Decision::Deny)]).await;
-    assert_eq!(offered, ["canvas_look"]);
+    assert_eq!(offered, ["canvas_look", "canvas_session"]);
     assistant.say(say("draw"));
     actor.receive().await;
     actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
@@ -1587,7 +1591,7 @@ async fn an_assistant_that_may_not_paint_changes_nothing_and_shows_nothing() {
 async fn a_question_is_asked_before_painting_and_the_answer_decides() {
     let (hub, authority, assistant, mut actor, mut viewport, offered) =
         start_under(&[(Kind::Paint, Decision::Ask)]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_session"]);
     assistant.say(say("draw"));
     actor.receive().await;
     let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
@@ -1673,7 +1677,8 @@ async fn while_the_canvas_speaks_a_yes_is_not_counted_and_a_no_is() {
     let connection = Mutex::new(Some(neopi));
     let mut viewport = hub.watch().1;
     let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
-    let assistant = Assistant::over(hub.clone(), Some(voice.clone()), authority, probes(), connect, QUIET);
+    let settings = plain_settings(&hub);
+    let assistant = Assistant::over(hub.clone(), Some(voice.clone()), authority, settings, probes(), connect, QUIET);
     actor.offered().await;
     assistant.say(say("draw"));
     actor.receive().await;
@@ -1786,7 +1791,8 @@ async fn a_tool_that_was_not_handed_over_is_not_one_the_assistant_may_have() {
     let connection = Mutex::new(Some(neopi));
     let mut viewport = hub.watch().1;
     let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
-    let _assistant = Assistant::over(hub.clone(), None, authority, probes(), connect, QUIET);
+    let settings = plain_settings(&hub);
+    let _assistant = Assistant::over(hub.clone(), None, authority, settings, probes(), connect, QUIET);
     actor.send(json!({"type": "ready"})).await;
     let tools = actor.receive().await;
     assert!(!names(&tools).contains(&"read_canvas".to_owned()));
@@ -1902,7 +1908,7 @@ async fn a_call_the_assistant_gave_up_is_neither_asked_about_nor_answered() {
 async fn a_tool_can_answer_later_and_with_a_picture() {
     let (_hub, _authority, assistant, mut actor, _viewport, offered) =
         start_under(&[(Kind::Canvases, Decision::Allow)]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_session", "read_canvas"]);
     assistant.say(say("look at the budget"));
     actor.receive().await;
 
@@ -1937,12 +1943,12 @@ async fn a_tool_can_answer_later_and_with_a_picture() {
 #[tokio::test]
 async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
     let (_hub, authority, assistant, mut actor, mut viewport, offered) = start_under(&[]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_session"]);
     assistant.say(say("hello"));
     actor.receive().await;
 
     authority.set(Kind::Canvases, Decision::Ask);
-    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "canvas_session", "read_canvas"]);
     // An answer that is remembered changes the policy, but not what is offered.
     actor.call("one", "read_canvas", json!({"mark": "granted", "name": "budget"})).await;
     let ask = see(&mut viewport, "ask").await;
@@ -1951,7 +1957,7 @@ async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
     assert_eq!(actor.answer().await, ("one".into(), "ran granted".into(), false));
 
     authority.set(Kind::Canvases, Decision::Deny);
-    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look"]);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "canvas_session"]);
     // It may still think it has the tool. Then it is refused, whatever was remembered.
     actor.call("two", "read_canvas", json!({"mark": "revoked", "name": "budget"})).await;
     let (_, text, is_error) = actor.answer().await;
@@ -2230,4 +2236,163 @@ async fn an_answer_too_long_for_one_line_comes_in_pieces() {
     actor.update(0, json!({"type": "text_end", "content": "Hello."})).await;
     assert_eq!(see(&mut viewport, "say").await["text"], "Hello.");
     actor.finish(&prompt).await;
+}
+
+fn plain_settings(hub: &Arc<Hub>) -> Arc<Settings> {
+    Arc::new(Settings::open(hub.clone(), None, &crate::settings::Values::new()))
+}
+
+fn instruct(assistant: &Assistant, text: &str) {
+    let patch = crate::settings::Values::from_iter([("instructions".to_owned(), json!(text))]);
+    assistant.settings.configure(&patch).unwrap();
+}
+
+/// The next question that is put to the person.
+async fn question(viewport: &mut Receiver<Arc<str>>) -> Value {
+    loop {
+        let ask = see(viewport, "ask").await;
+        if ask["done"] != true {
+            return ask;
+        }
+    }
+}
+
+fn message(prompt: &Value) -> &str {
+    prompt["message"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn new_standing_instructions_reach_a_running_assistant_once_before_the_next_words() {
+    let (_hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    instruct(&assistant, "Use blue for risks.");
+    assistant.say(say("hello"));
+    let prompt = actor.receive().await;
+    assert_eq!(
+        message(&prompt),
+        "[instructions]\nThe person rewrote their standing instructions. Only these count from now on:\nUse blue for risks.\n[/instructions]\n[canvas]\nThe canvas is empty.\n[/canvas]\nThe person says: hello"
+    );
+    actor.finish(&prompt).await;
+    assistant.say(say("again"));
+    let prompt = actor.receive().await;
+    assert!(!message(&prompt).contains("[instructions]"), "{prompt}");
+    actor.finish(&prompt).await;
+}
+
+#[tokio::test]
+async fn remember_that_is_kept_only_after_a_yes_and_forget_that_takes_it_back() {
+    let (_hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("Remember that I prefer blue for risks."));
+    let ask = question(&mut viewport).await;
+    assert_eq!(ask["text"], "May the assistant always keep in mind \u{201c}I prefer blue for risks.\u{201d}?");
+    // Nothing is kept and the assistant hears nothing before the answer.
+    assert!(actor.hears_nothing(Duration::from_millis(150)).await);
+    assert_eq!(session_context::standing(&assistant.settings), "");
+    let answer = |ask: &Value, word: &str| {
+        let id = ask["id"].as_u64().unwrap();
+        assistant.authority.request(permissions::Request::Answer { id, answer: word.into() });
+    };
+    answer(&ask, "once");
+    let prompt = actor.receive().await;
+    let told = message(&prompt);
+    assert!(told.starts_with("[instructions]\nThe canvas added this to the person's standing instructions"), "{told}");
+    assert!(told.contains("\u{201c}I prefer blue for risks.\u{201d}"), "{told}");
+    assert!(told.ends_with("The person says: Remember that I prefer blue for risks."), "{told}");
+    assert_eq!(told.matches("[instructions]").count(), 1, "{told}");
+    assert_eq!(session_context::standing(&assistant.settings), "I prefer blue for risks.");
+    assert_eq!(see(&mut viewport, "problem").await["text"], "Remembered: I prefer blue for risks.");
+    actor.finish(&prompt).await;
+
+    assistant.say(say("Forget that."));
+    let prompt = actor.receive().await;
+    let told = message(&prompt);
+    assert!(told.contains("from now on:\nThey removed them.\n[/instructions]"), "{told}");
+    assert!(told.ends_with("The person says: Forget that."), "{told}");
+    assert_eq!(session_context::standing(&assistant.settings), "");
+    assert_eq!(see(&mut viewport, "problem").await["text"], "Forgotten: I prefer blue for risks.");
+    actor.finish(&prompt).await;
+
+    // After a no the words are words like any other, and nothing is kept.
+    assistant.say(say("remember that card we drew yesterday"));
+    let ask = question(&mut viewport).await;
+    answer(&ask, "no");
+    let prompt = actor.receive().await;
+    let told = message(&prompt);
+    assert!(told.ends_with("The person says: remember that card we drew yesterday"), "{told}");
+    assert!(!told.contains("[instructions]"), "{told}");
+    assert_eq!(session_context::standing(&assistant.settings), "");
+    actor.finish(&prompt).await;
+
+    // And after a stop they are gone.
+    assistant.say(say("remember that tidy means a grid"));
+    let ask = question(&mut viewport).await;
+    assistant.stop(None);
+    // The question leaves, and a yes that comes after the stop keeps nothing.
+    while see(&mut viewport, "ask").await["done"] != true {}
+    answer(&ask, "once");
+    let heard = tokio::time::timeout(Duration::from_millis(150), actor.take()).await;
+    assert!(heard.is_err(), "{heard:?}");
+    assert_eq!(session_context::standing(&assistant.settings), "");
+}
+
+#[tokio::test]
+async fn the_assistant_learns_of_its_session_what_the_person_lets_it_know() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    assert_eq!(hub.session().id, None);
+    let usage = json!({"tokens": 82000, "contextWindow": 200000, "percent": 41.2});
+    let state = json!({"sessionId": "01a0c2d4", "sessionFile": "/sessions/a.jsonl", "contextUsage": usage});
+    actor.plays("get_state", Ok(state));
+    assistant.say(say("how full is your context"));
+    let prompt = actor.receive().await;
+    actor.call("s", "canvas_session", json!({})).await;
+    // It asks NeoPi at that moment, so the numbers are those of now.
+    assert_eq!(actor.answer_command().await["type"], "get_state");
+    let answer = actor.receive().await;
+    assert_eq!(
+        answer["result"]["content"][0]["text"],
+        "Your session is 01a0c2d4. Your context was 41 % full when it was last measured (82000 of 200000 tokens). The person keeps to themselves whether and where a transcript is written."
+    );
+    assert_eq!(hub.session().file.as_deref(), Some("/sessions/a.jsonl"));
+
+    let patch = json!({"tell_session": false, "tell_transcript": true});
+    assistant.settings.configure(patch.as_object().unwrap()).unwrap();
+    actor.call("t", "canvas_session", json!({})).await;
+    actor.answer_command().await;
+    let answer = actor.receive().await;
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("01a0c2d4") && text.contains("written to /sessions/a.jsonl."), "{text}");
+    actor.finish(&prompt).await;
+}
+
+#[tokio::test]
+async fn an_assistant_that_started_again_hears_how_the_conversation_went() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let (connections, mut actors): (Vec<_>, Vec<_>) = [connection(), connection()].into_iter().unzip();
+    let connections = Mutex::new(connections);
+    let connect = move || connections.lock().unwrap().pop().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let assistant = Assistant::with(hub.clone(), None, connect, QUIET);
+    let mut viewport = hub.watch().1;
+    let mut actor = actors.pop().unwrap();
+    actor.greet().await;
+    assistant.say(say("Call the plan Aurora"));
+    let prompt = actor.receive().await;
+    assert!(!message(&prompt).contains("[session]"), "{prompt}");
+    actor.update(0, json!({"type": "text_end", "content": "Aurora it is."})).await;
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    drop(actor);
+    while see(&mut viewport, "mood").await["mood"] != "away" {}
+
+    assistant.say(say("What is the plan called?"));
+    let mut actor = actors.pop().unwrap();
+    actor.greet().await;
+    let prompt = actor.receive().await;
+    let told = message(&prompt);
+    assert!(
+        told.starts_with("[session]\nYou had to start again and remember nothing of before. This is how the conversation went:\nPerson: Call the plan Aurora\nYou: Aurora it is.\n[/session]\n"),
+        "{told}"
+    );
+    assert!(told.ends_with("The person says: What is the plan called?"), "{told}");
 }

@@ -6,6 +6,7 @@ mod instant;
 mod live;
 mod neopi;
 mod session;
+pub mod session_context;
 pub mod tools;
 
 use std::cmp::Reverse;
@@ -24,6 +25,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::hub::{Hub, Written};
 use crate::modules;
 use crate::permissions::{Authority, Decision, Heard, Operation, Verdict};
+use crate::settings::Settings;
 use crate::stage::Thing;
 use crate::voice::{Ear, Sentences, Voice};
 use draft::Draft;
@@ -33,6 +35,7 @@ pub use live::{Caller, Page, refuse};
 use neopi::{Event, NeoPi};
 pub use neopi::{Launch, Refusal};
 pub use session::Session;
+use session_context::Told;
 use tools::{Finish, Finished, Host, LOOK, PAINT, Reply, Run, ToolSpec};
 
 /// What a person says, and what they point at while saying it.
@@ -93,6 +96,8 @@ pub struct Assistant {
     hub: Arc<Hub>,
     voice: Option<Arc<Voice>>,
     authority: Arc<Authority>,
+    #[cfg_attr(not(test), allow(dead_code, reason = "the conversation reads them through `Host`"))]
+    settings: Arc<Settings>,
     asks: mpsc::UnboundedSender<Ask>,
 }
 
@@ -102,8 +107,22 @@ impl Assistant {
     ///
     /// However the policy is set, NeoPi is started without any tool of its own. Whatever the assistant can do is a tool
     /// of the canvas, and `authority` decides about each call.
-    pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, authority: Arc<Authority>, launch: Launch) -> Self {
-        Self::over(hub, voice, authority, tools::all(), move || NeoPi::launch(&launch), QUIET)
+    ///
+    /// Every start reads the person's standing instructions anew, so an assistant that starts again has them as they
+    /// are then.
+    pub fn start(
+        hub: Arc<Hub>,
+        voice: Option<Arc<Voice>>,
+        authority: Arc<Authority>,
+        settings: Arc<Settings>,
+        launch: Launch,
+    ) -> Self {
+        let standing = settings.clone();
+        let connect = move || {
+            let instructions = session_context::system(&launch.instructions, &session_context::standing(&standing));
+            NeoPi::launch(&Launch { instructions, ..launch.clone() })
+        };
+        Self::over(hub, voice, authority, settings, tools::all(), connect, QUIET)
     }
 
     /// With the policy and the tools it has out of the box.
@@ -115,21 +134,24 @@ impl Assistant {
         quiet: Duration,
     ) -> Self {
         let authority = Authority::open(None, hub.clone());
-        Self::over(hub, voice, authority, tools::all(), connect, quiet)
+        let settings = Arc::new(Settings::open(hub.clone(), None, &crate::settings::Values::new()));
+        Self::over(hub, voice, authority, settings, tools::all(), connect, quiet)
     }
 
     fn over(
         hub: Arc<Hub>,
         voice: Option<Arc<Voice>>,
         authority: Arc<Authority>,
+        settings: Arc<Settings>,
         tools: Vec<ToolSpec>,
         connect: impl Fn() -> anyhow::Result<NeoPi> + Send + Sync + 'static,
         quiet: Duration,
     ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
-        let host = Host { hub: hub.clone(), authority: authority.clone() };
+        let host =
+            Host { hub: hub.clone(), authority: authority.clone(), settings: settings.clone(), asks: asks.clone() };
         tokio::spawn(Conversation::new(host, voice.clone(), tools, connect, quiet).run(heard));
-        Self { hub, voice, authority, asks }
+        Self { hub, voice, authority, settings, asks }
     }
 
     pub fn say(&self, utterance: Utterance) {
@@ -196,12 +218,19 @@ impl Assistant {
     /// When a command that can change the session has worked, the session is read back before this resolves, which may
     /// take as long again. `Hub::session` then tells what the assistant settled on. If reading back failed, it has no
     /// model or no levels instead of the old ones, until the assistant tells them after all.
-    #[allow(dead_code)] // The controls sheet and the model picker are its first users.
     pub fn command(&self, payload: Value) -> impl Future<Output = Result<Value, Refusal>> + Send + 'static {
-        let (answer, outcome) = oneshot::channel();
-        let _ = self.asks.send(Ask::Command(payload, answer));
-        async move { outcome.await.unwrap_or(Err(Refusal::Away)) }
+        command(&self.asks, payload)
     }
+}
+
+/// See `Assistant::command`. A tool reaches the same through its `Host`.
+fn command(
+    asks: &mpsc::UnboundedSender<Ask>,
+    payload: Value,
+) -> impl Future<Output = Result<Value, Refusal>> + Send + 'static {
+    let (answer, outcome) = oneshot::channel();
+    let _ = asks.send(Ask::Command(payload, answer));
+    async move { outcome.await.unwrap_or(Err(Refusal::Away)) }
 }
 
 /// Carries out words that need no assistant, so they work without one and while it is busy or still starting. Returns
@@ -318,6 +347,14 @@ struct Asked {
     allowed: oneshot::Receiver<Verdict>,
 }
 
+/// Words that asked for a line to be remembered for good, which wait for the person's yes.
+struct Keeping {
+    line: String,
+    /// The words, the surfaces in view and the opening of the document they were said to, as `Ask::Say` has them.
+    words: (Utterance, Vec<String>, u64),
+    allowed: oneshot::Receiver<Verdict>,
+}
+
 /// A call that a tool is still carrying out.
 struct Running {
     id: String,
@@ -383,6 +420,10 @@ struct Conversation<C> {
     quiet: Duration,
     /// When to ask for the models, while that is still to do.
     models: Option<tokio::time::Instant>,
+    /// What the assistant has been told of the person's standing instructions and of the conversation before.
+    told: Told,
+    /// The line the person is being asked about, of which there is one at a time.
+    keeping: Option<Keeping>,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
@@ -420,6 +461,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             woke: Instant::now(),
             quiet,
             models: None,
+            told: Told::default(),
+            keeping: None,
         }
     }
 
@@ -443,6 +486,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     None => self.lost("The assistant stopped. It starts again when you speak."),
                 },
                 (i, verdict) = next_answer(&mut self.pending) => self.decided(i, verdict),
+                verdict = next_kept(&mut self.keeping) => self.kept(verdict).await,
                 Some((run, result)) = self.finished.1.recv() => self.finish(run, result),
                 Ok(()) = self.policy.changed() => self.offer(),
                 // Words that already wait here go first: they push that moment back.
@@ -463,6 +507,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return true;
         }
         let offered = offered(&self.tools, &self.host.authority);
+        // What `connect` puts into the system prompt.
+        self.told.woke(session_context::standing(&self.host.settings));
         let started = async {
             let mut neopi = (self.connect)()?;
             neopi.greet(&offered).await?;
@@ -588,6 +634,57 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if instant::find(text) == Some(Action::Stop) {
             return self.stop(ear);
         }
+        // Only whole words that were sent get here, never a transcript that is still growing.
+        if let Some(line) = session_context::remembered(text).filter(|_| self.keeping.is_none()) {
+            self.answer(ear);
+            // Nothing is kept before the person has said yes to exactly this line.
+            let stops = self.host.authority.stops();
+            let allowed = self.host.authority.ask_since(stops, Operation::Instruct, &line);
+            self.keeping = Some(Keeping { line, words: (utterance, view, turn), allowed });
+            return;
+        }
+        if session_context::is_forget(text)
+            && let Some(forgotten) = self.told.forget(&self.host.settings)
+        {
+            let text = forgotten
+                .map_or_else(|problem| format!("Not forgotten. {problem}"), |line| format!("Forgotten: {line}"));
+            self.hub.tell(json!({"type": "problem", "text": text}));
+        }
+        self.prompt(utterance, view, ear, turn, String::new()).await;
+    }
+
+    /// The person has answered whether a line is kept for good. Their words go on to the assistant either way, unless
+    /// they said stop: with a yes it hears that the line was kept, and with a no they are words like any other.
+    async fn kept(&mut self, verdict: Verdict) {
+        let Some(Keeping { line, words: (utterance, view, turn), .. }) = self.keeping.take() else { return };
+        let before = match verdict {
+            Verdict::Stopped => return,
+            Verdict::No | Verdict::Policy => String::new(),
+            Verdict::Yes => match self.told.keep(&self.host.settings, &line) {
+                Ok(block) => {
+                    self.hub.tell(json!({"type": "problem", "text": format!("Remembered: {line}")}));
+                    block
+                }
+                Err(problem) => {
+                    self.hub.tell(json!({"type": "problem", "text": format!("Not remembered. {problem}")}));
+                    format!(
+                        "[instructions]\nThe canvas could not add that to the person's standing instructions. {problem}\n[/instructions]\n"
+                    )
+                }
+            },
+        };
+        self.prompt(utterance, view, None, turn, before).await;
+    }
+
+    /// Sends words to the assistant. `before` is what the canvas has to tell about them first.
+    async fn prompt(
+        &mut self,
+        utterance: Utterance,
+        view: Vec<String>,
+        ear: Option<Arc<Ear>>,
+        turn: u64,
+        before: String,
+    ) {
         self.hush();
         self.phone.outdone();
         self.answer(ear);
@@ -603,7 +700,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return give_back(&self.hub, &utterance);
         }
         let view = utterance.view.as_deref().unwrap_or_default();
-        let message = format!("{}The person says: {}", self.context(view, &utterance.pointed), utterance.text.trim());
+        let news = self.told.news(&self.host.settings);
+        let context = self.context(view, &utterance.pointed);
+        let message = format!("{before}{news}{context}The person says: {}", utterance.text.trim());
+        self.told.heard(&utterance.text);
         if self.open == 0 {
             self.asked = self.hub.begin();
         }
@@ -651,6 +751,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hush();
         self.phone.quiet();
         self.answer(ear);
+        // Words that waited to be remembered are gone, and `give_up` takes their question away.
+        self.keeping = None;
         // Whatever still waited for the person or for a tool is not done, and the assistant hears that now.
         let waiting = self.pending.drain(..).map(|asked| asked.id).collect::<Vec<_>>();
         let waiting = waiting.into_iter().chain(self.running.iter().map(|running| running.id.clone()));
@@ -770,6 +872,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.speak(block, format!("{so_far}{delta}"), false);
             }
             Event::Said { block, text } => {
+                self.told.said(&text);
                 self.speak(block, text, true);
                 self.feel(Mood::Thinking);
             }
@@ -1071,6 +1174,15 @@ async fn next_answer(asked: &mut [Asked]) -> (usize, Verdict) {
         asked.iter_mut().enumerate().find_map(answered).map_or(Poll::Pending, Poll::Ready)
     })
     .await
+}
+
+/// The person's answer about the line that waits for it. Never resolves while there is none. A question that went
+/// away without an answer was a no.
+async fn next_kept(keeping: &mut Option<Keeping>) -> Verdict {
+    match keeping {
+        Some(keeping) => (&mut keeping.allowed).await.unwrap_or(Verdict::No),
+        None => std::future::pending().await,
+    }
 }
 
 /// The tools whose kind is not switched off. The others are not even offered, and refused all the same.

@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 
 use crate::hub::Hub;
 use crate::permissions::{Authority, Operation};
+use crate::settings::Settings;
 
 pub const PAINT: &str = "canvas_paint";
 pub const LOOK: &str = "canvas_look";
@@ -30,7 +31,6 @@ pub enum Run {
     /// Painting and looking, which need what the conversation knows.
     Inside,
     /// Anything else. It answers through `Finish`, now or later.
-    #[allow(dead_code, reason = "the first tool of this kind comes with another lane")]
     Host(fn(&Host, Value, Finish)),
 }
 
@@ -38,6 +38,16 @@ pub enum Run {
 pub struct Host {
     pub hub: Arc<Hub>,
     pub authority: Arc<Authority>,
+    pub settings: Arc<Settings>,
+    /// The way into the conversation that this tool is called from.
+    pub(super) asks: mpsc::UnboundedSender<super::Ask>,
+}
+
+impl Host {
+    /// Sends the assistant a command of its protocol, as `Assistant::command` does.
+    pub fn command(&self, payload: Value) -> impl Future<Output = Result<Value, super::Refusal>> + Send + 'static {
+        super::command(&self.asks, payload)
+    }
 }
 
 /// What a tool answers.
@@ -107,7 +117,7 @@ impl Drop for Finish {
 
 /// Every tool there is. Which of them the assistant is offered depends on what the person has granted.
 pub fn all() -> Vec<ToolSpec> {
-    vec![paint(), look()]
+    vec![paint(), look(), super::session_context::tool()]
 }
 
 fn paint() -> ToolSpec {
