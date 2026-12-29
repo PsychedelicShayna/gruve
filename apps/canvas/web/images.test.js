@@ -144,6 +144,8 @@ test('pictures pasted one after the other on an empty canvas share one board', a
 });
 
 test('a file name becomes a title only if it says something', () => {
+  // A title is cut between letters, never inside one that takes two units.
+  expect(images.titleOf(`${'a'.repeat(59)}\u{1F600}b.png`)).toBe(`${'a'.repeat(59)}\u{1F600}`);
   expect(images.titleOf('budget-chart_final.png')).toBe('budget chart final');
   expect(images.titleOf('Übersicht-Größen.png')).toBe('Übersicht Größen');
   for (const name of ['IMG_2034.jpeg', 'image.png', 'Screenshot 2031-01-02 at 10.00.00.png', 'a1.gif', '20310102_101500.jpg', '']) expect(images.titleOf(name)).toBe('');

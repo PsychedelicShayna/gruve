@@ -79,7 +79,8 @@ export async function upload(file) {
 export function titleOf(name = '') {
   const words = name.replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
   const says = /\p{L}{3}/u.test(words) && !/^(image|img|dsc|pxl|screenshot|screen shot|photo|picture|untitled|unknown|clipboard|pasted)\b/i.test(words) && !/\d{4,}/.test(words);
-  return says ? words.slice(0, 60) : '';
+  // By whole letters: half of one that takes two units is nothing the canvas can read.
+  return says ? Array.from(words).slice(0, 60).join('') : '';
 }
 
 const GAP = 44;
