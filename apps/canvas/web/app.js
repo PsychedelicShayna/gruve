@@ -19,6 +19,7 @@ import { connectTool } from './connect-tool.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
 import { home } from './home.js';
+import { navigation } from './navigation.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -92,6 +93,8 @@ const DO = {
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
   home: () => home.show(),
   'no-home': () => home.leave(),
+  switcher: () => { if (document.visibilityState === 'visible') navigation.open(); },
+  'no-switcher': () => navigation.close(),
   // Words from elsewhere reach every page, and only the one the person looks at opens.
   settings: () => { if (document.visibilityState === 'visible') controls.open(); },
   'no-settings': () => controls.close(),
@@ -103,7 +106,7 @@ const DO = {
 /** Returns whether there is a connection to send it on, and `'here'` for words that the page carried out itself. */
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
-  if (message.type === 'say' && home.said(message.text)) return 'here';
+  if (message.type === 'say' && (home.said(message.text) || navigation.said(message.text))) return 'here';
   // Which canvas this is about, in case another one is opened before it arrives.
   socket.send(JSON.stringify({ ...message, doc }));
   return true;
@@ -132,6 +135,7 @@ function update(message) {
   }
   doc = message.doc;
   home.stage(message);
+  navigation.stage(message);
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
   pictures.see(message, views);
@@ -385,6 +389,7 @@ addEventListener('keydown', event => {
 });
 
 home.start({ notice, wait: talk.wait });
+navigation.start({ notice, wait: talk.wait, left: () => edited(''), open: id => home.open(id), home: () => home.show(), show: id => { if (send({ type: 'show', surfaces: [id] })) edited(''); } });
 controls.start({ send, notice, hold: () => talk.hold() });
 
 addEventListener('resize', arrange);
