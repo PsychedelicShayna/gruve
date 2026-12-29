@@ -1,7 +1,13 @@
 // The conversation and the voice on a page that only pretends to be one, with a clock that the tests turn.
-import { beforeEach, expect, test } from 'bun:test';
+import { afterAll, beforeEach, expect, test } from 'bun:test';
+
+// The clock of these tests is theirs alone. Tests in other files run in the same process and wait on the real one.
+const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+afterAll(() => Object.assign(globalThis, real));
 
 let time = 0, timers = [], frame = null;
+/** Every volume control the voice has made. The one that leads out of the page is its mute. */
+const gains = [];
 const listeners = {};
 function element(tag = '') {
   const on = {}, classes = new Set();
@@ -35,7 +41,8 @@ Object.assign(globalThis, {
     get currentTime() { return ((this.state === 'running' ? time : this.since) - this.stood) / 1000; }
     suspend() { if (this.state === 'running') [this.state, this.since] = ['suspended', time]; }
     createAnalyser() { return { connect() {}, fftSize: 0, getFloatTimeDomainData() {} }; }
-    createGain() { return { connect() {}, disconnect() {}, gain: { setTargetAtTime() {} } }; }
+    destination = 'out';
+    createGain() { const gain = { to: null, connect(to) { this.to = to; }, disconnect() {}, gain: { value: 1, setTargetAtTime(value) { this.value = value; } } }; gains.push(gain); return gain; }
     createBuffer(_, length, rate) { return { duration: length / rate, copyToChannel() {} }; }
     createBufferSource() { return { connect() {}, start() {} }; }
     resume() { if (this.state !== 'running') { this.stood += time - this.since; this.state = 'running'; } }
@@ -51,7 +58,7 @@ setTheme('dark');
 let sent = [], escaped = [];
 voice.start({ began: () => talk.wake(), blocked() {}, hushed: () => talk.hushed() });
 let edits = 0, spoken = '';
-talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => sent.push(text), escape: busy => escaped.push(busy) });
+talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => text === 'open two' ? 'here' : sent.push(text), escape: busy => escaped.push(busy) });
 const words = $('words');
 
 /** Lets time pass, with timers and pictures. */
@@ -104,6 +111,30 @@ test('any change to dictated words gives time again', () => {
   type(' hello ', { isComposing: true });
   pass(3000);
   expect(sent).toEqual([]);
+});
+
+test('dictated words wait for a gesture to end, however long it takes', () => {
+  type('What is this ');
+  pass(200);
+  talk.gesture(true);
+  pass(5000);
+  expect(sent).toEqual([]);
+  // What is dictated in the middle of it waits as well.
+  type('and that ');
+  pass(5000);
+  expect(sent).toEqual([]);
+  talk.gesture(false);
+  pass(300);
+  expect(sent).toEqual([]);
+  pass(2000);
+  expect(sent).toEqual(['What is this and that']);
+  // Typed words do not send themselves after a gesture either.
+  words.value = '';
+  talk.gesture(true);
+  for (const letter of 'typed ') { type(letter); pass(90); }
+  talk.gesture(false);
+  pass(3000);
+  expect(sent).toEqual(['What is this and that']);
 });
 
 test('words light up when they are heard, not when they are written', () => {
@@ -374,6 +405,25 @@ test('the voice holds its breath while the server thinks about what was said', (
   expect(voice.busy).toBe(true);
 });
 
+test('words that the page carries out itself do not make the voice wait for an answer', () => {
+  const text = 'One two three four five six seven eight';
+  write(text);
+  tell('begins', { line: 'l', from: 0, to: text.length });
+  sound(3);
+  tell('ends');
+  pass(1000);
+  const before = said.textContent;
+  type('open two');
+  words.tell('keydown', { key: 'Enter' });
+  pass(1000);
+  // Nobody is going to answer, and it goes on.
+  expect([words.value, sent.includes('open two')]).toEqual(['', false]);
+  expect(said.textContent.length).toBeGreaterThan(before.length);
+  words.tell('keydown', { key: 'Escape' });
+  voice.lost();
+  tell('there');
+});
+
 test('what was heard stays lit, and only that', () => {
   write('First one. ', { done: false });
   tell('begins', { line: 'l', from: 0, to: 11 });
@@ -569,4 +619,24 @@ test('the words take the focus back, except from what may keep it', () => {
   document.activeElement = null;
   listeners.focus();
   expect(focused).toBe(2);
+});
+
+test('a muted voice goes on speaking unheard, and its words keep their time', () => {
+  write('One two three four.');
+  tell('begins', { line: 'l', from: 0, to: 19 });
+  sound(1);
+  const gate = gains.find(gain => gain.to === 'out');
+  expect(gate.gain.value).toBe(1);
+  voice.mute(true);
+  expect(gate.gain.value).toBe(0);
+  tell('ends');
+  pass(600);
+  // Half of it is said, though nobody hears it.
+  expect([voice.busy, voice.on]).toEqual([true, true]);
+  expect(said.textContent.length).toBeGreaterThan(3);
+  expect(said.textContent.length).toBeLessThan(19);
+  pass(1500);
+  expect(said.textContent).toBe('One two three four.');
+  voice.mute(false);
+  expect(gate.gain.value).toBe(1);
 });
