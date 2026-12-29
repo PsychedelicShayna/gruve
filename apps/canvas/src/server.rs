@@ -286,9 +286,12 @@ enum FromViewport {
         text: String,
     },
     /// It changes settings. With an `id` it is told what came of it, in a message of its own that names the `id`.
+    /// With the `revision` of the settings that a typed text began from, the change is refused if the setting got
+    /// another value since, and the answer brings the settings as they are now.
     Configure {
         id: Option<u64>,
         patch: Values,
+        revision: Option<u64>,
     },
     /// It wishes for another model, another serving of it or another level of thinking: whatever of these it names.
     Model {
@@ -534,17 +537,24 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             drop(app.hub.exports.order(&app.hub, Some(&surface), &things, to, Some(back), meant)?);
         }
         FromViewport::Exported { .. } => {}
-        FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
-            (Ok(mut settings), Some(id)) => {
-                settings["reply"] = json!(id);
-                back.tell(&settings);
+        FromViewport::Configure { id, patch, revision } => {
+            match (app.settings.configure_since(&patch, revision), id) {
+                (Ok(mut settings), Some(id)) => {
+                    settings["reply"] = json!(id);
+                    back.tell(&settings);
+                }
+                (Ok(_), None) => {}
+                (Err(refused), Some(id)) => {
+                    // A save that came too late for what it changes brings the settings as they are now.
+                    let stale = refused.now.is_some();
+                    let mut told = refused.now.unwrap_or_else(|| json!({"type": "settings"}));
+                    told["reply"] = json!(id);
+                    told["error"] = json!({"key": refused.key, "text": refused.text, "stale": stale});
+                    back.tell(&told);
+                }
+                (Err(refused), None) => return Err(refused.text),
             }
-            (Ok(_), None) => {}
-            (Err((key, text)), Some(id)) => {
-                back.tell(&json!({"type": "settings", "reply": id, "error": {"key": key, "text": text}}));
-            }
-            (Err((_, text)), None) => return Err(text),
-        },
+        }
         FromViewport::Model { id, entry, serving, effort } => {
             match (models::Wish::read(entry.as_deref(), serving.as_deref(), effort.as_deref()), id) {
                 (Ok(wish), id) => app.hub.models.ask(wish, id.map(|id| (back.clone(), id))),
@@ -741,6 +751,20 @@ mod tests {
         let told = told.unwrap();
         assert!(result.is_ok());
         assert_eq!((&told["reply"], &told["values"]["port"], told.get("error")), (&json!(8), &json!(8790), None));
+        // A save that began from an older picture of the setting is not made, and brings the newer one.
+        let seen = told["revision"].clone();
+        app.settings.configure(json!({"instructions": "Align to a grid."}).as_object().unwrap()).unwrap();
+        let stale = json!({"type": "configure", "id": 9, "revision": seen, "patch": {"instructions": "Use blue."}});
+        let told = answer(stale).1.unwrap();
+        assert_eq!(
+            (&told["reply"], &told["error"]["stale"], &told["error"]["key"]),
+            (&json!(9), &json!(true), &json!("instructions"))
+        );
+        assert_eq!(told["values"]["instructions"], "Align to a grid.");
+        let merged = json!({"instructions": "Align to a grid.\nUse blue."});
+        let again = json!({"type": "configure", "id": 10, "revision": told["revision"], "patch": merged});
+        let told = answer(again).1.unwrap();
+        assert_eq!((told.get("error"), &told["values"]["instructions"]), (None, &json!("Align to a grid.\nUse blue.")));
     }
 
     #[test]

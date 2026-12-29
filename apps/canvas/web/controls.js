@@ -7,7 +7,7 @@
 //   controls.row({ id, label, detail, run, state, order })  a large row of the Canvas part that does one thing at a click
 //   controls.action({ id, label, glyph, run, state, order }) a button in the dock, round unless it says a word
 //   controls.field({ kind, label, key, ... })               a row for a section: `choice`, `toggle`, `text` or `info`
-//   controls.configure(patch)                               asks the server, and resolves with the new settings
+//   controls.configure(patch, since)                        asks the server, and resolves with the new settings
 //   controls.prefs                                          what only this browser cares about
 // The sheet never takes the focus from the words unless the person asks for the keyboard with Ctrl+comma, so dictation
 // goes on while it is open. A section may put inputs, areas for text, selects and links of its own into its body; the
@@ -278,7 +278,8 @@ export const controls = {
     if (message.type !== 'settings') return false;
     const waiting = pending.get(message.reply);
     pending.delete(message.reply);
-    if (message.error) {
+    // A refusal that brings the settings is one of a save that came too late: they are the news it was late for.
+    if (message.error && !message.values) {
       waiting?.reject(message.error);
       return true;
     }
@@ -287,7 +288,8 @@ export const controls = {
     const stale = state && run === state.run && revision < state.revision, same = state && Number.isFinite(revision) && run === state.run && revision === state.revision;
     if (!stale && !same) state = { values: message.values, capabilities: message.capabilities, run, revision };
     // Whoever asked is answered whatever a section or a follower does with the news.
-    waiting?.resolve(state);
+    if (message.error) waiting?.reject(message.error);
+    else waiting?.resolve(state);
     // What is known already is not told twice: a change comes both as its answer and as news.
     if (stale || same) return true;
     show();
@@ -301,11 +303,15 @@ export const controls = {
     return () => followers.delete(follow);
   },
 
-  /** Changes settings on the server; `null` takes one back to its default. Rejects with `{ key, text }`. */
-  configure(patch) {
+  /**
+   * Changes settings on the server; `null` takes one back to its default. Rejects with `{ key, text }`. With `since`,
+   * the revision of the settings that a typed text began from, a setting that got another value since is not written
+   * over: that rejects with `stale`, and the settings here are the newer ones by then, to merge with and ask again.
+   */
+  configure(patch, since) {
     return new Promise((resolve, reject) => {
       const id = ++asked;
-      if (!link?.send({ type: 'configure', id, patch })) return reject({ key: '', text: 'The canvas is not running.' });
+      if (!link?.send({ type: 'configure', id, patch, ...(since === undefined ? {} : { revision: since }) })) return reject({ key: '', text: 'The canvas is not running.' });
       pending.set(id, { resolve, reject });
       setTimeout(() => { if (pending.delete(id)) reject({ key: '', text: 'The canvas did not answer.' }); }, 8000);
     });

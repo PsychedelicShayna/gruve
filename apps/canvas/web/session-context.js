@@ -155,7 +155,7 @@ controls.section({
       told.classList.toggle('controls-error', Boolean(problem));
       told.classList.toggle('controls-note', !problem);
     };
-    const commit = () => {
+    const commit = again => {
       const text = draft.commit(area.value);
       if (text === null) return;
       if (text !== area.value.trim()) area.value = text;
@@ -169,11 +169,18 @@ controls.section({
         [saved, problem] = [kept && area.value.trim() === (shown ?? text).trim(), why];
         tell();
       };
-      configure({ instructions: text }).then(() => settle(true, ''), refused => settle(false, refused.text));
+      // The save names the picture of the settings it was merged with. If a line was added since, by voice or by
+      // another canvas, the server keeps that line and refuses; the news of it is here by then, so the typing is
+      // merged with it and saved once more.
+      const late = refused => refused.stale && again !== true;
+      configure({ instructions: text }, state?.revision).then(() => settle(true, ''), refused => {
+        settle(false, late(refused) ? '' : refused.text);
+        if (late(refused)) commit(true);
+      });
     };
     // Enter is a new line here. What is typed is kept when the focus leaves, which Escape and a click elsewhere make
     // it do, and with Ctrl and Enter.
-    area.addEventListener('blur', commit);
+    area.addEventListener('blur', () => commit());
     area.addEventListener('input', () => { saved = false; tell(); });
     area.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); commit(); } });
     const describeAll = () => {

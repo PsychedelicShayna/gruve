@@ -627,13 +627,22 @@ async fn carry(
         // One that is to run starts again with what was chosen in this run, saved or not, and else with what this run
         // began with, which its command line may have set. Without one, the next start uses what is saved.
         let (model, thinking) = assistant.and_then(Assistant::begins_with).unwrap_or_default();
-        let begun = |key: &str| {
-            let value = if assistant.is_some() { settings.get(key) } else { settings.next(key) };
-            value.as_str().map(str::to_owned)
-        };
-        let (model, thinking) = (model.or_else(|| begun("model")), thinking.or_else(|| begun("thinking")));
-        let patch = later(wish, model.as_deref())?;
-        let kept = settings.configure(&patch).map_err(|(_, problem)| problem);
+        // What is saved follows from what is saved now, so both are one step of the store: a model that the sheet or
+        // another canvas saved in between is the one the level has to fit.
+        let mut made = None;
+        let kept = settings.change(|latest| {
+            let begun = |key: &str| {
+                let value = if assistant.is_some() { latest.get(key) } else { latest.next(key) };
+                value.as_str().map(str::to_owned)
+            };
+            let (model, thinking) = (model.or_else(|| begun("model")), thinking.or_else(|| begun("thinking")));
+            let patch = later(wish, model.as_deref());
+            made = Some((patch.clone(), model, thinking));
+            patch.map_err(|problem| (String::new(), problem))
+        });
+        let Some((patch, model, thinking)) = made else { return Err("The settings could not be read.".into()) };
+        let patch = patch?;
+        let kept = kept.map_err(|(_, problem)| problem);
         let Some(assistant) = assistant else { return kept.map(|_| None) };
         let text = |key: &str, was: Option<String>| patch.get(key).and_then(Value::as_str).map(str::to_owned).or(was);
         assistant.begin_with(text("model", model), text("thinking", thinking));
