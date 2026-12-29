@@ -1,6 +1,9 @@
 //! GRUVE Canvas: a viewport a voice assistant can paint on while you talk to it.
 
+mod assets;
 mod assistant;
+mod embed;
+mod geometry;
 mod hub;
 mod modules;
 mod names;
@@ -12,6 +15,7 @@ mod server;
 mod settings;
 mod stage;
 mod text;
+mod viewport;
 mod voice;
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -31,7 +35,7 @@ gruve-canvas: a viewport a voice assistant can paint on while you talk to it
 usage: gruve-canvas [options]
 
   --port N             listen on 127.0.0.1:N (default 8790)
-  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json)
+  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json), its pictures in PATH.assets
   --no-file            do not save anything
   --assistant PROGRAM  NeoPi or OMP (default: the first of npi-nightly, npi, neopi and omp on PATH)
   --no-assistant       start without one; the canvas can still be used by hand
@@ -110,6 +114,7 @@ async fn main() -> anyhow::Result<()> {
     // Where the canvas is kept is known before any setting is read: with `--no-file` not even those are.
     let file = given.get("file").map_or_else(default_file, |file| path(file.clone()));
     let kept = file.as_ref().and_then(|_| settings::default_path());
+    assets::keep_beside(file.as_deref());
     let hub = Arc::new(hub::Hub::open(file)?);
     let settings = Arc::new(Settings::open(hub.clone(), kept, &given));
     let port = settings.get("port").as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(DEFAULT_PORT);

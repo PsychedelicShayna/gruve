@@ -1,5 +1,5 @@
 // The settings sheet on a page that only pretends to be one.
-import { beforeEach, expect, test } from 'bun:test';
+import { afterAll, beforeEach, expect, test } from 'bun:test';
 
 let timers = [], layers = [];
 const listeners = {}, stored = new Map();
@@ -29,6 +29,10 @@ const all = node => node.children.flatMap(child => [child, ...all(child)]);
 const elements = {};
 const $ = id => (elements[id] ??= element('div'));
 const find = (root, test) => all(root).find(test);
+
+// Other files' tests wait with the real clock, so it is given back when these are done.
+const clock = globalThis.setTimeout;
+afterAll(() => { globalThis.setTimeout = clock; });
 
 Object.assign(globalThis, {
   document: { querySelectorAll: () => layers, getElementById: $, createElement: element, createElementNS: (_, tag) => element(tag), body: element('body'), activeElement: null, visibilityState: 'visible' },

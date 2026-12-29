@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::embed;
 use crate::modules::{self, Module};
 use crate::names::Names;
 use crate::schema::{self, Kind, Place, Spot, Type};
@@ -247,10 +248,11 @@ impl Stage {
             surface.link_up()?;
             module.settle(surface)?;
         }
-        match stage.shown.iter().find(|id| stage.surface(id).is_none()) {
-            Some(id) => Err(format!("shows `{id}`, which does not exist")),
-            None => Ok(stage),
+        if let Some(id) = stage.shown.iter().find(|id| stage.surface(id).is_none()) {
+            return Err(format!("shows `{id}`, which does not exist"));
         }
+        embed::check(&stage)?;
+        Ok(stage)
     }
 
     pub fn surface(&self, id: &str) -> Option<&Surface> {
@@ -262,18 +264,43 @@ impl Stage {
         self.shown.iter().filter_map(|id| self.surface(id))
     }
 
-    /// The surfaces in view, and the names of the others.
+    /// The surfaces in view with what they show of others, and the names of the rest.
     pub fn describe(&self) -> String {
         if self.surfaces.is_empty() {
             return "The canvas is empty.".into();
         }
-        let mut parts: Vec<String> = self.in_view().map(Surface::describe).collect();
-        let hidden = self.surfaces.iter().filter(|s| !self.shown.contains(&s.id));
+        let mut parts: Vec<String> = Vec::new();
+        let mut inside: Vec<&str> = Vec::new();
+        for surface in self.in_view() {
+            self.tell(surface, &self.shown, &mut inside, &mut parts);
+        }
+        let hidden = self.surfaces.iter().filter(|s| !self.shown.contains(&s.id) && !inside.contains(&s.id.as_str()));
         let hidden: Vec<_> = hidden.map(|s| format!("`{}` ({} \"{}\")", s.id, s.module, s.title)).collect();
         if !hidden.is_empty() {
             parts.push(format!("Not in view: {}", hidden.join(", ")));
         }
         parts.join("\n\n")
+    }
+
+    /// One surface in words, with what its embeds show. Whoever reads a board has to read this and not only the board:
+    /// a person who looks at it sees what is inside its embeds. A source that is in view as well is still described
+    /// here: this text is about one surface, and nothing beside it says what the source holds.
+    pub fn told(&self, surface: &Surface) -> String {
+        let mut parts = Vec::new();
+        self.tell(surface, &[], &mut Vec::new(), &mut parts);
+        parts.join("\n\n")
+    }
+
+    /// Adds a surface to `parts`, and after it what it shows of other surfaces: that is seen as well, so it is described
+    /// and not only named. What the same text describes `apart` or has `inside` already is left out.
+    fn tell<'a>(&'a self, surface: &'a Surface, apart: &[String], inside: &mut Vec<&'a str>, parts: &mut Vec<String>) {
+        parts.push(surface.describe());
+        for (thing, source) in embed::sources(surface) {
+            let seen = |s: &&Surface| apart.contains(&s.id) || inside.contains(&s.id.as_str());
+            let Some(source) = self.surface(source).filter(|s| !seen(s)) else { continue };
+            inside.push(&source.id);
+            parts.push(format!("Inside `{}` as #{}: {}", surface.id, thing.n, source.describe()));
+        }
     }
 
     pub fn current(&self) -> Option<&Surface> {
@@ -325,6 +352,8 @@ impl Stage {
                 surface.things.iter().filter(|t| before.and_then(|s| s.thing(&t.id)).is_none_or(|old| old.n != t.n));
             added.extend(new.map(|t| (surface.id.clone(), t.n, t.id.clone())));
         }
+        // What an embed shows is on another surface, which the batch may have closed, or may only have opened later.
+        embed::check(&stage).map_err(|e| format!("{}. Nothing was changed.", capitalized(&e)))?;
         Ok(Applied { stage, added, names: names.new, made })
     }
 
