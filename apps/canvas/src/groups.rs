@@ -343,9 +343,13 @@ impl<'a> Groups<'a> {
                 }
                 (Some(at), !there, None)
             }
-            // A canvas that is gone can be taken out too, so the library is not asked.
+            // A canvas that is gone can be taken out too, so the library is not asked. The main of another file is
+            // written as no canvas can be called, and is nobody's to take out by that spelling.
             Change::Remove { group, canvas } => {
                 let at = position(groups, &group)?;
+                if canvas.contains(':') {
+                    return Err(Problem::NoCanvas(canvas));
+                }
                 let before = groups[at].canvases.len();
                 groups[at].canvases.retain(|id| id != &canvas);
                 (Some(at), groups[at].canvases.len() != before, None)
@@ -724,6 +728,10 @@ mod tests {
         let remove = Change::Remove { group: group.id.clone(), canvas: "main".into() };
         Groups::at(&other).unwrap().change(remove).unwrap();
         assert_eq!(shown(&other), [("Budget".into(), vec![])]);
+        assert_eq!(shown(&hub), [("Budget".into(), vec!["main".to_owned()])]);
+        // Nor by the way it is written in the file.
+        let written = Change::Remove { group: group.id.clone(), canvas: "main:canvas.json".into() };
+        assert_eq!(Groups::at(&other).unwrap().change(written), Err(Problem::NoCanvas("main:canvas.json".into())));
         assert_eq!(shown(&hub), [("Budget".into(), vec!["main".to_owned()])]);
         done(&main);
     }
