@@ -45,6 +45,9 @@ $XDG_CONFIG_HOME/gruve/canvas-settings.json, and an option given here comes befo
 With --no-file that file is neither read nor written.
 ";
 
+/// Where the canvas listens when nothing says otherwise.
+const DEFAULT_PORT: u16 = 8790;
+
 /// What the command line sets, by the names the settings have. `None` when help was asked for.
 fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Values>> {
     let mut given = Values::new();
@@ -109,10 +112,21 @@ async fn main() -> anyhow::Result<()> {
     let kept = file.as_ref().and_then(|_| settings::default_path());
     let hub = Arc::new(hub::Hub::open(file)?);
     let settings = Arc::new(Settings::open(hub.clone(), kept, &given));
-    let port = settings.get("port").as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(8790);
+    let port = settings.get("port").as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(DEFAULT_PORT);
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let listener =
-        tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
+    let listener = match tokio::net::TcpListener::bind(address).await {
+        Ok(listener) => listener,
+        // A saved port that cannot be had must not keep the canvas from starting: the sheet is where it is changed.
+        Err(problem) if !given.contains_key("port") && port != DEFAULT_PORT => {
+            eprintln!(
+                "The saved port {port} is not used ({problem}). This run listens on {DEFAULT_PORT}; --port N sets another."
+            );
+            settings.runs("port", json!(DEFAULT_PORT));
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT));
+            tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?
+        }
+        Err(problem) => return Err(problem).with_context(|| format!("cannot listen on {address}")),
+    };
     let instructions = assistant::instructions();
     let launch = path(settings.get("assistant")).map(|program| Launch {
         program,
