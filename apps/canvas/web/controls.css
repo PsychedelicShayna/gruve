@@ -5,6 +5,9 @@
 .dock-button:hover, .dock-button:focus-visible, .dock-button.on { background: var(--panel); color: var(--ink); }
 .dock-button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 .dock-button svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* The loudspeaker of the mute button has waves while it can be heard, and a cross while it cannot. */
+.dock-button .mute-none, .dock-button.on .mute-sound { display: none; }
+.dock-button.on .mute-none { display: inline; }
 
 /* The sheet is no window of its own: the picture stays, and so does the focus in the words. */
 #controls { position: fixed; left: 26px; bottom: 96px; width: min(560px, calc(100vw - 52px)); max-height: calc(100vh - 112px); display: flex; overflow: hidden; border-radius: 22px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }
