@@ -174,8 +174,9 @@ export class Pages {
   /** Hides one page, or all: here and now first, and only then the server hears of it. */
   cover(name) {
     for (const [page, known] of this.known) if (name == null || page === name) coverHere(known);
-    hands.leave(this);
+    // Its own pixels go first. Letting go of the hands already tells the server something.
     this.wipe(name);
+    hands.leave(this);
     layered(this);
     this.send(name == null ? { type: 'cover' } : { type: 'cover', page: name });
     this.wake();
