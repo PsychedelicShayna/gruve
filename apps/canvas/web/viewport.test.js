@@ -25,13 +25,29 @@ function watch() {
 }
 
 test('a report says which part of the surface is on the screen, without what the conversation covers', () => {
-  expect(report(show())).toEqual({ type: 'viewport', surface: 's', frame: { x: 0, y: -25, w: 400, h: 250 }, zoom: 2, size: { w: 800, h: 500 }, fitted: true });
-  // Once the person has moved it, it no longer follows what is painted.
-  const moved = show();
-  moved.pan(10, 0);
-  expect(report(moved).fitted).toBe(false);
+  expect(report(show())).toEqual({ type: 'viewport', surface: 's', frame: { x: 0, y: -25, w: 400, h: 250 }, zoom: 2, size: { w: 800, h: 500 }, fitted: false });
   // Before a view has a place there is nothing to say.
   expect(report(new View('s'))).toBe(null);
+});
+
+test('a view counts as fitted only while everything painted is in the part that is not covered', () => {
+  const fit = (bounds, frame) => {
+    const view = new View('s');
+    view.update({ nodes: [], bounds }, 0);
+    view.place(frame, 100);
+    view.camera = { ...view.aim };
+    return view;
+  };
+  const whole = fit([0, 0, 400, 250], [0, 0, 800, 600]);
+  expect(report(whole).fitted).toBe(true);
+  // Once the person has moved it, it no longer follows what is painted.
+  whole.pan(10, 0);
+  expect(report(whole).fitted).toBe(false);
+  // A low frame gives the conversation less room than it covers, so the lowest things are behind it.
+  const low = fit([-100, -350, 200, 700], [0, 0, 456, 200]), shows = report(low);
+  expect(low.free).toBe(false);
+  expect(shows.frame.y + shows.frame.h).toBeLessThan(250);
+  expect(shows.fitted).toBe(false);
 });
 
 test('a scene in space says from where it is seen, unless it turns by itself', () => {

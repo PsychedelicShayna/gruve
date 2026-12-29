@@ -23,14 +23,19 @@ export function report(view) {
   }
   const [x, y] = view.toSurface(fx, fy), { zoom } = camera;
   if (![x, y, zoom].every(Number.isFinite) || !(zoom > 0)) return null;
+  const shown = { x: round(x), y: round(y), w: round(size.w / zoom), h: round(size.h / zoom) };
+  // In a small frame the fit leaves less room for the conversation than it covers, so it has to be looked at: a pixel
+  // of slack, and everything painted has to be inside what is not covered.
+  const [bx, by, bw, bh] = view.bounds ?? [x, y, 0, 0], slack = 1 / zoom + 0.1;
+  const holds = bx >= shown.x - slack && by >= shown.y - slack && bx + bw <= shown.x + shown.w + slack && by + bh <= shown.y + shown.h + slack;
   return {
     type: 'viewport',
     surface: view.id,
-    frame: { x: round(x), y: round(y), w: round(size.w / zoom), h: round(size.h / zoom) },
+    frame: shown,
     zoom: round(zoom, 4),
     size,
     // Left alone, a view keeps everything in sight by itself, also what is painted later.
-    fitted: !view.free,
+    fitted: !view.free && holds,
   };
 }
 
