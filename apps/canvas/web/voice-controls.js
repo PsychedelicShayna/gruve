@@ -24,7 +24,8 @@ export function look(phase, there) {
     on: open,
     is: phase,
     label: open ? 'Hang up' : 'Talk to me',
-    says: { off: '', ringing: 'Connecting', live: 'Listening', ended: 'Ended' }[phase],
+    // A button that is not there says nothing: a word would lay it out again.
+    says: there ? { off: '', ringing: 'Connecting', live: 'Listening', ended: 'Ended' }[phase] : '',
   };
 }
 

@@ -42,6 +42,8 @@ test('each of the four states looks and reads differently', () => {
   expect(look('ended', true)).toEqual({ hidden: false, on: false, is: 'ended', label: 'Talk to me', says: 'Ended' });
   // Without an assistant there is nobody to talk to, and no button.
   expect(look('off', false).hidden).toBe(true);
+  // A conversation that the lost assistant ended leaves no word on the button that is gone with it.
+  expect(look('ended', false)).toEqual({ hidden: true, on: false, is: 'ended', label: 'Talk to me', says: '' });
 });
 
 test('the button follows the conversation, and says for a while that it is over', () => {
