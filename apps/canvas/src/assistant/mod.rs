@@ -130,6 +130,7 @@ impl Assistant {
         quiet: Duration,
     ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
+        authority.serves(tools.iter().filter_map(|tool| (tool.needs)(&Value::Null).0.kind()));
         let host = Host { hub: hub.clone(), authority: authority.clone() };
         tokio::spawn(Conversation::new(host, voice.clone(), tools, connect, quiet).run(heard));
         Self { hub, voice, authority, asks }

@@ -1457,6 +1457,20 @@ fn probes() -> Vec<ToolSpec> {
     all
 }
 
+#[tokio::test]
+async fn the_menu_has_a_line_for_what_the_tools_of_the_assistant_need() {
+    let kinds = |authority: &Authority| {
+        let menu: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
+        let lines = menu["kinds"].as_array().unwrap().iter();
+        lines.map(|line| line["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    // Out of the box the assistant looks, which needs no grant, and paints.
+    let (_hub, assistant, _actor, _viewport) = start();
+    assert_eq!(kinds(&assistant.authority), ["paint"]);
+    let (_hub, authority, _assistant, _actor, _viewport, _) = start_under(&[]).await;
+    assert_eq!(kinds(&authority), ["paint", "canvases", "external", "shell", "messages"]);
+}
+
 /// A conversation under these grants, with the tools of the tests. Returns the names of the tools it was offered.
 async fn start_under(
     grants: &[(Kind, Decision)],

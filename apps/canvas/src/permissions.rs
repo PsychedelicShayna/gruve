@@ -3,7 +3,7 @@
 //!
 //! Out of the box the assistant paints on this canvas and nothing else.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::fs::{File, Permissions};
 use std::io::Write;
@@ -48,6 +48,24 @@ impl Kind {
             Kind::Shell => "shell",
             Kind::Messages => "messages",
         }
+    }
+
+    /// What it is for, as the menu names it.
+    fn title(self) -> &'static str {
+        match self {
+            Kind::Paint => "Paint on this canvas",
+            Kind::Canvases => "Read and open other canvases",
+            Kind::External => "Fetch from outside and the web",
+            Kind::Shell => "Run commands and use files",
+            Kind::Messages => "Message other sessions",
+        }
+    }
+
+    /// The levels the menu offers for it, when it is at `now`. Nothing confines a command, so all of `shell` is not
+    /// allowed with one touch in a menu: `--grant` can do that, and then the menu shows what holds.
+    fn choices(self, now: Decision) -> Vec<Decision> {
+        let offered = |level: &Decision| self != Kind::Shell || *level != Decision::Allow || now == Decision::Allow;
+        [Decision::Ask, Decision::Allow, Decision::Deny].into_iter().filter(offered).collect()
     }
 }
 
@@ -98,6 +116,11 @@ impl Operation {
     /// The question for the person. Only these words and the resource are in it, never anything the assistant wrote
     /// about why.
     fn question(self, resource: &str) -> String {
+        format!("May the assistant {}?", self.phrase(resource))
+    }
+
+    /// What it does to `resource`, in the words that follow "the assistant may".
+    fn phrase(self, resource: &str) -> String {
         let (all, one) = match self {
             Operation::Look => ("look at the canvas", "look at"),
             Operation::Paint => ("paint on the canvas", "paint on"),
@@ -110,11 +133,7 @@ impl Operation {
             Operation::Message => ("send a message to another session", "send a message to"),
         };
         let resource = shown(resource);
-        if resource.is_empty() {
-            format!("May the assistant {all}?")
-        } else {
-            format!("May the assistant {one} \u{201c}{resource}\u{201d}?")
-        }
+        if resource.is_empty() { all.to_owned() } else { format!("{one} \u{201c}{resource}\u{201d}") }
     }
 }
 
@@ -240,11 +259,6 @@ impl Policy {
         self.remembered.retain(|r| r.operation != operation || r.resource != resource);
         self.remembered.len() < before
     }
-
-    fn message(&self) -> Arc<str> {
-        let grants: BTreeMap<_, _> = Kind::ALL.into_iter().map(|kind| (kind.name(), self.level(kind))).collect();
-        json!({"type": "permissions", "grants": grants, "remembered": self.remembered}).to_string().into()
-    }
 }
 
 /// How a question was answered.
@@ -362,8 +376,39 @@ struct State {
     stops: u64,
     /// Why the file could not be used. Every page that comes is told.
     problem: Option<String>,
-    /// The file could not be read. It is somebody's, so nothing is written over it until the person resets.
-    damaged: bool,
+    /// Why the file could not be read, if it could not. It is somebody's, so nothing is written over it until the
+    /// person resets.
+    damaged: Option<String>,
+    /// The kinds that a tool of the assistant needs. Only those are worth a line in the menu.
+    serves: BTreeSet<Kind>,
+}
+
+impl State {
+    /// Everything a page shows: the level of every kind, a line for each kind that a tool needs with the levels it can
+    /// be set to, the answers that are kept with the words for them, and what is wrong with the file. A page keeps no
+    /// list of its own.
+    fn message(&self) -> Arc<str> {
+        let level = |kind| self.policy.level(kind);
+        let grants: BTreeMap<_, _> = Kind::ALL.into_iter().map(|kind| (kind.name(), level(kind))).collect();
+        let line = |kind: &Kind| {
+            let (now, title) = (level(*kind), kind.title());
+            json!({"kind": kind, "title": title, "level": now, "levels": kind.choices(now)})
+        };
+        let kinds: Vec<Value> = self.serves.iter().map(line).collect();
+        let kept = |r: &Remembered| {
+            let text = r.operation.phrase(&r.resource);
+            json!({"operation": r.operation, "resource": r.resource, "allow": r.allow, "text": text})
+        };
+        let remembered: Vec<Value> = self.policy.remembered.iter().map(kept).collect();
+        let message = json!({
+            "type": "permissions",
+            "grants": grants,
+            "kinds": kinds,
+            "remembered": remembered,
+            "damaged": self.damaged,
+        });
+        message.to_string().into()
+    }
 }
 
 /// The policy, and the questions that are open because of it.
@@ -398,24 +443,32 @@ impl Authority {
     }
 
     fn patient(file: Option<PathBuf>, hub: Arc<Hub>, patience: Duration, settled: Duration) -> Arc<Self> {
-        let (policy, problem) = match file.as_deref().map(read) {
+        let (policy, damaged) = match file.as_deref().map(read) {
             None | Some(Ok(None)) => (Policy::default(), None),
             Some(Ok(Some(policy))) => (policy, None),
-            Some(Err(error)) => {
-                let problem = format!(
-                    "The permissions could not be read, so only painting is allowed and nothing is saved. Say \u{201c}reset permissions\u{201d} to start afresh. ({error:#})"
-                );
-                (Policy::default(), Some(problem))
-            }
+            Some(Err(error)) => (Policy::default(), Some(format!("{error:#}"))),
         };
-        let damaged = problem.is_some();
-        let state = Mutex::new(State { policy, questions: VecDeque::new(), asked: 0, stops: 0, problem, damaged });
+        let problem = damaged.as_ref().map(|error| {
+            format!(
+                "The permissions could not be read, so only painting is allowed and nothing is saved. Say \u{201c}reset permissions\u{201d} to start afresh. ({error})"
+            )
+        });
+        let (questions, serves) = (VecDeque::new(), BTreeSet::new());
+        let state = Mutex::new(State { policy, questions, asked: 0, stops: 0, problem, damaged, serves });
         let changes = watch::channel(0).0;
         Arc::new_cyclic(|own| Self { hub, file, state, changes, patience, settled, own: own.clone() })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Says which kinds the assistant has a tool for. Without a tool a grant would be for nothing that exists, so the
+    /// menu has no line for it.
+    pub fn serves(&self, kinds: impl IntoIterator<Item = Kind>) {
+        let mut state = self.state();
+        state.serves = kinds.into_iter().collect();
+        self.hub.tell(serde_json::from_str(&state.message()).expect("it was written as JSON"));
     }
 
     /// The one decision. `resource` is what the operation is done to, exactly as a remembered answer names it.
@@ -527,7 +580,7 @@ impl Authority {
     }
 
     fn hears_at(&self, text: &str, speaking: bool, question: Option<u64>, now: Instant) -> Heard {
-        if self.state().damaged && is_reset(text) {
+        if self.state().damaged.is_some() && is_reset(text) {
             if speaking {
                 // It writes over a file, so the canvas's own voice must not be what says it.
                 return self.unsure();
@@ -584,7 +637,7 @@ impl Authority {
     /// Back to what is allowed out of the box, and that is written over whatever the file held.
     pub fn reset(&self) {
         let mut state = self.state();
-        (state.policy, state.damaged, state.problem) = (Policy::default(), false, None);
+        (state.policy, state.damaged, state.problem) = (Policy::default(), None, None);
         self.changed(&mut state);
         self.advance(&mut state);
     }
@@ -623,7 +676,7 @@ impl Authority {
     /// and what is wrong with the file.
     pub fn greeting(&self) -> Vec<Arc<str>> {
         let state = self.state();
-        let mut messages = vec![state.policy.message(), json!({"type": "ask", "done": true}).to_string().into()];
+        let mut messages = vec![state.message(), json!({"type": "ask", "done": true}).to_string().into()];
         let shown = state.questions.front().filter(|first| first.since.is_some());
         messages.extend(shown.map(|first| first.message().to_string().into()));
         messages.extend(state.problem.iter().map(|text| json!({"type": "problem", "text": text}).to_string().into()));
@@ -638,8 +691,8 @@ impl Authority {
     /// Tells everyone, and saves. Not over a file that could not be read. What goes wrong is also kept for the pages
     /// that come later, because at the start there is none yet.
     fn changed(&self, state: &mut State) {
-        self.hub.tell(serde_json::from_str(&state.policy.message()).expect("it was written as JSON"));
-        if let Some(file) = self.file.as_ref().filter(|_| !state.damaged) {
+        self.hub.tell(serde_json::from_str(&state.message()).expect("it was written as JSON"));
+        if let Some(file) = self.file.as_ref().filter(|_| state.damaged.is_none()) {
             state.problem = save(file, &state.policy).err().map(|error| {
                 format!("The permissions could not be saved, so they last only until the canvas ends: {error:#}")
             });
@@ -1002,8 +1055,41 @@ mod tests {
         assert_eq!(permissions["grants"]["canvases"], "ask");
         assert_eq!(
             permissions["remembered"],
-            json!([{"operation": "open_canvas", "resource": "diary", "allow": false}])
+            json!([{"operation": "open_canvas", "resource": "diary", "allow": false, "text": "open the canvas \u{201c}diary\u{201d}"}])
         );
+    }
+
+    #[test]
+    fn a_page_is_told_a_line_for_each_kind_that_a_tool_needs_and_for_no_other() {
+        let file = scratch("menu");
+        std::fs::write(&file, "{").unwrap();
+        let (authority, mut viewport) = authority_with(Some(file), PATIENCE);
+        let menu = |authority: &Authority| serde_json::from_str::<Value>(&authority.greeting()[0]).unwrap();
+        // Before the assistant has said what it can do, there is nothing to grant.
+        assert_eq!(menu(&authority)["kinds"], json!([]));
+        authority.serves([Kind::Shell, Kind::Paint, Kind::Paint]);
+        let all = ["ask", "allow", "deny"];
+        let lines = json!([
+            {"kind": "paint", "title": "Paint on this canvas", "level": "allow", "levels": all},
+            // All of the shell is not offered. Whoever granted it at the start sees that it holds.
+            {"kind": "shell", "title": "Run commands and use files", "level": "deny", "levels": ["ask", "deny"]},
+        ]);
+        assert_eq!(told(&mut viewport).pop().unwrap()["kinds"], lines);
+        authority.set(Kind::Shell, Decision::Allow);
+        assert_eq!(menu(&authority)["kinds"][1]["levels"], json!(all));
+        assert_eq!(menu(&authority)["grants"]["messages"], "deny");
+        // Why the file could not be used, until it is reset.
+        assert!(menu(&authority)["damaged"].as_str().unwrap().contains("EOF"));
+        authority.request(Request::Reset);
+        assert_eq!(menu(&authority)["damaged"], Value::Null);
+        assert_eq!(menu(&authority)["kinds"][1]["level"], "deny");
+
+        // An answer that is kept comes with the words for it.
+        authority.set(Kind::Paint, Decision::Ask);
+        let mut policy = authority.state();
+        policy.policy.remembered.push(Remembered { operation: Operation::Paint, resource: String::new(), allow: true });
+        let menu: Value = serde_json::from_str(&policy.message()).unwrap();
+        assert_eq!(menu["remembered"][0]["text"], "paint on the canvas");
     }
 
     #[tokio::test]
