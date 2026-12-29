@@ -21,6 +21,8 @@ function element(tag = '') {
     insertBefore(child) { node.append(child); },
     contains: other => { for (let at = other; at; at = at.parent) if (at === node) return true; return false; },
     closest: selector => { for (let at = node; at; at = at.parent) if (selector === '[hidden]' ? at.hidden : selector === '[data-keeps-focus]' && at.getAttribute?.('data-keeps-focus') !== null) return at; return null; },
+    // Parts that other test files left in the shared sheet look for a line of their rows; there is none here.
+    querySelector: () => null,
     querySelectorAll: () => all(node).filter(n => ['BUTTON', 'INPUT'].includes(n.tagName) && !n.disabled && n.getAttribute('tabindex') !== '-1'),
     focus() { document.activeElement = node; },
     blur() { document.activeElement = document.body; node.tell('blur'); },
@@ -87,7 +89,8 @@ test('sections come in their order and are built at the first opening only', () 
   controls.section({ id: 'a', title: 'A', order: 100, mount: () => { mounted.push('a'); return state => mounted.push(state.values.port); } });
   expect(mounted).toEqual([]);
   controls.open();
-  expect(scroller.children.map(section => section.getAttribute('data-section'))).toEqual(['a', 'b', 'late']);
+  // Another test file may have left a part of its own in the shared sheet: only these three are looked at.
+  expect(scroller.children.map(section => section.getAttribute('data-section')).filter(id => ['a', 'b', 'late'].includes(id))).toEqual(['a', 'b', 'late']);
   expect(mounted).toEqual(['late', 'b', 'a', 8790].sort((x, y) => ['a', 'b', 'late', 8790].indexOf(x) - ['a', 'b', 'late', 8790].indexOf(y)));
   controls.close();
   controls.open();
@@ -584,6 +587,9 @@ test('the second click of a double one does nothing in a sheet that has just mov
   still.head.tell('click', { detail: 0, timeStamp: 5000, clientX: 200, clientY: 300 });
   expect([passes({ detail: 0, timeStamp: 5001, clientX: 200, clientY: 300 }), passes({ detail: 1, timeStamp: 5100, clientX: 200, clientY: 300 })]).toEqual([true, true]);
   // The sheet is seen for a moment after it has closed, and takes no click then.
+  // A row that opens another part moves the sheet as well, and says with which click.
+  controls.open({ section: 'still', from: { detail: 1, timeStamp: 7000, clientX: 200, clientY: 300 } });
+  expect([passes({ detail: 2, timeStamp: 7200, clientX: 201, clientY: 301 }), passes({ detail: 1, timeStamp: 7200, clientX: 200, clientY: 380 }), passes({ detail: 1, timeStamp: 7600, clientX: 200, clientY: 300 })]).toEqual([false, true, true]);
   controls.close();
   expect([passes({ detail: 2, timeStamp: 9000 }), pressed({ detail: 1, timeStamp: 9000 })]).toEqual([false, false]);
 });
@@ -712,5 +718,25 @@ test('Permissions is a folded part above Runtime, whose line says how it stands,
   // Tab goes from the row of the part into what it shows, and stays in the sheet.
   expect(key({ key: 'Tab' })).toBe(true);
   expect([mine.body.contains(document.activeElement), document.activeElement.textContent]).toEqual([true, 'Allow']);
+  controls.close();
+});
+
+test('the line of Runtime names the model that answers now, and not the one the run began with', async () => {
+  await import('./runtime.js');
+  const { models } = await import('./models.js');
+  const began = more => controls.hear(settings({ values: { ...settings().values, assistant: '/bin/assistant', model: 'provider/luna', ...more } }));
+  // Until the assistant has said what it runs, the line has what the run was started with.
+  models.hear({ type: 'models', now: null });
+  began();
+  controls.open();
+  const line = () => part('runtime').line.textContent;
+  expect(line()).toBe('provider/luna \u00b7 low \u00b7 no voice \u00b7 port 8790');
+  // After a change, by a click or by voice, the settings still say Luna: that is for the next start.
+  models.hear({ type: 'models', now: { entry: 'sol', name: 'Sol', serving: 'standard', effort: 'high' } });
+  controls.refresh();
+  expect(line()).toBe('Sol \u00b7 high thinking \u00b7 no voice \u00b7 port 8790');
+  began({ assistant: null });
+  expect(line()).toBe('no assistant \u00b7 no voice \u00b7 port 8790');
+  models.hear({ type: 'models', now: null });
   controls.close();
 });

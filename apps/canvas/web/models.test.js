@@ -104,6 +104,12 @@ test('a click only wishes, and the filled choice moves when the server says so',
   expect(section.id).toBe('models');
   expect(models.hear({ type: 'settings' })).toBe(false);
   expect(models.hear(message())).toBe(true);
+  // What runs is not a choice for later; when the assistant has gone, the line of the part is.
+  expect(models.later).toBe(false);
+  models.hear(message({ now: null, next: choice('luna', 'Luna', 'standard', 'low'), away: true }));
+  expect([models.later, summary()]).toEqual([true, 'Luna · low thinking']);
+  models.hear(message());
+  expect(models.later).toBe(false);
   const update = section.mount(body, sheet);
   expect(built.map(given => given.label)).toEqual(['Now', 'OpenAI', 'Claude', 'Speed', 'Thinking']);
   expect(row('Now').read()).toBe('Sol · low thinking');

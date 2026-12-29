@@ -20,7 +20,7 @@ export const talk = {
 
   /**
    * `spoken({ line, text, to, done })` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited(text)` when the person changes the words to this, `escape(busy)`,
-   * and `changed()` when `typing` changed.
+   * and `changed()` when `typing` changed. If given, `armed(text, ms)` when dictated words begin to wait `ms` before they send themselves, and `snuffed(by)` when something stops that: 'edit', 'key', 'composition', 'tab' or 'gesture'.
    */
   start(given) {
     handlers = given;
@@ -31,13 +31,15 @@ export const talk = {
       handlers.edited(words.value);
       typed(words.value !== '');
       // Whatever changes the words, by a key or not, they may not be finished yet.
-      snuff();
+      snuff(event.isComposing ? 'composition' : 'edit');
       if (dictated(event)) burn();
     });
     words.addEventListener('keydown', event => {
       if (MODIFIERS.includes(event.key)) return;
-      snuff();
-      if (event.key === 'Enter' && !event.isComposing) send();
+      // Enter sends the words as they are, which stops nothing.
+      const sends = event.key === 'Enter' && !event.isComposing;
+      snuff(sends ? undefined : event.key === 'Tab' ? 'tab' : 'key');
+      if (sends) send();
       if (event.key === 'Escape') {
         // Stopping comes first, and keeps what was dictated in the meantime.
         const stops = busy || Boolean(saying) || voice.busy || waits;
@@ -75,7 +77,7 @@ export const talk = {
 
   /** Keeps dictated words from being sent by themselves, as any key in them does. */
   hold() {
-    snuff();
+    snuff('key');
   },
 
   /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still. */
@@ -147,7 +149,7 @@ export const talk = {
   },
 
   /** Dictated words are not sent by themselves after all. They stay for the person to send. */
-  wait: () => snuff(),
+  wait: () => snuff('tab'),
 
   /** Lets the line move again, for example because the voice begins. */
   wake() {
@@ -196,8 +198,8 @@ function dictated({ inputType, data, timeStamp, isComposing }) {
 }
 
 function burn() {
-  snuff();
-  // In the middle of a gesture the words only wait.
+  // In the middle of a gesture the words only wait, and that stops a fuse like anything else.
+  snuff(held ? 'gesture' : undefined);
   if (held) { pending = true; return; }
   const count = $('words').value.trim().split(/\s+/).length, duration = 500 + Math.min(count * 60, 900);
   $('talk').style.setProperty('--burn', `${duration}ms`);
@@ -205,9 +207,14 @@ function burn() {
   void $('fuse').offsetWidth;
   $('talk').classList.add('sending');
   fuse = setTimeout(send, duration);
+  // Preparing early (early.js): these words send themselves now unless something stops them.
+  handlers.armed?.($('words').value.trim(), duration);
 }
 
-function snuff() {
+/** `by` is what stops the fuse. Without it nothing does: it burned down, or begins again. */
+function snuff(by) {
+  // Preparing early (early.js).
+  if (fuse && by) handlers.snuffed?.(by);
   clearTimeout(fuse);
   fuse = 0;
   pending = false;
