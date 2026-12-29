@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
+use crate::viewport::Report;
 use crate::voice::{Ear, Sentence, Sound, Voice};
 
 pub struct App {
@@ -141,7 +142,8 @@ async fn edit(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
 
 /// The canvas in the words the assistant gets.
 async fn look(State(app): State<Arc<App>>) -> String {
-    app.hub.stage().describe()
+    let stage = app.hub.stage();
+    stage.describe() + &app.hub.sight.look(&stage, &stage.shown)
 }
 
 /// Words from somewhere else than a viewport, such as a dictation program.
@@ -305,7 +307,18 @@ fn sound_message(sound: Sound) -> Message {
 
 fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -> Result<(), String> {
     let assistant = || app.assistant.as_ref().ok_or(NO_ASSISTANT);
-    let message = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let message: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if message["type"] == "viewport" {
+        // Where its camera has come to rest. That happens by itself, too, so it is not the person using this viewport.
+        let report: Report = serde_json::from_value(message).map_err(|e| e.to_string())?;
+        app.hub.sight.keep(back, report);
+        return Ok(());
+    }
+    let message = serde_json::from_value(message).map_err(|e| e.to_string())?;
+    if matches!(message, FromViewport::Say(_) | FromViewport::Call { .. }) {
+        // Their words are about what this viewport shows.
+        app.hub.sight.speaks(back);
+    }
     app.pages.uses(back);
     if let Some(voice) = &app.voice {
         // The voice follows the person to the viewport they use. If they only look at another one, it finishes first.
@@ -406,6 +419,36 @@ mod tests {
         assert!(last_used(&one));
         drop(own);
         assert!(last_used(&other));
+    }
+
+    #[test]
+    fn a_page_that_says_where_it_looks_is_not_used_by_that() {
+        let app = App {
+            hub: Arc::new(Hub::open(None).unwrap()),
+            assistant: None,
+            voice: None,
+            web: None,
+            pages: Pages::default(),
+        };
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+        let ((one, _own), (other, _others)) = (Page::new(), Page::new());
+        for page in [&one, &other] {
+            app.pages.uses(page);
+        }
+        let report = json!({
+            "type": "viewport", "surface": "s", "zoom": 1, "size": {"w": 800, "h": 600},
+            "frame": {"x": 2000, "y": 0, "w": 800, "h": 600},
+        });
+        handle(&app, &report.to_string(), &mut None, &Arc::default(), &one).unwrap();
+        // The other one was used last, and still is.
+        assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&other)));
+        // What it said is kept for whoever looks.
+        let seen = app.hub.look();
+        assert!(
+            seen.ends_with("\nOn `s` the person sees none of its things, only an empty part of it. Out of view: #1."),
+            "{seen}"
+        );
     }
 
     #[test]
