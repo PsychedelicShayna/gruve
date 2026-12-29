@@ -242,7 +242,8 @@ pub fn read(points: &[[f32; 2]], zoom: f32, targets: &[Target]) -> Reading {
         .filter(|target| !is_end(target) && under.is_none_or(|under| under.name != target.name))
         .filter_map(|target| {
             let (inside, first) = run(points, &target.rect);
-            (inside > 0.0 && inside >= 0.5 * target.rect.w.min(target.rect.h)).then_some((first, target))
+            let short = target.rect.w.min(target.rect.h);
+            (short > 0.0 && inside >= 0.5 * short).then_some((first, target))
         })
         .collect();
     through.sort_by_key(|(first, _)| *first);
@@ -682,6 +683,10 @@ mod tests {
         let flat = [[0.0, 300.0], [100.0, 300.0], [0.0, 300.0]];
         let thin = [target("t", None, [50.0, 900.0, 0.0, 40.0])];
         let Reading::Stroke { through, .. } = read(&flat, 1.0, &thin) else { panic!("a loop") };
+        assert_eq!(through, vec![]);
+        // Neither is it passed through by a line that runs exactly along it.
+        let down = [[50.0, 600.0], [50.0, 950.0], [50.0, 1300.0]];
+        let Reading::Stroke { through, .. } = read(&down, 1.0, &thin) else { panic!("a loop") };
         assert_eq!(through, vec![]);
     }
 
