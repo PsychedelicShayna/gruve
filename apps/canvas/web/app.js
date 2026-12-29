@@ -367,6 +367,7 @@ addEventListener('keydown', event => {
   }
 });
 
+mute.start();
 controls.start({ send, notice, hold: () => talk.hold() });
 
 addEventListener('resize', arrange);
