@@ -210,7 +210,9 @@ struct Remembered {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Policy {
     version: u32,
-    /// By the name of the kind. One that is missing is denied, and one that is not known means nothing.
+    /// By the name of the kind. One that is missing is at its level out of the box, as in a file written before the
+    /// kind existed, except that nothing is allowed without a word by not being there: that is a no. One that is not
+    /// known means nothing.
     #[serde(deserialize_with = "once_each")]
     grants: BTreeMap<String, Decision>,
     #[serde(default)]
@@ -249,7 +251,11 @@ impl Default for Policy {
 
 impl Policy {
     fn level(&self, kind: Kind) -> Decision {
-        self.grants.get(kind.name()).copied().unwrap_or(Decision::Deny)
+        let missing = || match kind.unset() {
+            Decision::Allow => Decision::Deny,
+            unset => unset,
+        };
+        self.grants.get(kind.name()).copied().unwrap_or_else(missing)
     }
 
     /// If there is a yes and a no for the same thing, it is a no, in whichever order they are.
@@ -894,12 +900,40 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_that_a_file_from_before_it_existed_does_not_mention_is_at_its_level_out_of_the_box() {
+        let file = scratch("before-export");
+        let old = r#"{"version":1,"grants":{"paint":"allow","canvases":"ask","external":"deny","shell":"deny","messages":"deny"}}"#;
+        std::fs::write(&file, old).unwrap();
+        let (authority, _viewport) = authority_with(Some(file.clone()), PATIENCE);
+        // The file is read as it is, with nothing wrong with it, and what it says holds.
+        let greeting: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
+        assert_eq!(greeting["damaged"], Value::Null);
+        assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
+        assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Deny);
+        // The new kind is asked about, not denied: its tool is offered, and the page shows that level.
+        assert_eq!(authority.authorize(Operation::Export, "the clipboard"), Decision::Ask);
+        assert!(authority.offers(Operation::Export));
+        assert_eq!(greeting["grants"]["export"], "ask");
+        authority.serves([Kind::Export]);
+        let line: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
+        assert_eq!(line["kinds"][0]["kind"], "export");
+        assert_eq!(line["kinds"][0]["level"], "ask");
+        // Setting it is kept beside what the file already said.
+        authority.set(Kind::Export, Decision::Deny);
+        assert_eq!(authority.authorize(Operation::Export, "the clipboard"), Decision::Deny);
+        let kept: Policy = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((kept.level(Kind::Export), kept.level(Kind::Canvases)), (Decision::Deny, Decision::Ask));
+    }
+
+    #[test]
     fn a_file_that_is_wrong_grants_nothing() {
-        // A level that is not known is a no, a kind that is missing is a no, and a kind that is not known means nothing.
+        // A level that is not known is a no, a kind that is missing is a no or at most a question, and a kind that is
+        // not known means nothing.
         let policy: Policy =
             serde_json::from_str(r#"{"version":1,"grants":{"canvases":"yes","everything":"allow"}}"#).unwrap();
         for operation in Operation::ALL.into_iter().filter(|operation| *operation != Operation::Look) {
-            assert_eq!(policy.authorize(operation, "x"), Decision::Deny, "{operation:?}");
+            let expected = if operation == Operation::Export { Decision::Ask } else { Decision::Deny };
+            assert_eq!(policy.authorize(operation, "x"), expected, "{operation:?}");
         }
         let files = [
             ("broken", "{"),
