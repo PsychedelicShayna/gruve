@@ -13,6 +13,7 @@ import { moveTool } from './move-tool.js';
 import { connectTool } from './connect-tool.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
+import { pages } from './page-tile.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -43,6 +44,8 @@ function connect() {
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
     if (message.type === 'do') DO[message.what]?.();
+    // Part cover (browser lane): words about pages that were said in this window.
+    if (message.type === 'page-word') pages.word(message);
     // The assistant has them now. Words that act by themselves leave them.
     if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
@@ -116,6 +119,8 @@ function update(message) {
     views.get(id).update(scene, now, message.live);
     Object.assign(views.get(id), { names, module, embeds });
   }
+  // Browser lane: which things of a surface are page tiles.
+  for (const surface of message.shown) views.get(surface.id).pages = surface.pages;
   listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(surface => heading(surface)));
   for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
@@ -178,6 +183,8 @@ function draw() {
   for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers, pixels }) || moving;
   if (shown.length > 1) divide();
   tools.draw(ctx, { pixels });
+  // Browser lane: the pages are drawn in elements over the canvas, which follow their tiles.
+  pages.place(shown.map(id => views.get(id)), clock);
   sight.seen(shown.map(id => views.get(id)));
   drawing = moving;
   if (moving) requestAnimationFrame(draw);
@@ -220,6 +227,8 @@ canvas.addEventListener('pointermove', event => tools.move(event));
 canvas.addEventListener('pointerup', event => tools.up(event));
 canvas.addEventListener('pointercancel', event => tools.cancel(event));
 canvas.addEventListener('contextmenu', event => tools.context(event));
+// Browser lane: started before the keys below, so that Escape covers a page before it leaves a tool.
+pages.start({ host: $('pages'), wake, notice });
 // Escape leaves a tool and does nothing else then, unless something is open over the canvas, which it closes first.
 addEventListener('keydown', event => {
   const above = () => [...document.querySelectorAll('[data-layer]')].some(open => Number(open.dataset.layer) > LAYER);
@@ -259,6 +268,8 @@ canvas.addEventListener('wheel', event => {
 
 canvas.addEventListener('dblclick', event => {
   const view = viewAt(event.clientX, event.clientY), source = sourceAt(view, event.clientX, event.clientY);
+  // Part hands (browser lane): on a page tile it opens the page for the hands.
+  if (pages.opened(view, event.clientX, event.clientY)) return;
   // On an embed it opens what the embed shows, like Tab would. Anywhere else it brings everything into view.
   if (source) { if (send({ type: 'show', surfaces: [source] })) edited(''); }
   else view?.fit();

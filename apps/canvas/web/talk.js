@@ -48,7 +48,8 @@ export const talk = {
         typed(false);
       }
     });
-    const focus = () => words.focus({ preventScroll: true });
+    // Part hands (browser lane): while a page has the hands, `talk.away` is set and the words give up the focus.
+    const focus = () => talk.away || words.focus({ preventScroll: true });
     words.addEventListener('blur', () => setTimeout(focus));
     addEventListener('focus', focus);
     focus();

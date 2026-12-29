@@ -10,6 +10,13 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #canvas.grabbing { cursor: grabbing; }
 #canvas.link { cursor: crosshair; }
 
+/* Browser lane: page tiles are drawn over the canvas, each in an element that follows its frame. The board keeps the pointer. */
+#pages { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+#pages .page { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#pages .page span { position: absolute; right: 20px; top: 14px; max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 420 15px/1.4 Figtree, system-ui, sans-serif; color: var(--soft); }
+#pages .page canvas { position: absolute; left: 20px; top: 44px; width: calc(100% - 40px); height: calc(100% - 64px); object-fit: cover; object-position: left top; border-radius: 6px; }
+#pages .page canvas[hidden] { display: none; }
+
 #titles h1 { position: fixed; left: 0; top: 0; padding: 26px 34px 0; max-width: 60vw; font: 420 27px/1.2 Newsreader, serif; letter-spacing: -.01em; color: var(--ink); pointer-events: none; text-wrap: balance; }
 #titles h1.small { font-size: 20px; padding: 18px 24px 0; }
 /* The kind of surface, said quietly beside its title. */
