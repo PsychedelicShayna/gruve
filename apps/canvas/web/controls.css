@@ -6,8 +6,9 @@
 .dock-button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 .dock-button svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-/* The sheet is no window of its own: the picture stays, and so does the focus in the words. */
-#controls { position: fixed; left: 26px; bottom: 96px; width: min(560px, calc(100vw - 52px)); max-height: calc(100vh - 112px); display: flex; overflow: hidden; border-radius: 22px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }
+/* The sheet is no window of its own: the picture stays, and so does the focus in the words. A question that is asked
+   above the words raises `--floor`, and the sheet stands on it. */
+#controls { position: fixed; left: 26px; bottom: var(--floor, 96px); width: min(560px, calc(100vw - 52px)); max-height: calc(100vh - 16px - var(--floor, 96px)); display: flex; overflow: hidden; border-radius: 22px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }
 #controls.on { opacity: 1; visibility: visible; transform: none; transition: opacity .25s, transform .25s; }
 .controls-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; padding: 6px 24px 18px; }
 .controls-section h2 { padding: 16px 0 4px; font: 420 20px/1.2 Newsreader, serif; letter-spacing: -.01em; }

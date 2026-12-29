@@ -10,8 +10,10 @@ const ANSWERS = [['once', 'Yes', 'enter'], ['always', 'Always', 'shift enter'], 
 const SETTLED = 600;
 /** Above the sheet, Home and the tools: Escape answers this first. */
 const LAYER = 40;
+/** Between the question and what stands on it. */
+const GAP = 12;
 
-let current = null, box = null;
+let current = null, box = null, watched = false;
 /** The question that was shown when the words in the composer began: `null` for none, `undefined` without words. */
 let begun;
 let send = () => false;
@@ -82,14 +84,31 @@ function show({ id, text }) {
     answers.append(button);
   }
   box.append(question, answers);
-  document.getElementById('talk').prepend(box);
+  const talk = document.getElementById('talk');
+  talk.prepend(box);
   requestAnimationFrame(() => shown.classList.add('on'));
+  // The question moves up and down with what is said under it.
+  if (!watched && typeof ResizeObserver === 'function') new ResizeObserver(room).observe(talk);
+  watched = true;
+  room();
 }
 
 function clear() {
   box?.remove();
   current = box = null;
+  room();
 }
+
+/**
+ * Says how far above the bottom of the window the question begins, as `--floor`. The settings sheet stands on that, so
+ * that it never lies on the question or on one of its answers.
+ */
+function room() {
+  const root = document.documentElement.style;
+  if (box) root.setProperty('--floor', `${Math.ceil(innerHeight - box.getBoundingClientRect().top) + GAP}px`);
+  else root.removeProperty('--floor');
+}
+addEventListener('resize', room);
 
 // Before the composer sees the key, which would stop the assistant on Escape.
 addEventListener('keydown', event => {

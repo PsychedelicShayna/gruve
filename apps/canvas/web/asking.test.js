@@ -6,6 +6,7 @@ function element(tag) {
   const on = {}, classes = new Set();
   const made = {
     tag, id: '', textContent: '', value: '', children: [], attributes: {}, parent: null,
+    getBoundingClientRect: () => ({ top: 520 }),
     classList: { add: c => classes.add(c), contains: c => classes.has(c) },
     setAttribute: (name, value) => { made.attributes[name] = value; },
     addEventListener: (name, act) => { on[name] = act; },
@@ -16,10 +17,11 @@ function element(tag) {
   };
   return made;
 }
-const talk = element('div'), words = element('input');
+const talk = element('div'), words = element('input'), root = new Map();
 talk.append(element('p'));
 Object.assign(globalThis, {
-  document: { getElementById: id => ({ talk, words })[id], createElement: element, activeElement: words },
+  document: { getElementById: id => ({ talk, words })[id], createElement: element, activeElement: words, documentElement: { style: { setProperty: (name, value) => root.set(name, value), removeProperty: name => root.delete(name) } } },
+  innerHeight: 700,
   addEventListener: (name, act, capture) => { if (name === 'keydown' && capture) pressed = act; },
   requestAnimationFrame: act => act(),
 });
@@ -161,4 +163,13 @@ test('words can answer only the question that was shown when they began', () => 
   asking.words('no');
   expect(asking.question).toBe(8);
   asking.words('');
+});
+
+test('the question says where it begins, so that the sheet stands above it and not on it', () => {
+  expect(root.has('--floor')).toBe(false);
+  ask(7);
+  // From its top to the bottom of the window, and a little air.
+  expect(root.get('--floor')).toBe('192px');
+  asking.hear({ type: 'ask', id: 7, done: true }, send);
+  expect(root.has('--floor')).toBe(false);
 });
