@@ -102,7 +102,7 @@ def save_many(home, changes, *, entry=None):
             file = checked(root, file, exists=expected is not None)
             if expected is None:
                 destination(root, file.parent, file.name)
-                mode = 0o700 if file.name.endswith(".post.py") and file.parent == root else 0o600
+                mode = 0o700 if file.name.endswith(".post.py") else 0o600
             else:
                 mode = expected[2]
                 if identity(file) != expected:
@@ -125,8 +125,34 @@ def save_many(home, changes, *, entry=None):
             raise
 
 
-def _translated(path, old, new):
-    return new / path.relative_to(old) if path.is_relative_to(old) else path
+def publish(home, folder, entry, contents, *, originals=None):
+    """Publish one new folder in a single rename, or leave no part of it visible."""
+    root = home.presets
+    with chain.lock(home, timeout=.5), ExitStack() as stack:
+        folder = destination(root, folder.parent, folder.name)
+        if entry not in contents or not entry.name.endswith(".post.py"):
+            raise ValueError("Choose the .post.py file that starts this post-processor.")
+        temp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".studio-", dir=folder.parent)))
+        stage = temp / "files"
+        stage.mkdir(mode=0o700)
+        for path, text in contents.items():
+            checked(root, path, exists=False)
+            target = stage / path.relative_to(folder)
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            raw = _stage(stack, target, text, 0o700 if path == entry else 0o600)
+            library.rename(raw, target)
+        validate_edits(root, entry, contents)
+        for file, expected in (originals or {}).items():
+            if identity(file) != expected:
+                raise ValueError(f"{file.name} changed while copying. Reload it first.")
+        library.rename(stage, folder)
+
+
+def translated(path, moves):
+    for old, new in moves.items():
+        if path.is_relative_to(old):
+            return new / path.relative_to(old)
+    return path
 
 
 def _links(root):
@@ -172,12 +198,12 @@ def trash(home, entry, move_to_trash):
         move_to_trash(path)
 
 
-def _updates(root, old, new):
+def _updates(root, moves):
     """Apply replacements at AST spans only, leaving comments and unrelated strings alone."""
     changes, sources = {}, {}
     for entry, text, ref, target in _links(root):
-        script = _translated(entry.path, old, new)
-        asset = _translated(target, old, new)
+        script = translated(entry.path, moves)
+        asset = translated(target, moves)
         if ref is None:
             if script.with_suffix(".md") != asset:
                 raise ValueError(f"Move the folder containing {entry.path.name} and its same-name prompt together.")
@@ -197,51 +223,80 @@ def _updates(root, old, new):
 
 def move(home, old, new, expected):
     """Relocate one entry and retarget readable graph and prompt links as one locked change."""
+    return move_many(home, [(old, new, expected)])
+
+
+def move_many(home, changes):
+    """Check all destinations first. Rewrite a link once, with both ends in their final places."""
     root = home.presets
     with chain.lock(home, timeout=.5), chain.scripts_in_use(home, replacing=True), ExitStack() as stack:
-        old = checked(root, old)
-        new = destination(root, new.parent, new.name)
-        if source_files.identity(old.lstat()) != expected:
-            raise ValueError("The selected item changed on disk. Refresh Files.")
-        if new.is_relative_to(old):
-            raise ValueError("Choose a folder outside this one.")
-        folder = old.is_dir()
-        if not folder:
-            identity(old)
-            if old.suffix != new.suffix or old.name.endswith(".post.py") != new.name.endswith(".post.py"):
-                raise ValueError("Keep the original file extension.")
-        if old.parent == root:
-            chain.check_unreferenced(home, old.name)
+        moves, stamps = {}, {}
+        for old, new, expected in changes:
+            old = checked(root, old)
+            new = destination(root, new.parent, new.name)
+            if source_files.identity(old.lstat()) != expected:
+                raise ValueError("The selected item changed on disk. Refresh Files.")
+            if old in moves or new in moves.values():
+                raise ValueError(f"Two selected items would share {new.name}. Rename one first.")
+            if any(old.is_relative_to(p) or p.is_relative_to(old) for p in moves):
+                raise ValueError("Select the folder alone to move everything in it.")
+            folder = old.is_dir()
+            if not folder:
+                identity(old)
+                if old.suffix != new.suffix or old.name.endswith(".post.py") != new.name.endswith(".post.py"):
+                    raise ValueError("Keep the original file extension.")
+            if old.parent == root:
+                chain.check_unreferenced(home, old.name)
             if chain.has_manifest(old) and (not folder or new.parent != root):
                 raise ValueError("This entry uses a step list. Keep the original in place and use a graph copy.")
-        if not folder and old.stat().st_mode & 0o111:
-            for parent in (old.parent, new.parent):
-                if parent != root and chain.has_manifest(parent):
-                    raise ValueError("Remove the script from the folder’s step list first.")
-            if old.name.endswith(".post.py") and new.parent != root:
-                raise ValueError("Keep a selectable post-processor at the top level. Use a copy to nest it.")
+            if not folder and old.stat().st_mode & 0o111 and not old.name.endswith(".post.py"):
+                for parent in (old.parent, new.parent):
+                    if parent != root and chain.has_manifest(parent):
+                        raise ValueError("Remove the script from the folder’s step list first.")
+            moves[old], stamps[old] = new, expected
+        if any(new.is_relative_to(old) for new in moves.values() for old in moves):
+            raise ValueError("Choose a destination outside the selected folders.")
         active = library.active_path(home)
-        selected = active is not None and active.is_relative_to(old)
-        if selected and new.parent != root:
-            raise ValueError("Choose a different post-processor before moving the current one into a folder.")
+        # A top-level folder may be selected via its main.post.py entry. If the
+        # entry itself moves, keep the microphone on the same graph.
+        real = active
+        if active and active.is_dir() and (active / "main.post.py").is_file():
+            real = active / "main.post.py"
+        selected = translated(real, moves) if real is not None else None
+        if selected == real:
+            selected = active
+        elif selected.name == "main.post.py" and selected.parent.parent == root:
+            selected = selected.parent
+        if selected != active and selected.parent != root and not selected.name.endswith(".post.py"):
+            raise ValueError("Select another post-processor before moving an active legacy script into a folder.")
         staged = []
-        for entry, text in _updates(root, old, new):
+        for entry, text in _updates(root, moves):
             temp = _stage(stack, entry.path, text, entry.stamp[2], directory=root)
             staged.append((entry, temp))
         replaced = []
-        moved = False
+        moved = []
         try:
+            for path, stamp in stamps.items():
+                if source_files.identity(path.lstat()) != stamp:
+                    raise ValueError(f"{path.name} changed. Refresh Files and try again.")
             for entry, temp in staged:
                 if identity(entry.path) != entry.stamp:
                     raise ValueError(f"{entry.path.name} changed. Refresh Files and try again.")
                 library.rename(temp, entry.path, exchange=True)
                 replaced.append((entry.path, temp))
-            library.rename(old, new)
-            moved = True
-            if selected:
-                files.point(home.active_preset, _translated(active, old, new))
+            for old, new in moves.items():
+                library.rename(old, new)
+                moved.append((new, old))
+            for parent in {p.parent for p in (*moves.keys(), *moves.values()) if p.parent != root}:
+                if (parent / "main.post.py").is_file():
+                    from ..shape.filters.stages import post_entry
+                    post_entry(parent)
+                    if chain.has_manifest(parent):
+                        raise ValueError("Keep main.post.py separate from an older step list.")
+            if selected != active:
+                files.point(home.active_preset, selected)
         except BaseException:
-            if moved:
+            for new, old in reversed(moved):
                 library.rename(new, old)
             for file, temp in reversed(replaced):
                 library.rename(temp, file, exchange=True)

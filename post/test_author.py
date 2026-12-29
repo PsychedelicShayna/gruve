@@ -19,7 +19,7 @@ class Authoring(unittest.TestCase):
         self.home = Home(Path(self.enterContext(tempfile.TemporaryDirectory())))
         self.home.ensure()
         self.root = self.home.presets
-        self.entry = studio.make_folder(self.home, "Book")
+        self.entry = studio.make_processor(self.home, "Book")
         self.folder = self.entry.path.parent
         self.edit = studio.open_file(self.root, self.folder/"edit.py")
         self.opened = {d.path: d for d in (self.entry, self.edit)}

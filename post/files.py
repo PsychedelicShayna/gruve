@@ -191,6 +191,14 @@ def validate_edits(root, entry, drafts):
     _inspect(root, entry, drafts)
 
 
+def source_bundle(root, entry):
+    """The same literal dependency set as dictation, with source read at those revisions."""
+    stamps, _, _ = _inspect(root, entry, {})
+    if any(path.suffix not in (".py", ".md", ".txt") for path in stamps):
+        raise ValueError("This post-processor also uses other file types. Copy those files separately.")
+    return {p: source_files.read(p, expected=s) for p, s in stamps.items()}, stamps
+
+
 def program(root, entry):
     """Pin all statically addressed files, including nested graphs and shared prompts."""
     root = Path(root).resolve(strict=True)

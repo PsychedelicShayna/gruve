@@ -10,7 +10,7 @@ import re
 from ..shape.filters import source_files, stages
 from . import library, syntax
 from .diagram import Diagram, Wire
-from .files import checked, identity, references
+from .files import checked, identity, references, source_bundle
 
 EXAMPLES = Path(__file__).parent.resolve() / "examples"
 DEMOS = {
@@ -46,6 +46,16 @@ async def process(value: Value) -> Value:
     """Polish wording without changing meaning."""
     model = Model("openai", "gpt-6-luna", effort="low", tier="priority")
     text = await ask(model, value.text or "", instructions="Fix spelling. Return only the corrected text.")
+    return value.with_text(text)
+'''
+MODEL_PROMPT = "Fix spelling. Preserve meaning and voice. Return only the corrected text.\n"
+MODEL_WITH_PROMPT = '''from gruve.post import Model, Value, ask, prompt
+
+
+async def process(value: Value) -> Value:
+    model = Model("openai", "gpt-6-luna", effort="low", tier="priority")
+    instructions = prompt("system-prompt.md")
+    text = await ask(model, value.text or "", instructions=instructions)
     return value.with_text(text)
 '''
 
@@ -182,6 +192,9 @@ def from_processor(root, name):
 
 def owner_of(root, path):
     """Only show Apply for a file that is itself the complete runnable selection."""
+    if (path.name.endswith(".post.py") and os.access(path, os.X_OK)
+            and not (path.name == "main.post.py" and path.parent.parent == root)):
+        return str(checked(root, path).relative_to(root))
     name = path.relative_to(root).parts[0]
     try:
         if path.parent == root and not os.access(path, os.X_OK):
@@ -232,14 +245,20 @@ def related(root, doc, opened, *, testing=False):
     return result
 
 
-def race_files():
+def race_files(fallback=None):
     """A writable example. Both requests, the shared policy and the wiring are visible."""
+    if fallback is not None and (type(fallback) not in (int, float) or not .05 <= fallback <= 60):
+        raise ValueError("Choose a delay between 0.05 and 60 seconds.")
     entry = syntax.HEADER + """said = source()
 luna = node("luna.py", said)
 haiku = node("haiku.py", said)
-deliver = paste(luna, haiku, when="race")
-process = graph()
-""" + syntax.FOOTER
+"""
+    if fallback is None:
+        entry += 'deliver = paste(luna, haiku, when="race")\n'
+    else:
+        entry += 'original = node("original.py", said)\n'
+        entry += 'deliver = paste(luna, haiku, original, when="race")\n'
+    entry += "process = graph()\n" + syntax.FOOTER
 
     def candidate(settings):
         return f'''from gruve.post import Model, ask, prompt
@@ -250,65 +269,105 @@ async def process(v):
     return v.with_text(text).with_data(editor=model.name)
 '''
 
-    return {
+    sources = {
         "main.post.py": entry,
         "luna.py": candidate('Model("openai", "gpt-6-luna", tier="priority")'),
         "haiku.py": candidate('Model("anthropic", "claude-haiku-5-5")'),
         "clean.md": ("Clean up this dictated text. Fix punctuation and clear recognition errors. "
                      "Preserve the speaker’s meaning and tone. Return only the edited text.\n"),
     }
+    if fallback is not None:
+        sources["original.py"] = f'''import asyncio
 
 
-def make_folder(home, name, *, source=STARTER, race=False):
-    """Publish an entire new folder at once. Only its main.post.py is executable."""
-    import tempfile
-    from ..shape.filters import chain
-    from ..shape.filters.library import rename
-    from .files import validate_edits
-    if race:
-        sources = race_files()
-    else:
-        base = syntax.read(initial())
-        diagram, _ = insert(base.diagram, "edit.py", "said")
-        sources = {"main.post.py": base.write(diagram), "edit.py": source}
-    root = home.presets
-    with chain.lock(home, timeout=.5):
-        folder = library.destination(root, root, name)
-        with tempfile.TemporaryDirectory(dir=root, prefix=".studio-") as temp:
-            scratch = Path(temp)/"files"
-            scratch.mkdir(mode=0o700)
-            for filename, content in sources.items():
-                path = scratch/filename
-                path.write_text(content, encoding="utf-8")
-                path.chmod(0o700 if filename == "main.post.py" else 0o600)
-            validate_edits(scratch, scratch/"main.post.py", {})
-            rename(scratch, folder)
-    return from_processor(root, folder.name)
+async def process(value):
+    """Let the original words through if no model returns usable text in time."""
+    await asyncio.sleep({fallback!r})
+    return value.with_data(editor="original")
+'''
+    return sources
 
 
-def make_processor(home, name, *, use=None, folder=None, source=STARTER):
-    """Create the entry last. The recorder can never observe it without its function."""
-    root = home.presets
+def project_folder(root, parent, name):
     stem = name.removesuffix(".post.py").removesuffix(".py")
-    if not stem or stem.endswith(".post"):
+    if not stem or stem.endswith(".post") or len(stem.encode()) > 242:
         raise ValueError("Choose a name without the .post ending.")
-    entry = library.destination(root, root, stem + ".post.py")
+    library.destination(root, parent, stem + ".post.py")
+    return library.destination(root, parent, stem)
+
+
+def make_processor(home, name, *, use=None, folder=None, source=STARTER, race=False, fallback=None):
+    """Keep each new entry, its function and optional instructions together."""
+    root = home.presets
+    group = project_folder(root, folder or root, name)
+    entry = group / "main.post.py"
+    if race:
+        library.publish(home, group, entry, {group / key: text for key, text in race_files(fallback).items()})
+        doc = from_processor(root, owner_of(root, entry))
+        doc.focus = "luna"
+        return doc
     changes = {}
     if use is None:
-        function = library.destination(root, folder or root, stem + ".py")
-        changes[function] = (source, None)
+        function = group / "edit.py"
+        if source in (NEW_MODEL, MODEL_WITH_PROMPT):
+            source = MODEL_WITH_PROMPT
+            changes[group / "system-prompt.md"] = MODEL_PROMPT
+        elif source_files.paired_prompt(source):
+            changes[function.with_suffix(".md")] = MODEL_PROMPT
+        changes[function] = source
     else:
         function = checked(root, use)
         if function.suffix != ".py" or not callable_source(source_files.read(function)):
             raise ValueError("Choose a Python file with process(value) or transform(text).")
     base = syntax.read(initial())
-    diagram, key = insert(base.diagram, str(function.relative_to(root)), "said")
-    changes[entry] = (base.write(diagram), None)
-    library.save_many(home, changes, entry=entry)
+    diagram, key = insert(base.diagram, os.path.relpath(function, group), "said")
+    changes[entry] = base.write(diagram)
+    library.publish(home, group, entry, changes)
     doc = open_file(root, entry)
     doc.focus = key
-    doc.owner = entry.name
+    doc.owner = owner_of(root, entry)
     return doc
+
+
+def duplicate_processor(home, owner, name):
+    """Give a graph or a single-file cleanup its own saved functions and prompts."""
+    root = home.presets
+    old = direct_file(root, owner)
+    if old.suffix != ".py":
+        raise ValueError("Choose a Python post-processor with one entry file.")
+    group = project_folder(root, root, name)
+    entry = group / "main.post.py"
+    sources, stamps = source_bundle(root, old)
+    targets = {}
+    for path in sources:
+        if path == old and old.name.endswith(".post.py"):
+            target = entry
+        elif path.is_relative_to(old.parent):
+            target = group / path.relative_to(old.parent)
+        else:
+            target = group / "shared" / path.relative_to(root)
+        if target in targets.values():
+            raise ValueError("Two linked files would share a name. Rename one first.")
+        targets[path] = target
+    copies = {}
+    for path, text in sources.items():
+        target = targets[path]
+        if path.suffix == ".py":
+            raw = text.encode()
+            for ref in sorted(references(text), key=lambda r: r.start, reverse=True):
+                asset = targets[Path(os.path.abspath(path.parent / ref.path))]
+                link = os.path.relpath(asset, target.parent)
+                # Make the filename in older instructions(__file__) calls explicit.
+                literal = f"{ref.callee}(__file__, {link!r})" if ref.kind == "local" else repr(link)
+                raw = raw[:ref.start] + literal.encode() + raw[ref.end:]
+            text = raw.decode()
+        copies[target] = text
+    if targets[old] != entry:
+        base = syntax.read(initial())
+        diagram, _ = insert(base.diagram, targets[old].name, "said")
+        copies[entry] = base.write(diagram)
+    library.publish(home, group, entry, copies, originals=stamps)
+    return group.name
 
 
 def insertion_point(diagram, parent):
@@ -364,33 +423,18 @@ def example_copy(home, name, example="reading-card"):
     """Install an editable copy only when requested. The supplied example stays read-only."""
     if not re.fullmatch(r"[\w -]+", name):
         raise ValueError("Use a name with letters, numbers, spaces or dashes.")
-    import shutil
-    import tempfile
-    from ..shape.filters import chain
-    from ..shape.filters.library import rename
     root = home.presets
     if example not in DEMOS:
         raise ValueError("Choose a built-in example.")
     original = syntax.read((EXAMPLES / (example + ".post.py")).read_text())
     diagram = original.diagram
-    with chain.lock(home, timeout=.5):
-        folder = library.destination(root, root, name)
-        main = library.destination(root, root, name + ".post.py")
-        with tempfile.TemporaryDirectory(dir=root, prefix=".studio-") as temp:
-            scratch = Path(temp)
-            shutil.copytree(EXAMPLES / example, scratch / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
-            for part in (scratch / "scripts").glob("*.py"):
-                part.chmod(0o600)
-            for b in diagram.boxes:
-                if b.path:
-                    diagram = diagram.change(replace(b, path=name + "/" + Path(b.path).name))
-            file = scratch / "main"
-            file.write_text(original.write(diagram))
-            file.chmod(0o700)
-            rename(scratch / "scripts", folder)
-            try:
-                rename(file, main)
-            except BaseException:
-                rename(folder, scratch / "scripts")
-                raise
+    folder = project_folder(root, root, name)
+    main = folder / "main.post.py"
+    contents = {folder / p.name: p.read_text() for p in (EXAMPLES / example).iterdir()
+                if p.is_file() and not p.name.startswith(".")}
+    for b in diagram.boxes:
+        if b.path:
+            diagram = diagram.change(replace(b, path=Path(b.path).name))
+    contents[main] = original.write(diagram)
+    library.publish(home, folder, main, contents)
     return main
