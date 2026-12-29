@@ -7,6 +7,7 @@ import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { live } from './live.js';
+import { heading } from './surface-title.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -107,7 +108,7 @@ function update(message) {
     views.get(id).names = names;
   }
   listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
-  $('titles').replaceChildren(...message.shown.map(({ title }) => Object.assign(document.createElement('h1'), { textContent: title })));
+  $('titles').replaceChildren(...message.shown.map(surface => heading(surface)));
   for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
   live.point(pointed());
   $('welcome').classList.toggle('on', message.shown.every(s => !s.title && !s.scene.nodes.length));
@@ -135,6 +136,8 @@ function arrange() {
     const title = $('titles').children[i];
     title.style.transform = `translate(${all[i][0]}px, ${all[i][1]}px)`;
     title.classList.toggle('small', shown.length > 1);
+    // Beside another surface a heading wraps inside its own frame, so that the kind at its end stays in view.
+    title.style.maxWidth = shown.length > 1 ? `${all[i][2]}px` : '';
   });
   wake();
 }

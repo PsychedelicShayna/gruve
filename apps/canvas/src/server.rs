@@ -120,6 +120,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "palette.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
     "space.js" "text/javascript; charset=utf-8"
+    "surface-title.js" "text/javascript; charset=utf-8"
     "talk.js" "text/javascript; charset=utf-8"
     "voice.js" "text/javascript; charset=utf-8"
     "fonts/Figtree.ttf" "font/ttf"
@@ -434,6 +435,19 @@ mod tests {
         let page = include_str!("../web/index.html").to_owned() + include_str!("../web/style.css");
         for name in page.split('"').filter(|part| part.starts_with('/') && part.contains('.')) {
             assert!(FILES.iter().any(|(served, ..)| *served == &name[1..]), "{name} is not served");
+        }
+    }
+
+    #[test]
+    fn the_scripts_import_only_scripts_that_are_served() {
+        for (script, _, bytes) in FILES.iter().filter(|(name, ..)| name.ends_with(".js")) {
+            let text = std::str::from_utf8(bytes).unwrap();
+            for name in text.split("from './").skip(1).filter_map(|rest| rest.split('\'').next()) {
+                assert!(
+                    FILES.iter().any(|(served, ..)| *served == name),
+                    "{script} imports {name}, which is not served"
+                );
+            }
         }
     }
 }
