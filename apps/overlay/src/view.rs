@@ -557,13 +557,19 @@ impl View {
                 Some(status)
             }
             EarState::OpenLong => {
-                let mut status = StatusLine::new(Tone::Listening, "your turn");
-                status.hint = Some(note.to_owned()).filter(|note| !note.is_empty());
+                let mut status = StatusLine::new(Tone::Listening, "listening for your answer");
+                status.hint = Some(if note.is_empty() {
+                    "No wake name needed".to_owned()
+                } else {
+                    note.to_owned()
+                });
+                status.closes = self.window;
                 status.is_outlined = true;
                 Some(status)
             }
             EarState::OpenShort => {
-                let mut status = StatusLine::new(Tone::Listening, "anything else?");
+                let mut status = StatusLine::new(Tone::Listening, "short replies only")
+                    .with_hint("Say “explain” or start a new order with “Computer”");
                 status.closes = self.window;
                 Some(status)
             }

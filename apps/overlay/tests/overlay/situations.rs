@@ -58,8 +58,12 @@ fn it_says_whose_turn_it_is() {
     let knocking = r#"{"type":"ear","state":"knocking","until_ms":20000}"#;
     let knocked = r#"{"type":"ear","state":"knocked","until_ms":600000}"#;
 
-    assert_status(&[HELD, long], "your turn Nine letters.");
-    assert_status(&[short], "anything else?");
+    assert_status(&[HELD, long], "listening for your answer Nine letters.");
+    assert_status(&[long], "listening for your answer No wake name needed");
+    assert_status(
+        &[short],
+        "short replies only Say “explain” or start a new order with “Computer”",
+    );
     assert_status(&[knocking], "waiting for a pause");
     assert_status(
         &[HELD, knocked],
