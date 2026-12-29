@@ -260,8 +260,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                         caller.over(None);
                         self.end_call();
                     }
+                    // The voice is on already, but this window may have muted what it hears, and only this one can
+                    // be meant. How the other voice reads aloud stays as it is.
+                    Some(Action::Viewport("aloud")) => caller.page.tell(&json!({"type": "do", "what": "hear"})),
                     // They are talking already.
-                    Some(Action::Call | Action::Viewport("aloud")) | None => {}
+                    Some(Action::Call) | None => {}
                     Some(_) => drop(at_once(&self.hub, text, &[])),
                 }
             }

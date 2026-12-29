@@ -82,6 +82,8 @@ const DO = {
   light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
   // Whoever asks for the voice wants to hear it, so the mute of the button goes as well.
   aloud: () => { voice.turn(true); mute.set(false); notice('Voice on', 1500); },
+  // "Unmute", said in a live conversation: only the mute of the button goes, and reading aloud stays as it is set.
+  hear: () => { if (mute.on) { mute.set(false); notice('Voice on', 1500); } },
   // Whoever says "mute" to the live voice wants it to be quiet, and not to go on listening.
   silent: () => { if (live.state !== 'off') return live.hangUp(); voice.turn(false); notice('Voice off', 1500); },
   // A page that nobody looks at must not open the microphone.

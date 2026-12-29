@@ -42,7 +42,7 @@ The canvas then says what the assistant writes, sentence by sentence. It sounds 
 
 Click the microphone, press `Ctrl+Space` or say *talk to me*, and you can just talk, without sending anything. A second voice, NeoPi's live voice, listens and answers right away. It hands what there is to do to the assistant and tells you what comes of it. You can interrupt it. The button is filled for as long as the microphone is open, and swells with your voice. Another click, *hang up*, *mute* or *stop listening* closes the microphone.
 
-The loudspeaker in the dock mutes what you hear in this window, the reading voice and the live voice, and nothing else: the words are still written, a conversation stays open and the microphone keeps listening. The browser remembers it. The word *mute* does more: it turns reading aloud off and ends a live conversation. *Unmute* and *voice on* bring the sound back either way.
+The loudspeaker in the dock mutes what you hear in this window, the reading voice and the live voice, and nothing else: the words are still written, a conversation stays open and the microphone keeps listening. The browser remembers it. The word *mute* does more: it ends a live conversation, or turns reading aloud off when there is none. *Unmute* and *voice on* bring the sound back either way.
 
 ![The board fills while the live voice speaks](docs/live.png)
 
