@@ -2,6 +2,8 @@
 import { afterAll, beforeEach, expect, test } from 'bun:test';
 
 let timers = [], layers = [];
+let resized = null, observed = null;
+const rootStyle = new Map();
 const listeners = {}, stored = new Map();
 function element(tag = '') {
   const on = {}, classes = new Set(), attributes = new Map();
@@ -35,14 +37,16 @@ const clock = globalThis.setTimeout;
 afterAll(() => { globalThis.setTimeout = clock; });
 
 Object.assign(globalThis, {
-  document: { querySelectorAll: () => layers, getElementById: $, createElement: element, createElementNS: (_, tag) => element(tag), body: element('body'), activeElement: null, visibilityState: 'visible' },
+  document: { documentElement: { style: { setProperty: (name, value) => rootStyle.set(name, value) } }, querySelectorAll: () => layers, getElementById: $, createElement: element, createElementNS: (_, tag) => element(tag), body: element('body'), activeElement: null, visibilityState: 'visible' },
   localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) },
   addEventListener: (name, act) => { listeners[name] = act; },
   setTimeout: act => timers.push(act),
+  ResizeObserver: class { constructor(act) { resized = act; } observe(node) { observed = node; } },
 });
 
 const { controls, note, when, STOPS } = await import('./controls.js');
 let sent = [], accepts = true, noticed = [], held = 0;
+$('dock').offsetWidth = 56;
 controls.start({ send: message => accepts && Boolean(sent.push(message)), notice: text => noticed.push(text), hold: () => held++ });
 // The page has the dock in the row of the words. The sheet is built, and lies over the page.
 const dock = $('dock'), [sheet] = document.body.children, [scroller] = sheet.children;
@@ -177,6 +181,14 @@ test('the dock has the one button that opens the sheet, and more can join it', (
   expect([ran, button.getAttribute('aria-label'), button.classList.contains('on')]).toEqual([1, 'Unmute', true]);
   // A plain button has neither a state nor a word.
   expect([button.getAttribute('data-state'), button.getAttribute('data-says')]).toEqual([null, null]);
+});
+
+test('the dock says how wide it is, and again whenever a button or a word changes that', () => {
+  expect(observed).toBe(dock);
+  expect(rootStyle.get('--dock-width')).toBe('56px');
+  dock.offsetWidth = 188;
+  resized();
+  expect(rootStyle.get('--dock-width')).toBe('188px');
 });
 
 test('a button of the dock can say which of several states it is in, and a word beside its glyph', () => {

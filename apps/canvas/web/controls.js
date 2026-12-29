@@ -66,6 +66,10 @@ function build() {
   if (dock) return;
   // The dock stands in the row of the words and takes its room from it, so that it never lies on what is typed.
   dock = $('dock');
+  // It says how wide it is, for whatever must keep clear of it and does not stand in its row.
+  const measure = () => document.documentElement?.style.setProperty('--dock-width', `${dock.offsetWidth || 0}px`);
+  if (globalThis.ResizeObserver) new ResizeObserver(measure).observe(dock);
+  measure();
   // The sheet keeps its round corners while what is in it scrolls.
   scroller = h('div', { class: 'controls-scroll', tabindex: -1 });
   sheet = h('aside', { id: 'controls', role: 'dialog', 'aria-label': 'Settings', 'data-keeps-focus': true }, scroller);
