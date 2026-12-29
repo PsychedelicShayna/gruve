@@ -813,6 +813,32 @@ async fn a_live_conversation_shows_what_both_say_and_paints() {
 }
 
 #[tokio::test]
+async fn live_words_are_for_the_canvas_they_were_said_to() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    let other =
+        || crate::library::Opened { id: "other".into(), stage: Default::default(), file: None, lock: None, tag: None };
+    actor.greet().await;
+    let _call = call_up(&assistant, &mut actor).await;
+    actor.transcript("user", 1, "Put hello on a board", true).await;
+    see(&mut viewport, "heard").await;
+    // Another canvas is opened before the live voice hands the words over.
+    hub.switch(other()).unwrap();
+    actor.delegate("Put hello on a board").await;
+    let (report, failed) = actor.call_tool(PAINT, serde_json::from_str(EDITS).unwrap()).await;
+    assert!(failed && report.contains("another canvas"), "{report}");
+    assert!(hub.stage().surfaces.is_empty());
+    // What the person says next is for the canvas that is open, also while the first words are still being answered.
+    actor.transcript("user", 3, "Put it here", true).await;
+    see(&mut viewport, "heard").await;
+    actor.delegate("Put it here").await;
+    let (report, failed) = actor.call_tool(PAINT, serde_json::from_str(EDITS).unwrap()).await;
+    assert!(!failed, "{report}");
+    assert_eq!(hub.stage().surfaces[0].things.len(), 1);
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
 async fn live_words_learn_what_they_are_about_before_they_change_it() {
     let (hub, assistant, mut actor, mut viewport) = start();
     actor.greet().await;
