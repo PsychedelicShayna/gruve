@@ -37,7 +37,9 @@ export async function run(file, args = [], { env = {}, until = null, timeout = 5
     stderr: 'pipe',
   });
   const errors = new Response(child.stderr).text();
-  const timer = setTimeout(() => child.kill(), timeout);
+  // Not setTimeout: the tests of the page run in the same process and put their own clock in its place.
+  let ended = false;
+  Bun.sleep(timeout).then(() => ended || child.kill());
   const lines = [], problems = [];
   const take = text => {
     const problem = wrong(text);
@@ -61,6 +63,6 @@ export async function run(file, args = [], { env = {}, until = null, timeout = 5
   // What a stopped source was still writing is no line.
   if (rest && !stopped) take(rest);
   const code = await child.exited;
-  clearTimeout(timer);
+  ended = true;
   return { lines, problems, code, errors: await errors, stopped };
 }
