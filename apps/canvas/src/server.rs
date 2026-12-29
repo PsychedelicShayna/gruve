@@ -73,6 +73,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/say", post(say))
         .route("/guide", get(guide))
         .merge(crate::library::routes())
+        .merge(crate::navigation::routes())
         .merge(crate::assets::routes())
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
@@ -141,6 +142,8 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "home.css" "text/css; charset=utf-8"
     "home.js" "text/javascript; charset=utf-8"
     "laser.js" "text/javascript; charset=utf-8"
+    "navigation.css" "text/css; charset=utf-8"
+    "navigation.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
     "models.js" "text/javascript; charset=utf-8"

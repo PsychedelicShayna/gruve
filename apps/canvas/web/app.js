@@ -27,6 +27,7 @@ import { laser } from './laser.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
 import { home } from './home.js';
+import { navigation } from './navigation.js';
 import { selectionExport } from './selection-export.js';
 
 const $ = id => document.getElementById(id);
@@ -110,6 +111,8 @@ const DO = {
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
   home: () => home.show(),
   'no-home': () => home.leave(),
+  switcher: () => { if (document.visibilityState === 'visible') navigation.open(); },
+  'no-switcher': () => navigation.close(),
   // Words from elsewhere reach every page, and only the one the person looks at opens.
   settings: () => { if (document.visibilityState === 'visible') controls.open(); },
   'no-settings': () => controls.close(),
@@ -123,7 +126,7 @@ const DO = {
 /** Returns whether there is a connection to send it on, and `'here'` for words that the page carried out itself. */
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
-  if (message.type === 'say' && home.said(message.text)) return 'here';
+  if (message.type === 'say' && (home.said(message.text) || navigation.said(message.text))) return 'here';
   // Which canvas this is about, in case another one is opened before it arrives. An answer to an order names its own.
   socket.send(JSON.stringify({ doc, ...message }));
   return true;
@@ -153,6 +156,7 @@ function update(message) {
   }
   doc = message.doc;
   home.stage(message);
+  navigation.stage(message);
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
   pictures.see(message, views);
@@ -266,7 +270,7 @@ tools.register('move', handleTool(moveTool({ send, point: held => point(held), c
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
 laser.start({ tools, send, say: notice, wake, cursor, hold: on => talk.gesture(on), still: () => still.matches, view: id => views.get(id) });
 // What has no button of its own is a row of the settings. After the tools are there, which the rows ask how they stand.
-for (const row of canvasRows({ tools, pictures, laser, home })) controls.row(row);
+for (const row of canvasRows({ tools, pictures, laser, home, switcher: navigation.button })) controls.row(row);
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
 canvas.addEventListener('mousedown', event => event.preventDefault());
@@ -412,6 +416,7 @@ addEventListener('keydown', event => {
 
 mute.start();
 home.start({ notice, wait: talk.wait });
+navigation.start({ notice, wait: talk.wait, left: () => edited(''), open: id => home.open(id), home: () => home.show(), show: id => { if (send({ type: 'show', surfaces: [id] })) edited(''); } });
 controls.start({ send, notice, hold: () => talk.hold() });
 controls.section(permissions.section);
 models.start({ send, notice });

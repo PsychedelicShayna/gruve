@@ -662,9 +662,11 @@ test('the laser and Home are rows of the Canvas part, which makes way for them a
   // The pointer as `laser.js` gives it to a dock: what its button does and how it stands.
   const laser = { button: { run: () => { did.push(['laser', controls.isOpen]); pointing = !pointing; }, state: () => ({ on: pointing, label: pointing ? 'Put the laser pointer away' : 'Laser pointer' }) } };
   const home = { show: () => did.push(['home', controls.isOpen]) };
-  const made = canvasRows({ tools: { active: null, toggle() {} }, pictures: { close() {}, choose() {} }, laser, home });
-  expect(made.map(row => row.id)).toEqual(['connect', 'export', 'laser', 'home']);
-  // The names of the other tests' rows are taken, so these two come under their own.
+  let places = 1;
+  const switcher = { run: () => did.push(['switcher', controls.isOpen]), state: () => ({ on: false, hidden: places < 2 }) };
+  const made = canvasRows({ tools: { active: null, toggle() {} }, pictures: { close() {}, choose() {} }, laser, home, switcher });
+  expect(made.map(row => row.id)).toEqual(['connect', 'export', 'laser', 'home', 'switcher']);
+  // The names of the other tests' rows are taken, so these come under their own.
   for (const row of made.slice(2)) controls.row({ ...row, id: `real-${row.id}` });
   controls.open({ section: 'canvas' });
   const canvas = part('canvas'), row = id => canvas.body.children.find(one => one.getAttribute('data-row') === `real-${id}`);
@@ -681,6 +683,14 @@ test('the laser and Home are rows of the Canvas part, which makes way for them a
   controls.open({ section: 'canvas' });
   row('home').tell('click');
   expect([did.at(-1), controls.isOpen, document.activeElement]).toEqual([['home', false], false, words]);
+  // The switcher is a row only when there is somewhere to go, and it too opens after the sheet has gone.
+  controls.open({ section: 'canvas' });
+  expect(row('switcher').hidden).toBe(true);
+  places = 2;
+  controls.refresh();
+  expect([row('switcher').hidden, row('switcher').children.map(text => text.textContent)]).toEqual([false, ['Switcher', 'Where you can go from here · Alt+Down or say "switcher"']]);
+  row('switcher').tell('click');
+  expect([did.at(-1), controls.isOpen]).toEqual([['switcher', false], false]);
 });
 
 test('Permissions is a folded part above Runtime, whose line says how it stands, and Tab goes through what is open in it', async () => {
