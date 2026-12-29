@@ -1694,6 +1694,27 @@ async fn an_early_turn_that_fails_says_nothing_and_the_final_words_come_back_who
 }
 
 #[tokio::test]
+async fn an_early_turn_that_fails_while_the_one_before_is_still_being_stopped_says_nothing() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello");
+    let first = canvas.actor.receive().await;
+    canvas.withdraw(1);
+    let stop = canvas.actor.receive().await;
+    assert_eq!(stop["type"], "abort_and_restore_queue");
+    canvas.arm(2, "Put hello on a board");
+    let second = canvas.actor.receive().await;
+    // The assistant has not said yet that it stopped, and the next turn already ends badly.
+    let failure = json!({"type": "prompt_result", "id": second["id"], "status": "error", "error": {"message": "No"}});
+    canvas.actor.send(failure).await;
+    settle().await;
+    assert!(canvas.seen().is_empty());
+    canvas.actor.send(json!({"type": "response", "id": stop["id"], "success": true, "data": {}})).await;
+    canvas.actor.send(json!({"type": "prompt_result", "id": first["id"], "status": "aborted"})).await;
+    canvas.send(2, "Put hello on a board");
+    canvas.delivered_once("Put hello on a board").await;
+}
+
+#[tokio::test]
 async fn confirmed_words_come_back_if_the_assistant_is_lost_before_it_heard_them() {
     let mut canvas = prepare(READY, early::PATIENCE).await;
     let at_a = [Pointed { surface: "s".into(), id: "a".into(), part: None }];
@@ -1785,6 +1806,18 @@ async fn an_early_turn_goes_with_its_viewport_and_with_a_live_conversation() {
     canvas.arm(3, "Put hello on a board");
     canvas.actor.hears_nothing().await;
     assert!(canvas.seen().is_empty() && canvas.hub.stage().surfaces.is_empty());
+}
+
+#[tokio::test]
+async fn words_from_a_live_conversation_drop_what_was_prepared() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    // They can still come when the call is over, and then they are in the same answer as the early words.
+    canvas.actor.delegate("Put hello on a board").await;
+    canvas.dropped(&early, &["one"]).await;
+    assert!(canvas.hub.stage().surfaces.is_empty());
 }
 
 #[tokio::test]

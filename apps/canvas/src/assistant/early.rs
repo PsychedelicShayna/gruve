@@ -409,16 +409,24 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 return Some(event);
             }
             Event::Live(_) => return Some(event),
+            // Words from a live conversation are in the same answer now, and nothing tells the two apart.
+            Event::Spoken { .. } => {
+                self.drop_early(Why::Live);
+                return Some(event);
+            }
             _ => {}
         }
-        if let Some(why) = self.gate.draining {
+        // How the turn that is held ended is its own, also while an earlier one is still being stopped.
+        let own = |turn: &Turn| matches!(event, Event::Answered { prompt, .. } if prompt == Some(turn.prompt));
+        let ends_held = self.gate.turn.as_ref().is_some_and(own);
+        if let Some(why) = self.gate.draining.filter(|_| !ends_held) {
             return match event {
                 // A call always waits for an answer, also one that comes too late.
                 Event::Call { id, .. } => {
                     self.refuse_early(id, why);
                     None
                 }
-                Event::Answered { .. } | Event::Spoken { .. } => Some(event),
+                Event::Answered { .. } => Some(event),
                 _ => None,
             };
         }
@@ -427,11 +435,6 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return Some(event).filter(|event| !matches!(event, Event::Cancelled { .. }));
         };
         match event {
-            // Words from a live conversation are in the same answer now, and nothing tells the two apart.
-            Event::Spoken { .. } => {
-                self.drop_early(Why::Live);
-                return Some(event);
-            }
             Event::Answered { prompt, ref problem, dropped } if prompt == Some(turn.prompt) => {
                 turn.done = true;
                 if problem.is_some() || dropped {
