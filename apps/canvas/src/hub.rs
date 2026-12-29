@@ -31,6 +31,8 @@ pub struct Hub {
     library: Arc<Library>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// What the person drew with the laser pointer and the assistant has not heard of. No part of the canvas either.
+    pub marks: crate::laser::Marks,
     /// Where pictures are kept, once someone said so. They follow the document that is open.
     pictures: OnceLock<&'static Assets>,
 }
@@ -262,6 +264,7 @@ impl Hub {
             viewports: broadcast::channel(64).0,
             library,
             sight: Default::default(),
+            marks: Default::default(),
             pictures: OnceLock::new(),
         }
     }
@@ -320,6 +323,8 @@ impl Hub {
             pictures.turn_to(state.file.as_deref().map(assets::folder_of));
         }
         self.sight.forget();
+        // What was drawn with the laser pointer was drawn on the canvas that is put away, and is gone with it.
+        crate::laser::wipe(self);
         self.tell_stage(&mut state);
         Ok(())
     }
@@ -498,6 +503,13 @@ impl Hub {
 
     /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
+        self.marks.forget().into_iter().for_each(|again| self.tell(again));
+        self.describe_anew();
+    }
+
+    /// For an assistant that wants everything in view described and has missed nothing: a stroke of the laser pointer
+    /// is something that happened, and it stays told.
+    pub fn describe_anew(&self) {
         self.sight.forget();
         self.state().known = None;
     }

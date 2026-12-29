@@ -214,6 +214,11 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
     let moved = match action {
         Action::Undo => hub.step(true),
         Action::Redo => hub.step(false),
+        // Here and now, or the words that follow would still carry the strokes, and without a page they would stay.
+        Action::Viewport("wipe-laser") => {
+            crate::laser::wipe(hub);
+            true
+        }
         Action::Viewport(what) => {
             // During a live conversation "mute" is meant for that one, whichever window has it, and none changes how it
             // reads aloud. Otherwise this comes before what follows, or a page that has just ended its call would take it
@@ -628,6 +633,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
         news.extend(self.hub.sight.news(&stage, view));
+        news.extend(crate::laser::tell(&self.hub, &stage, view));
         for Pointed { surface, id, part } in pointed {
             let thing = stage.surface(surface).and_then(|s| s.thing(id));
             let known = |thing: &&Thing| match part {
@@ -1014,7 +1020,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
                 if self.untold.is_some() {
                     // Then this says how everything in view is now, and not only what changed.
-                    self.hub.forget_known();
+                    self.hub.describe_anew();
                 }
                 let context = self.catch_up();
                 match named {

@@ -132,6 +132,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "images.js" "text/javascript; charset=utf-8"
     "home.css" "text/css; charset=utf-8"
     "home.js" "text/javascript; charset=utf-8"
+    "laser.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
     "move-tool.js" "text/javascript; charset=utf-8"
@@ -168,7 +169,7 @@ async fn edit(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
 /// The canvas in the words the assistant gets.
 async fn look(State(app): State<Arc<App>>) -> String {
     let stage = app.hub.stage();
-    stage.describe() + &app.hub.sight.look(&stage, &stage.shown)
+    stage.describe() + &app.hub.sight.look(&stage, &stage.shown) + &app.hub.marks.look(&stage, &stage.shown)
 }
 
 /// Words from somewhere else than a viewport, such as a dictation program.
@@ -232,6 +233,8 @@ enum FromViewport {
     Point {
         pointed: Vec<Pointed>,
     },
+    /// A stroke of the laser pointer, or all of them taken back.
+    Laser(crate::laser::Sent),
     /// An answer to the question that is shown, or a change of what the assistant may do.
     Permit(permissions::Request),
     /// It changes settings. With an `id` it is told what came of it, in a message of its own that names the `id`.
@@ -387,6 +390,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             | FromViewport::Redo
             | FromViewport::Show { .. }
             | FromViewport::Point { .. }
+            | FromViewport::Laser(_)
     );
     if acts && meant.is_some_and(|doc| doc != app.hub.doc().0) {
         if let FromViewport::Say(utterance) = &message {
@@ -439,6 +443,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         }
         FromViewport::HangUp { call } => assistant()?.hang_up(back.clone(), Some(call)),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
+        FromViewport::Laser(sent) => crate::laser::hear(&app.hub, sent)?,
         FromViewport::Permit(request) => app.authority.request(request),
         FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
             (Ok(mut settings), Some(id)) => {
@@ -607,6 +612,77 @@ mod tests {
             seen.ends_with("\nOn `s` the person sees none of its things, only an empty part of it. Out of view: #1."),
             "{seen}"
         );
+    }
+
+    #[test]
+    fn a_stroke_of_the_laser_pointer_is_shown_to_every_page_and_changes_nothing() {
+        let app = app();
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+        let ((one, _own), (other, _others)) = (Page::new(), Page::new());
+        for page in [&one, &other] {
+            app.pages.uses(page);
+        }
+        let (before, mut all) = (app.hub.stage().describe(), app.hub.watch().1);
+        let stroke =
+            json!({"type": "laser", "id": "k1", "surface": "s", "color": "rose", "zoom": 2, "points": [[1, 2]]});
+        handle(&app, &stroke.to_string(), &mut None, &Arc::default(), &one).unwrap();
+        let shown: Value = serde_json::from_str(&all.try_recv().unwrap()).unwrap();
+        assert_eq!(
+            (&shown["type"], &shown["stroke"]["id"], &shown["reads"]),
+            (&json!("laser"), &json!("k1"), &json!("Pink: at #1"))
+        );
+        // Drawing is using that window, and it is no change to the canvas: nothing to save and nothing to undo.
+        assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&one)));
+        assert_eq!(app.hub.stage().describe(), before);
+        // Whoever looks reads what waits for the assistant, and taking it back leaves nothing.
+        assert!(app.hub.marks.look(&app.hub.stage(), &["s".to_owned()]).contains("1. pink: a point at #1 `a`."));
+        handle(&app, &json!({"type": "laser", "wipe": true}).to_string(), &mut None, &Arc::default(), &one).unwrap();
+        let gone: Value = serde_json::from_str(&all.try_recv().unwrap()).unwrap();
+        assert_eq!((&gone["gone"], &gone["wiped"]), (&json!(["k1"]), &json!(true)));
+        assert!(app.hub.marks.look(&app.hub.stage(), &["s".to_owned()]).is_empty());
+        let wrong =
+            json!({"type": "laser", "id": "k2", "surface": "s", "color": "black", "zoom": 1, "points": [[1, 2]]});
+        assert!(handle(&app, &wrong.to_string(), &mut None, &Arc::default(), &one).is_err());
+        // The last thing that can be undone is still the card.
+        assert!(app.hub.step(true) && !app.hub.stage().describe().contains("Form"));
+    }
+
+    #[test]
+    fn strokes_of_the_laser_pointer_stay_with_the_canvas_they_were_drawn_on_and_ask_nothing() {
+        use crate::permissions::{Decision, Operation};
+        let app = app();
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+        let (page, _own) = Page::new();
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        // Also when the assistant may not paint: a stroke is the person's, and telling of it is no call of a tool.
+        send(json!({"type": "permit", "do": "grant", "kind": "paint", "level": "deny"})).unwrap();
+        assert_eq!(app.authority.authorize(Operation::Paint, "s"), Decision::Deny);
+        let mut all = app.hub.watch().1;
+        let stroke = |doc: &str, id: &str| json!({"type": "laser", "doc": doc, "id": id, "surface": "s", "color": "rose", "zoom": 2, "points": [[1, 2]]});
+        let view = ["s".to_owned()];
+        send(stroke("main", "k1")).unwrap();
+        assert!(app.hub.marks.waiting(&view));
+        // Another canvas, with a surface of the same name.
+        let stage = crate::stage::tests::stage(json!([{"op": "open", "surface": "s", "module": "board"}]));
+        let other = crate::library::Opened { id: "other".into(), stage, file: None, lock: None, tag: None };
+        app.hub.switch(other).unwrap();
+        assert!(!app.hub.marks.waiting(&view));
+        assert!(app.hub.marks.look(&app.hub.stage(), &view).is_empty());
+        assert!(app.hub.marks.last(&app.hub.stage()).is_none());
+        // Every page hears that they are gone, before it hears of the other canvas, and nobody is asked anything.
+        let told: Vec<Value> =
+            std::iter::from_fn(|| all.try_recv().ok()).map(|told| serde_json::from_str(&told).unwrap()).collect();
+        let wiped = told.iter().position(|told| told["wiped"] == json!(true)).unwrap();
+        let opened = told.iter().position(|told| told["type"] == "stage" && told["doc"] == "other").unwrap();
+        assert_eq!(told[wiped]["gone"], json!(["k1"]));
+        assert!(wiped < opened && told.iter().all(|told| told["type"] != "ask"), "{told:?}");
+        // A window that still shows the canvas that was put away draws on nothing.
+        send(stroke("main", "k2")).unwrap_err();
+        assert!(!app.hub.marks.waiting(&view));
+        send(stroke("other", "k3")).unwrap();
+        assert!(app.hub.marks.waiting(&view));
     }
 
     #[test]
