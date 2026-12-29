@@ -1,7 +1,8 @@
 """Local files and the callable library live in different, always reachable tabs."""
+import json
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QMimeData, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QLineEdit, QMenu, QStackedWidget, QTreeWidget, QTreeWidgetItem, QWidget,
@@ -56,8 +57,12 @@ def icon(kind):
     return QIcon(pixmap)
 
 
+SELECTION = "application/x-gruve-library-selection"
+
+
 class Tree(QTreeWidget):
     moved = Signal(object, object)
+    extending = False
 
     def __init__(self, title):
         super().__init__()
@@ -72,33 +77,52 @@ class Tree(QTreeWidget):
         self.setMinimumWidth(80)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
 
+    def selection(self):
+        return tuple(item.entry for item in self.selectedItems() if hasattr(item, "entry"))
+
+    def mouseReleaseEvent(self, event):
+        self.extending = bool(event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier))
+        try:
+            super().mouseReleaseEvent(event)
+        finally:
+            self.extending = False
+
     def startDrag(self, _):
         item = self.currentItem()
-        if not item or not getattr(item, "entry", None) or not item.entry.stamp:
+        selected = self.selection()
+        if not item or not selected or any(not e.stamp or e.kind in ("Protected", "Link") for e in selected):
             return
         drag = QDrag(self)
         payload = QMimeData()
-        payload.setData(MIME, str(item.entry.path).encode())
+        if len(selected) == 1:
+            payload.setData(MIME, str(selected[0].path).encode())
+        else:
+            payload.setData(SELECTION, json.dumps([str(e.path) for e in selected]).encode())
         drag.setMimeData(payload)
         drag.setPixmap(self.viewport().grab(self.visualItemRect(item)))
         drag.exec(Qt.CopyAction | Qt.MoveAction, Qt.CopyAction)
 
     def dragEnterEvent(self, event):
-        if event.source() is self and event.mimeData().hasFormat(MIME):
+        if event.source() is self and any(event.mimeData().hasFormat(kind) for kind in (MIME, SELECTION)):
             event.acceptProposedAction()
 
     dragMoveEvent = dragEnterEvent
 
     def dropEvent(self, event):
-        if event.source() is not self or not event.mimeData().hasFormat(MIME):
+        if event.source() is not self:
             return
         target = self.itemAt(event.position().toPoint())
         if target and not getattr(target, "folder", None):
             target = target.parent()
-        old = Path(bytes(event.mimeData().data(MIME)).decode())
         folder = getattr(target, "folder", self.root)
-        if folder and folder != old.parent and old != folder and old in self.items:
-            self.moved.emit(self.items[old].entry, folder / old.name)
+        if event.mimeData().hasFormat(SELECTION):
+            paths = [Path(p) for p in json.loads(bytes(event.mimeData().data(SELECTION)))]
+        elif event.mimeData().hasFormat(MIME):
+            paths = [Path(bytes(event.mimeData().data(MIME)).decode())]
+        else:
+            return
+        if folder and all(p in self.items for p in paths):
+            self.moved.emit(tuple(self.items[p].entry for p in paths), folder)
         event.acceptProposedAction()
 
 
@@ -144,6 +168,8 @@ class Sidebar(QFrame):
         column.addLayout(line((self.search, 1), self.refresh, gap=2))
         self.tree = Tree("Post-processor files")
         self.tree.root = self.root
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tree.setToolTip("Shift selects a range. Ctrl selects individual files. Drag the selection into a folder.")
         self.tree.setDragDropMode(QAbstractItemView.DragDrop)
         self.tree.setDefaultDropAction(Qt.CopyAction)
         self.tree.setDragEnabled(True)
@@ -202,6 +228,10 @@ class Sidebar(QFrame):
                 item.folder = path
                 item.setExpanded(path in opened or title != path.name)
             tree.items[path] = item
+        if active in tree.items:
+            for ancestor in active.parents:
+                if ancestor in tree.items:
+                    tree.items[ancestor].setExpanded(True)
         root.setExpanded(True)
         self.filter(self.search.text())
         self.reveal(prev)
@@ -213,7 +243,7 @@ class Sidebar(QFrame):
     def reveal(self, path):
         item = self.tree.items.get(path, self.tree.items.get(self.root))
         if item:
-            self.tree.setCurrentItem(item)
+            self.tree.setCurrentItem(item, 0, QItemSelectionModel.ClearAndSelect)
             self.tree.scrollToItem(item)
 
     def filter(self, query):
@@ -228,16 +258,28 @@ class Sidebar(QFrame):
                 item.setExpanded(True)
 
     def activated(self, item, *_, browse=False):
+        if len(self.tree.selectedItems()) > 1 or self.tree.extending:
+            return
         if item and hasattr(item, "entry") and not item.entry.folder:
             self.action.emit("browse" if browse else "open", item.entry.path)
 
     def context_menu(self, point):
         tree = self.tree
         if point is not None:
-            tree.setCurrentItem(tree.itemAt(point))
+            hit = tree.itemAt(point)
+            if not hit or not hit.isSelected():
+                tree.setCurrentItem(hit, 0, QItemSelectionModel.ClearAndSelect)
         item = tree.currentItem()
         entry = getattr(item, "entry", None)
         menu = QMenu(self)
+        selected = tree.selection()
+        if len(selected) > 1:
+            action = menu.addAction(f"Move {len(selected)} items to…")
+            action.setEnabled(all(e.stamp and e.kind not in ("Link", "Protected") for e in selected))
+            action.triggered.connect(lambda: self.action.emit("choose-folder", selected))
+            menu.setAttribute(Qt.WA_DeleteOnClose)
+            menu.popup(tree.viewport().mapToGlobal(point if point is not None else tree.visualItemRect(item).bottomLeft()))
+            return
         if entry and not entry.stamp:
             menu.addAction("Open draft").triggered.connect(lambda: self.action.emit("open", entry.path))
             menu.setAttribute(Qt.WA_DeleteOnClose)

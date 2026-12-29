@@ -12,7 +12,15 @@ def delivery_name(method):
 
 
 def pipeline_name(name):
-    return name or "Processing off"
+    if not name:
+        return "Processing off"
+    if name.endswith("/main.post.py"):
+        return name.removesuffix("/main.post.py")
+    if name.endswith(".post.py"):
+        folder, _, stem = name.removesuffix(".post.py").rpartition("/")
+        if folder and folder.rsplit("/", 1)[-1] == stem:
+            return folder
+    return name.removesuffix(".post.py")
 
 
 def listener_busy(data):

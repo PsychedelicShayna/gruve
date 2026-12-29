@@ -177,32 +177,45 @@ class Actions:
     def move_entry(self, action, data):
         if any(doc.dirty for doc in self.docs.values()):
             raise ValueError("Save the open drafts before moving files and updating their links.")
-        if action == "move":
-            entry, target = data
-        else:
+        if action == "rename":
             entry = self.sidebar.tree.items[data].entry
-            if action == "rename":
-                name, ok = QInputDialog.getText(self, "Rename", "New name", text=data.name)
-                if not ok:
-                    return
-                target = library.destination(self.root, data.parent, name)
+            name, ok = QInputDialog.getText(self, "Rename", "New name", text=data.name)
+            if not ok or name == data.name:
+                return
+            target = library.destination(self.root, data.parent, name)
+            changes = [(data, target, entry.stamp)]
+        else:
+            if action == "move":
+                selected, folder = data
             else:
-                folders = [self.root] + [e.path for e in self.items if e.folder and not e.path.is_relative_to(data)]
-                titles = ["presets" if p == self.root else str(p.relative_to(self.root)) for p in folders]
-                choice, ok = QInputDialog.getItem(self, "Move a file", "Destination folder", titles, editable=False)
+                selected = data if isinstance(data, tuple) else (self.sidebar.tree.items[data].entry,)
+                folder = None
+            # A selected folder carries all of its children, even if Shift also selected them.
+            parents = {e.path for e in selected if e.folder}
+            selected = [e for e in selected if parents.isdisjoint(e.path.parents)]
+            if folder is None:
+                folders = [self.root] + [e.path for e in self.items if e.folder and e.path not in parents
+                                         and parents.isdisjoint(e.path.parents)]
+                titles = ["presets" if p == self.root else "presets/" + str(p.relative_to(self.root)) for p in folders]
+                choice, ok = QInputDialog.getItem(self, "Move files", "Destination folder", titles, editable=False)
                 if not ok:
                     return
-                target = folders[titles.index(choice)] / data.name
-        previous = entry.path
-        if target == previous:
+                folder = folders[titles.index(choice)]
+            changes = [(e.path, folder / e.path.name, e.stamp) for e in selected if e.path.parent != folder]
+        if not changes:
             return
-        body = ("Move to presets/" + str(target.relative_to(self.root)) + "?\n\n"
-                "GRUVE updates literal node and prompt paths in Python. Check custom paths yourself.")
-        if not entry.folder and entry.stamp[2] & 0o111:
-            body += "\nMoving an executable can also change what its folder runs."
-        if not self.confirm("Move " + previous.name, body):
+        previous, target, _ = changes[0]
+        label = previous.name if len(changes) == 1 else f"{len(changes)} items"
+        location = target if len(changes) == 1 else target.parent
+        body = (f"Move {label} to {location.relative_to(self.root.parent)}?\n\n"
+                "Links in node() and prompt() update together. Check paths built by custom Python.")
+        if any(stamp[2] & 0o111 and not src.is_dir() and not src.name.endswith(".post.py")
+               for src, _, stamp in changes):
+            body += "\nMoving an executable can change what its folder runs."
+        if not self.confirm("Move " + label, body):
             return
         home = self.home
+        paths = {old: new for old, new, _ in changes}
         self.busy = True
         self.source.code.setEnabled(False)
         self.page.setEnabled(False)
@@ -213,20 +226,19 @@ class Actions:
             self.docs.clear()
             self.trail.clear()
             self.doc = self.last_graph = None
+            self.sidebar.search.clear()
             self.refresh()
             if doc is None:
                 self.create_processor()
-            elif doc.path.is_relative_to(previous):
-                self.open_path(target / doc.path.relative_to(previous))
-            elif doc.path.is_relative_to(self.root) and doc.path.is_file():
-                self.open_path(doc.path)
+            elif doc.path.is_relative_to(self.root):
+                self.open_path(library.translated(doc.path, paths))
             else:
                 self.open_processor(self.active)
             self.sidebar.reveal(target)
             self.session.saved.emit()
-            self.shell.notify(f"Moved {previous.name}   ·   Updated {count} linked file{'s' if count != 1 else ''}")
+            self.shell.notify(f"Moved {label}   ·   Updated {count} linked file{'s' if count != 1 else ''}")
 
-        self.run(lambda: library.move(home, previous, target, entry.stamp), lambda count: self.safe(lambda: done(count)),
+        self.run(lambda: library.move_many(home, changes), lambda count: self.safe(lambda: done(count)),
                  finally_=self.finished, finish_on_close=True)
 
     def create_processor(self, *, use=None, folder=None):

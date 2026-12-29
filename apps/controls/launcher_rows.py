@@ -152,7 +152,8 @@ class PaintRow(QStyledItemDelegate):
             write(p, QRectF(right - wide, low, wide, 20), item.note, MUTED, 12, 400, Qt.AlignRight)
             right -= wide + 12
         badges = sum(badge_width(text) + 7 for text, _ in item.marks)
-        used = write(p, QRectF(left, top, max(40, right - left - badges - 6), 21), item.name, INK, 16, 500)
+        used = write(p, QRectF(left, top, max(40, right - left - badges - 6), 21),
+                     pipeline_name(item.name), INK, 16, 500)
         x = left + used + 10
         for text, color in item.marks:
             x += badge(p, x, top + 1, text, color) + 7
@@ -229,6 +230,7 @@ class Rows(QListWidget):
             if isinstance(row, str):
                 item.setFlags(Qt.NoItemFlags)
             else:
+                item.setToolTip(row.name)
                 first = index if first is None else first
                 pick = index if row.name == keep else pick
             self.addItem(item)

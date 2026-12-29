@@ -97,7 +97,7 @@ class Studio(Actions, Owner):
         self.assist_button.setCheckable(True)
         self.assist_button.setToolTip("Ask a model to edit this file or the whole graph")
         self.file_menu = Button("•••", self.document_menu, name="Document actions")
-        content.addLayout(line(self.prev, (self.heading, 1), self.tabs, self.tag, self.assist_button, self.save_button,
+        content.addLayout(line(self.prev, self.tabs, (self.heading, 1), self.tag, self.save_button,
                                self.apply_button, self.file_menu, gap=7))
 
         self.graph_tab = Button("Graph", lambda: self.layout_mode("graph"))
@@ -109,18 +109,17 @@ class Studio(Actions, Owner):
         self.redo = Button("↷", lambda: self.undo_edit(True), name="Redo graph change")
         self.undo.setToolTip("Undo graph change")
         self.redo.setToolTip("Redo graph change")
-        self.arrange = Button("Arrange", self.arrange_nodes)
-        self.arrange.setToolTip("Lay out branches from left to right")
-        self.fit = Button("Fit", lambda: self.canvas.fit(), name="Fit graph")
-        self.test = Button("Test", self.toggle)
+        self.view = Button("Layout ▾", self.layout_menu, name="Graph layout")
+        self.view.setToolTip("Fit the graph or arrange branches")
+        self.test = Button("Test panel", self.toggle)
         for button in (self.graph_tab, self.code_tab, self.split_tab, self.test):
             button.setCheckable(True)
         self.test.setChecked(True)
         self.context = label("", 13, MUTED)
         self.context.setMinimumWidth(1)
         self.context.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        content.addLayout(line(self.graph_tab, self.split_tab, self.code_tab, (self.context, 1), self.make,
-                               self.add, self.undo, self.redo, self.arrange, self.fit, self.test, gap=5))
+        content.addLayout(line(self.graph_tab, self.code_tab, self.split_tab, self.view, (self.context, 1),
+                               self.make, self.undo, self.redo, self.add, self.assist_button, self.test, gap=5))
 
         self.vertical = QSplitter(Qt.Vertical)
         self.vertical.setHandleWidth(9)
@@ -286,6 +285,8 @@ class Studio(Actions, Owner):
         self.full_title = self.display_name(d) if not d.pending or d.dirty else "New post-processor"
         self.heading.setToolTip(str(d.path) if not d.pending else "Save to choose a filename")
         self.prev.setEnabled(bool(self.trail))
+        self.prev.setVisible(bool(self.trail))
+        self.tabs.setVisible(len(self.docs) > 1)
         self.tabs.setText("● ▾" if any(item.path not in self.source_paths for item in changed) else "▾")
         # Links to the first modified file are stable while typing inside it.
         # Recompute on a change of entry, reload, or change of the modified set.
@@ -301,6 +302,7 @@ class Studio(Actions, Owner):
         self.save_button.setText("Make a copy" if example else "Save as…" if d.pending else "Save")
         self.save_button.setAccessibleName(self.save_button.text())
         self.save_button.setEnabled(not self.busy and (example or not d.readonly and (current or d.pending)))
+        self.save_button.setVisible(bool(example or current or d.pending))
         self.save_button.setToolTip("Save this file and its edited dependencies   Ctrl+S")
         self.apply_button.setVisible(bool(d.owner) and not d.readonly)
         self.apply_button.setEnabled(bool(d.owner and not active and not current and not self.busy))
@@ -315,12 +317,13 @@ class Studio(Actions, Owner):
         self.make.setToolTip("Create a new .post.py file that calls this function.")
         self.undo.setEnabled(bool(d.past))
         self.redo.setEnabled(bool(d.future))
-        for btn in (self.add, self.undo, self.redo):
-            btn.setVisible(graph and self.mode != "source" and not d.readonly)
+        editable = graph and self.mode != "source" and not d.readonly
+        self.add.setVisible(editable)
+        self.undo.setVisible(editable and bool(d.past))
+        self.redo.setVisible(editable and bool(d.future))
         self.add.setEnabled(not self.drawing_error)
-        self.arrange.setEnabled(not self.drawing_error)
-        for btn in (self.arrange, self.fit):
-            btn.setVisible(graph and self.mode != "source")
+        self.view.setVisible(graph and self.mode != "source")
+        self.view.setEnabled(not self.drawing_error)
         python = d.python and (graph or self.callable) and (not d.readonly or example)
         self.test.setVisible(python)
         self.assist_button.setVisible(not d.readonly or bool(self.assist.proposal or self.assist.task))
@@ -375,6 +378,12 @@ class Studio(Actions, Owner):
     def has_route(self):
         return self.doc.graph or bool(self.doc.owner and self.doc.python and
                                       not self.doc.path.name.endswith(".post.py"))
+
+    def layout_menu(self):
+        menu = QMenu(self)
+        menu.addAction("Fit graph", self.canvas.fit)
+        menu.addAction("Arrange nodes", self.arrange_nodes)
+        self.popup(menu, self.view)
 
     def layout_mode(self, mode):
         if mode == "graph" and self.drawing_error:

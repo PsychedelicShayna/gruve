@@ -375,7 +375,7 @@ class MenuTests(unittest.TestCase):
     def test_studio_and_edit_open_the_same_native_graph_for_the_active_folder(self):
         from ...post import studio
         graph = studio.example_copy(self.home, "tidy")
-        self.home.select_preset(graph.name)
+        self.home.select_preset(graph.parent.name)
         for words in ("studio", "scripts", "timeline"):
             self.menu.search.setText(words)
             self.assertIn(self.menu.rows["Studio"], self.menu.matches())

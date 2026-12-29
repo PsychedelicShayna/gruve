@@ -79,7 +79,7 @@ class Workspace(unittest.TestCase):
         with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("Notebook", True)):
             self.page.save_button.click()
         self.settle()
-        self.assertEqual(self.page.doc.path, self.files/"Notebook.post.py")
+        self.assertEqual(self.page.doc.path, self.files/"Notebook"/"main.post.py")
         self.assertFalse(self.page.doc.readonly)
         return self.page
 
@@ -306,7 +306,7 @@ class Workspace(unittest.TestCase):
                     p.new_document("function", add_to=p.doc)
             self.assertEqual(p.doc.source, before)
             p.new_document("function", add_to=p.doc)
-            self.assertEqual(p.source.doc.path, self.files / "greet.py")
+            self.assertEqual(p.source.doc.path, self.files / "Journal" / "greet.py")
             self.assertEqual(p.source.doc.source, p.source.doc.path.read_text())
             self.assertIn("greet.py", p.doc.source)
 
@@ -321,11 +321,79 @@ class Workspace(unittest.TestCase):
         self.assertEqual(p.doc.path, self.files / "functions" / "greet.py")
         self.assertTrue(p.doc.path.is_file())
 
+    def test_shift_and_control_move_several_files_without_switching_the_document(self):
+        p = self.page
+        tree = p.sidebar.tree
+        group = self.files / "Archive"
+        group.mkdir()
+        paths = [self.files / f"note-{i}.txt" for i in range(4)]
+        for item in paths:
+            item.write_text(item.name)
+        p.refresh()
+        self.settle()
+
+        def click(path, modifier=Qt.NoModifier):
+            item = tree.items[path]
+            tree.scrollToItem(item)
+            self.settle()
+            QTest.mouseClick(tree.viewport(), Qt.LeftButton, modifier, tree.visualItemRect(item).center())
+            self.settle()
+
+        click(paths[0])
+        doc = p.doc
+        click(paths[2], Qt.ShiftModifier)
+        self.assertEqual({e.path for e in tree.selection()}, set(paths[:3]))
+        click(paths[1], Qt.ControlModifier)
+        QTest.keyRelease(tree, Qt.Key_Control)
+        self.assertEqual({e.path for e in tree.selection()}, {paths[0], paths[2]})
+        self.assertIs(p.doc, doc)
+        p.confirm = lambda *_: True
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getItem", return_value=("presets/Archive", True)):
+            p.file_action("choose-folder", tree.selection())
+        self.settle()
+        self.assertEqual({p.name for p in group.iterdir()}, {paths[i].name for i in (0, 2)})
+        self.assertTrue(paths[1].exists())
+        self.assertTrue(paths[3].exists())
+        self.assertEqual(p.doc.path, group/paths[0].name)
+
+    def test_copy_post_processor_then_edit_the_visible_model_and_prompt(self):
+        from .pipelines import Pipelines
+        self.shell.open(Pipelines, "cleanup-haiku")
+        picker = self.shell.current
+        self.settle()
+        self.assertEqual(picker.picker.names(), self.home.processor_names())
+        with patch("gruve.apps.controls.pipelines.QInputDialog.getText", return_value=("Luna notes", True)):
+            picker.duplicate.click()
+        self.settle()
+        page = self.shell.current
+        self.assertIsInstance(page, Studio)
+        self.assertEqual(page.doc.path, self.files / "Luna notes" / "main.post.py")
+        self.assertEqual(page.source.doc.path, page.doc.path.parent / "10-cleanup.py")
+        self.assertIn("claude-haiku", page.source.model.text())
+        call, = calls(page.source.code.text())
+        dialog = ModelDialog(page, call)
+        self.assertTrue(dialog.provider.isEnabled())
+        dialog.provider.setCurrentText("openai")
+        changed = call.rewrite(page.source.code.text(), dialog.options())
+        self.assertIn("model='gpt-6-luna'", changed)
+        self.assertIn("tier='priority'", changed)
+        self.assertIn("instructions(__file__, 'system-prompt.md')", changed)
+        self.assertNotIn("thinking=", changed)
+        page.source.code.replace_all(changed)
+        self.settle()
+        page.source.tabs.setCurrentIndex(2)
+        self.settle()
+        self.assertEqual(page.source.doc.path.name, "system-prompt.md")
+        page.save()
+        self.assertEqual((page.doc.path.parent/"10-cleanup.py").read_text(), changed)
+        self.assertIn("anthropic", (self.files/"cleanup-haiku"/"10-cleanup.py").read_text())
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+
     def test_node_reselection_reads_external_changes_but_protects_a_draft(self):
         p = self.page
         p.visit(studio.make_processor(self.home, "Journal"))
         self.settle()
-        code = self.files / "Journal.py"
+        code = self.files / "Journal" / "edit.py"
 
         def reselect():
             p.file_action("browse", p.doc.path)
@@ -348,18 +416,19 @@ class Workspace(unittest.TestCase):
 
     def test_unsaved_prompt_read_directly_from_disk_cannot_give_a_misleading_test_result(self):
         p = self.page
-        prompt = self.files / "Journal.md"
-        prompt.write_text("before")
         disk = ("from pathlib import Path\ndef process(value):\n"
                 "    return value.with_text(Path(__file__).with_suffix('.md').read_text())\n")
-        p.visit(studio.make_processor(self.home, "Journal", source=disk))
+        graph = studio.make_processor(self.home, "Journal", source=disk)
+        prompt = graph.path.parent / "edit.md"
+        prompt.write_text("before")
+        p.visit(graph)
         self.settle()
         p.file_action("browse", prompt)
         p.source.code.replace_all("after")
         self.settle()
         p.bench.load("some words")
         p.test_file()
-        self.assertIn("Save Journal.md", self.shell.footer.text())
+        self.assertIn("Save edit.md", self.shell.footer.text())
         self.assertNotIn("before", p.bench.output.toPlainText())
         p.save()
         p.test_file()
@@ -461,11 +530,12 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         p = self.page
         p.sidebar.create.click()
         p.creator.name.setText("My notes")
-        self.assertEqual(p.creator.entry.text(), "My notes.post.py")
-        self.assertEqual(p.creator.function.text(), "My notes.py")
+        self.assertTrue(p.creator.location.text().endswith("presets/My notes"))
+        self.assertEqual(p.creator.entry.text(), "main.post.py")
+        self.assertEqual(p.creator.function.text(), "edit.py")
         p.creator.create.click()
         self.settle()
-        graph, code = self.files/"My notes.post.py", self.files/"My notes.py"
+        graph, code = self.files/"My notes"/"main.post.py", self.files/"My notes"/"edit.py"
         self.assertEqual(p.doc.path, graph)
         self.assertEqual(p.source.doc.path, code)
         self.assertIn(code.name, graph.read_text())
@@ -482,7 +552,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         self.settle()
         self.assertEqual(p.source.doc.path, graph)
         p.canvas.scene().clearSelection()
-        p.canvas.blocks["My_notes"].setSelected(True)
+        p.canvas.blocks["edit"].setSelected(True)
         self.settle()
         self.assertEqual(p.source.doc.path, code)
         self.assertIn("str.title", p.source.code.text())
@@ -490,7 +560,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         self.assertIn("str.title", code.read_text())
         self.assertTrue(p.apply_button.isEnabled())
         p.apply_button.click()
-        self.assertEqual(self.home.preset(), graph.name)
+        self.assertEqual(self.home.preset(), graph.parent.name)
 
     def test_follow_node_files_keep_an_unrelated_edit_out_of_save_and_reload_just_the_open_file(self):
         p = self.page
@@ -499,7 +569,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         p.refresh()
         p.visit(first)
         self.settle()
-        code = self.files / "Journal.py"
+        code = self.files / "Journal" / "edit.py"
         p.source.code.replace_all("def process(v): return v.map(str.title)\n")
         self.settle()
         p.source.tabs.setCurrentIndex(0)
@@ -521,7 +591,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         p.sidebar.tree.itemClicked.emit(p.sidebar.tree.items[code], 0)
         self.settle()
         self.assertIs(p.doc, first)
-        self.assertEqual(p.canvas.selected_key(), "Journal")
+        self.assertEqual(p.canvas.selected_key(), "edit")
         self.assertIn("str.title", p.source.code.text())
         p.confirm = lambda *_: True
         p.reload_file()
@@ -558,7 +628,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         p.sync_diagram()
         self.assertFalse(p.page.isHidden())
         self.assertTrue(p.bench.go.isEnabled())
-        self.assertIn("Journal", p.canvas.blocks)
+        self.assertIn("edit", p.canvas.blocks)
 
     def test_new_shortcut_from_prompt_keeps_the_open_file_intact(self):
         p = self.page
@@ -584,7 +654,8 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         p = self.page
         p.sidebar.create.click()
         p.creator.start.setCurrentIndex(p.creator.start.findData("race"))
-        self.assertEqual(p.creator.entry.text(), "First clean reply/main.post.py")
+        self.assertTrue(p.creator.location.text().endswith("presets/First clean reply"))
+        self.assertEqual(p.creator.entry.text(), "main.post.py")
         self.assertIn("Anthropic", p.creator.description.text())
         p.creator.create.click()
         self.settle()
@@ -597,10 +668,28 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         self.assertIn(p.doc.path.parent/"clean.md", p.source_paths)
         self.assertEqual(self.home.preset(), "cleanup-haiku")
 
+    def test_first_usable_reply_can_add_an_editable_delayed_original(self):
+        page = self.page
+        page.sidebar.create.click()
+        create = page.creator
+        create.start.setCurrentIndex(create.start.findData("race"))
+        self.assertTrue(create.timeout.isVisible())
+        self.assertFalse(create.delay.isEnabled())
+        create.fallback.click()
+        self.assertTrue(create.delay.isEnabled())
+        create.delay.setValue(1.25)
+        self.assertIn("original.py", create.function.text())
+        create.create.click()
+        self.settle()
+        self.assertEqual(len(page.canvas.diagram.names["deliver"].wires), 3)
+        page.browse(page.doc.path.parent/"original.py")
+        self.assertIn("asyncio.sleep(1.25)", page.source.code.text())
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+
     def test_assist_previews_changes_then_tests_manual_edits_before_save(self):
         import json
         p = self.page
-        p.visit(studio.make_folder(self.home, "Journal"))
+        p.visit(studio.make_processor(self.home, "Journal"))
         p.assist_button.click()
         a = p.assist
         self.settle()
@@ -673,7 +762,7 @@ process = graph()
 
     def test_assist_shortcut_previews_instead_of_running_the_graph(self):
         p = self.page
-        p.visit(studio.make_folder(self.home, "Edit"))
+        p.visit(studio.make_processor(self.home, "Edit"))
         p.assist_button.click()
         p.assist.input.setPlainText("Make the text clearer.")
         p.assist.input.setFocus()
@@ -695,7 +784,7 @@ process = graph()
     def test_assist_keeps_manual_edits_made_before_review(self):
         import json
         p = self.page
-        p.visit(studio.make_folder(self.home, "Edit"))
+        p.visit(studio.make_processor(self.home, "Edit"))
         a = p.assist
         p.assist_button.click()
         a.input.setPlainText("Shorten this function.")
@@ -723,10 +812,10 @@ process = graph()
         p.sidebar.create.click()
         self.assertTrue(p.creating())
         p.creator.start.setCurrentIndex(p.creator.start.findData("score"))
-        self.assertEqual(p.creator.entry.text(), "Decision score.post.py")
+        self.assertTrue(p.creator.location.text().endswith("presets/Decision score"))
         p.creator.name.setText("My custom name")
         p.creator.start.setCurrentIndex(p.creator.start.findData("blank"))
-        self.assertEqual(p.creator.function.text(), "My custom name.py")
+        self.assertTrue(p.creator.location.text().endswith("presets/My custom name"))
         p.creator.name.setText("../outside")
         self.assertFalse(p.creator.create.isEnabled())
         p.creator.name.setText("file.post")
@@ -742,7 +831,7 @@ process = graph()
         self.assertTrue(p.creator.start.isHidden())
         p.creator.name.setText("Copy")
         p.creator.create.click()
-        self.assertEqual(p.doc.path, self.files/"Copy.post.py")
+        self.assertEqual(p.doc.path, self.files/"Copy"/"main.post.py")
         self.assertIs(p.source.doc, before)
         self.assertFalse((self.files/"Copy.py").exists())
         self.assertEqual(self.home.preset(), "cleanup-haiku")

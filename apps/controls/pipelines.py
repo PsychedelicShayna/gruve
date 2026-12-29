@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QInputDialog, QMenu, QWidget
 
 from .launcher_apply import COMMAND, Decision, Owner, active_plan
 from .launcher_parts import Watch
@@ -56,7 +56,11 @@ class Pipelines(Owner):
         space.setRetainSizeWhenHidden(True)  # The list keeps its size when the switch moves.
         self.raw.setSizePolicy(space)
         self.create = Button("+  New post-processor", self.new, name="New post-processor")
-        self.body.addLayout(line((self.raw, 1), self.create, gap=10))
+        self.duplicate = Button("Duplicate…", self.copy_processor, name="Duplicate post-processor")
+        self.duplicate.setToolTip("Copy the saved graph, functions and linked prompts into a new folder")
+        self.body.addLayout(line((self.raw, 1), self.duplicate, self.create, gap=10))
+        self.picker.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.picker.customContextMenuRequested.connect(self.context_menu)
         self.fill_methods()
         for key, callback in (("Ctrl+O", self.editor), ("Ctrl+N", self.new)):
             QShortcut(QKeySequence(key), self, activated=callback, context=Qt.WidgetWithChildrenShortcut)
@@ -76,9 +80,8 @@ class Pipelines(Owner):
     # The list
 
     def names(self):
-        """Folders first, then scripts that also run on their own. A folder's name proves nothing."""
-        names = self.home.processor_names()
-        return sorted(names, key=lambda n: (not self.is_folder(n), n.casefold()))
+        """The same choices appear here and in History, regardless of storage format."""
+        return self.home.processor_names()
 
     def is_folder(self, name):
         row = self.rows.get(name)
@@ -102,16 +105,15 @@ class Pipelines(Owner):
 
     def fill(self, selected=None):
         terms = self.search.text().casefold().split()
-        folders, scripts = [], []
+        rows = []
         if self.unavailable:
-            folders.append(Entry(self.unavailable, problem="In use, but no longer in this library. Choose another."))
+            rows.append(Entry(self.unavailable, problem="In use, but no longer in this library. Choose another."))
         method = self.home.input_method()
         for name in self.names():
             row = self.rows.get(name)
             item = entry(row, method) if row else Entry(name, steps="…", terms=name.casefold(), folder=self.is_folder(name))
             if all(word in item.terms or word in item.name.casefold() for word in terms):
-                (folders if item.folder else scripts).append(item)
-        rows = folders + (["Python graphs and scripts", *scripts] if scripts else [])
+                rows.append(item)
         self.picker.show_entries(rows, selected)
         self.mark()
 
@@ -136,7 +138,7 @@ class Pipelines(Owner):
                     self.decision.refresh()
                 self.describe()
 
-        self.run(lambda: (gallery.catalog(home), active_plan(home)), done)
+        self.run(lambda: (gallery.catalog(home, include_graphs=True), active_plan(home)), done)
         if reread and not self.decision.pending:
             self.decision.reread()
 
@@ -195,6 +197,8 @@ class Pipelines(Owner):
         self.raw.setVisible(self.picker.off)
         self.method.setEnabled(self.picker.off)
         self.edit.setEnabled(bool(name) and name != self.unavailable)
+        self.duplicate.setVisible(not self.picker.off)
+        self.duplicate.setEnabled(self.edit.isEnabled())
         if name is None and not self.picker.off:
             self.decision.choose(None)
             self.decision.problem = "No post-processor matches. Clear the search or create one."
@@ -244,3 +248,37 @@ class Pipelines(Owner):
     def new(self):
         from .graph_studio import Studio
         self.shell.open(Studio, new=True)
+
+    def context_menu(self, point):
+        item = self.picker.itemAt(point)
+        if not item:
+            return
+        self.picker.setCurrentItem(item)
+        if self.picker.off:
+            self.pick()
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.addAction("Edit post-processor", self.editor)
+        menu.addAction("Duplicate with functions and prompts…", self.copy_processor)
+        menu.popup(self.picker.viewport().mapToGlobal(point))
+
+    def copy_processor(self):
+        from ...post import studio
+        from .graph_studio import Studio
+        owner = self.picker.currentData()
+        if not owner:
+            return
+        title = pipeline_name(owner).rsplit("/", 1)[-1]
+        name, ok = QInputDialog.getText(self, "Duplicate post-processor",
+                                         "Name for the new folder\nCopies saved Python and linked prompts. "
+                                         "Custom paths and state files stay separate.", text=title + "-copy")
+        if not ok:
+            return
+
+        def done(created):
+            self.session.saved.emit()
+            self.shell.open(Studio, created)
+            self.shell.notify("Independent copy created. Apply when ready.")
+
+        self.run(lambda: studio.duplicate_processor(self.home, owner, name.strip()), done,
+                 change="Duplicate post-processor", finish_on_close=True, button=self.duplicate)

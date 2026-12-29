@@ -1,6 +1,6 @@
 # Write a GRUVE post-processor
 
-Studio opens ordinary files. A selectable entry is an executable `name.post.py` in the library or the only executable `main.post.py` in a folder. In Studio, **New post-processor** creates the entry and an editable Python function. Pick **Keep code and state in a new folder** to give it its own working directory. Select a node to edit its function. In **Test**, enter a phrase and click **Run**. Pick a node to inspect the values it received and returned. Test holds GRUVE paste requests. Your Python still runs with your permissions and provider calls can cost money. Save writes files. Apply selects the saved entry for dictation.
+Studio opens ordinary files. **New post-processor** creates a folder with a selectable `main.post.py` entry and an editable function in `edit.py`. Existing executable `name.post.py` entries can live anywhere in the library. Select a node to edit its function. Use the prompt tab to edit linked instructions. In **Test panel**, enter a phrase and click **Run test**. Pick a node to inspect the values it received and returned. Tests hold GRUVE paste requests. Your Python still runs with your permissions and provider calls can cost money. Save writes files. Apply selects the saved entry for dictation.
 
 ## One editable function
 

@@ -1,7 +1,7 @@
 """Name the real files before creating anything on disk."""
-from PySide6.QtWidgets import QCheckBox, QLineEdit, QSizePolicy, QWidget
+from PySide6.QtWidgets import QCheckBox, QDoubleSpinBox, QLineEdit, QSizePolicy, QWidget
 
-from ...post import library, studio
+from ...post import studio
 from .graph_canvas import VIOLET
 from .graph_files import icon
 from .theme import Button, Choice, MUTED, RED, SKY, box, caption, label, line, note, panel, rule
@@ -9,13 +9,13 @@ from .theme import Button, Choice, MUTED, RED, SKY, box, caption, label, line, n
 STARTS = {
     "tidy": ("Tidy spaces", studio.STARTER, "Collapse repeated spaces and line breaks into one space."),
     "blank": ("Blank Python function", "def process(value):\n    return value\n", "Pass text through unchanged until you edit the function."),
-    "race": ("Race two cleaners · Luna and Haiku", None,
+    "race": ("First usable reply · Luna or Haiku", None,
              "Edit both functions and their shared prompt. Run sends the same text to OpenAI and Anthropic. "
              "The first usable answer wins. Both calls may be billed."),
     "score": ("Decision score · OpenAI", studio.NEW_SCORE,
               "Send text to OpenAI and keep the original words. Inspect the question probability with { }."),
     "model": ("Rewrite text · OpenAI", studio.NEW_MODEL,
-              "Running this function sends text to OpenAI. You can change the model in Source."),
+              "Run sends text to OpenAI. Select edit.py to change the model, or system-prompt.md to edit its instructions."),
 }
 
 
@@ -59,12 +59,30 @@ class Create(QWidget):
         content.addWidget(self.start)
         self.description = note("")
         content.addWidget(self.description)
-        self.own = QCheckBox("Keep code and state in a new folder")
-        self.own.setToolTip("Relative paths in your functions use this folder. Only main.post.py is executable.")
-        self.own.toggled.connect(self.preview)
-        content.addWidget(self.own)
+        self.timeout = QWidget()
+        self.fallback = QCheckBox("Use my original words if neither replies by")
+        self.fallback.toggled.connect(self.preview)
+        self.delay = QDoubleSpinBox()
+        self.delay.setMinimumWidth(122)
+        self.delay.setButtonSymbols(QDoubleSpinBox.PlusMinus)
+        self.delay.setStyleSheet("""
+            QDoubleSpinBox { background:#191f29; color:#edf4ff; padding:6px 9px;
+                             border:1px solid #465970; border-radius:7px; }
+            QDoubleSpinBox:focus { border:1px solid #82e6c1; }
+            QDoubleSpinBox:disabled { color:#8994a6; }
+        """)
+        self.delay.setAccessibleName("Original words after")
+        self.delay.setSuffix(" s")
+        self.delay.setRange(.05, 60)
+        self.delay.setSingleStep(.05)
+        self.delay.setValue(.5)
+        self.delay.setKeyboardTracking(False)
+        box(self.timeout).addLayout(line(self.fallback, None, self.delay))
+        content.addWidget(self.timeout)
         sheet = panel(content, (16, 15, 16, 15), gap=12)
-        sheet.addWidget(caption("Files in presets"))
+        self.location = caption("New folder")
+        self.location.setWordWrap(True)
+        sheet.addWidget(self.location)
         self.entry = file_row(sheet, "Post-processor", "Graph", VIOLET)
         sheet.addWidget(rule())
         self.function = file_row(sheet, "Python", "Function", SKY)
@@ -80,16 +98,13 @@ class Create(QWidget):
 
     def begin(self, folder, use):
         self.folder, self.use = folder, use
-        self.own.setVisible(not use and self.folder == self.page.root)
-        self.own.blockSignals(True)
-        self.own.setChecked(False)
-        self.own.blockSignals(False)
         self.start.setVisible(not use)
         self.kind.setVisible(not use)
         self.cancel.setVisible(self.page.doc is not None)
         self.start.blockSignals(True)
         self.start.setCurrentIndex(0)
         self.start.blockSignals(False)
+        self.fallback.setChecked(False)
         self.suggest_name()
         self.preview()
         self.name.setFocus()
@@ -103,9 +118,6 @@ class Create(QWidget):
     def race(self):
         return not self.use and self.start.currentData() == "race"
 
-    def grouped(self):
-        return self.race() or self.own.isChecked()
-
     def suggest_name(self):
         base = self.use.stem if self.use else {
             "tidy": "Tidy words", "blank": "Untitled", "score": "Decision score", "model": "Rewrite text",
@@ -113,13 +125,7 @@ class Create(QWidget):
         }[self.start.currentData()]
         proposed = base
         index = 1
-        def taken():
-            if self.grouped():
-                return (self.page.root / proposed).exists()
-            return (self.page.root / (proposed + ".post.py")).exists() or (
-                not self.use and (self.folder / (proposed + ".py")).exists())
-
-        while taken():
+        while (self.folder / proposed).exists() or (self.folder / (proposed + ".post.py")).exists():
             index += 1
             proposed = f"{base} {index}"
         self.proposed = proposed
@@ -128,27 +134,26 @@ class Create(QWidget):
     def preview(self, *_):
         root = self.page.root
         name = self.name.text().strip().removesuffix(".post.py").removesuffix(".py")
-        self.own.setVisible(not self.use and self.folder == root and not self.race())
-        self.function.role.setText("Functions" if self.race() else "Function")
-        self.prompt_row.setVisible(self.race())
-        if self.grouped():
-            self.entry.setText(name + "/main.post.py")
-            self.function.setText("luna.py, haiku.py" if self.race() else name + "/edit.py")
-            self.prompt.setText("clean.md")
-        else:
-            self.entry.setText(name + ".post.py")
-            function = self.use or self.folder / (name + ".py")
-            self.function.setText(str(function.relative_to(root)) if function.is_relative_to(root) else "—")
-        for widget in (self.entry, self.function):
+        relative = str(self.folder.relative_to(root))
+        directory = name if relative == "." else relative + "/" + name
+        self.location.setText("New folder   ·   presets/" + directory)
+        self.entry.setText("main.post.py")
+        self.entry.role.setText("Graph · starts here")
+        self.timeout.setVisible(self.race())
+        self.delay.setEnabled(self.fallback.isChecked())
+        candidates = "luna.py, haiku.py" + (", original.py" if self.fallback.isChecked() else "")
+        self.function.role.setText("Linked function" if self.use else "Functions" if self.race() else "Function")
+        self.function.setText(str(self.use.relative_to(root)) if self.use else
+                              candidates if self.race() else "edit.py")
+        self.prompt_row.setVisible(not self.use and self.start.currentData() in ("race", "model"))
+        self.prompt.setText("clean.md" if self.race() else "system-prompt.md")
+        self.prompt.role.setText("Shared prompt" if self.race() else "System prompt")
+        for widget in (self.entry, self.function, self.prompt):
             widget.setToolTip(widget.text())
         self.description.setText("Link the existing function. Edits affect every graph that uses it." if self.use
                                  else STARTS[self.start.currentData()][2])
         try:
-            if not name or name.endswith(".post"):
-                raise ValueError("Choose a name without the .post ending.")
-            library.destination(root, root, name if self.grouped() else name + ".post.py")
-            if not self.use and not self.grouped():
-                library.destination(root, self.folder, name + ".py")
+            studio.project_folder(root, self.folder, name)
         except (ValueError, OSError) as error:
             self.explain(str(error), RED)
             self.create.setEnabled(False)
@@ -167,10 +172,8 @@ class Create(QWidget):
         try:
             name = self.name.text().strip().removesuffix(".post.py").removesuffix(".py")
             source = STARTS[self.start.currentData()][1]
-            if self.grouped():
-                doc = studio.make_folder(page.home, name, source=source, race=self.race())
-            else:
-                doc = studio.make_processor(page.home, name, use=self.use, folder=self.folder, source=source)
+            doc = studio.make_processor(page.home, name, use=self.use, folder=self.folder, source=source,
+                                        race=self.race(), fallback=self.delay.value() if self.fallback.isChecked() else None)
         except (ValueError, OSError, RecursionError) as error:
             self.explain(str(error), RED)
             return

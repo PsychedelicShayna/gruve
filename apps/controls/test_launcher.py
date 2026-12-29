@@ -473,7 +473,7 @@ class SlowTests(LauncherCase):
 class TimelineOwnerTests(LauncherCase):
     def test_apply_explains_graph_delivery_instead_of_repeating_the_filename(self):
         from ...post.studio import make_processor
-        name = make_processor(self.home, "Journal").path.name
+        name = make_processor(self.home, "Journal").owner
         self.recorder.record()
         page = self.chooser(name)
         row = page.picker.entry()
