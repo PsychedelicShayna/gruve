@@ -469,8 +469,11 @@ mod tests {
         hub.edit(&[board("p", "Plan")]).unwrap();
         assert_eq!(trail(&hub), json!({"back": "Trip", "forward": null}));
         std::fs::remove_file(folder.join("canvases").join(format!("{first}.json"))).unwrap();
+        let (_, mut told) = hub.watch();
         assert_eq!(go(&hub, Go::Back), Err(NOWHERE.into()));
-        assert_eq!(trail(&hub), json!({"back": null, "forward": null}));
+        // A page that listens hears it, without asking.
+        let message: Value = serde_json::from_str(&told.try_recv().unwrap()).unwrap();
+        assert_eq!(message["trail"], json!({"back": null, "forward": null}));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
