@@ -1,0 +1,37 @@
+{
+ "version": 1,
+ "session": {
+  "path": "/sessions/budget.jsonl",
+  "id": "0a1b2c3d",
+  "cwd": "/work",
+  "title": "Budget"
+ },
+ "messages": [
+  {
+   "role": "user",
+   "text": "What is left on the budget?",
+   "timestamp": "2026-01-27T08:13:00.000Z",
+   "entryId": "a1"
+  },
+  {
+   "role": "assistant",
+   "text": "The form lacks the totals.\n\nI can add them.",
+   "timestamp": "2026-01-27T08:14:05.250Z",
+   "entryId": "a2"
+  },
+  {
+   "role": "user",
+   "text": "Do it",
+   "timestamp": "2026-01-27T08:15:00.000Z",
+   "entryId": "a3"
+  },
+  {
+   "role": "assistant",
+   "text": "Adding the tot",
+   "timestamp": "2026-01-27T08:16:00.000Z",
+   "entryId": "a4"
+  }
+ ],
+ "truncated": false,
+ "leafId": "a4"
+}

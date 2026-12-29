@@ -5,6 +5,7 @@
 
 mod board;
 mod chart;
+pub mod chat;
 mod kanban;
 mod layered;
 pub mod picture;
@@ -115,7 +116,15 @@ pub fn sized(thing: &Thing, now: [f32; 2], size: [f32; 2]) -> Value {
 pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban, &sketch::Sketch, &space::InSpace];
 
 pub fn find(name: &str) -> Option<&'static dyn Module> {
-    ALL.iter().copied().find(|m| m.name() == name)
+    // chats (module): found by name, so that a canvas that holds a chat opens, but not in `ALL` and so not in the guide.
+    let chat = || (name == chat::NAME).then_some(&chat::Chat as &dyn Module);
+    ALL.iter().copied().find(|m| m.name() == name).or_else(chat)
+}
+
+/// Paints a surface for a viewport.
+// chats (module): a feed's page is not part of its surface, so a chat is painted with the store in hand.
+pub fn paint(surface: &Surface, feeds: &crate::feeds::Feeds) -> Scene {
+    if surface.module == chat::NAME { chat::paint(surface, feeds) } else { surface.module().paint(surface) }
 }
 
 /// How to write edits, for the assistant. It is generated from what the modules declare.
@@ -174,5 +183,8 @@ mod tests {
         for kind in ALL.iter().flat_map(|m| m.kinds()) {
             assert!(guide.contains(&format!("- {}: {}", kind.name, kind.about)));
         }
+        // chats: what only a tool of the experiment writes is in no guide, with or without a feed.
+        let task = kanban::Kanban.kinds().iter().find(|kind| kind.name == "task").unwrap();
+        assert!(task.fields.iter().any(|field| field.name == "source") && !task.guide().contains("source"));
     }
 }
