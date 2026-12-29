@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
+use crate::settings::{Settings, Values};
 use crate::voice::{Ear, Sentence, Sound, Voice};
 
 pub struct App {
@@ -29,6 +30,7 @@ pub struct App {
     pub voice: Option<Arc<Voice>>,
     /// Serves the viewport's files from here instead of from the binary, to work on them without rebuilding.
     pub web: Option<PathBuf>,
+    pub settings: Arc<Settings>,
     pub pages: Pages,
 }
 
@@ -195,6 +197,11 @@ enum FromViewport {
     Point {
         pointed: Vec<Pointed>,
     },
+    /// It changes settings. With an `id` it is told what came of it, in a message of its own that names the `id`.
+    Configure {
+        id: Option<u64>,
+        patch: Values,
+    },
 }
 
 async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
@@ -233,6 +240,7 @@ async fn talk(
     let (mut sink, mut stream) = socket.split();
     let send = async {
         let (mut next, mut changes) = app.hub.watch();
+        next.push(app.settings.message().to_string().into());
         if let Some(voice) = &app.voice {
             voice.stand_by(ear);
             next.push(json!({"type": "voice", "is": "there"}).to_string().into());
@@ -356,6 +364,17 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         }
         FromViewport::HangUp { call } => assistant()?.hang_up(back.clone(), Some(call)),
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
+        FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
+            (Ok(mut settings), Some(id)) => {
+                settings["reply"] = json!(id);
+                back.tell(&settings);
+            }
+            (Ok(_), None) => {}
+            (Err((key, text)), Some(id)) => {
+                back.tell(&json!({"type": "settings", "reply": id, "error": {"key": key, "text": text}}));
+            }
+            (Err((_, text)), None) => return Err(text),
+        },
     }
     Ok(())
 }
@@ -391,6 +410,7 @@ mod tests {
             assistant: None,
             voice: None,
             web: None,
+            settings: Arc::new(Settings::open(Arc::new(Hub::open(None).unwrap()), None, &Values::new())),
             pages: Pages::default(),
         };
         let ((one, mut own), (other, _own)) = (Page::new(), Page::new());
@@ -406,6 +426,33 @@ mod tests {
         assert!(last_used(&one));
         drop(own);
         assert!(last_used(&other));
+    }
+
+    #[test]
+    fn a_page_that_changes_settings_hears_what_came_of_it() {
+        let hub = Arc::new(Hub::open(None).unwrap());
+        let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
+        let app = App { hub, assistant: None, voice: None, web: None, settings, pages: Pages::default() };
+        let (page, mut own) = Page::new();
+        let mut answer = |message: Value| {
+            let result = handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+            (result, own.try_recv().ok().map(|told| serde_json::from_str::<Value>(&told).unwrap()))
+        };
+        // Nothing is saved here, and where the canvas is kept is never a page's to say.
+        let (result, told) = answer(json!({"type": "configure", "id": 7, "patch": {"file": "elsewhere.json"}}));
+        let told = told.unwrap();
+        assert!(result.is_ok());
+        assert_eq!(
+            (&told["type"], &told["reply"], &told["error"]["key"]),
+            (&json!("settings"), &json!(7), &json!("file"))
+        );
+        // Without a number there is nobody to answer, so the page is told as about any other problem.
+        let (result, told) = answer(json!({"type": "configure", "patch": {"port": 9000}}));
+        assert!(result.unwrap_err().contains("Nothing is saved") && told.is_none());
+        let (result, told) = answer(json!({"type": "configure", "id": 8, "patch": {}}));
+        let told = told.unwrap();
+        assert!(result.is_ok());
+        assert_eq!((&told["reply"], &told["values"]["port"], told.get("error")), (&json!(8), &json!(8790), None));
     }
 
     #[test]

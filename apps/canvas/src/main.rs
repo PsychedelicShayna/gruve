@@ -9,6 +9,7 @@ mod path;
 mod scene;
 mod schema;
 mod server;
+mod settings;
 mod stage;
 mod text;
 mod voice;
@@ -18,8 +19,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use serde_json::{Value, json};
 
 use assistant::{Assistant, Launch};
+use settings::{Settings, Values};
 use voice::Voice;
 
 const USAGE: &str = "\
@@ -34,49 +37,54 @@ usage: gruve-canvas [options]
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
-  --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments
+  --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments, or `off`
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
+
+The page's settings show all of these. What is changed there for the next start is kept in
+$XDG_CONFIG_HOME/gruve/canvas-settings.json, and an option given here comes before it for this run.
+With --no-file that file is neither read nor written.
 ";
 
-struct Options {
-    port: u16,
-    file: Option<PathBuf>,
-    web: Option<PathBuf>,
-    assistant: Option<PathBuf>,
-    model: Option<String>,
-    thinking: String,
-    /// The speech engine's command line.
-    voice: Option<Vec<String>>,
-}
-
-/// `None` when help was asked for.
-fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Options>> {
-    let mut options = Options {
-        port: 8790,
-        file: default_file(),
-        web: None,
-        assistant: Launch::find_program(),
-        model: None,
-        thinking: "low".into(),
-        voice: None,
-    };
+/// What the command line sets, by the names the settings have. `None` when help was asked for.
+fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Values>> {
+    let mut given = Values::new();
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
-        match arg.as_str() {
-            "--port" => options.port = value()?.parse().context("--port needs a number")?,
-            "--file" => options.file = Some(value()?.into()),
-            "--no-file" => options.file = None,
-            "--assistant" => options.assistant = Some(value()?.into()),
-            "--no-assistant" => options.assistant = None,
-            "--model" => options.model = Some(value()?),
-            "--thinking" => options.thinking = value()?,
-            "--voice" => options.voice = Some(voice::command(&value()?)?),
-            "--web" => options.web = Some(value()?.into()),
+        let (key, value) = match arg.as_str() {
+            "--port" => ("port", json!(value()?.parse::<u16>().context("--port needs a number")?)),
+            "--file" => ("file", json!(value()?)),
+            "--no-file" => ("file", Value::Null),
+            "--assistant" => ("assistant", json!(value()?)),
+            "--no-assistant" => ("assistant", Value::Null),
+            "--model" => ("model", json!(value()?)),
+            "--thinking" => ("thinking", json!(value()?)),
+            "--voice" => ("voice", json!(value()?)),
+            "--web" => ("web", json!(value()?)),
             "-h" | "--help" => return Ok(None),
             _ => bail!("unknown option {arg}\n\n{USAGE}"),
+        };
+        given.insert(key.into(), value);
+    }
+    Ok(Some(given))
+}
+
+/// The engine that says the assistant's words aloud, if one is set. One that the command line names has to be there. A
+/// saved one that is gone must not keep the canvas from starting.
+fn voice_command(settings: &Settings, given: &Values) -> anyhow::Result<Option<Vec<String>>> {
+    let name = settings.get("voice");
+    let name = name.as_str().unwrap_or("off");
+    if name == "off" {
+        return Ok(None);
+    }
+    match voice::command(name) {
+        Ok(command) => Ok(Some(command)),
+        Err(problem) if given.contains_key("voice") => Err(problem),
+        Err(problem) => {
+            eprintln!("The saved voice `{name}` is not used: {problem:#}");
+            settings.runs("voice", json!("off"));
+            Ok(None)
         }
     }
-    Ok(Some(options))
 }
 
 fn default_file() -> Option<PathBuf> {
@@ -91,24 +99,31 @@ fn data_dir() -> Option<PathBuf> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let Some(options) = options(std::env::args().skip(1))? else {
+    let Some(given) = options(std::env::args().skip(1))? else {
         print!("{USAGE}");
         return Ok(());
     };
-    let hub = Arc::new(hub::Hub::open(options.file)?);
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
+    let path = |value: Value| value.as_str().map(PathBuf::from);
+    // Where the canvas is kept is known before any setting is read: with `--no-file` not even those are.
+    let file = given.get("file").map_or_else(default_file, |file| path(file.clone()));
+    let kept = file.as_ref().and_then(|_| settings::default_path());
+    let hub = Arc::new(hub::Hub::open(file)?);
+    let settings = Arc::new(Settings::open(hub.clone(), kept, &given));
+    let port = settings.get("port").as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(8790);
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener =
         tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
     let instructions = assistant::instructions();
-    let launch = options.assistant.map(|program| Launch {
+    let launch = path(settings.get("assistant")).map(|program| Launch {
         program,
-        model: options.model,
-        thinking: options.thinking,
+        model: settings.get("model").as_str().map(str::to_owned),
+        thinking: settings.get("thinking").as_str().unwrap_or("low").to_owned(),
         instructions,
     });
-    let voice = options.voice.map(|command| Arc::new(Voice::start(hub.clone(), command)));
+    let voice = voice_command(&settings, &given)?.map(|command| Arc::new(Voice::start(hub.clone(), command)));
     let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), launch));
-    let app = Arc::new(server::App { hub, assistant, voice, web: options.web, pages: server::Pages::default() });
+    let web = path(settings.get("web"));
+    let app = Arc::new(server::App { hub, assistant, voice, web, settings, pages: server::Pages::default() });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);
     let stop = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -117,5 +132,24 @@ async fn main() -> anyhow::Result<()> {
     tokio::select! {
         result = axum::serve(listener, server::router(app)) => result.context("the server stopped"),
         () = stop => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_line_is_remembered_as_what_was_given() {
+        let args = ["--port", "9100", "--no-file", "--voice", "speak --fast", "--thinking", "high"];
+        let given = options(args.into_iter().map(str::to_owned)).unwrap().unwrap();
+        assert_eq!(
+            Value::Object(given),
+            json!({"port": 9100, "file": null, "voice": "speak --fast", "thinking": "high"})
+        );
+        // What was not given is not there, so that what is saved or the default can take its place.
+        assert!(options(std::iter::empty()).unwrap().unwrap().is_empty());
+        assert!(options(["--port".to_owned(), "many".to_owned()].into_iter()).is_err());
+        assert!(options(["--help".to_owned()].into_iter()).unwrap().is_none());
     }
 }
