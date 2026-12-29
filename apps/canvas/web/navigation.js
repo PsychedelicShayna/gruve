@@ -1,7 +1,7 @@
 // Navigation: the way back, and the switcher, which lists where one can go from here: back to where one was, the
 // surfaces of this canvas, and the canvases used last. Every row is one large target with a number that can be said
 // ("open two") or pressed, so nothing here takes a precise movement.
-import { spoken } from './home.js';
+import { home, spoken } from './home.js';
 
 /** The switcher is one of the lists that lie over the canvas one at a time, under the settings and under a question. */
 const LAYER = 20;
@@ -31,13 +31,16 @@ export function pressed({ key, ctrlKey, metaKey, altKey, shiftKey, isComposing, 
   if (isComposing || above || ctrlKey || metaKey || shiftKey) return undefined;
   const empty = focused && typed === '';
   if (altKey) {
-    if (!empty || repeat || (beside && !on)) return undefined;
-    return { ArrowLeft: 'back', ArrowRight: 'forward', ArrowDown: 'toggle' }[key];
+    const meant = { ArrowLeft: 'back', ArrowRight: 'forward', ArrowDown: 'toggle' }[key];
+    // A key that is held a little too long goes back once, and the rest of it does not reach the browser's history.
+    if (meant && repeat) return 'nothing';
+    if (!empty || (beside && !on)) return undefined;
+    return meant;
   }
   if (!on) return undefined;
   if (key === 'Escape') return 'hide';
-  if (key === 'ArrowDown' || key === 'ArrowUp') return { move: key === 'ArrowDown' ? 1 : -1 };
   if (!empty) return undefined;
+  if (key === 'ArrowDown' || key === 'ArrowUp') return { move: key === 'ArrowDown' ? 1 : -1 };
   if (key === 'Enter') return list[at] ? { take: list[at] } : 'nothing';
   if (!/^[1-9]$/.test(key)) return undefined;
   const meant = list.find(row => row.n === Number(key));
@@ -46,8 +49,11 @@ export function pressed({ key, ctrlKey, metaKey, altKey, shiftKey, isComposing, 
 
 const make = (tag, className, text) => Object.assign(document.createElement(tag), { className: className || '', textContent: text || '' });
 const ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H5M11 5l-7 7 7 7"/></svg>';
-let panel, given = {}, seen = {}, canvases = [], list = [], at = -1, asked = 0;
+let panel, given = {}, seen = {}, canvases = [], list = [], at = -1, asked = 0, under = [];
 const others = () => [...document.querySelectorAll('[data-layer]')].filter(element => element !== panel);
+const layer = element => Number(element.dataset.layer);
+/** Something lies over the switcher, a question or the settings. Then nothing in it is taken, however it is asked. */
+const covered = () => others().some(element => layer(element) > LAYER);
 
 async function go(way) {
   const reply = await fetch(`/go/${way}`, { method: 'POST' }).catch(() => undefined);
@@ -57,6 +63,7 @@ async function go(way) {
 }
 
 function take(row) {
+  if (covered()) return;
   navigation.close();
   if (row.kind === 'back') go('back');
   if (row.kind === 'surface') given.show?.(row.id);
@@ -68,7 +75,7 @@ function render() {
   list = rows(seen, canvases);
   at = Math.min(at, list.length - 1);
   const parts = [];
-  let section;
+  let section, marked;
   list.forEach((row, i) => {
     const head = { surface: ['On this canvas', 'Say “open two”, or press its number'], canvas: ['Other canvases', ''] }[row.kind];
     if (head && section !== row.kind) {
@@ -84,12 +91,15 @@ function render() {
     button.append(n, make('b', '', row.title), make('small', '', row.note));
     if (row.current) button.setAttribute('aria-current', 'true');
     button.classList.toggle('at', i === at);
+    if (i === at) marked = button;
     button.setAttribute('aria-label', row.n ? `Open ${row.n}, ${row.title}` : row.title);
     button.addEventListener('click', () => take(row));
     parts.push(button);
   });
   if (!list.length) parts.push(make('p', '', 'Nothing else is open yet.'));
   panel.replaceChildren(...parts);
+  // The row the arrows went to may lie outside what a long list shows.
+  marked?.scrollIntoView?.({ block: 'nearest' });
 }
 
 export const navigation = {
@@ -142,7 +152,12 @@ export const navigation = {
     }, { capture: true });
     // Another list of this kind takes the place of the switcher.
     if (typeof MutationObserver !== 'undefined') {
-      const other = () => { if (navigation.isOpen && others().some(element => Number(element.dataset.layer) === LAYER)) navigation.close(); };
+      // Only one that opens after the switcher: what was open when it came makes way for it by itself.
+      const other = () => {
+        const lists = others().filter(element => layer(element) === LAYER);
+        under = under.filter(element => lists.includes(element));
+        if (navigation.isOpen && lists.some(element => !under.includes(element))) navigation.close();
+      };
       new MutationObserver(other).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-layer'] });
     }
   },
@@ -156,13 +171,18 @@ export const navigation = {
     else render();
   },
 
-  /** "open two" while the switcher shows: the row with that number, as it stands there. Returns whether it was that. */
+  /**
+   * "open two" while the switcher shows: the row with that number, as it stands there. "open canvas four" is the
+   * canvas with that number here, and not the fourth of a list that is not showing. Returns whether it was that.
+   */
   said(text) {
-    const n = navigation.isOpen ? spoken(text) : undefined;
+    if (!navigation.isOpen || covered()) return false;
+    const canvas = /^\W*open\s+canvas\b/i.test(text);
+    const n = spoken(canvas ? text.replace(/canvas/i, '') : text);
     if (!n) return false;
-    const meant = list.find(row => row.n === n);
+    const meant = list.find(row => row.n === n && (!canvas || row.kind === 'canvas'));
     if (meant) take(meant);
-    else given.notice?.(`There is no ${n} in the switcher.`, 7000);
+    else given.notice?.(`There is no ${canvas ? 'canvas ' : ''}${n} in the switcher.`, 7000);
     return true;
   },
 
@@ -170,7 +190,9 @@ export const navigation = {
   open() {
     if (navigation.isOpen) return;
     const mine = ++asked;
-    // Whatever list is up makes way. Home does that by itself.
+    // Whatever list is up makes way: it sees the switcher come. Home would take it for the one it was opened over.
+    if (home.on) home.hide();
+    under = others().filter(element => layer(element) === LAYER);
     navigation.isOpen = true;
     canvases = [];
     at = -1;
@@ -178,7 +200,7 @@ export const navigation = {
     panel.dataset.layer = LAYER;
     panel.classList.add('on');
     panel.scrollTop = 0;
-    fetch('/canvases').then(reply => reply.json()).then(found => {
+    fetch('/go/canvases').then(reply => reply.json()).then(found => {
       if (mine !== asked || !navigation.isOpen) return;
       canvases = found.canvases || [];
       render();

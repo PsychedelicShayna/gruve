@@ -10,7 +10,8 @@ const element = () => ({
   addEventListener() {},
 });
 globalThis.matchMedia = () => ({ matches: true });
-globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} }, createElement: element, getElementById: element, querySelectorAll: () => [] };
+globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} }, createElement: element, getElementById: element, querySelectorAll: () => layers };
+const layers = [];
 globalThis.addEventListener = () => {};
 const fetched = [];
 globalThis.fetch = async (path, options) => { fetched.push([path, options?.method || 'GET']); return { ok: true, json: async () => ({ canvases: library }) }; };
@@ -49,7 +50,9 @@ test('Alt and an arrow go back and forward and open the switcher, only from the 
   expect(pressed({ key: 'ArrowDown', altKey: true }, state)).toBe('toggle');
   expect(pressed({ key: 'ArrowLeft', altKey: true }, { ...state, typed: 'a word' })).toBeUndefined();
   expect(pressed({ key: 'ArrowLeft', altKey: true }, { ...state, focused: false })).toBeUndefined();
-  expect(pressed({ key: 'ArrowLeft', altKey: true, repeat: true }, state)).toBeUndefined();
+  // Held a little too long, it goes back once, and the rest does not reach the browser's own history.
+  expect(pressed({ key: 'ArrowLeft', altKey: true, repeat: true }, state)).toBe('nothing');
+  expect(pressed({ key: 'l', altKey: true, repeat: true }, state)).toBeUndefined();
   expect(pressed({ key: 'ArrowLeft' }, state)).toBeUndefined();
   // Not while a question or the settings lie over the canvas, and not behind another list.
   expect(pressed({ key: 'ArrowLeft', altKey: true }, { ...state, above: true })).toBeUndefined();
@@ -68,7 +71,7 @@ test('a digit, the arrows and Enter choose only while the switcher is open and n
   expect(pressed({ key: 'ArrowUp' }, open)).toEqual({ move: -1 });
   expect(pressed({ key: 'Escape' }, open)).toBe('hide');
   // A digit in the words is a word, and a closed switcher takes no key.
-  for (const key of ['2', 'Enter']) {
+  for (const key of ['2', 'Enter', 'ArrowDown', 'ArrowUp']) {
     expect(pressed({ key }, { ...open, typed: 'budget ' })).toBeUndefined();
     expect(pressed({ key }, { ...open, focused: false })).toBeUndefined();
     expect(pressed({ key }, { ...open, on: false })).toBeUndefined();
@@ -100,6 +103,21 @@ test('"open two" means a row only while the switcher shows, and going anywhere c
   await new Promise(resolve => setTimeout(resolve));
   expect(navigation.said('open nine')).toBe(true);
   expect(done.slice(1)).toEqual([['open', 'trip'], ['notice', 'There is no 9 in the switcher.']]);
+
+  // "open canvas four" is the canvas with that number here, and a surface is no canvas.
+  expect(navigation.said('open canvas four')).toBe(true);
+  navigation.open();
+  await new Promise(resolve => setTimeout(resolve));
+  expect(navigation.said('Open canvas two.')).toBe(true);
+  expect(done.slice(3)).toEqual([['open', 'trip'], ['notice', 'There is no canvas 2 in the switcher.']]);
+  // The canvases are listed without the numbers of Home being given out anew.
+  expect(fetched.every(([path]) => path === '/go/canvases')).toBe(true);
+
+  // Under a question or the settings nothing is taken, by word or by a click that still gets through.
+  layers.push({ dataset: { layer: '40' } });
+  expect(navigation.said('open two')).toBe(false);
+  expect(navigation.isOpen).toBe(true);
+  layers.length = 0;
 
   // It stays through a picture of the same view, and closes when the view goes elsewhere, whoever moved it.
   navigation.stage(stage(['a']));
