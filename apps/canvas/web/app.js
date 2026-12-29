@@ -100,7 +100,13 @@ function notice(text, duration) {
 function update(message) {
   const now = performance.now();
   // Another canvas shares nothing with this one, not even where the same name stood.
-  if (message.doc !== doc) { views.forEach(view => view.close()); views.clear(); }
+  if (message.doc !== doc) {
+    views.forEach(view => view.close());
+    views.clear();
+    // A drag or dictated words that were under way were for the canvas that is gone, and the words stay to be sent.
+    if (held) { canvas.releasePointerCapture?.(held.pointer); canvas.classList.remove('grabbing'); held = null; }
+    if (doc !== undefined) talk.wait();
+  }
   doc = message.doc;
   home.stage(message);
   shown = message.shown.map(s => s.id);

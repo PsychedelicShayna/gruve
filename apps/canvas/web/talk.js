@@ -128,6 +128,9 @@ export const talk = {
     if (over) fadeAfter(5000);
   },
 
+  /** Dictated words are not sent by themselves after all. They stay for the person to send. */
+  wait: () => snuff(),
+
   /** Lets the line move again, for example because the voice begins. */
   wake() {
     if (asleep) { asleep = false; requestAnimationFrame(wave); }
