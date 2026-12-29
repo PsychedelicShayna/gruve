@@ -1431,6 +1431,20 @@ async fn words_do_not_wait_for_the_models() {
 }
 
 #[tokio::test]
+async fn live_words_put_off_the_models_too() {
+    let (neopi, mut actor) = connection();
+    let (_hub, assistant, _viewport) = start_on(neopi, |_| None, Duration::from_millis(300));
+    actor.greet().await;
+    let _call = call_up(&assistant, &mut actor).await;
+    // The person goes on talking for longer than it has to be quiet.
+    for _ in 0..5 {
+        actor.transcript("user", 1, "Put hello", false).await;
+        assert!(actor.hears_nothing(Duration::from_millis(100)).await);
+    }
+    actor.answer_models().await;
+}
+
+#[tokio::test]
 async fn a_question_that_fails_takes_nothing_away_unless_it_follows_a_change() {
     let (hub, assistant, mut actor, _viewport) = start();
     actor.greet().await;

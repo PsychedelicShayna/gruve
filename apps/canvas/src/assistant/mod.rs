@@ -345,7 +345,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(event) => self.hear(event),
                     None => self.lost("The assistant stopped. It starts again when you speak."),
                 },
-                () = neopi::until(self.models), if self.open == 0 && !self.spoken => {
+                // Words that already wait here go first: they push that moment back.
+                () = neopi::until(self.models), if self.open == 0 && !self.spoken && asks.is_empty() => {
                     self.models = None;
                     self.command(Session::models_question(), Waiter::Start);
                 }
@@ -445,6 +446,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
+    /// Words came, live ones too. They come first, and the question for the models only once it is quiet again.
+    fn put_off(&mut self) {
+        self.models = self.models.map(|_| tokio::time::Instant::now() + self.quiet);
+    }
+
     /// Asks again what a change may have changed. `set` is the outcome of that change and who waits for it.
     fn read_back(&mut self, set: Option<(Answer, Value)>) {
         let mut questions = Session::questions_after_a_change();
@@ -496,8 +502,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         self.open += 1;
         self.prompts += 1;
-        // These words come first, and what follows them soon after.
-        self.models = self.models.map(|_| tokio::time::Instant::now() + self.quiet);
+        self.put_off();
         self.unheard.push((self.prompts, utterance));
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {
