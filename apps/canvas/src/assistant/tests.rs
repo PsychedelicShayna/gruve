@@ -2381,6 +2381,30 @@ async fn an_answer_that_opened_a_canvas_may_open_another_but_not_after_the_perso
 }
 
 #[tokio::test]
+async fn an_older_answer_does_not_go_on_from_where_a_newer_one_opened_a_canvas() {
+    let (hub, trip, folder) = two_canvases("answers");
+    let (hub, _authority, assistant, mut actor, mut viewport, _) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    let _call = call_up(&assistant, &mut actor).await;
+    actor.transcript("user", 1, "Open the budget", true).await;
+    see(&mut viewport, "heard").await;
+    // The live voice has not handed that over yet. The person opens a canvas themselves and asks for another there.
+    hub.library().create(&hub).unwrap();
+    assistant.say(say("open the trip"));
+    actor.receive().await;
+    actor.call("new", "canvas_open", json!({"canvas": trip})).await;
+    assert!(!actor.answer().await.2);
+    // Now the first words come. They were said to a canvas the person has left, and the newer answer's opening is
+    // not theirs to go on from.
+    actor.delegate("Open the budget").await;
+    actor.call("old", "canvas_open", json!({"canvas": "main"})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert_eq!((text.as_str(), is_error), (super::navigation::OVERTAKEN, true));
+    assert_eq!(hub.doc().0, trip);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
 async fn the_person_is_asked_before_the_assistant_opens_a_canvas_and_a_no_leaves_it() {
     let (hub, trip, folder) = two_canvases("asked");
     let (hub, authority, assistant, mut actor, mut viewport, _) =

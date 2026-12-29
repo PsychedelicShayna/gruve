@@ -358,9 +358,10 @@ struct Conversation<C> {
     /// The opening of the document, from `Hub::turn`, that the words were said to which the assistant answers now. What
     /// it paints is for that one, also if another was opened since.
     bound: u64,
-    /// The opening that the assistant's own `canvas_open` led to. From there it may open another one in the same
-    /// answer, but not from an opening that the person made since they spoke.
-    led: Option<u64>,
+    /// The opening that the assistant's own `canvas_open` led to, after the opening that the words were said to which
+    /// it answered then. From there it may open another one for the same words, but not from an opening that the
+    /// person made since they spoke, and not for words that were said to another opening.
+    led: Option<(u64, u64)>,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
     /// How many prompts there were.
@@ -1023,8 +1024,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 // From the opening the words were said to, or from one that this answer opened itself: not from one
                 // that the person made since. That is decided where no opening of theirs can come in between.
                 let led = self.led;
-                let (answer, came) = navigation::opened(&self.host, arguments, |now| now == turn || led == Some(now));
-                self.led = came.or(self.led);
+                let (answer, came) = navigation::opened(&self.host, arguments, |now| navigation::may(turn, led, now));
+                self.led = came.map(|came| (turn, came)).or(self.led);
                 answer
             }
             LOOK => {

@@ -71,6 +71,13 @@ fn listed(host: &Host) -> String {
 
 /// Opens the canvas if `may` says so of the opening that is there when it comes to it. Also gives the opening this
 /// led to, if it opened one: the assistant may go on from there, and from no opening that a person made.
+/// Whether a call may open a canvas over the opening that is there `now`. `turn` is the opening its words were said
+/// to. `led` is the last opening the assistant made itself, after the opening that the words of that call were said
+/// to: it counts only for the same words, so that an older answer cannot go on from where a newer one led.
+pub fn may(turn: u64, led: Option<(u64, u64)>, now: u64) -> bool {
+    now == turn || led == Some((turn, now))
+}
+
 pub fn opened(host: &Host, arguments: &Value, may: impl FnOnce(u64) -> bool) -> (Result<String, String>, Option<u64>) {
     let Some(id) = arguments["canvas"].as_str().filter(|id| !id.is_empty()) else {
         return (Err(format!("`canvas` must be the name of a canvas, from `{LIST}`")), None);
@@ -94,5 +101,24 @@ pub fn opened(host: &Host, arguments: &Value, may: impl FnOnce(u64) -> bool) -> 
         Err(problem) => {
             (Err(format!("{} Nothing was opened. `{LIST}` names the canvases there are.", problem.text())), None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may;
+
+    #[test]
+    fn an_opening_the_assistant_made_counts_only_for_the_words_that_led_to_it() {
+        // Said to opening 1, and nothing was opened since.
+        assert!(may(1, None, 1));
+        // The person opened 2 since.
+        assert!(!may(1, None, 2));
+        // The answer to those words opened 2 itself, and goes on from there, but not from 3, which the person made.
+        assert!(may(1, Some((1, 2)), 2));
+        assert!(!may(1, Some((1, 2)), 3));
+        // The person opened 2, and the answer to what they said there opened 3. Older words, said to 1, are overtaken.
+        assert!(!may(1, Some((2, 3)), 3));
+        assert!(may(2, Some((2, 3)), 3));
     }
 }
