@@ -181,9 +181,11 @@ impl State {
                 names.insert(thing.id.clone(), stage.surface(source).map_or("", embed::title).into());
                 embeds.insert(thing.id.clone(), source.into());
             }
-            // chats (module): a chat is painted with the store in hand; it holds one feed and no embed.
-            let scene =
-                if s.module == modules::chat::NAME { modules::paint(s, &self.feeds) } else { embed::scene(stage, s) };
+            // chats (module): a chat is painted with the store in hand; it holds one feed and no embed. Beside another
+            // surface its rows say that they are rows, since the things over there have numbers from 1 too.
+            let chat = s.module == modules::chat::NAME;
+            let beside = chat && stage.in_view().any(|other| other.module != modules::chat::NAME);
+            let scene = if chat { modules::paint(s, &self.feeds, beside) } else { embed::scene(stage, s) };
             let handles = interact::handles(s);
             json!({
                 "id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds,
@@ -287,6 +289,11 @@ impl Hub {
             marks: Default::default(),
             pictures: OnceLock::new(),
         }
+    }
+
+    /// Where the pictures are kept, once someone said so.
+    pub fn pictures(&self) -> Option<&'static Assets> {
+        self.pictures.get().copied()
     }
 
     /// Says where the pictures of this canvas are kept. From now on they are read and written beside the file of the

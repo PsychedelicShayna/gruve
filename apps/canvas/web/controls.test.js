@@ -594,6 +594,55 @@ test('the second click of a double one does nothing in a sheet that has just mov
   expect([passes({ detail: 2, timeStamp: 9000 }), pressed({ detail: 1, timeStamp: 9000 })]).toEqual([false, false]);
 });
 
+test('the sheet holds still: a part that opens is read from its beginning, and the sheet is not scrolled to it', () => {
+  controls.section({ id: 'calm', title: 'Calm', order: 8, mount() {} });
+  controls.open();
+  const calm = part('calm');
+  // Where the row would be if the sheet scrolled, and how far down what it holds was read the last time.
+  Object.assign(calm.element, { offsetTop: 300 });
+  Object.assign(calm.body, { scrollTop: 140 });
+  scroller.scrollTop = 0;
+  calm.head.tell('click', { detail: 1, timeStamp: 20000 });
+  expect([open(), scroller.scrollTop, calm.body.scrollTop]).toEqual([['calm'], 0, 0]);
+  // Opened for a part from elsewhere, it stays as still.
+  controls.close();
+  controls.open({ section: 'calm' });
+  expect([open(), scroller.scrollTop]).toEqual([['calm'], 0]);
+  // In a low window the sheet scrolls. Asked for from elsewhere, what the part holds is brought into view; its own row
+  // never does that. A sheet that opens anew is read from its top.
+  let brought = 0;
+  calm.body.scrollIntoView = () => { brought += 1; };
+  calm.head.tell('click', { detail: 1, timeStamp: 30000 });
+  calm.head.tell('click', { detail: 1, timeStamp: 40000 });
+  expect(brought).toBe(0);
+  controls.open({ section: 'calm' });
+  expect(brought).toBe(1);
+  controls.close();
+  scroller.scrollTop = 90;
+  controls.open();
+  expect([open(), scroller.scrollTop]).toEqual([[], 0]);
+});
+
+test('the rows of the sheet stand together above what the open part holds, so that none moves when another opens', async () => {
+  const css = await Bun.file(new URL('./controls.css', import.meta.url)).text();
+  // A part is no box of its own: its row and what it holds are laid out by the sheet, the rows first.
+  expect(css).toMatch(/\.controls-section \{ display: contents; \}/);
+  expect(css).toMatch(/\.controls-section \.controls-rows \{ order: 1; flex: 1 0 /);
+  expect(css).not.toMatch(/\.controls-section\.open \{[^}]*flex/);
+  // Folded, the sheet holds as much empty room as an open part takes at least: a low window scrolls no less far then,
+  // and the row that folded its part is not pulled away by a sheet that got shorter.
+  expect(css).toMatch(/\.controls-scroll\.folded::after \{ content: ""; order: 1; flex: 1 0 160px; margin-top: 8px; \}/);
+  expect(css).toMatch(/\.controls-section \.controls-rows \{ order: 1; flex: 1 0 160px; min-height: 0; margin-top: 8px;/);
+  controls.section({ id: 'room', title: 'Room', order: 9, mount() {} });
+  controls.open();
+  const room = part('room');
+  expect(scroller.classList.contains('folded')).toBe(true);
+  room.head.tell('click', { detail: 1, timeStamp: 50000 });
+  expect([open(), scroller.classList.contains('folded')]).toEqual([['room'], false]);
+  room.head.tell('click', { detail: 1, timeStamp: 60000 });
+  expect([open(), scroller.classList.contains('folded')]).toEqual([[], true]);
+});
+
 test('a press that the sheet turned away does not count as having come to a field with the pointer', async () => {
   let row;
   controls.section({ id: 'turned', title: 'Turned', order: 6, mount(body, { field }) {

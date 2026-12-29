@@ -183,6 +183,8 @@ pub struct Assets {
     /// Where the files are, if there are files. It changes when another canvas is opened.
     folder: Mutex<Option<PathBuf>>,
     known: Mutex<HashMap<String, Kept>>,
+    /// Where the pictures of the other canvases are, as far as someone listed them: see [`Assets::shown`].
+    listed: Mutex<Vec<PathBuf>>,
 }
 
 struct Kept {
@@ -302,6 +304,27 @@ impl Assets {
         };
         Some((inspect(&bytes)?.0, bytes))
     }
+
+    /// Says where the pictures of the canvases are that Home lists, the open one or not.
+    pub fn lists(&self, folders: Vec<PathBuf>) {
+        *self.listed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = folders;
+    }
+
+    /// A picture's bytes for a page that shows it, also if it belongs to a listed canvas that is not open: Home draws
+    /// every canvas small, with its pictures. Only showing reads these. A thing of the open canvas still names none but
+    /// that canvas's own pictures, and nothing is written anywhere else.
+    pub fn shown(&self, hash: &str) -> Option<(Format, Arc<[u8]>)> {
+        if !is_hash(hash) {
+            return None;
+        }
+        self.get(hash).or_else(|| {
+            let folders = self.listed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            folders.iter().find_map(|folder| {
+                let bytes: Arc<[u8]> = std::fs::read(folder.join(hash)).ok()?.into();
+                Some((inspect(&bytes)?.0, bytes))
+            })
+        })
+    }
 }
 
 /// Writes beside the file and renames, so that a picture is there completely or not at all. Pictures are as private as
@@ -331,7 +354,8 @@ pub fn store() -> &'static Assets {
     STORE.get_or_init(Assets::default)
 }
 
-/// `POST /assets` takes the bytes of a picture and answers with its hash. `GET /assets/HASH` gives them back.
+/// `POST /assets` takes the bytes of a picture and answers with its hash. `GET /assets/HASH` gives them back, and those
+/// of a picture that a listed canvas shows.
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route("/assets", post(upload).layer(DefaultBodyLimit::max(MAX_BYTES)))
@@ -359,7 +383,7 @@ async fn upload(bytes: Bytes) -> Response {
 }
 
 async fn download(Named(hash): Named<String>) -> Response {
-    let Some((format, bytes)) = store().get(&hash) else { return StatusCode::NOT_FOUND.into_response() };
+    let Some((format, bytes)) = store().shown(&hash) else { return StatusCode::NOT_FOUND.into_response() };
     let headers = [
         (header::CONTENT_TYPE, format.mime()),
         // The bytes behind a hash never change, so a browser can keep them, unless nothing of this canvas is to be kept.

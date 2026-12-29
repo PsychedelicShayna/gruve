@@ -417,3 +417,17 @@ test('words that arrive in one piece choose only when they are new, complete and
     done();
   }
 });
+
+test('the choice lies under the words, so that the dock beside them can still be pressed while its veil fills the window', () => {
+  const { layers, open, done } = page();
+  try {
+    const under = [], find = document.getElementById;
+    document.getElementById = id => (id === 'talk' ? { before: made => under.push(made) } : find(id));
+    open();
+    // It is put in front of the row of the words in the page, and not at the end, over everything.
+    expect([under.length, layers.length]).toEqual([1, 0]);
+    expect(under[0].dataset.layer).toBe(20);
+  } finally {
+    done();
+  }
+});

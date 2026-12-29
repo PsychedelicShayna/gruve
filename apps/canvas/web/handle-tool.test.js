@@ -127,6 +127,20 @@ test('a press near the grip resizes about the middle, and the corner follows the
   expect(clicks).toEqual([]);
 });
 
+test('a picture has its grip on the corner of the picture, and the title under it does not count into its size', () => {
+  const { drag, sent, view: only } = page();
+  // A picture of 120 by 80 with a title of 30 under it: the whole is 110 high, and the picture is its upper part.
+  const photo = { key: 'photo', thing: 'photo', drag: true, at: [300, 300], area: [-60, -55, 120, 110], shapes: [{ shape: 'image', asset: 'h', rect: [-60, -55, 120, 80] }, { shape: 'text', at: [0, 33], lines: ['Route'] }] };
+  only.actors.set('photo', { node: photo });
+  only.handles.photo = 'size';
+  only.pointed.add('photo');
+  // The corner of the picture is at 360, 325, above the title, and not at the corner of the whole at 360, 355.
+  expect(grip(only).at).toEqual([367, 332]);
+  // The middle of the picture is at 300, 285. Twenty further out on each side is forty more of each.
+  drag([367, 332], [387, 352]);
+  expect(sent.at(-1)).toEqual({ type: 'size', surface: 's', id: 'photo', size: [160, 120], live: false });
+});
+
 test('a thing never gets too small to take hold of, and a click on the grip changes nothing', () => {
   const { drag, tools, at, sent, clicks, view: only } = page('box');
   drag([667, 247], [500, 100]);
