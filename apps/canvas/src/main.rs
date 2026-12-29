@@ -5,6 +5,7 @@ mod assistant;
 mod embed;
 mod geometry;
 mod hub;
+mod library;
 mod modules;
 mod names;
 mod news;
@@ -35,8 +36,9 @@ gruve-canvas: a viewport a voice assistant can paint on while you talk to it
 usage: gruve-canvas [options]
 
   --port N             listen on 127.0.0.1:N (default 8790)
-  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json), its pictures in PATH.assets
-  --no-file            do not save anything
+  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json), its pictures in PATH.assets;
+                       further canvases are kept in the folder `canvases` beside it
+  --no-file            do not save anything, and have one canvas only
   --assistant PROGRAM  NeoPi or OMP (default: the first of npi-nightly, npi, neopi and omp on PATH)
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
@@ -113,9 +115,15 @@ async fn main() -> anyhow::Result<()> {
     let path = |value: Value| value.as_str().map(PathBuf::from);
     // Where the canvas is kept is known before any setting is read: with `--no-file` not even those are.
     let file = given.get("file").map_or_else(default_file, |file| path(file.clone()));
+    // `--file` was given, so that file is the canvas to begin with.
+    let named = given.get("file").is_some_and(|file| !file.is_null());
     let kept = file.as_ref().and_then(|_| settings::default_path());
-    assets::keep_beside(file.as_deref());
-    let hub = Arc::new(hub::Hub::open(file)?);
+    let library = Arc::new(library::Library::beside(file)?.named(named));
+    // The file that was named, or else the canvas that was changed last. Home offers the others.
+    let opened = library.resume()?;
+    let hub = Arc::new(hub::Hub::with(library, opened));
+    // Pictures are kept beside the file of the canvas that is open, whichever that comes to be.
+    hub.keeps_pictures(assets::store());
     let settings = Arc::new(Settings::open(hub.clone(), kept, &given));
     let port = settings.get("port").as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(DEFAULT_PORT);
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));

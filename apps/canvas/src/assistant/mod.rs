@@ -49,8 +49,9 @@ pub struct Pointed {
 
 #[derive(Debug)]
 enum Ask {
-    /// What was said, the surfaces in view at that moment, and who is told when the voice has fallen silent for it.
-    Say(Utterance, Vec<String>, Option<Arc<Ear>>),
+    /// What was said, the surfaces in view at that moment, who is told when the voice has fallen silent for it, and
+    /// the opening of the document it was said to, from `Hub::turn`.
+    Say(Utterance, Vec<String>, Option<Arc<Ear>>, u64),
     Stop(Option<Arc<Ear>>),
     /// A viewport wants to open its microphone for a live conversation.
     Ring(Caller),
@@ -118,7 +119,7 @@ impl Assistant {
         self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": taken}));
         let view = utterance.view.take().unwrap_or_else(|| self.hub.view());
         // The receiver only goes away with the process.
-        let _ = self.asks.send(Ask::Say(utterance, view, ear));
+        let _ = self.asks.send(Ask::Say(utterance, view, ear, self.hub.turn()));
     }
 
     pub fn stop(&self, ear: Option<Arc<Ear>>) {
@@ -191,6 +192,10 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             }
             true
         }
+        Action::Library(ask) => {
+            crate::library::at_once(hub, ask);
+            true
+        }
         Action::Stop => unreachable!("filtered above"),
     };
     if !moved {
@@ -250,6 +255,8 @@ struct Writing {
     call: String,
     /// When it was begun, from `Hub::begin`.
     begun: u64,
+    /// The document that the words it answers were said to, from `Hub::turn`.
+    turn: u64,
     draft: Draft,
 }
 
@@ -262,12 +269,16 @@ struct Conversation<C> {
     /// When the person said what the assistant is busy with, from `Hub::begin`. A call of which the beginning was not seen
     /// counts as begun then, so that it cannot turn the view away from what they turned to since.
     asked: u64,
+    /// The opening of the document, from `Hub::turn`, that the words were said to which the assistant answers now. What
+    /// it paints is for that one, also if another was opened since.
+    bound: u64,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
     /// How many prompts there were.
     prompts: u64,
-    /// The words of those that have not reached the assistant yet, in the order they were said.
-    unheard: Vec<(u64, Utterance)>,
+    /// The words of those that have not reached the assistant yet, in the order they were said, each with the opening
+    /// of the document it was said to.
+    unheard: Vec<(u64, Utterance, u64)>,
     /// It still answers what was said before the person spoke again, which is only shown.
     unaware: bool,
     /// How many of these the person stopped. What still arrives from them no longer counts.
@@ -306,6 +317,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             neopi: None,
             mood: Mood::Away,
             asked: 0,
+            bound: 0,
             open: 0,
             prompts: 0,
             unheard: vec![],
@@ -331,7 +343,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         loop {
             tokio::select! {
                 ask = asks.recv() => match ask {
-                    Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
+                    Some(Ask::Say(utterance, view, ear, turn)) => self.say(utterance, view, ear, turn).await,
                     Some(Ask::Stop(ear)) => self.stop(ear),
                     Some(Ask::Ring(caller)) => self.ring(caller),
                     Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
@@ -475,12 +487,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.settle();
         self.feel(Mood::Away);
         self.hub.tell(json!({"type": "problem", "text": problem}));
-        for (_, words) in std::mem::take(&mut self.unheard) {
+        for (_, words, _) in std::mem::take(&mut self.unheard) {
             give_back(&self.hub, &words);
         }
     }
 
-    async fn say(&mut self, utterance: Utterance, view: Vec<String>, ear: Option<Arc<Ear>>) {
+    async fn say(&mut self, utterance: Utterance, view: Vec<String>, ear: Option<Arc<Ear>>, turn: u64) {
         let text = utterance.text.trim();
         if instant::find(text) == Some(Action::Stop) {
             return self.stop(ear);
@@ -495,7 +507,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.unaware |= self.open > 0;
         let awake = self.wake().await;
         let utterance = Utterance { view: Some(view), ..utterance };
-        if !awake {
+        // Words that waited while another canvas was opened were about the one that was put away.
+        if !awake || turn != self.hub.turn() {
             return give_back(&self.hub, &utterance);
         }
         let view = utterance.view.as_deref().unwrap_or_default();
@@ -503,10 +516,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if self.open == 0 {
             self.asked = self.hub.begin();
         }
+        if self.open == 0 || self.stopped > 0 {
+            // It answers nothing older that still counts, so what it paints from here on answers these words.
+            // Otherwise that begins when it has read them.
+            self.bound = turn;
+        }
         self.open += 1;
         self.prompts += 1;
         self.put_off();
-        self.unheard.push((self.prompts, utterance));
+        self.unheard.push((self.prompts, utterance, turn));
         self.feel(Mood::Thinking);
         if let Some(neopi) = &mut self.neopi {
             let sent = neopi.prompt(self.prompts, message);
@@ -636,7 +654,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Live(_) => {}                   // `run` deals with it.
             Event::Heard if self.stopped > 0 => {} // Words from before the stop are not the ones that are waited for.
             Event::Heard => {
-                self.unheard.drain(..1.min(self.unheard.len()));
+                // From here on it answers the words it has read, which were said to that document and to no later one.
+                if let Some((.., turn)) = self.unheard.drain(..1.min(self.unheard.len())).next() {
+                    self.bound = turn;
+                }
                 self.unaware &= !self.unheard.is_empty();
             }
             _ if self.stopped > 0 => {}
@@ -660,7 +681,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     if self.drafts.len() < before {
                         self.hub.draft(self.written());
                     }
-                    self.drafts.push(Writing { block, call, begun: self.hub.begin(), draft: Draft::default() });
+                    let (begun, turn) = (self.hub.begin(), self.bound);
+                    self.drafts.push(Writing { block, call, begun, turn, draft: Draft::default() });
                 }
             }
             Event::CallGrows { block, delta } => {
@@ -671,7 +693,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             }
             Event::Call { id, call, tool, arguments } => {
                 let i = self.beginning(&call, &tool, &arguments);
-                let begun = i.map_or(self.asked, |i| self.drafts.remove(i).begun);
+                let writing = i.map(|i| self.drafts.remove(i));
+                let begun = writing.map_or((self.asked, self.bound), |writing| (writing.begun, writing.turn));
                 let result = self.call(&tool, &arguments, begun);
                 self.feel(Mood::Thinking);
                 if let Some(neopi) = &mut self.neopi {
@@ -697,14 +720,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// An answer can hold several paint calls, and none is carried out before all are written. So they show together.
     fn written(&self) -> Vec<Written> {
-        let written = |Writing { begun, draft, .. }: &Writing| {
+        let written = |Writing { begun, turn, draft, .. }: &Writing| {
             // Up to the first edit that has no surface yet.
             let mut edits: Vec<_> = addressed(draft.surface(), draft.edits()).map_while(Result::ok).collect();
             if self.untold.is_some() {
                 // The rest is going to be refused.
                 edits.truncate(self.new_ones(&edits));
             }
-            Written { call: *begun, edits }
+            Written { call: *begun, turn: *turn, edits }
         };
         self.drafts.iter().map(written).collect()
     }
@@ -713,7 +736,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.open = self.open.saturating_sub(1);
         self.stopped = self.stopped.saturating_sub(1);
         // A stop clears what is unheard, so nobody wanted these words dropped.
-        let unheard = self.unheard.iter().position(|(n, _)| Some(*n) == prompt).map(|i| self.unheard.remove(i).1);
+        let unheard = self.unheard.iter().position(|(n, ..)| Some(*n) == prompt).map(|i| self.unheard.remove(i).1);
         let problem =
             problem.or_else(|| (dropped && unheard.is_some()).then(|| "The assistant did not get to that.".into()));
         self.missed |= problem.is_some();
@@ -740,8 +763,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
-    /// `begun` is when the call was begun.
-    fn call(&mut self, tool: &str, arguments: &Value, begun: u64) -> Result<String, String> {
+    /// `begun` is when the call was begun, and which opening of a document the words it answers were said to.
+    fn call(&mut self, tool: &str, arguments: &Value, (call, turn): (u64, u64)) -> Result<String, String> {
         match tool {
             PAINT => {
                 let edits = arguments["edits"].as_array().ok_or("`edits` must be a list of edits".to_owned());
@@ -756,7 +779,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                         "{context}The person's words came without this, so nothing was changed yet. Paint again, knowing it."
                     ));
                 }
-                let report = self.hub.paint(&Written { call: begun, edits }, self.written())?;
+                let report = self.hub.paint(&Written { call, turn, edits }, self.written())?;
                 Ok(match self.catch_up() {
                     Some(context) => format!("{report}\n{context}"),
                     None => report,

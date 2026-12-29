@@ -10,6 +10,8 @@ pub enum Action {
     /// Begins or ends a live conversation, in the viewport where that was said.
     Call,
     HangUp,
+    /// Opens or makes a canvas.
+    Library(crate::library::Ask),
 }
 
 pub fn find(text: &str) -> Option<Action> {
@@ -18,7 +20,12 @@ pub fn find(text: &str) -> Option<Action> {
         .filter(|w| !w.is_empty() && !w.eq_ignore_ascii_case("please"))
         .map(str::to_lowercase)
         .collect();
+    if let Some(ask) = crate::library::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
+        return Some(Action::Library(ask));
+    }
     Some(match words.join(" ").as_str() {
+        "home" => Action::Viewport("home"),
+        "close home" => Action::Viewport("no-home"),
         "stop" | "stop it" | "quiet" | "be quiet" => Action::Stop,
         "undo" | "undo that" | "undo it" => Action::Undo,
         "redo" | "redo that" | "redo it" => Action::Redo,

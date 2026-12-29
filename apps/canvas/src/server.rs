@@ -69,6 +69,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/session", get(async |State(app): State<Arc<App>>| Json(app.hub.session())))
         .route("/say", post(say))
         .route("/guide", get(async || modules::guide()))
+        .merge(crate::library::routes())
         .merge(crate::assets::routes())
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
@@ -125,11 +126,14 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "embed.js" "text/javascript; charset=utf-8"
     "export.js" "text/javascript; charset=utf-8"
     "images.js" "text/javascript; charset=utf-8"
+    "home.css" "text/css; charset=utf-8"
+    "home.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
     "move-tool.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
+    "preview.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
     "runtime.js" "text/javascript; charset=utf-8"
     "space.js" "text/javascript; charset=utf-8"
@@ -235,13 +239,14 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     if let Some(voice) = &app.voice {
         voice.leave(&ear);
     }
-    if let Some((_, _, hand)) = held {
+    if let Some((_, _, hand, _)) = held {
         app.hub.let_go(&hand);
     }
 }
 
 /// What the pointer of a viewport still drags: the surface, the thing, and the hand that has it.
-type Held = Option<(String, String, Hand)>;
+/// What a viewport drags: the surface, the thing, the hand, and the opening of the document it is on.
+type Held = Option<(String, String, Hand, u64)>;
 
 /// Runs until the viewport goes away. Listening never waits for sending, so that it can be heard while it is behind.
 /// `back` leads to this viewport alone, and out at `own`.
@@ -352,6 +357,24 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
     }
     // The viewport has gone quiet for whatever was asked. This was nothing that ends what is being said.
     let goes_on = || app.voice.iter().for_each(|voice| voice.answer(ear, true));
+    // A page says which document it shows. What it sends about one that was put away since must not land on another.
+    let meant = serde_json::from_str::<Value>(text).ok().and_then(|all| all["doc"].as_str().map(str::to_owned));
+    let acts = matches!(
+        message,
+        FromViewport::Say(_)
+            | FromViewport::Move { .. }
+            | FromViewport::Undo
+            | FromViewport::Redo
+            | FromViewport::Show { .. }
+            | FromViewport::Point { .. }
+    );
+    if acts && meant.is_some_and(|doc| doc != app.hub.doc().0) {
+        if let FromViewport::Say(utterance) = &message {
+            goes_on();
+            assistant::give_back(&app.hub, utterance);
+        }
+        return Err("Another canvas was opened in the meantime, so that was not done.".into());
+    }
     match message {
         FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text, slice::from_ref(back)) => {
             goes_on()
@@ -373,10 +396,12 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             }
         },
         FromViewport::Move { surface, id, to, live } => {
-            let same = held.take_if(|(on, what, _)| *on == surface && *what == id);
-            let hand = same.map(|(.., hand)| hand).unwrap_or_default();
+            // A thing of the same name on another document is another thing, and takes a new hand.
+            let turn = app.hub.turn();
+            let same = held.take_if(|(on, what, _, at)| *on == surface && *what == id && *at == turn);
+            let hand = same.map(|(_, _, hand, _)| hand).unwrap_or_default();
             // Also if this step is refused, the hand may still have something in it.
-            *held = live.then(|| (surface.clone(), id.clone(), hand.clone()));
+            *held = live.then(|| (surface.clone(), id.clone(), hand.clone(), turn));
             app.hub.gesture(&hand, &surface, &id, Gesture::Move(to), live)?;
         }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
@@ -531,6 +556,37 @@ mod tests {
             let told = (told(&mut own), told(&mut others));
             assert_eq!(told, (vec![json!("hang-up")], vec![json!("call"), json!("hang-up")]), "{end}");
         }
+    }
+
+    #[test]
+    fn what_a_page_sends_for_a_canvas_that_was_put_away_does_not_land() {
+        let app = App {
+            hub: Arc::new(Hub::open(None).unwrap()),
+            assistant: None,
+            voice: None,
+            web: None,
+            settings: Arc::new(Settings::open(Arc::new(Hub::open(None).unwrap()), None, &Values::new())),
+            pages: Pages::default(),
+        };
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]})]).unwrap();
+        let (page, _own) = Page::new();
+        let mut later = app.hub.watch().1;
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        let at = || app.hub.stage().current().unwrap().things[0].pos;
+        let drag =
+            |doc: &str| json!({"type": "move", "doc": doc, "surface": "s", "id": "a", "to": [90, 0], "live": false});
+        send(drag("gone")).unwrap_err();
+        assert_eq!(at(), Some([0.0, 0.0]));
+        // Words are kept for the person, who may want to say them to this canvas.
+        send(json!({"type": "say", "doc": "gone", "text": "make it red"})).unwrap_err();
+        let back: Value = serde_json::from_str(&later.try_recv().unwrap()).unwrap();
+        assert_eq!((&back["type"], &back["text"]), (&json!("unsaid"), &json!("make it red")));
+        send(drag("main")).unwrap();
+        assert_eq!(at(), Some([90.0, 0.0]));
+        // A page that says nothing about it means the canvas that is open, as before there was more than one.
+        send(json!({"type": "undo"})).unwrap();
+        assert_eq!(at(), Some([0.0, 0.0]));
     }
 
     #[test]

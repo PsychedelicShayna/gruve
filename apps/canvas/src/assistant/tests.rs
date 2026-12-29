@@ -547,6 +547,47 @@ async fn a_call_without_a_proper_beginning_does_not_turn_the_view() {
 }
 
 #[tokio::test]
+async fn an_answer_is_painted_only_on_the_canvas_its_words_were_said_to() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    let other =
+        || crate::library::Opened { id: "other".into(), stage: Default::default(), file: None, lock: None, tag: None };
+    let paint = |call: &str| {
+        let arguments: Value = serde_json::from_str(EDITS).unwrap();
+        json!({"type": "host_tool_call", "id": call, "toolCallId": call, "toolName": "canvas_paint", "arguments": arguments})
+    };
+    let heard = json!({"type": "message_start", "message": {"role": "user"}});
+    actor.greet().await;
+    assistant.say(say("draw a note"));
+    let first = actor.receive().await;
+    hub.switch(other()).unwrap();
+    // The person speaks to the canvas they opened. The assistant reads the older words only now, and answers them.
+    assistant.say(say("and a card here"));
+    let second = actor.receive().await;
+    actor.send(heard.clone()).await;
+    for call in ["one", "two"] {
+        actor.send(paint(call)).await;
+        assert_eq!(actor.receive().await["isError"], true, "{call}");
+        assert!(hub.stage().surfaces.is_empty() && hub.picture() == hub.stage());
+    }
+    // Then it has read the newer ones, and what it paints from there on is for the canvas that is open.
+    actor.send(heard).await;
+    actor.send(paint("three")).await;
+    assert_eq!(actor.receive().await["isError"], false);
+    assert!(hub.stage().surface("s").is_some());
+    while viewport.try_recv().is_ok() {}
+    actor.finish(&first).await;
+    actor.finish(&second).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    // Words said while it is idle are answered on the canvas that is open then, also by a call that was never begun.
+    hub.switch(crate::library::Opened { id: "third".into(), ..other() }).unwrap();
+    assistant.say(say("draw it here"));
+    actor.receive().await;
+    actor.send(paint("four")).await;
+    assert_eq!(actor.receive().await["isError"], false);
+    assert!(hub.stage().surface("s").is_some());
+}
+
+#[tokio::test]
 async fn a_finished_call_replaces_its_beginning_whatever_it_was_called() {
     let (hub, assistant, mut actor, mut viewport) = start();
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
@@ -907,6 +948,32 @@ async fn a_live_conversation_shows_what_both_say_and_paints() {
     actor.transcript("assistant", 2, "There it is.", true).await;
     let said = see(&mut viewport, "say").await;
     assert_eq!((&said["text"], &said["done"], &said["aloud"]), (&json!("There it is."), &json!(true), &json!(false)));
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn live_words_are_for_the_canvas_they_were_said_to() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    let other =
+        || crate::library::Opened { id: "other".into(), stage: Default::default(), file: None, lock: None, tag: None };
+    actor.greet().await;
+    let _call = call_up(&assistant, &mut actor).await;
+    actor.transcript("user", 1, "Put hello on a board", true).await;
+    see(&mut viewport, "heard").await;
+    // Another canvas is opened before the live voice hands the words over.
+    hub.switch(other()).unwrap();
+    actor.delegate("Put hello on a board").await;
+    let (report, failed) = actor.call_tool(PAINT, serde_json::from_str(EDITS).unwrap()).await;
+    assert!(failed && report.contains("another canvas"), "{report}");
+    assert!(hub.stage().surfaces.is_empty());
+    // What the person says next is for the canvas that is open, also while the first words are still being answered.
+    actor.transcript("user", 3, "Put it here", true).await;
+    see(&mut viewport, "heard").await;
+    actor.delegate("Put it here").await;
+    let (report, failed) = actor.call_tool(PAINT, serde_json::from_str(EDITS).unwrap()).await;
+    assert!(!failed, "{report}");
+    assert_eq!(hub.stage().surfaces[0].things.len(), 1);
     actor.end().await;
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
 }
