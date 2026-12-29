@@ -668,7 +668,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         let view = utterance.view.as_deref().unwrap_or_default();
         // Preparing early: after a dropped turn, the assistant is told that nobody saw what it did for it.
-        let told = self.context(view, &utterance.pointed) + self.unseen();
+        let told = self.context(view, &utterance.pointed) + &self.unseen(self.prompts + 1);
         let message = format!("{told}The person says: {}", utterance.text.trim());
         if self.open == 0 {
             self.asked = self.hub.begin();
@@ -1063,6 +1063,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.hub.tell(json!({"type": "problem", "text": problem}));
             // Words that were refused never reached it.
             if let Some(words) = unheard {
+                self.untold(prompt);
                 give_back(&self.hub, &words);
             }
         }

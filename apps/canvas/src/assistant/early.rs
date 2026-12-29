@@ -238,8 +238,11 @@ pub(super) struct Gate {
     draining: Option<Why>,
     /// What was held back is being carried out, so it passes.
     passing: bool,
-    /// An early turn was dropped, and the assistant has not been told yet that nobody saw what it did for it.
-    unseen: bool,
+    /// An early turn was dropped, and the assistant has not been told yet that nobody saw what it did for it: the
+    /// words of that turn.
+    unseen: Option<String>,
+    /// The prompt that told it last, and the words it named. If that prompt never reaches the assistant, it is not told.
+    telling: Option<(u64, String)>,
 }
 
 impl Default for Gate {
@@ -252,7 +255,8 @@ impl Default for Gate {
             dropped: vec![],
             draining: None,
             passing: false,
-            unseen: false,
+            unseen: None,
+            telling: None,
         }
     }
 }
@@ -276,6 +280,11 @@ struct Turn {
     document: u64,
     /// When the wait for its final words ends.
     until: Instant,
+    /// What the assistant had been told of what the person sees before this turn told it more.
+    sight: Vec<(String, String)>,
+    /// The assistant read the canvas after something on it or in view had changed. What it prepared before that is
+    /// about how it was, and the reading took the change, so nothing else shows it any more.
+    stale: bool,
     /// What the assistant did for it, in order, and that waits to be carried out or dropped.
     held: Vec<Event>,
     /// The assistant took back a call that was held.
@@ -325,9 +334,15 @@ impl Gate {
 }
 
 /// What the assistant is told with the next words after an early turn was dropped. That turn stays in its conversation,
-/// and without this it would take its answer for one that the person got.
-const UNSEEN: &str = "Whatever you answered just before this was prepared before the person had finished speaking, and \
-                      it was dropped: none of it was shown, said or carried out. Answer what follows in full.\n";
+/// and without this it would take its answer for one that the person got. It names the words of that turn, because the
+/// assistant may never have got them, and then its last answer is one that counts.
+fn unseen(early: &str) -> String {
+    format!(
+        "If you were given the words \"{early}\" just before this: the person had not finished speaking then, and \
+         whatever you answered to them was dropped: none of it was shown, said or carried out. Answer what follows in \
+         full.\n"
+    )
+}
 
 /// What the assistant is told about a call that was held and is not carried out.
 fn refusal(why: Why) -> String {
@@ -388,12 +403,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         if !wanted || !free || drawn || !matches!(self.phone, Phone::Free) || self.neopi.is_none() {
             return;
         }
+        let sight = self.hub.sight.told();
         let told = self.describe(&armed.view, &armed.pointed, false);
-        let message = format!("{told}{}The person says: {text}", self.unseen());
         self.prompts += 1;
+        let message = format!("{told}{}The person says: {text}", self.unseen(self.prompts));
         let (prompt, document, until) = (self.prompts, self.hub.turn(), since + self.gate.patience);
-        let (held, cancelled, done) = (vec![], false, false);
-        self.gate.turn = Some(Turn { armed, page, ear, prompt, document, until, held, cancelled, done });
+        let (held, cancelled, done, stale) = (vec![], false, false, false);
+        self.gate.turn = Some(Turn { armed, page, ear, prompt, document, until, sight, stale, held, cancelled, done });
         self.early.tally.started();
         // The assistant does one thing at a time, so being asked for its models waits as it does for any words.
         self.put_off();
@@ -403,9 +419,20 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
-    /// What the next words begin with if an early turn was dropped since the assistant last got any. Said once.
-    pub(super) fn unseen(&mut self) -> &'static str {
-        if std::mem::take(&mut self.gate.unseen) { UNSEEN } else { "" }
+    /// What the words of this prompt begin with if an early turn was dropped since the assistant last got any. Said
+    /// once, unless `untold` takes it back.
+    pub(super) fn unseen(&mut self, prompt: u64) -> String {
+        let Some(early) = self.gate.unseen.take() else { return String::new() };
+        let note = unseen(&early);
+        self.gate.telling = Some((prompt, early));
+        note
+    }
+
+    /// The words of this prompt never reached the assistant, so neither did what they began with.
+    pub(super) fn untold(&mut self, prompt: Option<u64>) {
+        if let Some((_, early)) = self.gate.telling.take_if(|(told, _)| Some(*told) == prompt) {
+            self.gate.unseen.get_or_insert(early);
+        }
     }
 
     /// Looks at what is asked for before it is done. A live conversation that begins takes the early turn with it,
@@ -487,6 +514,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             // Reading changes nothing that a person could see, and the assistant may need it to prepare the rest. After
             // a call that is held it would read what that call has not changed yet, so then it waits with it.
             Event::Call { id, tool, arguments, .. } if tool == LOOK && reads && !turn.holds_a_call() => {
+                // Reading takes what is new, so `meet` would not find it any more. What the turn holds by now, down to
+                // the beginning of this call, was written without it.
+                let view = &turn.armed.view;
+                let moved = !self.hub.sight.news(&self.hub.picture(), view).is_empty();
+                turn.stale |= moved || self.hub.marks.waiting(view) || self.hub.has_news(view);
                 let result = self.call(&tool, &arguments, (0, 0)).map(Reply::from);
                 self.reply(id, result);
             }
@@ -522,7 +554,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let moved = !self.hub.sight.news(&self.hub.picture(), view).is_empty();
         let context = Context {
             same_page: ear.is_some_and(|ear| Arc::ptr_eq(ear, &turn.ear)),
-            news: elsewhere || moved || self.hub.marks.waiting(view) || self.hub.has_news(view),
+            news: turn.stale || elsewhere || moved || self.hub.marks.waiting(view) || self.hub.has_news(view),
             cancelled: turn.cancelled,
         };
         match decide(&turn.armed, &last, &context) {
@@ -571,11 +603,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let Some(turn) = self.gate.turn.take() else { return };
         self.early.tally.ended(Verdict::Drop(why));
         // What the early words told about the stage and the view is taken back with them, so the next words describe
-        // both again. A stroke of the laser pointer stays told: an early turn never tells one, so the ones that are told
+        // both again. Of the view the assistant is taken to know what it knew before them: then it also hears that
+        // everything is in view again, which is only worth saying to one who was told otherwise. A stroke of the laser pointer stays told: an early turn never tells one, so the ones that are told
         // were told with words the person sent. What `Hub::news` hands out once (another canvas was opened, what is
         // being dragged) is not told again either; it stays in the assistant's conversation with the dropped words.
         self.hub.describe_anew();
-        self.gate.unseen = true;
+        self.hub.sight.recall(turn.sight);
+        self.gate.unseen = Some(turn.armed.text.trim().to_owned());
         for event in turn.held {
             if let Event::Call { id, .. } = event {
                 self.refuse_early(id, why);
@@ -605,7 +639,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.gate.dropped.clear();
         self.gate.draining = None;
         // A new assistant begins a new conversation, without the dropped turn.
-        self.gate.unseen = false;
+        (self.gate.unseen, self.gate.telling) = (None, None);
     }
 }
 

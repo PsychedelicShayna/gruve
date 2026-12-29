@@ -191,6 +191,16 @@ impl Sight {
         news
     }
 
+    /// What the assistant has been told, to `recall` it later.
+    pub fn told(&self) -> Vec<(String, String)> {
+        self.seen().told.clone()
+    }
+
+    /// Takes the assistant to have been told this and nothing since.
+    pub fn recall(&self, told: Vec<(String, String)>) {
+        self.seen().told = told;
+    }
+
     /// For an assistant that has been told nothing yet.
     pub fn forget(&self) {
         self.seen().told.clear();

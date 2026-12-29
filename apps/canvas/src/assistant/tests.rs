@@ -2623,6 +2623,8 @@ async fn an_early_answer_that_is_complete_is_dropped_without_a_stop() {
     // It still has "Very well." in its conversation, so it is told that the person never got that, and told once.
     let message = canvas.delivered_once("How are you today").await;
     assert!(message.contains("none of it was shown, said or carried out"), "{message}");
+    // It names the words it means, so that an answer to other words is never taken for the dropped one.
+    assert!(message.contains("the words \"How are you\" just before this"), "{message}");
     assert!(canvas.hub.said().iter().all(|said| !said.contains("Very well.")));
     canvas.send(2, "And tomorrow");
     let message = canvas.delivered_once("And tomorrow").await;
@@ -2749,7 +2751,7 @@ async fn words_whose_fuse_was_stopped_are_dropped_and_the_next_ones_prepared() {
     // It is told the canvas again, and that nobody saw what it did for the words before.
     let message = second["message"].as_str().unwrap();
     assert!(
-        message.starts_with("[canvas]\nThe canvas is empty.\n[/canvas]\nWhatever you answered just before"),
+        message.starts_with("[canvas]\nThe canvas is empty.\n[/canvas]\nIf you were given the words \""),
         "{message}"
     );
     assert!(
@@ -2820,6 +2822,12 @@ async fn an_early_turn_that_fails_says_nothing_and_the_final_words_come_back_who
     assert_eq!(see(&mut canvas.viewport, "unsaid").await["text"], "Put hello on a board");
     canvas.actor.hears_no_more().await;
     assert!(!canvas.seen().iter().any(|kind| kind == "unsaid") && canvas.hub.stage().surfaces.is_empty());
+    // Those words never reached the assistant, and what they began with did not either. So the next ones say it again.
+    let unseen = "none of it was shown, said or carried out";
+    assert!(prompt["message"].as_str().unwrap().contains(unseen), "{prompt}");
+    canvas.send(2, "Put hello on a board");
+    let again = canvas.actor.receive().await;
+    assert!(again["message"].as_str().unwrap().contains(unseen), "{again}");
 }
 
 #[tokio::test]
@@ -3045,6 +3053,52 @@ async fn an_early_turn_is_dropped_when_the_person_looks_elsewhere_before_the_fin
     let message = canvas.delivered_once("Make it red").await;
     assert!(message.contains("the person sees none of its things"), "{message}");
     assert!(canvas.hub.stage().current().unwrap().things[0].props.get("color").is_none());
+}
+
+#[tokio::test]
+async fn what_was_prepared_before_the_person_looked_elsewhere_is_dropped_also_if_the_assistant_read_that() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    canvas.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+    canvas.arm(1, "What do I see");
+    let early = canvas.actor.receive().await;
+    canvas.actor.update(0, json!({"type": "text_end", "content": "The card Form."})).await;
+    settle().await;
+    let frame = json!({"x": 2000, "y": 0, "w": 800, "h": 600});
+    let far = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "frame": frame});
+    let (page, _open) = Page::new();
+    canvas.hub.sight.keep(&page, serde_json::from_value(far).unwrap());
+    // Reading tells the assistant where the person looks now. Nothing else would show any more that they moved.
+    assert!(canvas.actor.look().await.contains("the person sees none of its things"));
+    canvas.send(1, "What do I see");
+    canvas.dropped(&early, &[]).await;
+    canvas.delivered_once("What do I see").await;
+    assert!(canvas.hub.said().iter().all(|said| !said.contains("The card Form.")));
+}
+
+#[tokio::test]
+async fn after_a_drop_the_assistant_hears_that_everything_is_in_view_again() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    canvas.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+    let report = |x: i32, fitted: bool| {
+        let frame = json!({"x": x, "y": -100, "w": 800, "h": 600});
+        let report = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "frame": frame, "fitted": fitted});
+        serde_json::from_value(report).unwrap()
+    };
+    let (page, _open) = Page::new();
+    canvas.hub.sight.keep(&page, report(2000, false));
+    canvas.send(1, "Hello");
+    assert!(canvas.delivered_once("Hello").await.contains("the person sees none of its things"));
+    canvas.arm(2, "Make it red");
+    let early = canvas.actor.receive().await;
+    settle().await;
+    // They fit the surface. That is only worth telling to an assistant that was told of an empty part before.
+    canvas.hub.sight.keep(&page, report(-100, true));
+    canvas.send(2, "Make it red");
+    canvas.dropped(&early, &[]).await;
+    let message = canvas.delivered_once("Make it red").await;
+    assert!(message.contains("On `s` the person sees everything."), "{message}");
 }
 
 #[tokio::test]
