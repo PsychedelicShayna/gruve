@@ -998,6 +998,17 @@ mod tests {
         ]));
         let pulled = Sketch.gesture(strip.current().unwrap(), "strip", Gesture::Resize([2000.0, 8.0]));
         assert_eq!(pulled[0]["size"], json!([4000.0, 16.0]));
+        // The thinnest picture there can be stays 1 thin, lying or standing, so that its new size is still one.
+        let hairs = [([10000, 1], [2000.0, 1.0], [4000.0, 1.0]), ([1, 10000], [1.0, 2000.0], [1.0, 4000.0])];
+        for (given, asked, size) in hairs {
+            let hair = stage(json!([
+                {"op": "open", "surface": "s", "module": "sketch"},
+                {"kind": "image", "id": "hair", "image": hash, "size": given},
+            ]));
+            let edits = Sketch.gesture(hair.current().unwrap(), "hair", Gesture::Resize(asked));
+            let after = hair.apply(&edits).unwrap().stage;
+            assert_eq!(after.current().unwrap().thing("hair").unwrap().props["size"], json!(size));
+        }
         // Pulled out and back, it is what it was.
         let edits = Sketch.gesture(surface, "map", Gesture::Resize([360.0, 180.0]));
         assert_eq!(before.apply(&edits).unwrap().stage.current().unwrap().thing("map"), Some(map));

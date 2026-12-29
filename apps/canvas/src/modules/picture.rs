@@ -97,13 +97,13 @@ pub fn frame(thing: &Thing) -> [f32; 2] {
 /// The size a picture gets when a pointer pulls its corner until it would be `asked` big. It keeps the shape it has:
 /// the side that was pulled further counts, and the other follows. No side leaves the room between `least` and `most`,
 /// except one that is already thinner than `least`, which may stay so. `most` counts before `least`: a picture so long
-/// and thin that it cannot keep both gets thinner.
+/// and thin that it cannot keep both gets thinner, though never thinner than 1, the least a size may say.
 pub fn pulled(thing: &Thing, asked: [f32; 2], least: f32, most: f32) -> [f32; 2] {
     let now = frame(thing);
     let (thin, long) = (now[0].min(now[1]).max(1.0), now[0].max(now[1]).max(1.0));
     let by = (asked[0] / now[0].max(1.0)).max(asked[1] / now[1].max(1.0));
     let by = by.max((least / thin).min(1.0)).min(most / long);
-    now.map(|side| (side * by).round())
+    now.map(|side| (side * by).round().max(1.0))
 }
 
 /// A picture and its title. `ground` is what shows through a picture that is transparent in places, if anything.
