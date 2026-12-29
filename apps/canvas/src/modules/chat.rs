@@ -232,7 +232,8 @@ fn paint_row(thing: &str, row: &Row, open: bool) -> Node {
     Node {
         key: key(thing, row, open),
         thing: Some(thing.to_owned()),
-        part: Some(row.id.clone()),
+        // A gap is no row to point at, and a source may call a message what the store calls a gap.
+        part: (row.kind != RowKind::Gap).then(|| row.id.clone()),
         n: None,
         at: [0.0, top],
         area: Rect::new(0.0, 0.0, WIDE, high),
@@ -315,7 +316,8 @@ pub fn pointing(stage: &Stage, feeds: &Feeds, surface: &str, _id: &str, part: Op
     let Some(part) = part else {
         return Some(format!("The person points at the chat `{surface}`, and at none of its rows."));
     };
-    Some(match feeds.page(surface, feed).rows.iter().find(|row| row.id == part) {
+    let meant = |row: &&Row| row.kind != RowKind::Gap && row.id == part;
+    Some(match feeds.page(surface, feed).rows.iter().find(meant) {
         Some(row) => format!("The person points at row {} of the chat `{surface}`.", row.n),
         None => format!("The person pointed at a row of the chat `{surface}` that is no longer on its page."),
     })
@@ -435,9 +437,10 @@ mod tests {
         let gap = words(&scene.nodes[3]);
         assert_eq!(gap[0], "3");
         assert!(gap[1..].join(" ").contains("may be missing") && !gap.contains(&"Sam"));
+        // A click on a gap points at no row, whatever its name is.
+        assert!(scene.nodes[2].part.is_some() && scene.nodes[3].part.is_none());
         let step = scene.nodes[2].at[1] - scene.nodes[1].at[1];
         assert_eq!(scene.nodes[3].at[1] - scene.nodes[2].at[1], step);
-        assert_eq!(scene.nodes[3].part.as_deref(), Some("m3"));
     }
 
     #[test]
