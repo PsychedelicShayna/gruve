@@ -137,14 +137,16 @@ A chat shows what other people or programs wrote, beside your boards: a group ch
 
 ```sh
 # from apps/canvas, where the programs are
-gruve-canvas --feed 'demo=bun feeds/played.js feeds/fixtures/standup.jsonl'
+gruve-canvas --feed 'demo=bun feeds/played.js feeds/fixtures/standup.jsonl' --grant messages=ask
 ```
 
-`--feed 'NAME=PROGRAM ARGUMENTS'` starts a program that prints one message per line and shows them as the feed `NAME`; give it more than once for more feeds. With a feed the canvas is kept in `canvas-feeds.json` and not in your everyday file. Say "open the demo chat beside the board" and a page of six rows appears, each with its number written large on it. The page never moves by itself: a line at its top says how much is kept and how many are newer. "Latest", "earlier" and "open row three" turn it. "Put two and four on the board" copies those rows to the kanban in view as tasks, each with a line that says who wrote it and when; you can also click a row and say "put this on the board". The assistant says what happened in a sentence, also when nothing was copied and why.
+`--feed 'NAME=PROGRAM ARGUMENTS'` starts a program that prints one message per line and shows them as the feed `NAME`; give it more than once for more feeds. With a feed the canvas is kept in a folder of its own, `feeds/canvas.json` beside your everyday file, with its own other canvases, so no chat comes to be painted on an everyday one. Say "open the demo chat beside the board" and a page of six rows appears, each with its number written large on it. The page never moves by itself: a line at its top says how much is kept and how many are newer. "Latest", "earlier" and "open row three" turn it. "Put two and four on the board" copies those rows to the kanban in view as tasks, each with a line that says who wrote it and when; you can also click a row and say "put this on the board". The assistant says what happened in a sentence, also when nothing was copied and why.
+
+Copying is decided like everything else the assistant does: it takes the grant for `messages`, which is off out of the box, and painting has to be allowed. With `messages=ask` you are asked for each copy until you say always. Turning a page shows the assistant nothing and needs no grant.
 
 Nothing of a feed is saved, undone or told to the assistant, which learns only that a chat is there and which row you point at. That changes for a row when you copy it: a copied row is a task like any other, saved with the canvas and read by the assistant from then on.
 
-The programs are in [`feeds/`](feeds/README.md): a played file, the answers of one NeoPi session, a Telegram bot and an IRC channel, each a single file that needs only [bun](https://bun.sh), and how to write one of your own.
+The programs are in [`feeds/`](feeds/README.md): a played file, the answers of one NeoPi session, a Telegram bot and an IRC channel, each a single file that needs only [bun](https://bun.sh) and one small helper they share, and how to write one of your own.
 
 ## In the viewport
 
