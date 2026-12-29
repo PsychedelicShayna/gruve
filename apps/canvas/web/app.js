@@ -80,10 +80,10 @@ const DO = {
   'no-home': () => home.leave(),
 };
 
-/** Returns whether there is a connection to send it on. */
+/** Returns whether there is a connection to send it on, and `'here'` for words that the page carried out itself. */
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
-  if (message.type === 'say' && home.said(message.text)) return true;
+  if (message.type === 'say' && home.said(message.text)) return 'here';
   // Which canvas this is about, in case another one is opened before it arrives.
   socket.send(JSON.stringify({ ...message, doc }));
   return true;
@@ -326,9 +326,11 @@ talk.start({
   resized: arrange,
   say(text) {
     const all = returned.again(text, { pointed: pointed(), view: shown });
-    if (!all.every(words => send({ type: 'say', ...words }))) return false;
+    const sent = [];
+    if (!all.every(words => sent.push(send({ type: 'say', ...words })) && sent.at(-1))) return false;
     returned.forget();
-    return true;
+    // The server answers only what reached it.
+    return sent.every(how => how === 'here') ? 'here' : true;
   },
   edited,
   /** Escape stops the assistant, or else takes back what was pointed at. */

@@ -51,7 +51,7 @@ setTheme('dark');
 let sent = [], escaped = [];
 voice.start({ began: () => talk.wake(), blocked() {}, hushed: () => talk.hushed() });
 let edits = 0, spoken = '';
-talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => sent.push(text), escape: busy => escaped.push(busy) });
+talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => text === 'open two' ? 'here' : sent.push(text), escape: busy => escaped.push(busy) });
 const words = $('words');
 
 /** Lets time pass, with timers and pictures. */
@@ -372,6 +372,25 @@ test('the voice holds its breath while the server thinks about what was said', (
   expect(voice.on).toBe(true);
   begin();
   expect(voice.busy).toBe(true);
+});
+
+test('words that the page carries out itself do not make the voice wait for an answer', () => {
+  const text = 'One two three four five six seven eight';
+  write(text);
+  tell('begins', { line: 'l', from: 0, to: text.length });
+  sound(3);
+  tell('ends');
+  pass(1000);
+  const before = said.textContent;
+  type('open two');
+  words.tell('keydown', { key: 'Enter' });
+  pass(1000);
+  // Nobody is going to answer, and it goes on.
+  expect([words.value, sent.includes('open two')]).toEqual(['', false]);
+  expect(said.textContent.length).toBeGreaterThan(before.length);
+  words.tell('keydown', { key: 'Escape' });
+  voice.lost();
+  tell('there');
 });
 
 test('what was heard stays lit, and only that', () => {

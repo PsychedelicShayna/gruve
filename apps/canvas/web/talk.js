@@ -141,8 +141,10 @@ function send() {
   snuff();
   const words = $('words'), text = words.value.trim();
   // Without a connection the words stay, so that nobody has to repeat them.
-  if (text && !handlers.say(text)) return;
-  if (text) voice.hold();
+  const sent = text && handlers.say(text);
+  if (text && !sent) return;
+  // Words that the page carried out itself never reach the server, which would have to answer for the voice to go on.
+  if (sent && sent !== 'here') voice.hold();
   words.value = '';
   typed(false);
 }
