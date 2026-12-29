@@ -52,6 +52,12 @@ impl Place {
         !left.is_empty() && left != stage.shown
     }
 
+    /// The same while the pages show `picture`. A place in the open document whose surfaces the assistant is closing
+    /// in what it writes is none to go to: showing it would only take it out of view again.
+    fn open_in(&self, doc: &str, stage: &Stage, picture: &Stage) -> bool {
+        self.reachable(doc, stage) && (self.doc != doc || !self.left(picture).is_empty())
+    }
+
     /// Its surfaces that are still there.
     fn left(&self, stage: &Stage) -> Vec<String> {
         self.shown.iter().filter(|id| stage.surface(id).is_some()).cloned().collect()
@@ -96,12 +102,12 @@ impl Trail {
     }
 
     /// Begins a step: takes the nearest place that way that can still be gone to, and puts where the person is on the
-    /// other side. Then the caller goes there and says `arrived` or `missed`.
-    pub fn step(&mut self, back: bool, doc: &str, stage: &Stage) -> Option<Place> {
+    /// other side. Then the caller goes there and says `arrived` or `missed`. `picture` is what the pages show.
+    pub fn step(&mut self, back: bool, doc: &str, stage: &Stage, picture: &Stage) -> Option<Place> {
         let (from, to) = if back { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
         let place = loop {
             let place = from.pop()?;
-            if place.reachable(doc, stage) {
+            if place.open_in(doc, stage, picture) {
                 break place;
             }
         };
@@ -143,8 +149,8 @@ impl Trail {
 
     /// The same while the pages show `picture` instead of what is kept. Back says where `go` would lead from there.
     pub fn told_over(&self, doc: &str, stage: &Stage, picture: &Stage) -> Value {
-        let nearest =
-            |places: &[Place]| places.iter().rev().find(|place| place.reachable(doc, stage)).map(|p| p.title.clone());
+        let near = |place: &&Place| place.open_in(doc, stage, picture);
+        let nearest = |places: &[Place]| places.iter().rev().find(near).map(|p| p.title.clone());
         let kept = drafted_away(stage, picture).then(|| Place::of(doc, stage).title);
         json!({"back": kept.or_else(|| nearest(&self.back)), "forward": nearest(&self.forward)})
     }
@@ -190,7 +196,8 @@ pub fn go(hub: &Hub, to: Go) -> Result<(), String> {
     let mut forgot = false;
     loop {
         let (open, _) = hub.doc();
-        let Some(place) = hub.trail(|trail, doc, stage| trail.step(back, doc, stage)) else {
+        let picture = hub.picture();
+        let Some(place) = hub.trail(|trail, doc, stage| trail.step(back, doc, stage, &picture)) else {
             if forgot {
                 // The pages still name a place that is gone.
                 hub.retell();
@@ -287,7 +294,7 @@ mod tests {
     }
 
     fn step(trail: &mut Trail, back: bool, from: &str) -> Option<String> {
-        let place = trail.step(back, "main", &stage(from))?;
+        let place = trail.step(back, "main", &stage(from), &stage(from))?;
         trail.saw("main", &stage(&place.shown[0]), Instant::now() + Duration::from_secs(60));
         trail.arrived();
         Some(place.shown[0].clone())
@@ -332,7 +339,8 @@ mod tests {
         walk(&mut trail, Instant::now(), &["a", "b", "c"]);
         let without_b = stage("c").apply(&[json!({"op": "close", "surface": "b"})]).unwrap().stage;
         assert_eq!(trail.told("main", &without_b), json!({"back": "A", "forward": null}));
-        assert_eq!(trail.step(true, "main", &without_b).map(|place| place.shown), Some(vec!["a".to_owned()]));
+        let stepped = trail.step(true, "main", &without_b, &without_b);
+        assert_eq!(stepped.map(|place| place.shown), Some(vec!["a".to_owned()]));
     }
 
     #[test]
@@ -341,7 +349,8 @@ mod tests {
         let at = walk(&mut trail, Instant::now(), &["a"]);
         trail.saw("other", &stage("b"), at + Duration::from_secs(1));
         trail.saw("main", &stage("c"), at + Duration::from_secs(2));
-        assert_eq!(trail.step(true, "main", &stage("c")).map(|place| place.doc).as_deref(), Some("other"));
+        let stepped = trail.step(true, "main", &stage("c"), &stage("c"));
+        assert_eq!(stepped.map(|place| place.doc).as_deref(), Some("other"));
         trail.missed(true);
         assert_eq!(trail.told("main", &stage("c")), json!({"back": "A", "forward": null}));
     }
@@ -492,6 +501,25 @@ mod tests {
         hub.draft(vec![crate::hub::Written { call: hub.begin(), turn: hub.turn(), edits: close }]);
         assert_eq!(hub.view(), ["c"]);
         // Budget is kept, but the picture has it no more: going there would show Plan again and call that done.
+        assert_eq!(trail(&hub), json!({"back": "Form", "forward": null}));
+        assert_eq!(go(&hub, Go::Back), Ok(()));
+        assert_eq!(hub.view(), ["a"]);
+    }
+
+    #[test]
+    fn back_passes_over_a_place_that_the_assistant_is_closing_out_of_view() {
+        let hub = Hub::open(None).unwrap();
+        hub.edit(&[board("a", "Form"), board("b", "Budget"), board("c", "Plan")]).unwrap();
+        for surface in ["a", "b", "c"] {
+            hub.show(&[surface.into()]).unwrap();
+            stay(&hub);
+        }
+        assert_eq!(trail(&hub), json!({"back": "Budget", "forward": null}));
+        // The view stays on Plan, and Budget goes behind it.
+        let close = vec![json!({"op": "close", "surface": "b"})];
+        hub.draft(vec![crate::hub::Written { call: hub.begin(), turn: hub.turn(), edits: close }]);
+        assert_eq!(hub.view(), ["c"]);
+        // Going to Budget would leave Plan in view and call that done.
         assert_eq!(trail(&hub), json!({"back": "Form", "forward": null}));
         assert_eq!(go(&hub, Go::Back), Ok(()));
         assert_eq!(hub.view(), ["a"]);
