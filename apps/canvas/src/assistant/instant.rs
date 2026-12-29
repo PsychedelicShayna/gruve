@@ -31,6 +31,26 @@ pub fn find(text: &str) -> Option<Action> {
         "dark" | "dark mode" | "lights off" => Action::Viewport("dark"),
         "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
         "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
+        other => Action::Viewport(export(other)?),
+    })
+}
+
+/// Which export is asked for: the choice of them, or one of them right away. "Export this as a picture" and "export 4K"
+/// are both that, "export the cards to a list" is for the assistant.
+fn export(words: &str) -> Option<&'static str> {
+    let mut rest = words.split(' ');
+    if !matches!(rest.next(), Some("export" | "exports")) {
+        return None;
+    }
+    let small = ["as", "a", "an", "the", "to", "in", "this", "it", "canvas"];
+    let what: Vec<&str> = rest.filter(|word| !small.contains(word)).collect();
+    Some(match what.join(" ").as_str() {
+        "" => "export",
+        "1080p" | "1080 p" | "1080" | "hd" | "full hd" | "png" | "picture" | "image" => "export-1080p",
+        "2k" | "2 k" | "1440p" | "1440 p" => "export-2k",
+        "4k" | "4 k" | "2160p" | "2160 p" | "uhd" => "export-4k",
+        "html" | "page" | "web page" | "webpage" => "export-html",
+        "svg" | "vector" | "vectors" | "vector drawing" => "export-svg",
         _ => return None,
     })
 }
@@ -45,6 +65,24 @@ mod tests {
             assert_eq!(find(text), Some(Action::Undo), "{text}");
         }
         assert_eq!(find("Show the numbers."), Some(Action::Viewport("numbers")));
+    }
+
+    #[test]
+    fn an_export_is_asked_for_by_its_format_or_left_to_choose() {
+        for (text, what) in [
+            ("Export.", "export"),
+            ("Export this, please", "export"),
+            ("Export 4K.", "export-4k"),
+            ("export as a picture", "export-1080p"),
+            ("Export the canvas as a web page.", "export-html"),
+            ("export to SVG", "export-svg"),
+            ("Export 2 K", "export-2k"),
+        ] {
+            assert_eq!(find(text), Some(Action::Viewport(what)), "{text}");
+        }
+        for text in ["export the cards to a list", "exported", "can you export this", "export 8k"] {
+            assert_eq!(find(text), None, "{text}");
+        }
     }
 
     #[test]

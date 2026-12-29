@@ -7,6 +7,7 @@ import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { live } from './live.js';
+import { pictures } from './export.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -75,6 +76,7 @@ const DO = {
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+  ...pictures.words,
 };
 
 /** Returns whether there is a connection to send it on. */
@@ -97,6 +99,7 @@ function update(message) {
   const now = performance.now();
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
+  pictures.see(message, views);
   const drop = id => { views.get(id)?.close(); views.delete(id); };
   for (const id of views.keys()) if (!shown.includes(id)) drop(id);
   for (const { id, scene, names } of message.shown) {
@@ -343,5 +346,6 @@ addEventListener('keydown', event => {
 });
 
 addEventListener('resize', arrange);
+pictures.start({ notice });
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);
