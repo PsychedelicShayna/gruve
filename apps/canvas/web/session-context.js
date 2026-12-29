@@ -129,7 +129,8 @@ export function drafting() {
 controls.section({
   id: 'session',
   title: 'What the assistant knows',
-  order: 250,
+  // After the Canvas part: what a person does most comes first.
+  order: 400,
   summary,
   mount(body, { field, configure }) {
     const make = (tag, props = {}) => Object.assign(document.createElement(tag), props);

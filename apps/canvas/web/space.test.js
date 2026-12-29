@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} }, createElement: () => ({ getContext: () => null }) };
 const { setTheme } = await import('./palette.js');
-const { MESHES, SpaceView, layers, project } = await import('./space.js');
+const { MESHES, SpaceView, drawingSize, layers, project, shrink } = await import('./space.js');
 setTheme('dark');
 
 const written = [];
@@ -333,5 +333,35 @@ test('a scene that turns stays in a wide frame all the way round', () => {
       const [x] = view.onScreen(end);
       expect(x >= 0 && x <= 3440, `${yaw} ${x}`).toBe(true);
     }
+  }
+});
+
+test('the place where bodies are drawn is as small again after a picture much larger than the window', () => {
+  // A stand-in for WebGL that takes every call, and a canvas that remembers how large it is.
+  const page = document.createElement, heard = {};
+  const g = new Proxy({}, { get: (_, name) => (name === 'getProgramParameter' ? () => 1 : () => ({})) });
+  const canvas = { width: 300, height: 150, getContext: () => g, addEventListener: (name, act) => { heard[name] = act; } };
+  document.createElement = () => canvas;
+  try {
+    expect(drawingSize()).toBe(null);
+    const view = show([['a', solid('box', [0, 1, 0], 2)]]);
+    expect(drawingSize()).toEqual([800, 600]);
+    // An export in 4K draws the same scene on the same place, sixteen times as large.
+    const before = drawingSize();
+    view.place([0, 0, 1600, 900], 0);
+    view.draw(ctx, 9000, 16, { numbers: 0, pixels: 2.4 });
+    expect(drawingSize()).toEqual([3840, 2160]);
+    shrink(before);
+    expect(drawingSize()).toEqual([800, 600]);
+    // It is never made larger, and with no size to go back to it is as small as a new one.
+    shrink([5000, 5000]);
+    expect(drawingSize()).toEqual([800, 600]);
+    shrink(null);
+    expect(drawingSize()).toEqual([300, 150]);
+    view.close();
+  } finally {
+    // The next view finds no WebGL again, as everywhere else in these tests.
+    heard.webglcontextlost?.();
+    document.createElement = page;
   }
 });

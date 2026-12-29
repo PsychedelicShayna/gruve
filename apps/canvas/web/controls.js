@@ -16,6 +16,10 @@
 // The sheet is folded: every part is one row with its name and its line, and one part is open at a time, so that the
 // sheet never grows past the window however many parts there are. It opens with all of them folded, or with the one it
 // was opened for (`controls.open({ section })`). The arrows go from row to row, from the empty words too.
+//
+// The sheet holds still: it is as tall open as folded, its rows stand together at the top, and what the open part
+// holds stands under the last row and scrolls in itself (see `controls.css`). So no row moves when a part opens or
+// folds, whichever was open before: the row that was clicked stays under the pointer, and a second click folds it.
 
 const $ = id => document.getElementById(id);
 const sections = [], actions = [], rows = [], followers = new Set(), pending = new Map(), prefWatchers = new Map();
@@ -99,10 +103,10 @@ function build() {
 }
 
 /**
- * A click that was not meant for what it lands on. The sheet stands on its lower edge, so a part that opens or folds puts
- * other rows under a pointer that has not moved, and a sheet that closes is seen for a moment longer: the second click of
- * a double one would do something else there, or undo the first. Keys are always meant, and so is a click for which the
- * pointer went somewhere else. The press that begins such a click is asked too, since it is what moves the focus.
+ * A click that was not meant for what it lands on. The row that was clicked stays where it is, so the second click of a
+ * double one would fold again what the first one opened, and a sheet that closes is seen for a moment longer: there the
+ * second click would do something else. Keys are always meant, and so is a click for which the pointer went somewhere
+ * else. The press that begins such a click is asked too, since it is what moves the focus.
  */
 const stray = event => !opened || (event.detail > 0 && event.timeStamp - moved < SETTLE && Math.hypot((event.clientX ?? 0) - movedAt[0], (event.clientY ?? 0) - movedAt[1]) < NEAR);
 
@@ -148,6 +152,8 @@ function fold() {
     section.head.setAttribute('aria-expanded', String(open));
     section.element.classList.toggle('open', open);
   }
+  // Folded, the sheet keeps the room of an open part empty, so that it scrolls no less far and no row moves.
+  scroller?.classList.toggle('folded', !sections.some(section => section.element && section.id === unfolded));
 }
 
 /** Opens a part, which folds the one that was open, or folds them all. */
@@ -160,13 +166,8 @@ function unfold(id) {
   from?.head.focus({ preventScroll: true });
   // A part that folds says how it stands now, after what was changed in it.
   if (opened) lines();
-  reveal();
-}
-
-/** What is open begins at the top, so that a long part needs the least scrolling. */
-function reveal() {
-  const section = sections.find(one => one.id === unfolded);
-  if (section?.element) scroller.scrollTop = Math.max(0, section.element.offsetTop - 8);
+  // What opens is read from its beginning. The sheet itself is not scrolled to it: its row stays where it was clicked.
+  if (section) section.body.scrollTop = 0;
 }
 
 /** The one line of every part, which says how things stand without opening it. */
@@ -406,15 +407,17 @@ export const controls = {
    */
   open({ focus = false, section = null, from = null } = {}) {
     build();
-    // A row that opens a part moves the sheet under the pointer, as a click on the part's own line does.
+    // A row that opens a part puts the sheet under the pointer, as a click on the part's own line puts what it holds.
     if (from?.detail) { moved = from.timeStamp; movedAt = [from.clientX ?? 0, from.clientY ?? 0]; }
     const fresh = !opened;
     opened = true;
     mountAll();
     if (fresh || section !== null) unfold(section);
+    // A sheet that opens anew is read from its top. A part that was asked for from elsewhere is brought into view where
+    // a low window makes the sheet scroll; a click on a part's own row never scrolls it.
+    if (section !== null) sections.find(one => one.id === unfolded)?.body.scrollIntoView?.({ block: 'nearest' });
+    else if (fresh) scroller.scrollTop = 0;
     show();
-    // Once more, now that the part is as long as what it shows makes it.
-    reveal();
     sheet.classList.add('on');
     sheet.setAttribute('data-layer', LAYER);
     this.refresh();

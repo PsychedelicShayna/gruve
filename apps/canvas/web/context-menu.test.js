@@ -1,6 +1,6 @@
 // Run with `bun test web`. The menu itself needs a page; what it decides does not.
 import { expect, test } from 'bun:test';
-import { chosenBy, gather, place } from './context-menu.js';
+import { chosenBy, contextMenu, gather, place } from './context-menu.js';
 
 test('the rows of every offer come one after the other, under the first head', () => {
   const copy = () => {}, frame = () => {};
@@ -41,4 +41,25 @@ test('a number chooses a row only from the empty field of the words', () => {
   composer.value = '';
   globalThis.document = { activeElement: { value: '' } };
   expect(chosenBy({ key: '1' }, 2, composer)).toBe(null);
+});
+
+test('under something that lies over the canvas no menu opens, and the browser\'s own stays away where one would', () => {
+  const page = globalThis.document, listen = globalThis.addEventListener;
+  let open, layers = [{ dataset: { layer: '40' } }];
+  globalThis.addEventListener = () => {};
+  globalThis.document = { querySelectorAll: () => layers };
+  try {
+    contextMenu.start({ menu: offer => { open = offer; } });
+    const back = contextMenu.add(point => (point.node ? { head: 'Form', items: [{ label: 'Copy as a picture', act() {} }] } : null));
+    // The line "The picture is ready." is such a thing. A right click on a card says that it took the click.
+    expect([open({ node: { thing: 'form' }, screen: [10, 10] }), contextMenu.open]).toEqual([true, false]);
+    // On empty ground there is nothing this menu would have offered, so the click is not its own.
+    expect(open({ node: null, screen: [10, 10] })).toBe(false);
+    layers = [];
+    expect(open({ node: null, screen: [10, 10] })).toBe(false);
+    back();
+  } finally {
+    globalThis.document = page;
+    globalThis.addEventListener = listen;
+  }
 });

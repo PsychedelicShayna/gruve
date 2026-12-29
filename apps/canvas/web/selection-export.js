@@ -188,6 +188,8 @@ function offer(made) {
     answers.append(button);
   }
   box.append(says, answers);
+  // A right click on the line means none of its answers, and the browser's own menu is not asked for either.
+  box.addEventListener('contextmenu', event => event.preventDefault());
   document.getElementById('talk').prepend(box);
   ready = { ...made, box, timer: setTimeout(leave, WAITS) };
   requestAnimationFrame(() => box.classList.add('on'));

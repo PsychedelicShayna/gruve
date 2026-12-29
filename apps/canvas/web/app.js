@@ -390,7 +390,7 @@ live.start({
   },
 });
 liveModel.start({ controls, works: modelLine, later: () => models.later, watch: follow => models.watch(follow) });
-voiceControls.start({ controls, live, voice, worker: liveModel });
+voiceControls.start({ controls, live, voice, worker: liveModel, numbers });
 
 // Preparing early (early.js): what is reported about dictated words before they are sent, if the canvas asks for it.
 early.start({ send, now: () => ({ pointed: pointed(), view: shown }) });

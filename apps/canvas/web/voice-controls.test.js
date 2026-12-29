@@ -117,3 +117,22 @@ test('a sheet that is opened before the server has spoken offers nothing that ca
     voiceControls.changed();
   }
 });
+
+test('the row for the numbers stands in the Voice part, after what is about the voice, and is drawn with it', () => {
+  const [section] = sections, before = globalThis.document;
+  const made = [], row = label => ({ label, show() {}, querySelectorAll: () => [] });
+  let drawn = 0;
+  const counted = { mount(body, { field }) { body.append(field({ label: 'Numbers while speaking' })); return () => drawn++; } };
+  globalThis.document = { createElement: () => ({ label: 'note' }) };
+  try {
+    voiceControls.start({ numbers: counted });
+    const update = sections.at(-1).mount({ append: (...rows) => made.push(...rows.map(one => one.label)) }, { field: ({ label }) => row(label) });
+    expect(made).toEqual(['Read answers aloud', 'Read by', 'note', 'Live conversation', 'note', 'Numbers while speaking']);
+    const once = drawn;
+    update();
+    expect(drawn).toBe(once + 1);
+    expect(section.id).toBe('voice');
+  } finally {
+    globalThis.document = before;
+  }
+});

@@ -253,9 +253,15 @@ impl Library {
     fn found(&self, hub: &Hub) -> (Value, Vec<String>) {
         let (active, _) = hub.doc();
         let mut found: Vec<(String, u64, Result<Stage, String>)> = Vec::new();
+        let mut pictures = Vec::new();
         for (id, path, time) in self.files() {
             let stage = if id == active { Ok(hub.stage()) } else { read(&path) };
+            pictures.push(crate::assets::folder_of(&path));
             found.push((id, millis(time), stage));
+        }
+        // Home draws every canvas small, with its pictures, so a page may be shown those of canvases that are not open.
+        if let Some(store) = hub.pictures() {
+            store.lists(pictures);
         }
         if !found.iter().any(|(id, ..)| *id == active) {
             // It has no file before its first change.
@@ -753,6 +759,12 @@ mod tests {
         let file = main.parent().unwrap().join("canvases").join(format!("{id}.json"));
         // The new canvas has no pictures, and the one it is given is written beside its own file.
         assert_eq!((pictures.picture(&first), pictures.get(&first).is_some()), (None, false));
+        // Home lists both, and draws the first one small: its picture can be shown, and is still none of this canvas.
+        let shown = |hash: &str| pictures.shown(hash).map(|(_, bytes)| bytes.to_vec());
+        hub.library().list(&hub);
+        assert_eq!(shown(&first), Some(samples::png(4, 3)));
+        assert_eq!((pictures.picture(&first), pictures.get(&first).is_some()), (None, false));
+        assert_eq!(shown(&crate::assets::sha256(b"none")), None);
         let second = pictures.put(&samples::gif(2, 2)).unwrap().hash;
         assert!(folder_of(&file).join(&second).is_file());
         assert!(!folder_of(&main).join(&second).exists());

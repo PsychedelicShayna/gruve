@@ -55,9 +55,10 @@ const above = () => [...document.querySelectorAll('[data-layer]')].some(other =>
 
 function open(point) {
   close();
-  // Something that lies over the canvas comes first.
-  if (above()) return false;
   const { head, items } = gather(point);
+  // Something that lies over the canvas comes first, such as the line that says a picture is ready. No menu opens
+  // then, and the browser's own stays away as well, wherever this one would have been.
+  if (above()) return items.length > 0;
   if (!items.length) return false;
   if (!document.getElementById('menu-style')) document.head.append(Object.assign(document.createElement('style'), { id: 'menu-style', textContent: STYLE }));
   const make = (tag, text, more = {}) => Object.assign(document.createElement(tag), { textContent: text, ...more });
