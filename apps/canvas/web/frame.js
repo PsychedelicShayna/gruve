@@ -140,7 +140,7 @@ let on = {
   url: blob => URL.createObjectURL(blob),
   forget: url => URL.revokeObjectURL(url),
 };
-let stage = null, asked = null, waits = null, view = null, turns = 0, held = null, watch = null;
+let stage = null, asked = null, waits = null, view = null, held = null, watch = null;
 
 const shownAs = id => stage?.shown.find(surface => surface.id === id);
 const make = (tag, text = '', more = {}) => Object.assign(document.createElement(tag), { textContent: text, ...more });
@@ -200,8 +200,19 @@ async function paint(mine) {
   try {
     while (mine.dirty && view === mine) {
       mine.dirty = false;
-      const description = chosen();
-      made = { description, blob: await on.paint(shownAs(mine.source.surface).scene, optionsFor(description)) };
+      try {
+        const description = chosen();
+        made = { description, blob: await on.paint(shownAs(mine.source.surface).scene, optionsFor(description)) };
+      } catch (error) {
+        made = null;
+        if (view !== mine) return null;
+        // A picture that failed and is no longer the one chosen is passed over for the one that is.
+        if (mine.dirty) continue;
+        close();
+        on.notice(`That could not be framed. ${error.message}`, 5000);
+        return null;
+      }
+      const { description } = made;
       if (view !== mine) return made;
       if (mine.address) on.forget(mine.address);
       mine.address = on.url(made.blob);
@@ -209,12 +220,6 @@ async function paint(mine) {
       mine.image.alt = `${said(mine)}, framed`;
       mine.says.textContent = `${said(mine)} · ${description.width} by ${description.height} pixels`;
     }
-  } catch (error) {
-    if (view === mine) {
-      close();
-      on.notice(`That could not be framed. ${error.message}`, 5000);
-    }
-    return null;
   } finally {
     mine.busy = false;
   }
@@ -225,7 +230,10 @@ async function paint(mine) {
   return made;
 }
 
-/** Shows what is chosen and has the picture painted for it. */
+/**
+ * Shows what is chosen and has the picture painted for it. A view that waits for the server to say what its things
+ * hold now stays waiting whatever is chosen: nothing is painted with what they held before, until `show` has the answer.
+ */
 function redraw() {
   if (!view) return;
   const mine = view;
@@ -238,11 +246,15 @@ function redraw() {
   // An area is exact, so there is no margin to choose.
   mine.rows.margin.hidden = mine.mode === 'area';
   mine.keys.textContent = ['← → proportion', ...(mine.mode === 'area' ? [] : ['↑ ↓ margin']), ...(mine.rows.mode.hidden ? [] : ['tab things or area'])].join(' · ');
-  Object.assign(mine, { made: null, stale: false, dirty: true });
+  mine.made = null;
+  if (mine.stale) return;
+  mine.dirty = true;
   if (!mine.busy) mine.painted = paint(mine);
 }
 
 function show(source) {
+  // What is shown now is the newest wish: an answer that is still on its way to an earlier one is for nobody.
+  [asked, waits] = [null, null];
   // A canvas that changed under the open view keeps what was chosen.
   const kept = view && view.source.surface === source.surface ? view : null;
   if (!kept) close();
@@ -250,7 +262,7 @@ function show(source) {
   const both = Boolean(source.keys && source.loop);
   const mode = source.keys ? (kept?.mode === 'area' && source.loop ? 'area' : 'things') : source.loop ? 'area' : 'things';
   if (kept) {
-    Object.assign(kept, { source, mode });
+    Object.assign(kept, { source, mode, stale: false });
     kept.rows.mode.hidden = !both;
     kept.note.textContent = source.note ?? '';
     redraw();
@@ -349,9 +361,14 @@ function ordered(order) {
   if (stage.rev < order.rev) { waits = order; return false; }
   const mine = asked;
   asked = null;
-  if (stage.rev > order.rev) {
-    // The canvas went on before the answer came. It is asked again a few times, and then the person is told.
-    if (mine.tries < TRIES) ask(mine.surface, mine.things, { ...mine, tries: mine.tries + 1 });
+  // A loop holds what has its middle in it on the canvas as it is now, which can be other things than were asked about.
+  const shown = shownAs(mine.surface), flat = shown && !shown.scene.space;
+  const things = mine.loop && flat && stage.rev > mine.rev ? inside(shown.scene, mine.loop) : mine.things;
+  if (stage.rev > order.rev || !same(things, mine.things)) {
+    if (flat && !things.length) return show({ surface: mine.surface, loop: mine.loop, note: EMPTY });
+    // The canvas went on before the answer came. It is asked again a few times, by the view and not by the person
+    // using this window, and then the person is told.
+    if (mine.tries < TRIES) ask(mine.surface, things, { ...mine, again: true, tries: mine.tries + 1 });
     else if (!view) on.notice('The canvas keeps changing, so nothing was framed. Try again in a moment.', 5000);
     return false;
   }
@@ -360,7 +377,7 @@ function ordered(order) {
 
 function key(event) {
   if (!view || ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key) || above()) return;
-  const words = document.getElementById('words'), free = Boolean(words) && document.activeElement === words && words.value === '';
+  const words = document.getElementById('words'), free = () => Boolean(words) && document.activeElement === words && words.value === '';
   // A C that is followed by another letter at once was the beginning of a word, and goes to the words with it.
   if (held && event.key.length === 1) {
     clearTimeout(held.timer);
@@ -369,14 +386,17 @@ function key(event) {
     held = null;
     return;
   }
-  const act = keyAct(event, { free, loop: !view.rows.mode.hidden });
+  // Any other key takes the place of a C that still waited.
+  clearTimeout(held?.timer);
+  held = null;
+  const act = keyAct(event, { free: free(), loop: !view.rows.mode.hidden });
   // Tab would show the next surface behind the view, which then had nothing to frame. It does nothing here.
   if (!act && event.key !== 'Tab') return;
   event.preventDefault();
   event.stopImmediatePropagation();
   if (!act) return;
   if (act !== 'copy') return void frame.act(act);
-  held = { letter: event.key, timer: setTimeout(() => { held = null; frame.act('copy'); }, PAUSE) };
+  held = { letter: event.key, timer: setTimeout(() => { held = null; if (view && !above() && free()) frame.act('copy'); }, PAUSE) };
 }
 
 const step = (list, now, by, round) => {
@@ -419,7 +439,9 @@ export const frame = {
     if (!things.length) { asked = null; return void show({ surface: source.surface, loop: source.loop, note: EMPTY }); }
     view.stale = true;
     view.made = null;
-    if (!ask(source.surface, things, { loop: source.loop, again: true })) redraw();
+    if (ask(source.surface, things, { loop: source.loop, again: true })) return;
+    view.stale = false;
+    redraw();
   },
 
   get open() { return Boolean(view); },

@@ -53,7 +53,7 @@ const told = (rev = 4, doc = 'd1', drawn = scene) => ({
 const close = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
 const measure = (text, font) => text.length * parseFloat(font.split(' ')[1]) * 0.5;
 
-let log, refuse, pointed, stroke;
+let log, refuse, pointed, stroke, broken;
 const blobs = [];
 const settled = () => new Promise(done => setTimeout(done, 0));
 const press = (key, more = {}) => {
@@ -94,7 +94,12 @@ frame.start({
       return [{ id: stroke.id, flat: true, points: stroke.points ?? [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] }];
     },
   },
-  paint: async (drawn, options) => { log.push(['paint', options]); blobs.push({ type: 'image/png', options }); return blobs.at(-1); },
+  paint: async (drawn, options) => {
+    log.push(['paint', options]);
+    if (broken) { broken = false; throw new Error('It is too large.'); }
+    blobs.push({ type: 'image/png', options });
+    return blobs.at(-1);
+  },
   url: made => `blob:${blobs.indexOf(made)}`,
   forget: () => {},
 });
@@ -102,7 +107,7 @@ frame.start({
 beforeEach(() => {
   frame.close();
   selectionExport.settle('leave');
-  [log, refuse, pointed, stroke, others, typed] = [[], false, new Set(), null, [], 0];
+  [log, refuse, pointed, stroke, others, typed, broken] = [[], false, new Set(), null, [], 0, false];
   words.value = '';
   document.activeElement = words;
   for (const one of [selectionExport, frame]) { one.hear(told(1, 'other')); one.hear(told()); }
@@ -437,6 +442,8 @@ test('an answer that the canvas has passed is asked for again, and after a few t
   }
   for (const one of [selectionExport, frame]) one.hear(told(8));
   answer(7);
+  // Asking again is the view's doing, not the person using this window once more.
+  expect(log.filter(([what, message]) => what === 'send' && message.to === 'frame').map(([, message]) => message.again)).toEqual([undefined, true, true, true]);
   expect([sends(), log.at(-1)]).toEqual([4, ['notice', 'The canvas keeps changing, so nothing was framed. Try again in a moment.']]);
   // And when the canvas rests, the answer opens the view.
   frame.things('s', ['d']);
@@ -522,4 +529,79 @@ test('a scene in space is not framed in the place of what was asked for', async 
   log = [];
   expect(frame.auto()).toBe(false);
   expect([log, frame.open]).toEqual([[['notice', 'A scene in space has no flat picture to frame.']], false]);
+});
+
+test('a view that waits for the server stays waiting whatever is chosen, and a newer wish ends the wait', async () => {
+  frame.things('s', ['a', 'b']);
+  answer();
+  await settled();
+  // The link is gone. Enter and then another proportion come before the server has said so: nothing is painted or
+  // saved with what the things held before.
+  const without = { ...scene, nodes: scene.nodes.filter(node => node.key !== 'l1') };
+  log = [];
+  for (const one of [selectionExport, frame]) one.hear(told(5, 'd1', without));
+  press('Enter');
+  press('ArrowRight');
+  await settled();
+  expect([paints().length, log.some(([what]) => what === 'save'), frame.open]).toEqual([0, false, true]);
+  selectionExport.hear({ type: 'export', id: 9, doc: 'd1', rev: 5, surface: 's', things: ['a', 'b'], keys: ['a', 'b'], to: 'frame' });
+  await settled();
+  expect(log.filter(([what]) => what === 'save').map(([, made]) => made.options)).toEqual([optionsFor(describe(without, { keys: ['a', 'b'], proportion: '16:9' }))]);
+
+  // A card's view asks again after a change, and the whole surface is chosen before the answer: the answer is for nobody.
+  frame.things('s', ['d']);
+  answer(5);
+  for (const one of [selectionExport, frame]) one.hear(told(6));
+  frame.whole();
+  answer(6);
+  await settled();
+  expect(view().children[1].children[1].textContent.startsWith('The whole surface')).toBe(true);
+});
+
+test('a loop that is asked about holds what is in it when the answer comes, not what was in it when it was drawn', async () => {
+  stroke = { id: 'k1', surface: 's', closed: true, bounds: { x: 0, y: 20, w: 550, h: 160 } };
+  frame.circled();
+  expect(log.at(-1)[1].things).toEqual(['a', 'b']);
+  // Before the answer is there, the first card leaves the loop and the third comes into it.
+  const moved = { ...scene, nodes: scene.nodes.filter(node => node.thing !== 'c' && node.key !== 'l1').map(node => (node.key === 'a' ? box('a', 1600) : node)).concat(box('c', 250)) };
+  for (const one of [selectionExport, frame]) one.hear(told(5, 'd1', moved));
+  answer(5);
+  await settled();
+  expect([frame.open, log.at(-1)]).toEqual([false, ['send', { type: 'export', surface: 's', things: ['b', 'c'], to: 'frame', again: true }]]);
+  answer(5);
+  expect((await frame.painted).description).toEqual(describe(moved, { keys: ['b', 'c'] }));
+});
+
+test('a C that waited is given up for the key or the question that comes after it', async () => {
+  // Enter follows a C while the view waits for the server: the picture is saved when it is there, and not copied.
+  frame.things('s', ['d']);
+  answer();
+  await settled();
+  for (const one of [selectionExport, frame]) one.hear(told(5));
+  press('c');
+  press('Enter');
+  await new Promise(done => setTimeout(done, 220));
+  answer(5);
+  await settled();
+  expect(log.filter(([what]) => what === 'save' || what === 'copy').map(([what]) => what)).toEqual(['save']);
+  // A question opens over the view before the C has waited long enough: nothing is copied under it.
+  frame.whole();
+  await settled();
+  press('c');
+  others = [{ dataset: { layer: '40' } }];
+  await new Promise(done => setTimeout(done, 220));
+  expect([log.some(([what]) => what === 'copy'), frame.open]).toEqual([false, true]);
+});
+
+test('a picture that fails after another was chosen does not close the view', async () => {
+  broken = true;
+  frame.whole();
+  frame.choose('proportion', '1:1');
+  expect((await frame.painted).description.proportion).toBe('1:1');
+  expect([frame.open, log.some(([what]) => what === 'notice')]).toEqual([true, false]);
+  // The one that is chosen fails: the person is told, and the view goes.
+  broken = true;
+  frame.choose('proportion', '4:3');
+  await settled();
+  expect([frame.open, log.at(-1)]).toEqual([false, ['notice', 'That could not be framed. It is too large.']]);
 });
