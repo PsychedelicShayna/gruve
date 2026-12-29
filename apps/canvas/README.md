@@ -66,7 +66,7 @@ Clicking something and saying "this" works here, too. The words then reach the a
 
 ## Modules
 
-**`board`** is for ideas and how they relate: cards, notes, groups and links. It arranges them along their links, folds long chains into rows, and leads links around what is in the way.
+**`board`** is for ideas and how they relate: cards, notes, groups and links. It arranges them along their links, folds long chains into rows, and leads links around what is in the way. A board can also show another surface in a frame, such as a chart among the cards: say "put the spending chart on the plan". The frame follows the chart when its numbers change, has one number of its own, and opens the chart on a double click.
 
 **`chart`** is for numbers: bars, lines, areas and donuts, with goals and remarks. "March was forty" changes one bar. Click a bar or a slice and say "this" to mean that one value.
 
@@ -86,7 +86,7 @@ Clicking something and saying "this" works here, too. The words then reach the a
 
 ## In the viewport
 
-Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant.
+Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view, or opens what an embed shows. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant.
 
 For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `POST /edit` applies edits, and `POST /say` speaks to the assistant. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
 

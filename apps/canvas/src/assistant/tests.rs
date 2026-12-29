@@ -123,6 +123,34 @@ async fn words_become_speech_and_paint() {
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
 }
 
+/// The batch the board's guide gives for it is what the assistant copies.
+#[tokio::test]
+async fn one_call_makes_a_chart_and_shows_it_on_a_board() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("Put our spending on the plan"));
+    let prompt = actor.receive().await;
+    let guide = crate::modules::guide();
+    let (_, batch) = guide.split_once("One batch can make both: ").expect("the guide shows how");
+    let (batch, _) = batch.split_once("]. ").unwrap();
+    let edits: Value = serde_json::from_str(&format!("{batch}]")).unwrap();
+    let call = json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": {"edits": edits}});
+    actor.send(call).await;
+    let answer = actor.receive().await;
+    assert_eq!(answer["result"]["content"][0]["text"], "Done. New: #1 costs on `spend`, #1 spend-chart on `plan`.");
+    assert_eq!(hub.stage().shown, ["plan"]);
+    let stage = see(&mut viewport, "stage").await;
+    assert_eq!(stage["shown"][0]["embeds"]["spend-chart"], "spend");
+
+    // What it reads back has the chart's numbers, although only the board is in view.
+    actor.send(json!({"type": "host_tool_call", "id": "l", "toolName": "canvas_look", "arguments": {}})).await;
+    let seen = actor.receive().await["result"]["content"][0]["text"].as_str().unwrap().to_owned();
+    assert!(seen.contains("Inside `plan` as #1: Surface `spend`: chart \"Spending\""), "{seen}");
+    assert!(seen.contains("\"Rent\":900") && !seen.contains("Not in view"), "{seen}");
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
 #[tokio::test]
 async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
     let (hub, assistant, mut actor, _viewport) = start();
