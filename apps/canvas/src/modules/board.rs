@@ -178,7 +178,8 @@ impl Module for Board {
                 from.map(|from| self.carry(surface, id, [to[0] - from[0], to[1] - from[1]])).unwrap_or_default()
             }
             Gesture::Resize(size) if thing.kind == embed::KIND.name => {
-                vec![super::sized(thing, embed::size(thing), embed::size_within(size).map(f32::round))]
+                // What the pointer sends is whole, so the size it has is compared as a whole one too.
+                vec![super::sized(thing, embed::size(thing).map(f32::round), embed::size_within(size).map(f32::round))]
             }
             Gesture::Resize(_) => vec![],
         }
@@ -1447,5 +1448,10 @@ mod tests {
         // Pulled out and back to the size it has, it is what it was: no size is written where none was.
         let back = Board.gesture(surface, "e", Gesture::Resize([was.w, was.h]));
         assert_eq!(before.apply(&back).unwrap().stage.current().unwrap().thing("e"), surface.thing("e"));
+        // Also when the size it has is not a whole number: back at the same whole size, what was written stays.
+        let odd = before.apply(&[json!({"op": "set", "id": "e", "size": [640.5, 360.5]})]).unwrap().stage;
+        let surface = odd.current().unwrap();
+        let back = Board.gesture(surface, "e", Gesture::Resize([641.0, 361.0]));
+        assert_eq!(odd.apply(&back).unwrap().stage.current().unwrap().thing("e"), surface.thing("e"));
     }
 }
