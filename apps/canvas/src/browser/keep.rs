@@ -110,11 +110,6 @@ const LOOK: Duration = Duration::from_secs(5);
 /// that looks at its title. It returns `Ok` only when the browser has confirmed the rule, and the spine navigates only
 /// after that.
 pub async fn install(browser: &Browser, tab: &Tab, site: &Site) -> Result<(), Problem> {
-    // Until the lead plays the rule in `browser::tests::opens`, a played browser of another part opens without it.
-    #[cfg(test)]
-    if browser.life.plain() {
-        return Ok(());
-    }
     // Listening starts first, so that nothing the rule makes the browser tell is missed.
     let events = tab.session().events();
     let tree = tab.call("Page.getFrameTree", json!({})).await?;
@@ -131,7 +126,11 @@ pub async fn install(browser: &Browser, tab: &Tab, site: &Site) -> Result<(), Pr
     let watch = Watch { browser: browser.handle(), tab: tab.clone(), site: site.clone(), top, target };
     tokio::spawn(watch.run(events));
     let titles = Titles { browser: browser.handle(), tab: tab.clone(), page: site.name.clone(), seen: None };
-    tokio::spawn(titles.run());
+    // A played browser is asked for a title only where a test looks itself: a look now and then, whenever a still
+    // happens to be shown, would come between the commands every other test expects in their order.
+    if cfg!(not(test)) {
+        tokio::spawn(titles.run());
+    }
     Ok(())
 }
 
@@ -363,11 +362,12 @@ mod tests {
     /// A browser with the page `docs`, a tab of it that is kept on its way, and the program that a test plays.
     async fn kept() -> (Arc<Browser>, Peer) {
         let (browser, _) = on();
-        browser.life.play_rules();
         let (session, mut peer) = played();
         let (tab, site) = (session.tab("tab"), browser.see("docs", |page| page.site.clone()).unwrap());
         let (installed, ()) = tokio::join!(install(&browser, &tab, &site), installs(&mut peer));
         assert_eq!(installed, Ok(()));
+        // The look at the title, which `install` starts by itself only for a real browser.
+        tokio::spawn(Titles { browser: browser.handle(), tab, page: site.name, seen: None }.run());
         (browser, peer)
     }
 
@@ -411,7 +411,6 @@ mod tests {
     #[tokio::test]
     async fn a_tab_goes_nowhere_before_the_browser_has_confirmed_the_rule() {
         let (browser, mut peer) = on();
-        browser.life.play_rules();
         let plays = async {
             let (id, _) = peer.expect("Target.createTarget").await;
             peer.reply(id, json!({"targetId": "top"})).await;
@@ -446,7 +445,6 @@ mod tests {
     #[tokio::test]
     async fn a_tab_whose_rule_is_refused_goes_nowhere() {
         let (browser, _) = on();
-        browser.life.play_rules();
         let (session, mut peer) = played();
         let (tab, site) = (session.tab("tab"), browser.see("docs", |page| page.site.clone()).unwrap());
         let plays = async {

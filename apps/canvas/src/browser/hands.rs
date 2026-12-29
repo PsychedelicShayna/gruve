@@ -680,7 +680,8 @@ mod tests {
     async fn answer(peer: &mut Peer, asked: &mut Asked) {
         let command = tokio::time::timeout(Duration::from_secs(5), peer.next()).await;
         let command = command.unwrap_or_else(|_| panic!("the browser was asked nothing more after {asked:?}")).unwrap();
-        let suits = json!({"targetId": "target", "sessionId": "tab", "data": "c3RpbGw="});
+        let top = json!({"frame": {"id": "top", "url": "about:blank"}});
+        let suits = json!({"targetId": "target", "sessionId": "tab", "data": "c3RpbGw=", "frameTree": top});
         peer.reply(command["id"].as_u64().unwrap(), suits).await;
         asked.push((command["method"].as_str().unwrap().to_owned(), command["params"].clone()));
     }

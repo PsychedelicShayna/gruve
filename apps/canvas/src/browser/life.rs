@@ -71,6 +71,7 @@ struct Process {
 }
 
 impl Process {
+    #[cfg(test)]
     fn played(session: Session) -> Self {
         Self { session, child: None, profile: None, left: Arc::default(), watcher: None }
     }
@@ -87,9 +88,6 @@ pub struct Life {
     /// The browsers the next starts get, played by a test.
     #[cfg(test)]
     next: std::sync::Mutex<std::collections::VecDeque<Session>>,
-    /// A played browser of another part opens its tabs without the rule of `keep`.
-    #[cfg(test)]
-    plain: AtomicBool,
 }
 
 impl Life {
@@ -175,7 +173,6 @@ impl Life {
     /// Lets a test play the browser that runs already.
     #[cfg(test)]
     pub fn play(&self, session: Session) {
-        self.plain.store(true, Relaxed);
         *self.process.try_lock().unwrap() = Some(Process::played(session));
     }
 
@@ -183,17 +180,6 @@ impl Life {
     #[cfg(test)]
     pub fn play_next(&self, session: Session) {
         self.next.lock().unwrap().push_back(session);
-    }
-
-    /// From now on a played browser is asked for the rule of `keep` as a real one is.
-    #[cfg(test)]
-    pub fn play_rules(&self) {
-        self.plain.store(false, Relaxed);
-    }
-
-    #[cfg(test)]
-    pub fn plain(&self) -> bool {
-        self.plain.load(Relaxed)
     }
 }
 

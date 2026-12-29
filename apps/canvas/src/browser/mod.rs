@@ -547,6 +547,8 @@ impl Browser {
         }
         // A page that never finishes loading is shown as far as it has come.
         let _ = cdp::until(&mut events, LOAD, |event| tab.has(event) && event.method == "Page.loadEventFired").await;
+        // The count is above what any earlier tab of this page had, whatever the browser told of its documents. Part
+        // keep counts on from here, one for every new document of the page.
         self.change(page, |p| (p.stage, p.tab, p.document) = (Stage::Open, Some(tab.clone()), p.document + 1))?;
         Ok(tab)
     }
@@ -644,6 +646,16 @@ pub mod tests {
         let (id, _) = peer.expect("Target.attachToTarget").await;
         peer.reply(id, json!({"sessionId": "tab"})).await;
         let (id, _) = peer.expect("Emulation.setDeviceMetricsOverride").await;
+        peer.reply(id, json!({})).await;
+        // The rule that keeps the page on its way is in force before it goes anywhere.
+        let (id, _) = peer.expect("Page.getFrameTree").await;
+        peer.reply(id, json!({"frameTree": {"frame": {"id": "top", "url": "about:blank"}}})).await;
+        let (id, _) = peer.expect("Target.getTargetInfo").await;
+        peer.reply(id, json!({"targetInfo": {"targetId": "target", "type": "page"}})).await;
+        let (id, _) = peer.expect("Page.enable").await;
+        peer.reply(id, json!({})).await;
+        let (id, asked) = peer.expect("Fetch.enable").await;
+        assert_eq!(asked["patterns"][0]["resourceType"], "Document");
         peer.reply(id, json!({})).await;
         let (id, _) = peer.expect("Page.enable").await;
         peer.reply(id, json!({})).await;
@@ -760,9 +772,13 @@ pub mod tests {
             peer.reply(id, json!({"targetId": "target"})).await;
             let (id, _) = peer.expect("Target.attachToTarget").await;
             peer.reply(id, json!({"sessionId": "tab"})).await;
-            for _ in 0..3 {
-                let id = peer.next().await.unwrap()["id"].as_u64().unwrap();
-                peer.reply(id, json!({})).await;
+            // Everything up to the navigation is answered with something that suits each of them.
+            loop {
+                let command = peer.next().await.unwrap();
+                peer.reply(command["id"].as_u64().unwrap(), json!({"frameTree": {"frame": {"id": "top"}}})).await;
+                if command["method"] == "Page.navigate" {
+                    break;
+                }
             }
             peer.event(Some("tab"), "Page.loadEventFired", json!({})).await;
             shoots(&mut peer, "cGFnZQ==").await;
