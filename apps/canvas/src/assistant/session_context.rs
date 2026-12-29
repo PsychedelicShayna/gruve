@@ -290,10 +290,15 @@ impl Told {
     /// Keeps a line the person asked to be remembered, and has said yes to. Gives the block that tells the assistant,
     /// or why it could not be kept.
     pub fn keep(&mut self, settings: &Settings, line: &str) -> Result<String, String> {
-        let before = standing(settings);
-        let all = with_line(&before, line);
-        let patch = Values::from_iter([(INSTRUCTIONS.to_owned(), json!(all))]);
-        settings.configure(&patch).map_err(|(_, problem)| problem)?;
+        // Added to what they are at that moment, under the lock of the store: not to what was read here before,
+        // which a save from the sheet or from another canvas may have changed since.
+        let (mut before, mut all) = (String::new(), String::new());
+        let added = settings.change(|latest| {
+            before = latest.get(INSTRUCTIONS).as_str().unwrap_or_default().trim().to_owned();
+            all = with_line(&before, line);
+            Ok(Values::from_iter([(INSTRUCTIONS.to_owned(), json!(all))]))
+        });
+        added.map_err(|(_, problem)| problem)?;
         // "forget that" takes back only a line that this added, never one that was there before.
         if all != before {
             self.added = Some((line.to_owned(), Instant::now()));
@@ -314,9 +319,10 @@ impl Told {
 
     fn forget_at(&mut self, settings: &Settings, now: Instant) -> Option<Result<String, String>> {
         let (line, when) = self.added.take_if(|(_, when)| now.duration_since(*when) <= FRESH)?;
-        let text = without_line(&standing(settings), &line);
-        let patch = Values::from_iter([(INSTRUCTIONS.to_owned(), json!(text))]);
-        let done = settings.configure(&patch);
+        let done = settings.change(|latest| {
+            let text = without_line(latest.get(INSTRUCTIONS).as_str().unwrap_or_default().trim(), &line);
+            Ok(Values::from_iter([(INSTRUCTIONS.to_owned(), json!(text))]))
+        });
         if done.is_err() {
             // It is still there, so it can still be taken back.
             self.added = Some((line.clone(), when));
@@ -442,6 +448,26 @@ mod tests {
 
     fn settings() -> Settings {
         Settings::open(Arc::new(Hub::open(None).unwrap()), None, &Values::new())
+    }
+
+    #[test]
+    fn a_line_is_remembered_and_forgotten_in_what_is_saved_at_that_moment() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-standing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join("canvas-settings.json");
+        let open = || Settings::open(Arc::new(Hub::open(None).unwrap()), Some(path.clone()), &Values::new());
+        // Two canvases keep their settings in one file, and this one read it before the other saved a line.
+        let (one, other) = (open(), open());
+        set(&other, INSTRUCTIONS, json!("Align to a grid.")).unwrap();
+        let mut told = Told::default();
+        let block = told.keep(&one, "Use blue.").unwrap();
+        assert!(block.contains("Align to a grid.\nUse blue."), "{block}");
+        assert_eq!(standing(&one), "Align to a grid.\nUse blue.");
+        // The other one adds a line, and "forget that" takes only its own line out of what is there then.
+        set(&other, INSTRUCTIONS, json!("Align to a grid.\nUse blue.\nKeep it short.")).unwrap();
+        assert_eq!(told.forget(&one), Some(Ok("Use blue.".into())));
+        assert_eq!(standing(&open()), "Align to a grid.\nKeep it short.");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     fn set(settings: &Settings, key: &str, value: Value) -> Result<Value, (String, String)> {

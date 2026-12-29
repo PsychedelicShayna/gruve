@@ -319,6 +319,24 @@ test('an older picture of the settings does not replace a newer one, and whoever
   expect((await again).revision).toBe(1);
 });
 
+test('a save that names the picture it began from is refused with the newer one when it comes too late', async () => {
+  controls.hear(settings({ run: 3, revision: 4 }));
+  const told = [], end = controls.watch(state => told.push(state.revision));
+  const asked = controls.configure({ thinking: 'high' }, controls.settings.revision);
+  expect(sent.at(-1)).toMatchObject({ type: 'configure', patch: { thinking: 'high' }, revision: 4 });
+  // Without one, a save says nothing about what it began from, and is made whatever happened since.
+  controls.configure({ quiet: true }).catch(() => {});
+  expect('revision' in sent.at(-1)).toBe(false);
+  const error = { key: 'thinking', text: 'This was changed elsewhere.', stale: true };
+  controls.hear(settings({ run: 3, revision: 6, reply: sent.at(-2).id, error, values: { port: 8790, thinking: 'low', quiet: true } }));
+  // The settings are the newer ones before whoever asked hears of the refusal.
+  expect(controls.settings.revision).toBe(6);
+  expect(told).toEqual([6]);
+  expect(await asked.catch(refused => refused)).toEqual(error);
+  expect(controls.settings.values.quiet).toBe(true);
+  end();
+});
+
 test('Escape is left to what lies over the sheet, and a key of the sheet holds dictated words back', () => {
   controls.open();
   layers = [{ getAttribute: () => '40' }, sheet];

@@ -20,6 +20,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::assistant::Page;
 use crate::hub::{self, Hub};
 use crate::server::App;
 
@@ -419,13 +420,16 @@ pub fn named(text: &str, _ask: Ask) -> Option<String> {
 }
 
 /// Does what was asked in a sentence, without the assistant. Only called while the experiment is on. Whoever said it
-/// reads what came of it: `{"type":"groups","note":"…"}` when it was done, a `problem` when it was not.
-pub fn at_once(hub: &Hub, ask: Ask, text: &str) {
+/// reads what came of it: `{"type":"groups","note":"…"}` when it was done, a `problem` when it was not. That line is
+/// for the `window` the words came from, and for every window if they came from none; that the groups changed is
+/// told to all of them either way.
+pub fn at_once(hub: &Hub, ask: Ask, text: &str, window: Option<&Page>) {
     let done = said(hub, ask, text);
-    hub.tell(match done {
+    let line = match done {
         Ok(note) => json!({"type": "groups", "note": note}),
         Err(problem) => json!({"type": "problem", "text": problem}),
-    });
+    };
+    crate::windows::tell(hub, line, window);
 }
 
 /// Carries a sentence out and gives the line that says what came of it, or why nothing did.
@@ -832,7 +836,7 @@ mod tests {
         let say = |text: &str, pages: &mut tokio::sync::broadcast::Receiver<Arc<str>>| {
             let split = words(text);
             let ask = asked(&split.iter().map(String::as_str).collect::<Vec<_>>()).expect(text);
-            at_once(&hub, ask, text);
+            at_once(&hub, ask, text, None);
             told(pages)
         };
         let made = say("New canvas group Travel Plans.", &mut pages);
@@ -863,6 +867,25 @@ mod tests {
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert_eq!(refused[0]["type"], "problem");
         assert_eq!(shown(&hub), [("Travel Plans".into(), vec!["main".to_owned()])]);
+        done(&main);
+    }
+
+    #[test]
+    fn what_came_of_a_sentence_is_told_to_the_window_it_was_said_in() {
+        let main = scratch("sentence-window");
+        let hub = start(&main);
+        let (_, mut pages) = hub.watch();
+        let ((one, mut mine), (_other, mut others)) = (Page::new(), Page::new());
+        let own = |own: &mut tokio::sync::mpsc::Receiver<Arc<str>>| -> Vec<Value> {
+            std::iter::from_fn(|| own.try_recv().ok()).map(|text| serde_json::from_str(&text).unwrap()).collect()
+        };
+        at_once(&hub, Ask::New, "New canvas group Travel.", Some(&one));
+        // That there is a group more is for every window. The line about it is for the one that asked.
+        assert_eq!(told(&mut pages).len(), 1);
+        assert_eq!(own(&mut mine), [json!({"type": "groups", "note": "Canvas group \u{201c}Travel\u{201d} is there"})]);
+        at_once(&hub, Ask::Add, "Add this canvas to group Budget.", Some(&one));
+        assert_eq!(own(&mut mine).len(), 1);
+        assert!(told(&mut pages).is_empty() && own(&mut others).is_empty());
         done(&main);
     }
 

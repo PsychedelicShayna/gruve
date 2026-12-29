@@ -204,7 +204,48 @@ struct State {
     /// How many times the settings have changed in this run. Pages get news and answers by two ways, and tell by this
     /// which is the newer.
     revision: u64,
+    /// The revision at which each setting last got another value, for those that did in this run. A save that was
+    /// made from an older picture of that setting is refused.
+    changed: HashMap<String, u64>,
 }
+
+/// The settings as they are at the moment of a change, under the lock that the change holds: the file was read
+/// again for it, so what another canvas saved since is in it.
+pub struct Latest<'a> {
+    state: &'a State,
+    specs: &'a [&'static Spec],
+}
+
+impl Latest<'_> {
+    /// What runs now, as `Settings::get`.
+    pub fn get(&self, key: &str) -> Value {
+        self.state.running.get(key).cloned().unwrap_or_default()
+    }
+
+    /// What the next start uses, as `Settings::next`.
+    pub fn next(&self, key: &str) -> Value {
+        let default = || self.specs.iter().find(|spec| spec.key == key).map(|spec| (spec.default)());
+        self.state.saved.get(key).cloned().or_else(default).unwrap_or_default()
+    }
+}
+
+/// Why settings were not changed.
+#[derive(Debug)]
+pub struct Refused {
+    /// The setting it is about, if it is about one.
+    pub key: String,
+    pub text: String,
+    /// The settings as they are now, as `Settings::message`, when the change was made from an older picture of them.
+    pub now: Option<Value>,
+}
+
+impl Refused {
+    fn plain((key, text): (String, String)) -> Self {
+        Self { key, text, now: None }
+    }
+}
+
+const STALE: &str = "This was changed elsewhere in the meantime, so it was not saved over that. It shows as it is now.";
 
 impl State {
     fn applies(&self, spec: &Spec) -> Applies {
@@ -284,6 +325,8 @@ impl Settings {
             state.from.insert(spec.key, from);
             state.running.insert(spec.key.into(), value);
             state.revision += 1;
+            let at = state.revision;
+            state.changed.insert(spec.key.to_owned(), at);
             self.changes.send_replace(Arc::new(state.running.clone()));
         }
     }
@@ -305,24 +348,72 @@ impl Settings {
     /// Changes settings: `null` takes one back to its default. All of the patch applies or none of it. Every page hears of
     /// what has changed. A refusal names the setting it is about, if it is about one.
     pub fn configure(&self, patch: &Values) -> Result<Value, (String, String)> {
+        self.apply(None, |_| Ok(patch.clone())).map_err(|refused| (refused.key, refused.text))
+    }
+
+    /// The same for a patch that was made from the picture of the settings with this `revision`, as a page has it
+    /// that was typed in for a while. If a setting it names got another value since, by anyone and also by another
+    /// canvas that saved to the same file, nothing changes, and the refusal carries the settings as they are now:
+    /// whoever asked can merge and ask again. Without a revision it is `configure`.
+    pub fn configure_since(&self, patch: &Values, revision: Option<u64>) -> Result<Value, Refused> {
+        self.apply(revision, |_| Ok(patch.clone()))
+    }
+
+    /// Changes settings from what they are at that moment: `make` gets the latest state and gives the patch, and
+    /// nothing else can change them in between. For whoever adds to a value or derives one from another, where a
+    /// value that was read before would write over what was saved since. `make` is always called, also when nothing
+    /// can be saved, so that its caller knows what it asked for.
+    pub fn change(
+        &self,
+        make: impl FnOnce(&Latest) -> Result<Values, (String, String)>,
+    ) -> Result<Value, (String, String)> {
+        self.apply(None, make).map_err(|refused| (refused.key, refused.text))
+    }
+
+    fn apply(
+        &self,
+        since: Option<u64>,
+        make: impl FnOnce(&Latest) -> Result<Values, (String, String)>,
+    ) -> Result<Value, Refused> {
         let mut state = self.state();
-        if let Some(problem) = &state.broken {
-            return Err((String::new(), problem.clone()));
-        }
         let mut next = state.clone();
+        next.revision += 1;
         // Every canvas of this person keeps its settings in the one file, so another may have written since it was read.
         // Only what this patch names changes in it.
-        if let Some(path) = &self.path {
-            let file = read(path).map_err(|problem| (String::new(), format!("{problem} Nothing was changed.")))?;
-            if file != next.file {
-                next.saved = self.valid(&file);
-                next.file = file;
+        let mut unusable = state.broken.clone();
+        if let Some(path) = self.path.as_ref().filter(|_| unusable.is_none()) {
+            match read(path) {
+                Ok(file) if file != next.file => {
+                    next.saved = self.valid(&file);
+                    next.file = file;
+                    self.adopt(&state, &mut next);
+                }
+                Ok(_) => {}
+                Err(problem) => unusable = Some(format!("{problem} Nothing was changed.")),
             }
         }
+        let patch = make(&Latest { state: &next, specs: &self.specs }).map_err(Refused::plain)?;
+        if let Some(problem) = unusable {
+            return Err(Refused::plain((String::new(), problem)));
+        }
+        let moved = |key: &String| {
+            next.saved.get(key) != state.saved.get(key) || state.changed.get(key).is_some_and(|at| Some(*at) > since)
+        };
+        if let Some(key) = patch.keys().find(|key| since.is_some() && moved(key)).cloned() {
+            // What the file says now is what there is, and whoever asked gets it to go on from.
+            if next.file != state.file {
+                let live = next.running != state.running;
+                *state = next;
+                if live {
+                    self.changes.send_replace(Arc::new(state.running.clone()));
+                }
+                self.hub.tell(self.message_of(&state));
+            }
+            return Err(Refused { key, text: STALE.into(), now: Some(self.message_of(&state)) });
+        }
         let before = next.file.clone();
-        next.revision += 1;
-        for (key, value) in patch {
-            let refuse = |problem: String| (key.clone(), problem);
+        for (key, value) in &patch {
+            let refuse = |problem: String| Refused::plain((key.clone(), problem));
             let spec = self.spec(key).ok_or_else(|| refuse(format!("There is no setting called `{key}`.")))?;
             let applies = state.applies(spec);
             match applies {
@@ -352,10 +443,14 @@ impl Settings {
                 next.from.insert(spec.key, from);
                 next.running.insert(key.clone(), value.unwrap_or_else(spec.default));
             }
+            if next.saved.get(key) != state.saved.get(key) || next.running.get(key) != state.running.get(key) {
+                next.changed.insert(key.clone(), next.revision);
+            }
         }
         if let Some(path) = self.path.as_deref().filter(|_| next.file != before) {
-            write(path, &next.file)
-                .map_err(|problem| (String::new(), format!("The settings could not be saved: {problem:#}")))?;
+            write(path, &next.file).map_err(|problem| {
+                Refused::plain((String::new(), format!("The settings could not be saved: {problem:#}")))
+            })?;
         }
         let live = next.running != state.running;
         *state = next;
@@ -366,6 +461,23 @@ impl Settings {
         drop(state);
         self.hub.tell(message.clone());
         Ok(message)
+    }
+
+    /// Another canvas has saved since the file was read. What it saved of a setting that applies at once runs here
+    /// from now on, unless the command line of this run set it, and every setting it changed counts as changed now.
+    fn adopt(&self, state: &State, next: &mut State) {
+        for spec in &self.specs {
+            if next.saved.get(spec.key) == state.saved.get(spec.key) {
+                continue;
+            }
+            next.changed.insert(spec.key.to_owned(), next.revision);
+            if state.applies(spec) != Applies::Live || state.from.get(spec.key) == Some(&"command-line") {
+                continue;
+            }
+            let saved = next.saved.get(spec.key).cloned();
+            next.from.insert(spec.key, if saved.is_some() { "saved" } else { "default" });
+            next.running.insert(spec.key.to_owned(), saved.unwrap_or_else(spec.default));
+        }
     }
 
     /// What of a file's content is a setting that can be saved, and valid.
@@ -535,6 +647,11 @@ mod tests {
     fn open(path: Option<&Path>, given: Value) -> Settings {
         let hub = Arc::new(Hub::open(None).unwrap());
         Settings::with(SPECS.iter().collect(), hub, path.map(Path::to_owned), given.as_object().unwrap())
+    }
+
+    /// With the settings that the canvas has, the person's standing instructions among them.
+    fn real(path: Option<&Path>) -> Settings {
+        Settings::open(Arc::new(Hub::open(None).unwrap()), path.map(Path::to_owned), &Values::new())
     }
 
     fn patch(settings: &Settings, patch: Value) -> Result<Value, (String, String)> {
@@ -731,6 +848,72 @@ mod tests {
         let (key, problem) = patch(&one, json!({"port": 9002})).unwrap_err();
         assert!(key.is_empty() && problem.contains("Nothing was changed"), "{problem}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not settings");
+        tidy(&path);
+    }
+
+    #[test]
+    fn a_value_is_changed_from_what_it_is_at_that_moment_also_after_another_canvas_saved() {
+        let path = place("latest");
+        let open = || real(Some(&path));
+        let (one, other) = (open(), open());
+        let add = |settings: &Settings, line: &str| {
+            settings.change(|latest| {
+                let was = latest.get("instructions").as_str().unwrap_or_default().to_owned();
+                let all = if was.is_empty() { line.to_owned() } else { format!("{was}\n{line}") };
+                Ok(Values::from_iter([("instructions".to_owned(), json!(all))]))
+            })
+        };
+        add(&one, "first").unwrap();
+        // The other canvas read the file before that line was there, and adds to what the file holds now.
+        add(&other, "second").unwrap();
+        add(&one, "third").unwrap();
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file, json!({"instructions": "first\nsecond\nthird"}));
+        assert_eq!(one.get("instructions"), json!("first\nsecond\nthird"));
+        // A patch that cannot be made changes nothing, and says why.
+        let refused = one.change(|_| Err(("instructions".into(), "No.".into()))).unwrap_err();
+        assert_eq!(refused, ("instructions".to_owned(), "No.".to_owned()));
+        tidy(&path);
+    }
+
+    #[test]
+    fn a_save_from_an_older_picture_of_a_setting_is_refused_with_how_it_is_now() {
+        let settings = real(None);
+        let set = |patch: Value, revision| settings.configure_since(patch.as_object().unwrap(), revision);
+        let seen = settings.message()["revision"].as_u64().unwrap();
+        // A line is added meanwhile, as by "remember that".
+        patch(&settings, json!({"instructions": "Align to a grid."})).unwrap();
+        let refused = set(json!({"instructions": "Use blue."}), Some(seen)).unwrap_err();
+        assert_eq!((refused.key.as_str(), refused.text.as_str()), ("instructions", STALE));
+        let now = refused.now.unwrap();
+        assert_eq!(now["values"]["instructions"], "Align to a grid.");
+        assert_eq!(settings.get("instructions"), json!("Align to a grid."));
+        // From the picture that the refusal brought, the save counts.
+        let merged = json!({"instructions": "Align to a grid.\nUse blue."});
+        let saved = set(merged, now["revision"].as_u64()).unwrap();
+        assert_eq!(saved["values"]["instructions"], "Align to a grid.\nUse blue.");
+        // Another setting that changed since does not stand in the way, and neither does a save that names no picture.
+        let seen = saved["revision"].as_u64();
+        patch(&settings, json!({"tell_context": false})).unwrap();
+        set(json!({"instructions": "Use blue."}), seen).unwrap();
+        patch(&settings, json!({"instructions": ""})).unwrap();
+        set(json!({"instructions": "Use red."}), None).unwrap();
+    }
+
+    #[test]
+    fn a_save_is_stale_also_when_another_canvas_changed_the_setting() {
+        let path = place("stale");
+        let (one, other) = (real(Some(&path)), real(Some(&path)));
+        let seen = one.message()["revision"].as_u64();
+        patch(&other, json!({"instructions": "Align to a grid."})).unwrap();
+        let mine = json!({"instructions": "Use blue."});
+        let refused = one.configure_since(mine.as_object().unwrap(), seen).unwrap_err();
+        // What the other canvas saved is what this one has now, and tells.
+        let now = refused.now.unwrap();
+        assert_eq!(now["values"]["instructions"], "Align to a grid.");
+        assert_eq!(one.get("instructions"), json!("Align to a grid."));
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file, json!({"instructions": "Align to a grid."}));
         tidy(&path);
     }
 

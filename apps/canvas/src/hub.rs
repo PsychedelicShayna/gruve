@@ -504,6 +504,23 @@ impl Hub {
         self.state().turn
     }
 
+    /// Which opening this is, if `doc` is the document that is open. A page names the document its words or its hand
+    /// are for, and one that names none means the open one. Both are read at once: whoever checks the document first
+    /// and reads the opening afterwards can bind words to a canvas that was opened in between.
+    pub fn said_to(&self, doc: Option<&str>) -> Option<u64> {
+        let state = self.state();
+        doc.is_none_or(|doc| doc == state.doc).then_some(state.turn)
+    }
+
+    /// The assistant opened this document itself, with its own tool, which told it so. The news that another canvas
+    /// was opened is for an opening it did not make. `turn` is the opening it led to: a later one is not meant.
+    pub fn led(&self, turn: u64) {
+        let mut state = self.state();
+        if state.turn == turn {
+            state.opened = None;
+        }
+    }
+
     /// Shows calls that the assistant is still writing, or stops showing them.
     pub fn draft(&self, calls: Vec<Written>) {
         let mut state = self.state();
@@ -1677,6 +1694,23 @@ mod tests {
     }
 
     #[test]
+    fn words_are_taken_for_a_document_together_with_its_opening() {
+        let hub = hub();
+        assert_eq!(
+            (hub.said_to(Some("main")), hub.said_to(None), hub.said_to(Some("other"))),
+            (Some(0), Some(0), None)
+        );
+        hub.switch(another("Other")).unwrap();
+        assert_eq!(
+            (hub.said_to(Some("main")), hub.said_to(None), hub.said_to(Some("other"))),
+            (None, Some(1), Some(1))
+        );
+        // The same document, opened again, is another opening: what was accepted before does not count for it.
+        hub.switch(Opened { id: "main".into(), ..another("Main") }).unwrap();
+        assert_eq!(hub.said_to(Some("main")), Some(2));
+    }
+
+    #[test]
     fn another_canvas_is_looked_at_by_the_model_that_was_running() {
         let hub = hub();
         hub.learn(|session| session.thinking = Some("high".into()));
@@ -1754,6 +1788,14 @@ mod tests {
         assert_eq!(news(&hub), ["The person sees `o`."]);
         // The other canvas is put away with all that belonged to it.
         assert!(!hub.step(true));
+        // An opening that the assistant made itself, with its tool, is no news of what the person did.
+        hub.switch(Opened { id: "third".into(), ..another("Third") }).unwrap();
+        hub.led(hub.turn() - 1);
+        assert!(news(&hub).concat().contains("The person opened another canvas, `Third`."));
+        hub.switch(another("Other")).unwrap();
+        hub.led(hub.turn());
+        let heard = news(&hub);
+        assert!(!heard.concat().contains("opened another canvas") && heard.concat().contains("board"), "{heard:?}");
     }
 
     #[test]

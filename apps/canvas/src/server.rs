@@ -58,12 +58,23 @@ impl Pages {
         pages.push(page.clone());
     }
 
+    /// A window that only connected was not used yet: a tab in the background connects again by itself. It comes
+    /// before those that were used, until it says that it is in front of the person.
+    fn joins(&self, page: &Page) {
+        self.all().insert(0, page.clone());
+    }
+
     /// Who does what these words from elsewhere say about talking live. Only one microphone may open, that of the viewport
     /// that was used last, and whichever is open closes.
     fn meant(&self, text: &str) -> Vec<Page> {
         let pages = self.all();
         let first = if assistant::is_call(text) { pages.len().saturating_sub(1) } else { 0 };
         pages[first..].to_vec()
+    }
+
+    /// The viewport that was used last. Words from elsewhere that act on a window act on this one.
+    fn last(&self) -> Option<Page> {
+        self.all().last().cloned()
     }
 }
 
@@ -190,6 +201,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "viewport.js" "text/javascript; charset=utf-8"
     "voice-controls.js" "text/javascript; charset=utf-8"
     "voice.js" "text/javascript; charset=utf-8"
+    "windows.js" "text/javascript; charset=utf-8"
     "fonts/Figtree.ttf" "font/ttf"
     "fonts/Newsreader.ttf" "font/ttf"
     "fonts/PatrickHand.ttf" "font/ttf"
@@ -215,11 +227,18 @@ async fn look(State(app): State<Arc<App>>) -> String {
 
 /// Words from somewhere else than a viewport, such as a dictation program.
 async fn say(State(app): State<Arc<App>>, Json(utterance): Json<Utterance>) -> Response {
-    let pages = app.pages.meant(&utterance.text);
+    let (pages, window) = (app.pages.meant(&utterance.text), app.pages.last());
     match &app.assistant {
         // Part cover (browser lane): page words from elsewhere. They can only hide.
         _ if crate::browser::words::heard(&app.hub, &utterance.text, None) => StatusCode::ACCEPTED.into_response(),
-        _ if assistant::at_once(&app.hub, &utterance.text, &pages) => StatusCode::ACCEPTED.into_response(),
+        // A bare number means a row of the list that this window shows, so the window gets it and nobody else.
+        _ if window.as_ref().is_some_and(|window| crate::windows::hand(&utterance.text, window)) => {
+            app.hub.tell(json!({"type": "heard", "text": utterance.text.trim()}));
+            StatusCode::ACCEPTED.into_response()
+        }
+        _ if assistant::at_once(&app.hub, &utterance.text, &pages, window.as_ref()) => {
+            StatusCode::ACCEPTED.into_response()
+        }
         Some(assistant) => {
             assistant.say(utterance);
             StatusCode::ACCEPTED.into_response()
@@ -241,6 +260,8 @@ const NO_ASSISTANT: &str = "There is no assistant. Install NeoPi and start the c
 enum FromViewport {
     Say(Utterance),
     Stop,
+    /// It is in front of the person: it can be seen, or it got the focus. That is using it, and nothing else.
+    Seen,
     /// A thing was dragged. `live` while the pointer is still down.
     Move {
         surface: String,
@@ -304,9 +325,12 @@ enum FromViewport {
         text: String,
     },
     /// It changes settings. With an `id` it is told what came of it, in a message of its own that names the `id`.
+    /// With the `revision` of the settings that a typed text began from, the change is refused if the setting got
+    /// another value since, and the answer brings the settings as they are now.
     Configure {
         id: Option<u64>,
         patch: Values,
+        revision: Option<u64>,
     },
     /// It wishes for another model, another serving of it or another level of thinking: whatever of these it names.
     Model {
@@ -324,7 +348,7 @@ async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Respons
 async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     let (mut held, ear) = (None, Arc::new(Ear::default()));
     let (back, own) = Page::new();
-    app.pages.uses(&back);
+    app.pages.joins(&back);
     // A window that was only opened can already paint what the assistant orders.
     app.hub.exports.uses(&back);
     talk(&app, socket, &mut held, &ear, back.clone(), own).await;
@@ -453,6 +477,10 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         assistant::eyes::rendered(&app.hub, back, reply);
         return Ok(());
     }
+    if message["type"] == "listed" {
+        // A numbered list came or went on its screen. Home comes by itself too, so nobody used the page by that.
+        return crate::windows::listed(back, message);
+    }
     let message = serde_json::from_value(message).map_err(|e| e.to_string())?;
     // Preparing early: a report is not the person turning to this viewport either.
     if let FromViewport::Early(report) = message {
@@ -498,9 +526,12 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             | FromViewport::Export { .. }
             | FromViewport::Laser(_)
     );
+    // The opening is read with the check, in one step, and goes along with the words and the hand.
+    let said_to = app.hub.said_to(meant.as_deref());
+    let turn = said_to.unwrap_or_else(|| app.hub.turn());
     // Browser lane: hiding the pages is never too late.
     let hides = matches!(&message, FromViewport::Say(said) if crate::browser::words::hides(&app.hub, &said.text));
-    if acts && !hides && meant.as_deref().is_some_and(|doc| doc != app.hub.doc().0) {
+    if acts && !hides && said_to.is_none() {
         if let FromViewport::Say(utterance) = &message {
             goes_on();
             assistant::give_back(&app.hub, utterance);
@@ -512,12 +543,14 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::Say(utterance) if crate::browser::words::heard(&app.hub, &utterance.text, Some(back)) => {
             goes_on()
         }
-        FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text, slice::from_ref(back)) => {
+        FromViewport::Say(utterance)
+            if assistant::at_once(&app.hub, &utterance.text, slice::from_ref(back), Some(back)) =>
+        {
             goes_on()
         }
         FromViewport::Say(utterance) => match assistant() {
             Ok(_) if utterance.text.trim().is_empty() => goes_on(),
-            Ok(assistant) => assistant.say_from(utterance, Some(ear.clone())),
+            Ok(assistant) => assistant.say_at(utterance, Some(ear.clone()), turn),
             Err(problem) => {
                 goes_on();
                 assistant::give_back(&app.hub, &utterance);
@@ -532,11 +565,11 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             }
         },
         FromViewport::Move { surface, id, to, live, with } => {
-            let hand = take(held, app.hub.turn(), &surface, &id, live);
+            let hand = take(held, turn, &surface, &id, live);
             app.hub.gesture_with(&hand, &surface, &id, &with, Gesture::Move(to), live)?;
         }
         FromViewport::Size { surface, id, size, live } => {
-            let hand = take(held, app.hub.turn(), &surface, &id, live);
+            let hand = take(held, turn, &surface, &id, live);
             app.hub.gesture(&hand, &surface, &id, Gesture::Resize(size), live)?;
         }
         FromViewport::Undo => app.hub.step(true).then_some(()).ok_or("Nothing to undo.")?,
@@ -557,6 +590,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
         FromViewport::Laser(sent) => crate::laser::hear(&app.hub, sent)?,
         FromViewport::Early(_) => {} // Answered above.
+        FromViewport::Seen => {}     // Using the window is all it says, and that is noted above.
         FromViewport::Permit(request) => app.authority.request(request),
         // The person asked with their own hand, so nothing is asked of them. The window that asked paints.
         FromViewport::Export { surface, things, to, .. } => {
@@ -564,17 +598,24 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             drop(app.hub.exports.order(&app.hub, Some(&surface), &things, to, Some(back), meant)?);
         }
         FromViewport::Exported { .. } => {}
-        FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
-            (Ok(mut settings), Some(id)) => {
-                settings["reply"] = json!(id);
-                back.tell(&settings);
+        FromViewport::Configure { id, patch, revision } => {
+            match (app.settings.configure_since(&patch, revision), id) {
+                (Ok(mut settings), Some(id)) => {
+                    settings["reply"] = json!(id);
+                    back.tell(&settings);
+                }
+                (Ok(_), None) => {}
+                (Err(refused), Some(id)) => {
+                    // A save that came too late for what it changes brings the settings as they are now.
+                    let stale = refused.now.is_some();
+                    let mut told = refused.now.unwrap_or_else(|| json!({"type": "settings"}));
+                    told["reply"] = json!(id);
+                    told["error"] = json!({"key": refused.key, "text": refused.text, "stale": stale});
+                    back.tell(&told);
+                }
+                (Err(refused), None) => return Err(refused.text),
             }
-            (Ok(_), None) => {}
-            (Err((key, text)), Some(id)) => {
-                back.tell(&json!({"type": "settings", "reply": id, "error": {"key": key, "text": text}}));
-            }
-            (Err((_, text)), None) => return Err(text),
-        },
+        }
         FromViewport::Model { id, entry, serving, effort } => {
             match (models::Wish::read(entry.as_deref(), serving.as_deref(), effort.as_deref()), id) {
                 (Ok(wish), id) => app.hub.models.ask(wish, id.map(|id| (back.clone(), id))),
@@ -804,6 +845,23 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_only_connected_is_not_the_one_used_last_until_it_is_seen() {
+        let app = app();
+        let ((one, _own), (other, _others)) = (Page::new(), Page::new());
+        let last = |page: &Page| app.pages.last().is_some_and(|last| last.is(page));
+        app.pages.joins(&one);
+        assert!(last(&one));
+        handle(&app, r#"{"type": "undo"}"#, &mut None, &Arc::default(), &one).unwrap_err();
+        // A tab in the background connects, as all do after the canvas was started again. Words from elsewhere
+        // that act on a window still act where the person is.
+        app.pages.joins(&other);
+        assert!(last(&one));
+        // Until that one comes to the front.
+        handle(&app, r#"{"type": "seen"}"#, &mut None, &Arc::default(), &other).unwrap();
+        assert!(last(&other));
+    }
+
+    #[test]
     fn a_report_about_unsent_words_is_not_the_person_turning_to_a_window() {
         let app = app();
         let ((one, _own), (other, _others)) = (Page::new(), Page::new());
@@ -844,6 +902,20 @@ mod tests {
         let told = told.unwrap();
         assert!(result.is_ok());
         assert_eq!((&told["reply"], &told["values"]["port"], told.get("error")), (&json!(8), &json!(8790), None));
+        // A save that began from an older picture of the setting is not made, and brings the newer one.
+        let seen = told["revision"].clone();
+        app.settings.configure(json!({"instructions": "Align to a grid."}).as_object().unwrap()).unwrap();
+        let stale = json!({"type": "configure", "id": 9, "revision": seen, "patch": {"instructions": "Use blue."}});
+        let told = answer(stale).1.unwrap();
+        assert_eq!(
+            (&told["reply"], &told["error"]["stale"], &told["error"]["key"]),
+            (&json!(9), &json!(true), &json!("instructions"))
+        );
+        assert_eq!(told["values"]["instructions"], "Align to a grid.");
+        let merged = json!({"instructions": "Align to a grid.\nUse blue."});
+        let again = json!({"type": "configure", "id": 10, "revision": told["revision"], "patch": merged});
+        let told = answer(again).1.unwrap();
+        assert_eq!((told.get("error"), &told["values"]["instructions"]), (None, &json!("Align to a grid.\nUse blue.")));
     }
 
     #[test]
@@ -870,6 +942,32 @@ mod tests {
             seen.ends_with("\nOn `s` the person sees none of its things, only an empty part of it. Out of view: #1."),
             "{seen}"
         );
+    }
+
+    #[test]
+    fn a_page_that_still_shows_the_canvas_that_was_left_says_nothing_about_the_one_that_came() {
+        let app = app();
+        let board = json!({"op": "open", "surface": "s", "module": "board"});
+        app.hub.edit(&[board.clone(), json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+        let (page, _own) = Page::new();
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        // Far from the card, so that there is something to tell.
+        let report = |doc: &str| {
+            json!({"type": "viewport", "doc": doc, "surface": "s", "zoom": 1, "size": {"w": 800, "h": 600},
+            "frame": {"x": 2000, "y": 0, "w": 800, "h": 600}})
+        };
+        send(report("main")).unwrap();
+        assert!(app.hub.sight.report("s").is_some());
+        // Another canvas with a surface of the same name. The report of the old one is gone with it.
+        let stage = crate::stage::tests::stage(json!([board, {"kind": "card", "id": "b", "title": "Confirm"}]));
+        let other = crate::library::Opened { id: "other".into(), stage, file: None, lock: None, tag: None };
+        app.hub.switch(other).unwrap();
+        assert!(app.hub.sight.report("s").is_none());
+        // The window has not drawn the new canvas yet and reports what it still shows: that is not kept against it.
+        send(report("main")).unwrap();
+        assert!(app.hub.sight.report("s").is_none() && !app.hub.look().contains("Out of view"));
+        send(report("other")).unwrap();
+        assert!(app.hub.sight.report("s").is_some() && app.hub.look().contains("Out of view"));
     }
 
     #[tokio::test]
@@ -985,11 +1083,47 @@ mod tests {
         };
         for end in ["hang up", "stop listening", "mute", "voice off"] {
             for words in ["talk to me", end] {
-                assert!(assistant::at_once(&hub, words, &pages.meant(words)));
+                assert!(assistant::at_once(&hub, words, &pages.meant(words), pages.last().as_ref()));
             }
+            // "Mute" is also about reading aloud, and that only in the window that was used last.
+            let last = if matches!(end, "mute" | "voice off") {
+                vec!["call", "silent", "hang-up"]
+            } else {
+                vec!["call", "hang-up"]
+            };
             let told = (told(&mut own), told(&mut others));
-            assert_eq!(told, (vec![json!("hang-up")], vec![json!("call"), json!("hang-up")]), "{end}");
+            assert_eq!(told, (vec![json!("hang-up")], last.into_iter().map(Value::from).collect()), "{end}");
         }
+    }
+
+    #[tokio::test]
+    async fn words_from_elsewhere_act_in_the_window_that_was_used_last() {
+        let app = Arc::new(app());
+        let ((one, mut own), (other, mut others)) = (Page::new(), Page::new());
+        for page in [&one, &other] {
+            app.pages.uses(page);
+        }
+        let told = |page: &mut mpsc::Receiver<Arc<str>>| -> Vec<Value> {
+            std::iter::from_fn(|| page.try_recv().ok()).map(|text| serde_json::from_str(&text).unwrap()).collect()
+        };
+        let post = |text: &str| say(State(app.clone()), Json(serde_json::from_value(json!({"text": text})).unwrap()));
+        assert_eq!(post("settings").await.status(), StatusCode::ACCEPTED);
+        assert!(told(&mut own).is_empty());
+        assert_eq!(told(&mut others)[0]["what"], "settings");
+        // A window says by itself which list it shows, and that does not make it the one that was used last.
+        let send = |from: &Page, message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), from);
+        send(&one, json!({"type": "listed", "list": "home", "canvases": [[1, "main"]]})).unwrap();
+        // Without a list in that window a bare number is for the assistant, and there is none here.
+        assert_eq!(post("open one").await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(told(&mut own).is_empty() && told(&mut others).is_empty());
+        send(&other, json!({"type": "listed", "list": "switcher"})).unwrap();
+        assert_eq!(post("Open one.").await.status(), StatusCode::ACCEPTED);
+        assert_eq!(told(&mut others), [json!({"type": "do", "what": "said", "text": "Open one."})]);
+        assert!(told(&mut own).is_empty());
+        // What a page types is its own, whoever was used last.
+        send(&one, json!({"type": "say", "text": "laser"})).unwrap();
+        assert_eq!(told(&mut own)[0]["what"], "laser");
+        assert!(told(&mut others).is_empty());
     }
 
     #[test]
@@ -1186,8 +1320,8 @@ mod tests {
         assert_eq!(ask(&host, "GET", "/groups.js", None, "").await.0, 200);
 
         // Said in a sentence, it is done without the assistant.
-        assert!(assistant::at_once(&app.hub, "New canvas group Travel.", &[]));
-        assert!(assistant::at_once(&app.hub, "Add this canvas to group Travel, please.", &[]));
+        assert!(assistant::at_once(&app.hub, "New canvas group Travel.", &[], None));
+        assert!(assistant::at_once(&app.hub, "Add this canvas to group Travel, please.", &[], None));
         let (_, body) = ask(&host, "GET", "/groups", None, "").await;
         let told = read(&body);
         assert_eq!((&told["groups"][0]["name"], &told["groups"][0]["canvases"]), (&json!("Travel"), &json!(["main"])));
@@ -1203,7 +1337,7 @@ mod tests {
         assert_eq!(ask(&host, "POST", "/groups", None, &create).await.0, 405);
         assert_eq!(ask(&host, "POST", "/nothing", None, &create).await.0, 405);
         for words in ["New canvas group Budget.", "Add this canvas to group Budget."] {
-            assert!(!assistant::at_once(&app.hub, words, &[]), "{words}");
+            assert!(!assistant::at_once(&app.hub, words, &[], None), "{words}");
         }
         // Nothing was made for them, and the library answers as it always did.
         assert!(!folder.join("canvases").join(crate::groups::FILE).exists());

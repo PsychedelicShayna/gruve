@@ -10,18 +10,23 @@ use super::instant::{self, Action};
 use super::neopi::{Live, NeoPi};
 use super::{Conversation, Mood, Pointed, at_once};
 
+/// How many bare numbers of a live call are kept while the live voice has not handed them on.
+const HANDED: usize = 8;
+
 /// The way back to one viewport.
 #[derive(Clone, Debug)]
 pub struct Page {
     to: mpsc::Sender<Arc<str>>,
     behind: Arc<Notify>,
+    /// The numbered lists it shows, as it told them.
+    pub lists: Arc<crate::windows::Lists>,
 }
 
 impl Page {
     /// Also where what it is told arrives.
     pub fn new() -> (Self, mpsc::Receiver<Arc<str>>) {
         let (to, own) = mpsc::channel(100);
-        (Self { to, behind: Arc::default() }, own)
+        (Self { to, behind: Arc::default(), lists: Arc::default() }, own)
     }
 
     pub fn tell(&self, message: &Value) {
@@ -166,6 +171,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         match neopi.call(&offer) {
             Ok(call) => {
                 self.calls += 1;
+                // The numbers of another call are not said in this one.
+                self.handed.clear();
                 self.phone = Phone::Busy {
                     caller: by,
                     call,
@@ -262,6 +269,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     // Every conversation counts its turns from the start.
                     self.hub.tell(json!({"type": "heard", "text": text, "live": format!("{nth}-{turn}")}));
                 }
+                // A bare number is for the window that owns this call, while that shows a list the number can mean.
+                // Each one is kept with what became of it until the live voice hands it on, whatever else is said
+                // before that: the same number said again without a list is for the assistant.
+                if done && let Some(n) = crate::windows::bare_open(text) {
+                    self.handed.push((n, crate::windows::hand(text, &caller.page)));
+                    // The live voice does not hand on everything, and what it left out long ago is not meant.
+                    let old = self.handed.len().saturating_sub(HANDED);
+                    self.handed.drain(..old);
+                }
                 match instant::find(text).filter(|_| done) {
                     Some(Action::Stop) => self.stop(None),
                     // The viewport may have hung up itself and called again, and that call is not meant. "Mute" can mean
@@ -277,7 +293,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(Action::Call) => {}
                     // Part cover (browser lane): page words said in the live conversation of this window.
                     None => drop(done && crate::browser::words::heard_live(&self.hub, text, Some(&caller.page))),
-                    Some(_) => drop(at_once(&self.hub, text, &[])),
+                    // The words of a live conversation belong to the window that owns the call.
+                    Some(_) => drop(at_once(&self.hub, text, &[], Some(&caller.page))),
                 }
             }
             Live::Transcript { person: false, turn, text, done } => {
@@ -312,14 +329,22 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         self.spoken = true;
         self.put_off();
-        let mut words = text.split("\n\n").peekable();
+        // A bare number that the window of this call was handed is done, too. Each one said is handed on once, so
+        // only the oldest of that number is meant, and the others stay for the words that follow. Numbers said
+        // before it were left out by the live voice, which hands words on in the order they were said.
         // groups (store): its sentences count as done only where they act at once.
         // Part cover (browser lane): page words that were carried out are done as well.
-        let done = |said: &str| {
-            instant::find(said).is_some_and(|action| super::acts(&self.hub, &action))
-                || crate::browser::words::acted(&self.hub, said)
-        };
-        if idle && words.peek().is_some() && words.all(done) {
+        let done: Vec<bool> = text
+            .split("\n\n")
+            .map(|said| {
+                let number = crate::windows::bare_open(said);
+                let at = number.and_then(|n| self.handed.iter().position(|(said, _)| *said == n));
+                at.is_some_and(|at| self.handed.drain(..=at).next_back().is_some_and(|(_, done)| done))
+                    || instant::find(said).is_some_and(|action| super::acts(&self.hub, &action))
+                    || crate::browser::words::acted(&self.hub, said)
+            })
+            .collect();
+        if idle && done.iter().all(|done| *done) {
             // That has been done already, and there is nothing to say about it.
             self.stopped = self.open;
             if let Some(neopi) = &mut self.neopi {

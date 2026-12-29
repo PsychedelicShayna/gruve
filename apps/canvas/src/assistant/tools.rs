@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::hub::Hub;
-use crate::permissions::{Authority, Operation};
+use crate::permissions::{Authority, Decision, Operation};
 use crate::settings::Settings;
 
 pub const PAINT: &str = "canvas_paint";
@@ -25,6 +25,32 @@ pub struct ToolSpec {
     /// operation must not depend on the arguments.
     pub needs: fn(&Value) -> (Operation, String),
     pub run: Run,
+}
+
+impl ToolSpec {
+    /// Whether every call of this tool would be refused as things are: its kind is switched off, or the person said
+    /// "never" to all it can be called for. Then it is not offered, instead of offered and refused each time.
+    /// A tool that names what it acts on, such as a canvas, is refused only for what was named, and stays.
+    pub fn refused(&self, authority: &Authority) -> bool {
+        self.reach().iter().all(|(operation, resource)| authority.authorize(*operation, resource) == Decision::Deny)
+    }
+
+    /// What its calls can need, as far as its parameters tell: with no arguments, with each choice of a parameter
+    /// that has choices, and with some text for each one that takes any text, which stands for all that was not
+    /// asked about.
+    fn reach(&self) -> Vec<(Operation, String)> {
+        let mut all = vec![(self.needs)(&Value::Null)];
+        for (name, property) in self.parameters["properties"].as_object().into_iter().flatten() {
+            if property["type"] != "string" {
+                continue;
+            }
+            let any = || vec![json!("\u{1}anything")];
+            let values = property["enum"].as_array().cloned().unwrap_or_else(any);
+            let with = |value| Value::Object(serde_json::Map::from_iter([(name.clone(), value)]));
+            all.extend(values.into_iter().map(|value| (self.needs)(&with(value))));
+        }
+        all
+    }
 }
 
 pub enum Run {

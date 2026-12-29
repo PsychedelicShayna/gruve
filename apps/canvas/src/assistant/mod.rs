@@ -229,7 +229,13 @@ impl Assistant {
     }
 
     /// `ear` is told when the voice has fallen silent for these words.
-    pub fn say_from(&self, mut utterance: Utterance, ear: Option<Arc<Ear>>) {
+    pub fn say_from(&self, utterance: Utterance, ear: Option<Arc<Ear>>) {
+        self.say_at(utterance, ear, self.hub.turn());
+    }
+
+    /// `said_to` is the opening of the document the words were accepted for, from `Hub::said_to`: read together with
+    /// the check that they are for the open one, and not here, where another canvas may have been opened since.
+    pub fn say_at(&self, mut utterance: Utterance, ear: Option<Arc<Ear>>, said_to: u64) {
         if utterance.text.trim().is_empty() {
             return;
         }
@@ -254,7 +260,7 @@ impl Assistant {
         // The receiver only goes away with the process.
         // chats (tools): the chat pages as they are now, when the words arrive, and not when the assistant is awake.
         let seen = chat_tools::note(&self.hub, &view, &utterance.pointed, Some(utterance.text.trim()));
-        let _ = self.asks.send(Ask::Say(utterance, view, ear, self.hub.turn(), seen));
+        let _ = self.asks.send(Ask::Say(utterance, view, ear, said_to, seen));
     }
 
     pub fn stop(&self, ear: Option<Arc<Ear>>) {
@@ -316,8 +322,9 @@ fn command(
 /// Carries out words that need no assistant, so they work without one and while it is busy or still starting. Returns
 /// whether these were such words. Stopping is not among them, because only the conversation knows what to stop.
 ///
-/// `pages` are the viewports that these words are for, if they are about talking live.
-pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
+/// `pages` are the viewports that these words are for, if they are about talking live. `window` is the one they came
+/// from: what a word opens or closes on the screen, it does only there.
+pub fn at_once(hub: &Hub, text: &str, pages: &[Page], window: Option<&Page>) -> bool {
     let instant = |action: &Action| *action != Action::Stop && acts(hub, action);
     let Some(action) = instant::find(text).filter(instant) else { return false };
     hub.tell(json!({"type": "heard", "text": text.trim()}));
@@ -334,15 +341,17 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             // reads aloud. Otherwise this comes before what follows, or a page that has just ended its call would take it
             // for that setting.
             let all = if what == "silent" && hub.talking() { "hang-up" } else { what };
-            // Every window gets its own copy, and those of one browser keep some choices in one place: `at` tells them
-            // that it is the same word, so that a copy that comes late does not count a second time.
+            // Without a window of their own the words reach every window, each with its own copy, and those of one
+            // browser keep some choices in one place: `at` tells them that it is the same word, so that a copy that
+            // comes late does not count a second time.
             // Two words can come within one millisecond, and each has to get a time of its own.
             static LAST: AtomicU64 = AtomicU64::new(0);
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
             let earlier =
                 LAST.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| Some(now.max(last + 1))).unwrap_or(now);
             let at = now.max(earlier + 1);
-            hub.tell(json!({"type": "do", "what": all, "at": at}));
+            // Ending the live conversation is for whichever window has it. Everything else is for the window alone.
+            crate::windows::tell(hub, json!({"type": "do", "what": all, "at": at}), window.filter(|_| all == what));
             if what == "silent" {
                 // It also closes a microphone, and that has to come after a call that is still on its way.
                 pages.iter().for_each(|page| page.tell(&json!({"type": "do", "what": "hang-up"})));
@@ -364,7 +373,7 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             true
         }
         Action::Library(ask) => {
-            crate::library::at_once(hub, ask);
+            crate::windows::library(hub, ask, text, window);
             true
         }
         Action::Go(to) => {
@@ -377,7 +386,7 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
         }
         // groups (store): it tells what came of it itself.
         Action::Groups(ask) => {
-            crate::groups::at_once(hub, ask, text);
+            crate::groups::at_once(hub, ask, text, window);
             true
         }
         Action::Stop => unreachable!("filtered above"),
@@ -443,10 +452,13 @@ struct Writing {
     block: String,
     /// Empty if the assistant did not give it yet.
     call: String,
-    /// When it was begun, from `Hub::begin`.
-    begun: u64,
+    /// When it was begun, from `Hub::begin`. `None` if painting was not simply allowed then: it never shows as a
+    /// draft, and is carried out as of when the words were asked.
+    begun: Option<u64>,
     /// The document that the words it answers were said to, from `Hub::turn`.
     turn: u64,
+    /// Its beginning said that it is a paint call. Then no other tool's call is the end of it.
+    paint: bool,
     draft: Draft,
 }
 
@@ -509,6 +521,7 @@ struct Conversation<C> {
     /// The opening that the assistant's own `canvas_open` led to, after the opening that the words were said to which
     /// it answered then. From there it may open another one for the same words, but not from an opening that the
     /// person made since they spoke, and not for words that were said to another opening.
+    /// The rest of that answer is bound to it, too: `bound` moves there with the opening.
     led: Option<(u64, u64)>,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
@@ -554,6 +567,9 @@ struct Conversation<C> {
     keeping: Option<Keeping>,
     /// chats (tools): the chat pages the person saw when they last spoke.
     seen: chat_tools::Seen,
+    /// Every bare number said in this live call that the live voice has not handed on yet, in the order they were
+    /// said, and whether the window of the call was handed it.
+    handed: Vec<(usize, bool)>,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
@@ -597,6 +613,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             told: Told::default(),
             keeping: None,
             seen: chat_tools::Seen::default(),
+            handed: vec![],
         }
     }
 
@@ -933,6 +950,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn stop(&mut self, ear: Option<Arc<Ear>>) {
         // First, because the assistant may take its time. From here on nothing it still says counts.
         self.stopped = self.open;
+        // The numbers said before are not handed on any more, however the stop came.
+        self.handed.clear();
         self.hush();
         self.phone.quiet();
         self.answer(ear);
@@ -1084,11 +1103,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.feel(Mood::Thinking);
             }
             Event::CallBegins { block, call, tool } => {
-                // Not every model tells the tool before the arguments. And nothing shows before the person has allowed
-                // it, not even as a draft.
-                let may = || self.host.authority.authorize(Operation::Paint, "") == Decision::Allow;
-                if (tool == PAINT || tool.is_empty()) && may() {
-                    self.feel(Mood::Painting);
+                // Not every model tells the tool before the arguments. Nothing shows before the person has allowed
+                // it, not even as a draft: `written` sees to that. But when it was begun, and for which opening, is
+                // kept all the same, so that a yes cannot paint it on a canvas that was opened since.
+                if tool == PAINT || tool.is_empty() {
+                    let may = self.host.authority.authorize(Operation::Paint, "") == Decision::Allow;
+                    if may {
+                        self.feel(Mood::Painting);
+                    }
                     // What is left of an earlier message was never called.
                     let message = |block: &str| block.rsplit_once(':').map(|(message, _)| message.to_owned());
                     let before = self.drafts.len();
@@ -1096,8 +1118,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     if self.drafts.len() < before {
                         self.hub.draft(self.written());
                     }
-                    let (begun, turn) = (self.hub.begin(), self.bound);
-                    self.drafts.push(Writing { block, call, begun, turn, draft: Draft::default() });
+                    let (begun, turn, paint) = (may.then(|| self.hub.begin()), self.bound, tool == PAINT);
+                    self.drafts.push(Writing { block, call, begun, turn, paint, draft: Draft::default() });
                 }
             }
             Event::CallGrows { block, delta } => {
@@ -1110,7 +1132,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Call { id, call, tool, arguments } => {
                 let i = self.beginning(&call, &tool, &arguments);
                 let writing = i.map(|i| self.drafts.remove(i));
-                let begun = writing.map_or((self.asked, self.bound), |writing| (writing.begun, writing.turn));
+                let begun = writing
+                    .map_or((self.asked, self.bound), |writing| (writing.begun.unwrap_or(self.asked), writing.turn));
                 self.feel(Mood::Thinking);
                 let blind = self.untold.is_some();
                 self.called(id, tool, arguments, begun, blind);
@@ -1248,7 +1271,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             let all = self.drafts.iter().enumerate().filter_map(|(i, writing)| Some((edits(writing)?, Reverse(i))));
             all.max().map(|(_, Reverse(i))| i)
         };
-        let blank = || self.drafts.iter().position(|w| w.call.is_empty() && w.draft.edits().is_empty());
+        // A paint call that is still being written is not ended by another tool's call, such as the opening of a
+        // canvas that comes while it is written: it stays begun when it was.
+        let fits = |w: &Writing| tool == PAINT || !w.paint;
+        let blank = || self.drafts.iter().position(|w| w.call.is_empty() && w.draft.edits().is_empty() && fits(w));
         named.or_else(alike).or_else(blank)
     }
 
@@ -1259,15 +1285,16 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return vec![];
         }
         let written = |Writing { begun, turn, draft, .. }: &Writing| {
+            let begun = (*begun)?;
             // Up to the first edit that has no surface yet.
             let mut edits: Vec<_> = addressed(draft.surface(), draft.edits()).map_while(Result::ok).collect();
             if self.untold.is_some() {
                 // The rest is going to be refused.
                 edits.truncate(self.new_ones(&edits));
             }
-            Written { call: *begun, turn: *turn, edits }
+            Some(Written { call: begun, turn: *turn, edits })
         };
-        self.drafts.iter().map(written).collect()
+        self.drafts.iter().filter_map(written).collect()
     }
 
     fn answered(&mut self, prompt: Option<u64>, problem: Option<String>, dropped: bool) {
@@ -1320,6 +1347,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 let edits = edits.and_then(|edits| addressed(arguments["surface"].as_str(), edits).collect());
                 // What it showed so far is still in view.
                 let edits: Vec<Value> = edits.inspect_err(|_| self.hub.draft(self.written()))?;
+                // Written before the canvas was there that this answer opened itself: to be written again, and not
+                // given up as words for a canvas that the person left. Only while the answer goes on there: words
+                // said to the canvas before it and read since are refused below, since writing again cannot help.
+                if self.led == Some((turn, self.hub.turn())) && self.bound == self.hub.turn() {
+                    self.hub.draft(self.written());
+                    return Err(navigation::EARLY.into());
+                }
                 if self.new_ones(&edits) < edits.len()
                     && let Some(context) = self.catch_up()
                 {
@@ -1339,9 +1373,16 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             navigation::OPEN => {
                 // From the opening the words were said to, or from one that this answer opened itself: not from one
                 // that the person made since. That is decided where no opening of theirs can come in between.
-                let led = self.led;
+                // Only the answer that is going on there: other words said to the same opening, which it reads
+                // later, do not go on from where this answer led.
+                let led = self.led.filter(|led| self.bound == led.1);
                 let (answer, came) = navigation::opened(&self.host, arguments, |now| navigation::may(turn, led, now));
                 self.led = came.map(|came| (turn, came)).or(self.led);
+                // The rest of the answer that opened it is for the canvas that came. An answer to other words, and
+                // a call that was begun before this one was carried out, keep the opening they have.
+                if let Some(came) = came.filter(|_| self.bound == turn) {
+                    self.bound = came;
+                }
                 answer
             }
             LOOK => {
@@ -1432,9 +1473,11 @@ async fn next_kept(keeping: &mut Option<Keeping>) -> Verdict {
     }
 }
 
-/// The tools whose kind is not switched off. The others are not even offered, and refused all the same.
+/// The tools whose kind is not switched off, and that the person has not said "never" to as a whole. The others are
+/// not even offered, and refused all the same.
 fn offered<'a>(tools: &'a [ToolSpec], authority: &Authority) -> Vec<&'a ToolSpec> {
-    tools.iter().filter(|tool| authority.offers((tool.needs)(&Value::Null).0)).collect()
+    let stays = |tool: &&ToolSpec| authority.offers((tool.needs)(&Value::Null).0) && !tool.refused(authority);
+    tools.iter().filter(stays).collect()
 }
 
 /// What the assistant hears instead of a result.

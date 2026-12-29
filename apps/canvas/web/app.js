@@ -36,6 +36,7 @@ import { navigation } from './navigation.js';
 import { selectionExport } from './selection-export.js';
 import { pages } from './page-tile.js';
 import { frame } from './frame.js';
+import { Lists, first } from './windows.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -56,7 +57,7 @@ let socket, retry = 400;
 function connect() {
   socket = new WebSocket(`ws://${location.host}/live`);
   socket.binaryType = 'arraybuffer';
-  socket.onopen = () => { retry = 400; notice(''); sight.forget(); };
+  socket.onopen = () => { retry = 400; notice(''); sight.forget(); lists.forget(); seen(); };
   // Preparing early (early.js): only a canvas that asks on this connection is told anything.
   socket.addEventListener('open', () => early.hear({}));
   socket.onmessage = ({ data }) => {
@@ -113,7 +114,8 @@ const DO = {
   numbers: ({ at }) => numbers.say('always', at),
   'no-numbers': ({ at }) => numbers.say('off', at),
   fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
-  light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
+  // The windows of one browser keep the theme in one place, so a copy of the word that comes late changes nothing.
+  light: ({ at }) => { if (first(localStorage, 'theme.said', at)) { localStorage.setItem('theme', 'light'); wear('light'); } },
   // Whoever asks for the voice wants to hear it, so the mute of the button goes as well.
   aloud: () => { voice.turn(true); mute.set(false); notice('Voice on', 1500); },
   // "Unmute", said in a live conversation: only the mute of the button goes, and reading aloud stays as it is set.
@@ -123,7 +125,7 @@ const DO = {
   // A page that nobody looks at must not open the microphone.
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
-  dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+  dark: ({ at }) => { if (first(localStorage, 'theme.said', at)) { localStorage.setItem('theme', 'dark'); wear('dark'); } },
   home: () => home.show(),
   'no-home': () => home.leave(),
   switcher: () => { if (document.visibilityState === 'visible') navigation.open(); },
@@ -136,6 +138,8 @@ const DO = {
   'no-connect': () => tools.activate(),
   laser: () => laser.turn(true),
   'no-laser': () => laser.turn(false),
+  // A number that the microphone heard, or that came from elsewhere, while a numbered list shows here.
+  said: ({ text }) => home.said(text) || navigation.said(text),
 };
 
 /** Returns whether there is a connection to send it on, and `'here'` for words that the page carried out itself. */
@@ -146,8 +150,14 @@ function send(message) {
   socket.send(JSON.stringify({ doc, ...message }));
   return true;
 }
+/** Words from elsewhere that act on a window act in the one that is in front of the person: this one says when. */
+const seen = () => document.visibilityState === 'visible' && send({ type: 'seen' });
+addEventListener('focus', seen);
+document.addEventListener('visibilitychange', seen);
 /** Tells the server what is on the screen, whenever that has come to rest. */
 const sight = new Reporter(send);
+/** And which numbered list is up, so that a spoken number reaches the window that shows it. */
+const lists = new Lists(send, { home, switcher: navigation });
 
 let noticeTimer;
 function notice(text, duration) {
@@ -459,6 +469,8 @@ navigation.start({ notice, wait: talk.wait, left: () => edited(''), open: id => 
 controls.start({ send, notice, hold: () => talk.hold() });
 controls.section(permissions.section);
 models.start({ send, notice });
+// Every list of this kind says that it is up by its layer, whoever opened it.
+new MutationObserver(() => lists.look()).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-layer'] });
 
 addEventListener('resize', arrange);
 pictures.start({ notice });

@@ -27,6 +27,7 @@ mod text;
 mod transfer;
 mod viewport;
 mod voice;
+mod windows;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
