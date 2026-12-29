@@ -95,25 +95,46 @@ pub struct Seen {
     pub kanbans: Vec<String>,
     /// Two moments that these words can be about had other kanbans in view: rows go nowhere unnamed.
     pub unsure: bool,
+    /// Two such moments did not mean the same chat when none is named: an unnamed call is about none.
+    pub apart: bool,
 }
 
 impl Seen {
-    /// These words came while an answer to `earlier` ones was still open, or after the moment `earlier` was noted at. A
-    /// call can then be about either, so a page counts as seen only as it was then: one that changed since, or was not
-    /// there, is refused. Rows that are not named are the pointed ones only if both moments pointed at the same, and
-    /// they go nowhere unnamed unless both moments had the same kanbans in view.
-    pub fn since(mut self, earlier: &Seen) -> Seen {
+    /// These words came while an answer to `earlier` ones was still open. A call can then be about either, so a page
+    /// counts as seen only as it was then: one that changed since, or was not there, is refused. Rows that are not named
+    /// are the pointed ones only if both moments pointed at the same, a chat that is not named is one only if both
+    /// moments meant the same, and rows go nowhere unnamed unless both moments had the same kanbans in view.
+    pub fn since(self, earlier: &Seen) -> Seen {
+        self.both(earlier, true)
+    }
+
+    /// These words began at the moment `then` was noted at, in a live conversation. The pages count as they were then.
+    /// What the person points at is only known now, so `then` says nothing about it: the chats have to be the same ones.
+    pub fn begun(self, then: &Seen) -> Seen {
+        self.both(then, false)
+    }
+
+    fn both(mut self, earlier: &Seen, pointing: bool) -> Seen {
+        let meant = |seen: &Seen| which(seen, None).ok().map(|page| (page.surface.clone(), page.feed.clone()));
+        let chats = |seen: &Seen| seen.pages.iter().map(|page| (page.surface.clone(), page.feed.clone())).collect();
+        let apart = if pointing {
+            meant(&self) != meant(earlier)
+        } else {
+            let (now, then): (Vec<_>, Vec<_>) = (chats(&self), chats(earlier));
+            now != then
+        };
         for page in &mut self.pages {
             let then = earlier.pages.iter().find(|then| then.surface == page.surface && then.feed == page.feed);
             // No page has the revision 0.
             page.rev = then.map_or(0, |then| then.rev);
-            if then.is_none_or(|then| then.pointed != page.pointed) {
+            if pointing && then.is_none_or(|then| then.pointed != page.pointed) {
                 page.pointed.clear();
             }
         }
         let same = |a: &[String], b: &[String]| a.iter().all(|kanban| b.contains(kanban));
         let differ = !same(&self.kanbans, &earlier.kanbans) || !same(&earlier.kanbans, &self.kanbans);
         self.unsure = self.unsure || earlier.unsure || differ;
+        self.apart = self.apart || earlier.apart || apart;
         self
     }
 }
@@ -139,7 +160,7 @@ pub fn note(hub: &Hub, view: &[String], pointed: &[Pointed], words: Option<&str>
     let pages = view.iter().filter_map(|id| stage.surface(id)).filter_map(page).collect();
     let kanban = |id: &&String| stage.surface(id).is_some_and(|surface| surface.module == "kanban");
     let kanbans = view.iter().filter(kanban).cloned().collect();
-    Seen { words: words.map(str::to_owned), pages, kanbans, unsure: false }
+    Seen { words: words.map(str::to_owned), pages, kanbans, unsure: false, apart: false }
 }
 
 /// Carries out a call of one of the tools. The answer is the sentence for the voice, whether it worked or not: an `Err`
@@ -171,6 +192,9 @@ fn which<'a>(seen: &'a Seen, named: Option<&str>) -> Result<&'a SeenPage, String
         let only = if by_feed.len() == 1 { by_feed.first().copied() } else { None };
         let found = seen.pages.iter().find(|page| page.surface == name).or(only);
         return found.ok_or_else(|| format!("the chat `{name}` was not in view when you spoke."));
+    }
+    if seen.apart {
+        return Err("the chats in view changed as you spoke. Say which chat.".into());
     }
     let pointed: Vec<_> = seen.pages.iter().filter(|page| !page.pointed.is_empty()).collect();
     match (&pointed[..], &seen.pages[..]) {
@@ -565,6 +589,43 @@ mod tests {
         let said = call(&hub, &three.since(&two), COPY, &json!({})).unwrap_err();
         assert_eq!(said, "Nothing copied: no row was named.");
         assert!(call(&hub, &fresh, COPY, &json!({"rows": [1]})).is_ok());
+    }
+
+    #[test]
+    fn a_live_moment_knows_no_pointing_and_keeps_the_one_of_the_words() {
+        let hub = canvas(DAY);
+        let (began, two) = (seeing(&hub, &[]), seeing(&hub, &[("team", "m2")]));
+        assert_eq!(two.clone().begun(&began), two);
+        let said = call(&hub, &two.clone().begun(&began), COPY, &json!({})).unwrap();
+        assert_eq!(said, format!("One added to Today.{FIRST}"));
+        // The page still counts as it was when the words began.
+        hub.feeds().take("team", feeds::parse(r#"{"id":"m3","text":"Something else"}"#).unwrap());
+        let said = call(&hub, &seeing(&hub, &[("team", "m3")]).begun(&began), COPY, &json!({})).unwrap_err();
+        assert_eq!(said, "Nothing copied: the page changed after you spoke. Say the rows again as they are now.");
+    }
+
+    #[test]
+    fn a_chat_that_left_the_view_does_not_make_the_other_the_one_meant() {
+        let hub = canvas(DAY);
+        fill(&hub, "session", &["Call", "Print"]);
+        hub.edit(&[
+            json!({"op": "open", "surface": "session", "module": "chat", "title": "Session"}),
+            json!({"kind": "feed", "id": "feed", "source": "session"}),
+            json!({"op": "show", "surfaces": ["today", "team", "session"]}),
+        ])
+        .unwrap();
+        // The first words point at one of two chats, and the next come with only the other one left in view.
+        let first = seeing(&hub, &[("team", "m1")]);
+        hub.edit(&[json!({"op": "show", "surfaces": ["today", "session"]})]).unwrap();
+        let apart = "Nothing copied: the chats in view changed as you spoke. Say which chat.";
+        let second = seeing(&hub, &[]).since(&first);
+        assert_eq!(call(&hub, &second, COPY, &json!({"rows": [2]})).unwrap_err(), apart);
+        let turned = call(&hub, &second, PAGE, &json!({"to": "open", "row": 2})).unwrap_err();
+        assert_eq!(turned, apart.replace("copied", "turned"));
+        assert_eq!(call(&hub, &seeing(&hub, &[]).begun(&first), COPY, &json!({"rows": [2]})).unwrap_err(), apart);
+        assert!(tasks(&hub).is_empty());
+        // Named, the chat that both moments saw unchanged is still one to act on.
+        assert!(call(&hub, &second, COPY, &json!({"rows": [2], "chat": "session"})).is_ok());
     }
 
     #[test]

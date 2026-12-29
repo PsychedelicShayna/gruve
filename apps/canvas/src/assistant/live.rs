@@ -322,7 +322,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         // and on none that changed while an earlier answer was open.
         let mut seen = super::chat_tools::note(&self.hub, &view, &all, None);
         if let Some(then) = &then {
-            seen = seen.since(then);
+            seen = seen.begun(then);
         }
         self.seen = if idle { seen } else { seen.since(&self.seen) };
         if !all.is_empty() || self.hub.has_news(&view) {

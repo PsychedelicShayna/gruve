@@ -1796,6 +1796,25 @@ async fn live_words_turn_a_page_and_copy_a_row_of_what_was_seen() {
 }
 
 #[tokio::test]
+async fn a_row_pointed_at_in_a_live_conversation_is_the_one_meant() {
+    let (hub, assistant, mut actor, mut viewport, _file) = chats("live-pointed");
+    actor.greet().await;
+    let (caller, mut own) = call_up(&assistant, &mut actor).await;
+    let pointed = vec![Pointed { surface: "team".into(), id: "feed".into(), part: Some("m2".into()) }];
+    assistant.point(pointed, caller);
+    // The point has to arrive first, as in the test of pointing above.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor.delegate("Put this on the board").await;
+    assert_eq!(told(&mut own).await["is"], "taken");
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    let (said, failed) = actor.call_tool(chat_tools::COPY, json!({})).await;
+    assert_eq!((said.as_str(), failed), (FIRST_COPY, false));
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    assert!(hub.stage().surface("today").unwrap().thing("team.m2").is_some());
+}
+
+#[tokio::test]
 async fn live_words_about_a_chat_need_no_look_first() {
     let (hub, assistant, mut actor, mut viewport, _file) = chats("live-at-once");
     actor.greet().await;
