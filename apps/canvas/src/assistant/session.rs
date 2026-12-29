@@ -75,7 +75,8 @@ impl Session {
 
     /// Whether this command can change what `questions_after_a_change` asks for.
     pub fn changes(command: &str) -> bool {
-        command.starts_with("set_") || command.starts_with("cycle_")
+        const OTHERS: [&str; 5] = ["select_mixture", "new_session", "switch_session", "open_session", "fork"];
+        command.starts_with("set_") || command.starts_with("cycle_") || OTHERS.contains(&command)
     }
 
     /// Takes in how a command went, whichever it was.
@@ -167,5 +168,6 @@ mod tests {
         );
         assert!(session.summary().ends_with("It lacks get_state."), "{}", session.summary());
         assert!(Session::changes("set_thinking_level") && Session::changes("cycle_model") && !Session::changes(STATE));
+        assert!(Session::changes("select_mixture") && Session::changes("fork") && !Session::changes("get_messages"));
     }
 }
