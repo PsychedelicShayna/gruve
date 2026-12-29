@@ -31,35 +31,23 @@ pub fn find(text: &str) -> Option<Action> {
         "dark" | "dark mode" | "lights off" => Action::Viewport("dark"),
         "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
         "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
-        other => Action::Viewport(export(other)?),
+        // The last of them: whoever adds words after these goes on from here with `or_else`.
+        other => return export(other).map(Action::Viewport),
     })
 }
 
-/// Which export is asked for: the choice of them, or one of them right away. "Export this as a picture" and "export 4K"
-/// are both that, "export the cards to a list" is for the assistant.
+/// Which export is asked for: "export" alone opens the choice, "export" and a format exports the whole surface right
+/// away. Every other sentence about exporting is for the assistant.
 fn export(words: &str) -> Option<&'static str> {
-    let mut rest = words.split(' ');
-    if !matches!(rest.next(), Some("export" | "exports")) {
-        return None;
+    if words == "export" {
+        return Some("export");
     }
-    let all: Vec<&str> = rest.collect();
-    // "Export this image to the canvas" names where something should go, which is for the assistant.
-    if all.windows(2).any(|pair| pair[0] == "to" && matches!(pair[1], "the" | "this" | "it" | "canvas")) {
-        return None;
-    }
-    let small = ["as", "a", "an", "the", "to", "in", "this", "it", "canvas", "file"];
-    let mut what: Vec<&str> = all.into_iter().filter(|word| !small.contains(word)).collect();
-    // "A 4K picture" and "in 4K as a PNG" are the size, and "a vector image" is the vector.
-    if what.len() > 1 {
-        what.retain(|word| !matches!(*word, "picture" | "image" | "png"));
-    }
-    Some(match what.join(" ").as_str() {
-        "" => "export",
-        "1080p" | "1080 p" | "1080" | "hd" | "full hd" | "png" | "picture" | "image" => "export-1080p",
-        "2k" | "2 k" | "1440p" | "1440 p" => "export-2k",
-        "4k" | "4 k" | "2160p" | "2160 p" | "uhd" => "export-4k",
-        "html" | "page" | "web page" | "webpage" => "export-html",
-        "svg" | "vector" | "vectors" | "vector drawing" => "export-svg",
+    Some(match words.strip_prefix("export ")? {
+        "1080p" | "1080 p" | "png" => "export-1080p",
+        "2k" | "2 k" => "export-2k",
+        "4k" | "4 k" => "export-4k",
+        "html" => "export-html",
+        "svg" => "export-svg",
         _ => return None,
     })
 }
@@ -80,28 +68,30 @@ mod tests {
     fn an_export_is_asked_for_by_its_format_or_left_to_choose() {
         for (text, what) in [
             ("Export.", "export"),
-            ("Export this, please", "export"),
+            ("Export, please", "export"),
             ("Export 4K.", "export-4k"),
-            ("export as a picture", "export-1080p"),
-            ("Export the canvas as a web page.", "export-html"),
-            ("export to SVG", "export-svg"),
             ("Export 2 K", "export-2k"),
-            ("Export as an HTML file", "export-html"),
-            ("export as a PNG file", "export-1080p"),
-            ("export an SVG file", "export-svg"),
-            ("Export as a 4K picture.", "export-4k"),
-            ("export in 4K as a PNG", "export-4k"),
-            ("export as a vector image", "export-svg"),
+            ("export 1080p", "export-1080p"),
+            ("Export PNG", "export-1080p"),
+            ("export HTML", "export-html"),
+            ("Export SVG.", "export-svg"),
         ] {
             assert_eq!(find(text), Some(Action::Viewport(what)), "{text}");
         }
+        // Ordinary words about exporting are not taken away from the assistant.
         for text in [
             "export the cards to a list",
             "exported",
+            "exports",
             "can you export this",
+            "export this",
             "export 8k",
+            "export this as a picture",
+            "export as an image",
+            "export the page",
+            "export a vector",
             "export this image to the canvas",
-            "export this to the canvas",
+            "export it as SVG",
             "export 4k 2k",
         ] {
             assert_eq!(find(text), None, "{text}");
