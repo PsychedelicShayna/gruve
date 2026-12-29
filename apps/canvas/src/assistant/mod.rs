@@ -826,7 +826,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return;
         }
         line.shown = true;
-        let voice = self.voice.as_ref().filter(|_| !line.interrupted && !self.phone.busy());
+        // Nothing is read out over the question whether a line is kept: a spoken yes would count for nothing.
+        let quiet = line.interrupted || self.phone.busy() || self.keeping.is_some();
+        let voice = self.voice.as_ref().filter(|_| !quiet);
         let heard = voice.is_some_and(|voice| voice.busy());
         self.hub.say(&line.block, &line.text, done, voice.is_some(), heard);
         self.phone.outdone();
