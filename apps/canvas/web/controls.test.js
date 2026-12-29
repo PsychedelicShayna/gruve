@@ -21,6 +21,8 @@ function element(tag = '') {
     insertBefore(child) { node.append(child); },
     contains: other => { for (let at = other; at; at = at.parent) if (at === node) return true; return false; },
     closest: selector => { for (let at = node; at; at = at.parent) if (selector === '[hidden]' ? at.hidden : selector === '[data-keeps-focus]' && at.getAttribute?.('data-keeps-focus') !== null) return at; return null; },
+    // Parts that other test files left in the shared sheet look for a line of their rows; there is none here.
+    querySelector: () => null,
     querySelectorAll: () => all(node).filter(n => ['BUTTON', 'INPUT'].includes(n.tagName) && !n.disabled && n.getAttribute('tabindex') !== '-1'),
     focus() { document.activeElement = node; },
     blur() { document.activeElement = document.body; node.tell('blur'); },
@@ -87,7 +89,8 @@ test('sections come in their order and are built at the first opening only', () 
   controls.section({ id: 'a', title: 'A', order: 100, mount: () => { mounted.push('a'); return state => mounted.push(state.values.port); } });
   expect(mounted).toEqual([]);
   controls.open();
-  expect(scroller.children.map(section => section.getAttribute('data-section'))).toEqual(['a', 'b', 'late']);
+  // Another test file may have left a part of its own in the shared sheet: only these three are looked at.
+  expect(scroller.children.map(section => section.getAttribute('data-section')).filter(id => ['a', 'b', 'late'].includes(id))).toEqual(['a', 'b', 'late']);
   expect(mounted).toEqual(['late', 'b', 'a', 8790].sort((x, y) => ['a', 'b', 'late', 8790].indexOf(x) - ['a', 'b', 'late', 8790].indexOf(y)));
   controls.close();
   controls.open();
