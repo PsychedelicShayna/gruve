@@ -253,6 +253,8 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     let (mut held, ear) = (None, Arc::new(Ear::default()));
     let (back, own) = Page::new();
     app.pages.uses(&back);
+    // A window that was only opened can already paint what the assistant orders.
+    app.hub.exports.uses(&back);
     talk(&app, socket, &mut held, &ear, back.clone(), own).await;
     if let Some(assistant) = &app.assistant {
         assistant.hang_up(back, None);
