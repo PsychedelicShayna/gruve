@@ -2,6 +2,7 @@
 // screen in the coordinates of its surface. Where the camera of the window is, and what moves there, plays no part.
 import { color, css } from './palette.js';
 import { DRAW } from './painter.js';
+import { smooth } from './space.js';
 import { Vector, escape } from './svg.js';
 
 /** What the sizes mean, in pixels. All are 16 to 9. */
@@ -24,6 +25,9 @@ function widthOf(text, font) {
   ruler.font = font;
   return ruler.measureText(text).width;
 }
+
+/** How far the shadow of something lifted can reach beyond it: as blurred and as far below as the painter draws it. */
+const SHADOW = 26 + 9;
 
 /**
  * The box around what a node paints, as [left, top, right, bottom] on its surface, or nothing if it paints nothing. This
@@ -62,13 +66,14 @@ export function extent(node, measure = widthOf) {
 }
 
 /**
- * Whether a node is asked for. A key can be the key of a node or the name of its thing, which has all its parts. Some of
- * them belong to no thing that can be pointed at, such as the line of a series in a chart: their key is a space, what
- * they are, and the name (` line sales`).
+ * Whether a node is asked for. A key can be the key of a node or the name of its thing, which has all its parts. Two of
+ * them belong to no thing that can be pointed at, the line and the area of a series in a chart: their key is a space,
+ * what they are, and the name (` line sales`). Other keys that begin with a space, such as the labels of an axis, are
+ * only their own.
  */
 function asked(wanted) {
   return node => wanted.has(node.key) || (node.thing !== undefined && wanted.has(node.thing))
-    || (node.key[0] === ' ' && wanted.has(node.key.slice(node.key.indexOf(' ', 1) + 1)));
+    || [' line ', ' area '].some(part => node.key.startsWith(part) && wanted.has(node.key.slice(part.length)));
 }
 
 /** The nodes that are asked for. It is a mistake to ask for things of which none is there. */
@@ -110,8 +115,12 @@ export function layout(scene, { keys, crop, width, height, padding, limit, title
   }
   // A frame can be smaller than a unit. Only one without any size is given one.
   const [x, y] = box, [w, h] = [box[2], box[3]].map(side => (crop && side > 0 ? side : Math.max(side, 1)));
-  // What lies outside of a frame is not in the picture at all, so its words are not in the file either.
-  if (crop) nodes = nodes.filter(node => { const e = extent(node, measure); return e && e[0] <= x + w && e[2] >= x && e[1] <= y + h && e[3] >= y; });
+  // What lies wholly outside of a frame is not in the picture at all, so its words are not in the file either. The shadow
+  // of something that is lifted reaches further than the thing, and stays.
+  if (crop) nodes = nodes.filter(node => {
+    const e = extent(node, measure), by = node.shapes.some(shape => shape.lift) ? SHADOW : 0;
+    return e && e[0] - by <= x + w && e[2] + by >= x && e[1] - by <= y + h && e[3] + by >= y;
+  });
   // How large things are that keep their size, such as the title: as on a window of 1440 by 900.
   const unit = width && height ? Math.min(width / 1440, height / 900) : width ? width / 1440 : height ? height / 900 : 1;
   // A crop is a frame that somebody has chosen, so it gets no margin unless one is asked for.
@@ -334,7 +343,10 @@ async function space(scene, o) {
   return toBlob(canvas, KINDS[o.format] ?? KINDS.png);
 }
 
-/** The room that the bodies of a scene take, as the server works it out for all of them. */
+/**
+ * The room that the bodies of a scene take, as the server works it out for all of them: a tube takes its smooth course,
+ * which leaves the box around its points in the bends, and the head of an arrow is wider than its rod.
+ */
 export function room({ nodes, space }) {
   const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
   const add = (point, by) => point.forEach((v, i) => { low[i] = Math.min(low[i], v - by[i]); high[i] = Math.max(high[i], v + by[i]); });
@@ -342,7 +354,10 @@ export function room({ nodes, space }) {
     let any = false;
     for (const shape of node.shapes) {
       if (shape.shape === 'solid') add(shape.center, shape.size.map(v => v / 2));
-      else if (shape.shape === 'tube') for (const point of shape.points) add(point, [0, 1, 2].map(() => shape.thick / 2));
+      else if (shape.shape === 'tube') {
+        const by = (shape.thick / 2) * (shape.heads?.some(Boolean) ? 3.8 : 1);
+        for (const point of smooth(shape.points, shape.closed)) add(point, [by, by, by]);
+      }
       else continue;
       any = true;
     }
@@ -356,11 +371,13 @@ export function room({ nodes, space }) {
  * A picture of a scene, as a Blob.
  *
  * - `keys`: only these nodes, by their keys or by the names of their things. The picture is as large as they are.
- * - `crop`: [x, y, width, height] on the surface. Nothing outside of it is shown, or is in the file. A scene in space
- *   has no flat surface, so a crop of one is refused.
+ * - `crop`: [x, y, width, height] on the surface. Nothing outside of it is shown. What lies wholly outside is not in
+ *   the file either; what reaches into it is there whole, words included, and only cut off for the eye. A scene in
+ *   space has no flat surface, so a crop of one is refused.
  * - `width`, `height`: the size in pixels. With one of them the other follows, with none a unit is a pixel. A scene in
  *   space is 16 to 9 unless both are given. A page fits its window and takes no size.
- * - `padding`: the margin in pixels. What is shown is as large as fits inside and sits in the middle.
+ * - `padding`: the margin in pixels. What is shown is as large as fits inside and sits in the middle. A scene in space
+ *   keeps the margin of its own renderer.
  * - `background`: a colour of the palette or `#rrggbb`, or `null` for none.
  * - `format`: `png` (also `jpeg`, `webp`), `svg`, or `html` for a page that needs nothing else.
  * - `title`: written into the corner, as on the page. `limit`: the most pixels a unit may become.
@@ -372,7 +389,7 @@ export async function render(scene, options = {}) {
   // A size that is not one would be drawn for ever, or not at all.
   for (const name of ['width', 'height', 'limit']) if (o[name] != null && !(Number.isFinite(o[name]) && o[name] > 0)) throw new Error(`The ${name} of a picture has to be above 0.`);
   if (o.padding != null && !(Number.isFinite(o.padding) && o.padding >= 0)) throw new Error('The padding of a picture cannot be below 0.');
-  if (o.crop && (o.crop.length !== 4 || !o.crop.every(Number.isFinite))) throw new Error('A crop is [x, y, width, height].');
+  if (o.crop && (o.crop.length !== 4 || !o.crop.every(Number.isFinite) || !(o.crop[2] > 0 && o.crop[3] > 0))) throw new Error('A crop is [x, y, width, height], with a width and a height above 0.');
   if (o.crop && scene.space) throw new Error('A scene in space has no flat surface to crop.');
   if (o.format === 'html') return new Blob([await page(scene, o)], { type: KINDS.html });
   if (o.format === 'svg') return new Blob([await vector(scene, o)], { type: KINDS.svg });
@@ -449,26 +466,49 @@ const STYLE = `
 `;
 
 const LAYER = 20;
-let sheet = null, said = '', pause = null;
+let sheet = null, said = '', pause = null, watch = null;
 
 /**
  * The choice that was typed while the choice was open: its number, or what stands beside it. Dictation types a letter
  * every few milliseconds, so "4K" arrives as a 4 and a K, and means the picture in 4K and not the fourth choice.
  */
 export function picked(text) {
-  const word = text.toLowerCase().replace(/[\s.,!]/g, '');
+  const word = bare(text);
   return (/^\d$/.test(word) ? CHOICES[Number(word) - 1] : CHOICES.find(({ detail }) => detail.toLowerCase() === word)) ?? null;
 }
 
-function settle() {
-  const choice = picked(said);
+const bare = text => text.toLowerCase().replace(/[\s.,!]/g, '');
+
+/** Whether what was typed so far can still become a choice. "2 more cards" cannot, from its third letter on. */
+export function pending(text) {
+  const word = bare(text);
+  return word !== '' && /^\d/.test(word) && (picked(word) !== null || CHOICES.some(({ detail }) => detail.toLowerCase().startsWith(word)));
+}
+
+const above = () => [...document.querySelectorAll('[data-layer]')].some(other => Number(other.dataset.layer) > LAYER);
+
+/** Closes the choice and gives the words that were held back for it to the field they were typed into. */
+function release() {
+  const held = said, words = document.getElementById('words');
   close();
-  if (choice) exportCanvas(choice.options);
+  if (!held || !words) return;
+  words.value += held;
+  words.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function settle() {
+  const choice = !above() && picked(said);
+  // What is no choice after all was meant as words, and is not lost.
+  if (!choice) return release();
+  close();
+  exportCanvas(choice.options);
 }
 
 /** The choice of what to export. Each one is a large button, a number to press, and words to say. */
 function choose() {
   if (sheet) return close();
+  // Something that lies over where the choice would be comes first.
+  if (above()) return;
   if (!document.getElementById('export-style')) document.head.append(Object.assign(document.createElement('style'), { id: 'export-style', textContent: STYLE }));
   const make = (tag, text, more = {}) => Object.assign(document.createElement(tag), { textContent: text, ...more });
   const box = make('section', '');
@@ -491,6 +531,9 @@ function choose() {
   sheet.addEventListener('mousedown', event => event.preventDefault());
   sheet.addEventListener('click', event => { if (event.target === sheet) close(); });
   document.body.append(sheet);
+  // Lists of this layer do not share the page: when another one opens, this one makes way.
+  watch = new MutationObserver(() => { if ([...document.querySelectorAll('[data-layer]')].some(other => other !== sheet && Number(other.dataset.layer) === LAYER)) close(); });
+  watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-layer'] });
   // One frame later, so that it fades in.
   requestAnimationFrame(() => sheet?.classList.add('on'));
 }
@@ -498,6 +541,8 @@ function choose() {
 function close() {
   clearTimeout(pause);
   [said, pause] = ['', null];
+  watch?.disconnect();
+  watch = null;
   sheet?.remove();
   sheet = null;
 }
@@ -513,11 +558,11 @@ function key(event) {
   }
   if (!sheet || ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return;
   // Something that lies over the choice gets the keys first.
-  if ([...document.querySelectorAll('[data-layer]')].some(above => Number(above.dataset.layer) > LAYER)) return;
+  if (above()) return;
   // A key chooses only from the empty field of the words, never while something is written there or elsewhere.
   const words = document.getElementById('words'), free = document.activeElement === words && !words.value;
   const typed = free && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing;
-  if (typed && (said || /\d/.test(event.key))) {
+  if (typed && pending(said + event.key)) {
     // A number chooses, once it is clear that nothing follows it: see `picked`.
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -526,11 +571,30 @@ function key(event) {
     pause = setTimeout(settle, 160);
     return;
   }
-  // Any other key is for the words, and the choice makes way for them.
+  // Any other key is for the words, and the choice makes way for them. They begin with what was held back for it.
+  if (event.key !== 'Escape') return release();
   close();
-  if (event.key !== 'Escape') return;
   event.preventDefault();
   event.stopImmediatePropagation();
+}
+
+/**
+ * Dictation that puts its words into the field all at once presses no keys. What it puts there while the choice is open
+ * is a choice if it is the number or the label of one, and words for the conversation if not.
+ */
+function heard(event) {
+  const words = event.target;
+  if (!sheet || said || words.id !== 'words' || above()) return;
+  clearTimeout(pause);
+  if (!pending(words.value)) return close();
+  pause = setTimeout(() => {
+    const choice = picked(words.value);
+    close();
+    if (!choice) return;
+    words.value = '';
+    words.dispatchEvent(new Event('input', { bubbles: true }));
+    exportCanvas(choice.options);
+  }, 160);
 }
 
 // A window that nobody looks at saves no file when another one is told to export.
@@ -542,6 +606,7 @@ export const pictures = {
   start({ notice }) {
     tell = notice;
     addEventListener('keydown', key, true);
+    addEventListener('input', heard, true);
   },
   /** Remembers the stage as it was last sent, and the views that show it. */
   see(message, shown) {

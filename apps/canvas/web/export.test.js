@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
 const { setTheme } = await import('./palette.js');
-const { SIZES, extent, layout, picked, render, room } = await import('./export.js');
+const { SIZES, extent, layout, pending, picked, render, room } = await import('./export.js');
 setTheme('dark');
 
 const words = (text, more = {}) => ({ shape: 'text', at: [-60, -10], lines: [text], size: 16, leading: 1.3, weight: 500, font: 'body', fill: 'ink', align: 'left', ...more });
@@ -203,6 +203,10 @@ test('the line of a series is a part of it, although nobody can point at the lin
   const chart = { bounds: [0, 0, 100, 50], dots: false, nodes: [line('sales'), line('costs'), dot] };
   expect(layout(chart, { keys: ['sales'] }).nodes.map(node => node.key)).toEqual([' line sales', 'sales 0']);
   expect(await svg(chart, { keys: ['sales'] })).not.toContain('stroke-dasharray');
+  // The label of an axis has such a key as well, and is nobody's part.
+  const label = { key: ' label sales', at: [0, 60], area: [0, 0, 40, 16], enter: 'fade', shapes: [words('sales')] };
+  expect(layout({ ...chart, nodes: [...chart.nodes, label] }, { keys: ['sales'] }).nodes.map(node => node.key)).toEqual([' line sales', 'sales 0']);
+  await expect(render({ ...chart, nodes: [label] }, { keys: ['sales'], ...plain, format: 'svg' })).rejects.toThrow('None of the things');
 });
 
 test('asking for things of which none is there is a mistake, not an empty picture', async () => {
@@ -211,7 +215,7 @@ test('asking for things of which none is there is a mistake, not an empty pictur
 });
 
 test('a size that is not one is refused before anything is drawn', async () => {
-  for (const wrong of [{ width: -1, height: 100 }, { width: 0 }, { height: NaN }, { limit: 0 }, { padding: -3 }, { crop: [0, 0, 10] }]) {
+  for (const wrong of [{ width: -1, height: 100 }, { width: 0 }, { height: NaN }, { limit: 0 }, { padding: -3 }, { crop: [0, 0, 10] }, { crop: [0, 0, -45, 10] }, { crop: [0, 0, 0, 20] }]) {
     await expect(render(board, { format: 'svg', ...plain, ...wrong })).rejects.toThrow();
   }
   await expect(render({ ...board, space: { spots: [] } }, { crop: [0, 0, 10, 10] })).rejects.toThrow('no flat surface');
@@ -227,6 +231,10 @@ test('what lies outside of a frame is not in the file', async () => {
   const text = await svg(board, { crop: [100, 50, 200, 100] });
   expect(text).toContain('>Form</text>');
   expect(text).not.toContain('Confirm');
+  // A lifted card just above a frame still throws its shadow into it.
+  const lifted = { bounds: [0, 0, 0, 0], dots: false, nodes: [card('a', 80, 30)] };
+  expect(layout(lifted, { crop: [0, 61, 160, 20] }).nodes.length).toBe(1);
+  expect(layout(lifted, { crop: [0, 100, 160, 20] }).nodes.length).toBe(0);
 });
 
 test('a title has room in a narrow drawing, and is smaller in a narrow picture', async () => {
@@ -252,6 +260,11 @@ test('the room of a scene in space is the room of the bodies that are in it', ()
   expect(room({ nodes: [body('a', [0, 1, 0])], space: { spots: [] } })).toEqual({ low: [-0.5, 0, -0.5], high: [0.5, 2, 0.5] });
   expect(room({ nodes: [body('a', [0, 1, 0]), tube], space: { spots: [] } })).toEqual({ low: [-0.5, -0.25, -0.5], high: [4.25, 2, 0.5] });
   expect(room({ nodes: [], space: { spots: [] } })).toEqual({ low: [-1, -1, -1], high: [1, 1, 1] });
+  // The head of an arrow is wider than its rod, and a tube swings out of the box around its points where it bends.
+  const arrow = { key: 'r', thing: 'r', shapes: [{ shape: 'tube', points: [[0, 0, 0], [4, 0, 0]], thick: 1, heads: [false, true] }] };
+  expect(room({ nodes: [arrow], space: { spots: [] } }).low[1]).toBe(-1.9);
+  const bent = { key: 'p', thing: 'p', shapes: [{ shape: 'tube', points: [[0, 0, 0], [10, -10, 0], [20, -9, 0], [30, 5, 0]], thick: 1, closed: false, heads: [false, false] }] };
+  expect(room({ nodes: [bent], space: { spots: [] } }).low[1]).toBeLessThan(-10.5);
 });
 
 test('while the choice is open a number chooses, and so does what stands beside it', () => {
@@ -260,4 +273,10 @@ test('while the choice is open a number chooses, and so does what stands beside 
   // Dictated letter by letter, the label of a choice begins with the number of another one.
   expect(['4K ', '4k.', '2K', '1080p ', '4 K'].map(what)).toEqual(['export-4k', 'export-4k', 'export-2k', 'export-1080p', 'export-4k']);
   expect(['9', '42', '4x'].map(what)).toEqual([undefined, undefined, undefined]);
+});
+
+test('letters are held back for the choice only while they can still become one', () => {
+  expect(['2', '2 ', '4K', '10', '1080', '1080p '].map(pending)).toEqual([true, true, true, true, true, true]);
+  // "2 more cards" and "10 items" are words for the conversation, and so is everything that begins with a letter.
+  expect(['2 m', '10 i', '4x', '7', 'h', 's', ''].map(pending)).toEqual([false, false, false, false, false, false, false]);
 });
