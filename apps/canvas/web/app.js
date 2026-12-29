@@ -11,6 +11,7 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import { voiceControls } from './voice-controls.js';
 import { mute } from './mute.js';
 import { pictures } from './export.js';
 import * as images from './images.js';
@@ -340,19 +341,14 @@ live.start({
   pointed,
   taken: unpoint,
   changed() {
-    const button = $('call'), { state } = live;
-    button.hidden = !live.there;
-    button.classList.toggle('calling', state === 'calling');
-    button.classList.toggle('on', state === 'on');
-    button.lastElementChild.textContent = { off: '', calling: 'Connecting', on: 'Listening' }[state];
-    button.setAttribute('aria-label', state === 'off' ? 'Talk' : 'Stop listening');
-    button.setAttribute('aria-pressed', String(state !== 'off'));
+    voiceControls.changed();
+    // The mute button is there only while something can speak.
     controls.refresh();
-    if (state === 'off') talk.ended();
+    if (live.state === 'off') talk.ended();
     talk.wake();
   },
 });
-$('call').addEventListener('click', () => live.toggle());
+voiceControls.start({ controls, live, voice });
 
 talk.start({
   changed: look,

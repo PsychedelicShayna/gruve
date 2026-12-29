@@ -363,7 +363,8 @@ function wave(time) {
 /** The line in a live conversation: it swings with whoever speaks, and the voice is the colourful one. */
 function both() {
   const { person, voice: other } = live.levels();
-  $('call').style.setProperty('--loud', person.toFixed(2));
+  // Whatever in the row of the words shows how loud the person is takes it from there.
+  $('composer').style.setProperty('--loud', person.toFixed(2));
   if (other > 0.02) return [0.12 + other * 1.1, 2.3, 1];
   if (person > 0.05) return [0.1 + person, 1.5, 0.35];
   return mood[0] > 0.1 ? mood : [0.1, 0.5, 0.35];
