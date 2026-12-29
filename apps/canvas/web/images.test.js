@@ -141,6 +141,45 @@ test('pictures pasted one after the other on an empty canvas share one board', a
   [globalThis.addEventListener, globalThis.fetch] = before;
   expect(edits[0][0].op).toBe('open');
   expect(edits[1]).toEqual([{ kind: 'image', image: hash('e'), surface: edits[0][0].surface }]);
+  // The window shows the board now.
+  images.saw([edits[0][0].surface]);
+});
+
+test('a board for pictures is the only one, also when one could not be opened or is not shown yet', async () => {
+  const heard = {};
+  const edits = [];
+  const before = [globalThis.addEventListener, globalThis.fetch];
+  globalThis.addEventListener = (name, listener) => { heard[name] = listener; };
+  let fails = 0;
+  globalThis.fetch = async (address, { body }) => {
+    await null;
+    if (address === '/assets') return { ok: true, status: 200, json: async () => ({ asset: hash('f'), size: [100, 50] }) };
+    edits.push(JSON.parse(body));
+    return fails-- > 0 ? { ok: false, status: 500 } : { ok: true, status: 200 };
+  };
+  images.start({ front: () => undefined, notice() {}, woke() {} });
+  const paste = () => heard.paste({ preventDefault() {}, clipboardData: { files: [{ type: 'image/png', name: 'image.png' }], getData: () => '' } });
+  const settle = () => new Promise(done => setTimeout(done, 5));
+  const opened = () => edits.filter(edit => edit[0].op === 'open').map(edit => edit[0].surface);
+  // The first board does not come. Of the two that waited for it, one opens the next and the other goes on it.
+  fails = 1;
+  paste();
+  paste();
+  paste();
+  await settle();
+  expect(opened().length).toBe(2);
+  expect(edits[2]).toEqual([{ kind: 'image', image: hash('f'), surface: opened()[1] }]);
+  // The answer has come, the board is not shown yet: the next picture goes on it all the same.
+  paste();
+  await settle();
+  expect(edits[3]).toEqual([{ kind: 'image', image: hash('f'), surface: opened()[1] }]);
+  // Once the window shows it and it is closed again, pictures get a new board.
+  images.saw(opened());
+  paste();
+  await settle();
+  expect(opened().length).toBe(3);
+  images.saw(opened());
+  [globalThis.addEventListener, globalThis.fetch] = before;
 });
 
 test('a file name becomes a title only if it says something', () => {

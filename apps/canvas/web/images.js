@@ -105,20 +105,29 @@ export function placing(pictures, { surface, at, open = fresh() } = {}) {
 // A file that does not say what it is may be a picture. The canvas knows by its bytes.
 const isPicture = file => !file.type || /^image\//.test(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
 
-// The board that is being opened for pictures, while it is: `{ surface, opened }`.
+// The board opened for pictures, from when it is asked for until this window shows it: `{ surface, opened }`.
+// A window hears of a new board later than the answer to its edit comes, and has an empty canvas in between.
 let opening = null;
+
+/** Tells which surfaces this window shows now. From then on it knows itself where pictures go. */
+export function saw(shown) {
+  if (opening?.there && shown.includes(opening.surface)) opening = null;
+}
 
 async function take(files, target, notice) {
   // Pictures that come while a board is being opened for earlier ones go on that board, not on one more that hides it.
-  const earlier = !target?.surface && opening;
+  // If that board did not come, one of those that waited for it opens the next, and the others wait again.
   let mine = null;
-  if (!target?.surface && !earlier) {
-    mine = opening = { surface: fresh() };
-    mine.opened = new Promise(say => { mine.say = say; });
+  let earlier = null;
+  while (!target?.surface && !mine) {
+    earlier = opening;
+    if (!earlier) {
+      mine = opening = { surface: fresh() };
+      mine.opened = new Promise(say => { mine.say = say; });
+      target = { ...target, open: mine.surface };
+    } else if (await earlier.opened) target = { ...target, surface: earlier.surface };
   }
   let placed = false;
-  if (earlier && await earlier.opened) target = { ...target, surface: earlier.surface };
-  else if (mine) target = { ...target, open: mine.surface };
   const taken = [];
   let problem = '';
   for (const file of files) {
@@ -138,9 +147,10 @@ async function take(files, target, notice) {
     }
   }
   if (mine) {
+    mine.there = placed;
+    if (!placed) opening = null;
     mine.say(placed);
-    if (opening === mine) opening = null;
-  }
+  } else if (!placed && taken.length && opening === earlier) opening = null; // It was closed before this window saw it.
   if (problem) notice(problem, 7000);
 }
 

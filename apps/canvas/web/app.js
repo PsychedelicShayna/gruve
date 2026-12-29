@@ -98,6 +98,7 @@ function update(message) {
   const now = performance.now();
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
+  images.saw(shown);
   const drop = id => { views.get(id)?.close(); views.delete(id); };
   for (const id of views.keys()) if (!shown.includes(id)) drop(id);
   for (const { id, scene, names } of message.shown) {
