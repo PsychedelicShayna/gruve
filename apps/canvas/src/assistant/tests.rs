@@ -4064,7 +4064,7 @@ async fn words_said_before_the_assistant_opened_a_canvas_are_refused_there_and_n
 
 #[tokio::test]
 async fn a_yes_does_not_paint_what_was_begun_before_the_assistant_opened_the_canvas() {
-    let (hub, _trip, folder) = two_canvases("asked");
+    let (hub, _trip, folder) = two_canvases("paint-asked");
     let (hub, authority, assistant, mut actor, mut viewport, _) =
         start_under_on(hub, &[(Kind::Paint, Decision::Ask), (Kind::Canvases, Decision::Allow)]).await;
     assistant.say(say("open the budget and add a note"));
