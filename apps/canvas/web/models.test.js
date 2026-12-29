@@ -66,6 +66,13 @@ test('the rows offer what the account has, and the filled ones are what runs', (
   // Gone in a run that saves nothing: a choice still counts for its return.
   const unsaved = settings({ capabilities: { saves: false, options: {} } });
   expect(told(message({ ...saved, next: null, away: true }), unsaved).note).toBe('A choice applies when the assistant starts again in this run.');
+  // None is to run: a choice is for the next start where that is saved, and there is none to make where it is not.
+  sheet.settings = settings({ values: { assistant: null } });
+  expect(rows(message(saved)).chosen.entry).toBe('sonnet');
+  sheet.settings = settings({ values: { assistant: null }, capabilities: { saves: false, options: {} } });
+  const nothing = rows(message({ ...saved, known: false }));
+  expect([nothing.openai, nothing.claude, nothing.efforts, nothing.chosen.entry]).toEqual([[], [], [], null]);
+  sheet.settings = settings();
   // It runs something that it could not tell: the list is there, and nothing is filled.
   const untold = rows(message(saved));
   expect([untold.openai.length, untold.efforts, untold.chosen.entry]).toEqual([3, [], null]);

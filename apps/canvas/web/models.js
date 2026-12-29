@@ -28,8 +28,11 @@ const named = (all, values) => values.map(value => all.find(one => one.value ===
 let state = null, link = null, desk = null, asked = 0, refresh = () => {};
 const pending = new Map(), followers = new Set();
 
-/** No assistant can be asked: none is to run, or the one that is has gone. A choice is then for its next start. */
-const away = message => Boolean(message?.away) || (desk?.settings ? desk.settings.values.assistant === null : false);
+/**
+ * No assistant can be asked, and a choice is for its next start: the one that is to run has gone, or none is to run
+ * and this run saves what is chosen. Where nothing is saved and none is to run, there is nothing to choose.
+ */
+const away = message => Boolean(message?.away) || (desk?.settings ? desk.settings.values.assistant === null && desk.settings.capabilities.saves !== false : false);
 
 /**
  * What the section shows for a `models` message: the choices of each row, and which of them is filled. Without an
