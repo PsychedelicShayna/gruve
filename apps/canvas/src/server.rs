@@ -68,6 +68,12 @@ impl Pages {
 }
 
 pub fn router(app: Arc<App>) -> Router {
+    // Browser lane: the one socket on which pages are seen and used. It lets in only who has the code, and it is a path
+    // only of a canvas that was started with pages: on any other, `/pages` is as unknown as a path nobody ever wrote.
+    let pages = match app.hub.browser.on() {
+        true => Router::new().route("/pages", get(crate::browser::door::open)),
+        false => Router::new(),
+    };
     Router::new()
         .route("/live", get(live))
         .route("/edit", post(edit))
@@ -77,8 +83,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/say", post(say))
         .route("/early", get(tally))
         .route("/guide", get(guide))
-        // Browser lane: the one socket on which pages are seen and used. It lets in only who has the code.
-        .route("/pages", get(crate::browser::door::open))
+        .merge(pages)
         .merge(crate::library::routes())
         .merge(crate::navigation::routes())
         .merge(crate::assets::routes())
@@ -619,6 +624,48 @@ mod tests {
         let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
         let (pages, early) = (Pages::default(), Arc::default());
         App { hub, assistant: None, voice: None, authority, web: None, settings, pages, early }
+    }
+
+    /// What a canvas answers to a request for `path`: the status line, and the body of a request that asked for no
+    /// socket. With `socket` the request is the opening of a socket, as a window sends it.
+    async fn answer(app: App, path: &str, socket: bool) -> (String, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let served = tokio::spawn(async move { axum::serve(listener, router(Arc::new(app))).await });
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                       Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        let how = if socket { upgrade } else { "Connection: close\r\n" };
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: {address}\r\n{how}\r\n").as_bytes()).await.unwrap();
+        let mut heard = Vec::new();
+        if socket {
+            // An opened socket stays open, so only what comes first is read.
+            let mut first = [0; 512];
+            let n = stream.read(&mut first).await.unwrap();
+            heard.extend_from_slice(&first[..n]);
+        } else {
+            stream.read_to_end(&mut heard).await.unwrap();
+        }
+        served.abort();
+        let heard = String::from_utf8_lossy(&heard).into_owned();
+        let (head, body) = heard.split_once("\r\n\r\n").unwrap_or((&heard, ""));
+        (head.lines().next().unwrap_or_default().to_owned(), if socket { String::new() } else { body.to_owned() })
+    }
+
+    // Browser lane: the socket of the pages is a path only of a canvas that was started with them.
+    #[tokio::test]
+    async fn without_pages_their_socket_is_an_unknown_path_like_any_other() {
+        let unknown = answer(app(), "/no-such-path", false).await;
+        assert_eq!(unknown, ("HTTP/1.1 404 Not Found".to_owned(), String::new()));
+        assert_eq!(answer(app(), "/pages", false).await, unknown);
+        assert_eq!(answer(app(), "/pages", true).await, answer(app(), "/no-such-path", true).await);
+        assert_eq!(answer(app(), "/pages", true).await.0, "HTTP/1.1 404 Not Found");
+        // With them it is a socket, which whoever asks for one gets, and has to present the code on.
+        let on = app();
+        let docs = crate::browser::site("docs=https://docs.example/start").unwrap();
+        on.hub.browser.start(crate::browser::Setup { program: "unused".into(), sites: vec![docs] }).unwrap();
+        assert_eq!(answer(on, "/pages", true).await.0, "HTTP/1.1 101 Switching Protocols");
     }
 
     #[tokio::test]
