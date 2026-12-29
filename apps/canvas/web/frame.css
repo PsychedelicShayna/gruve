@@ -1,0 +1,26 @@
+/* The frame view: the picture that would be saved, and beside it the few choices that shape it. It lies on the canvas
+   and leaves the words below it free, so that keys and talking go on as everywhere. */
+#frame { position: fixed; inset: 0; display: grid; grid-template-columns: minmax(0, 1fr) 316px; gap: 28px; align-items: center; padding: 28px 34px 132px; background: var(--canvas); opacity: 0; transition: opacity .2s; }
+#frame.on { opacity: 1; }
+#frame figure { display: grid; place-items: center; min-width: 0; height: 100%; min-height: 0; }
+/* The picture has the colour of the canvas, so a fine line shows where it ends. */
+#frame img { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; border-radius: 6px; outline: 1px solid color-mix(in srgb, var(--ink) 22%, transparent); box-shadow: 0 10px 40px #0004; }
+#frame img:not([src]) { visibility: hidden; }
+#frame section { display: grid; gap: 8px; align-content: center; min-width: 0; }
+#frame h2 { font: 420 24px/1.2 Newsreader, serif; letter-spacing: -.01em; }
+#frame p { color: var(--soft); font-size: 14px; }
+#frame .what { min-height: 20px; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#frame .note:empty { display: none; }
+#frame .keys { font-size: 13px; }
+#frame .choice, #frame .acts { display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: color-mix(in srgb, var(--ink) 6%, transparent); }
+#frame .choice[hidden] { display: none; }
+#frame .acts { margin-top: 8px; padding: 0; background: none; }
+#frame button { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 0 6px; border: 0; border-radius: 10px; background: none; color: var(--soft); font: 500 15px Figtree, sans-serif; white-space: nowrap; cursor: pointer; transition: background .2s, color .2s; }
+#frame button:hover { color: var(--ink); }
+#frame .choice button.on { background: color-mix(in srgb, var(--ink) 20%, var(--panel)); color: var(--ink); }
+#frame .acts button { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+#frame .acts .save { background: var(--ink); color: var(--canvas); }
+/* A narrow window has the picture above the choices. */
+@media (max-width: 640px) {
+  #frame { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 14px; padding: 16px 16px 120px; }
+}
