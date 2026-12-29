@@ -1,5 +1,6 @@
 //! GRUVE Canvas: a viewport a voice assistant can paint on while you talk to it.
 
+mod assets;
 mod assistant;
 mod hub;
 mod modules;
@@ -28,7 +29,7 @@ gruve-canvas: a viewport a voice assistant can paint on while you talk to it
 usage: gruve-canvas [options]
 
   --port N             listen on 127.0.0.1:N (default 8790)
-  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json)
+  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json), its pictures in PATH.assets
   --no-file            do not save anything
   --assistant PROGRAM  NeoPi or OMP (default: the first of npi-nightly, npi, neopi and omp on PATH)
   --no-assistant       start without one; the canvas can still be used by hand
@@ -95,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
+    assets::keep_beside(options.file.as_deref());
     let hub = Arc::new(hub::Hub::open(options.file)?);
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
     let listener =
