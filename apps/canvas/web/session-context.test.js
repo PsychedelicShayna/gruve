@@ -2,7 +2,13 @@
 import { expect, test } from 'bun:test';
 
 globalThis.document ??= { getElementById: () => null };
+// All test files of a run share one sheet, and in no fixed order. The part that the module adds to it when it loads is
+// for the page: left in, it would stand in the sheet that the tests of the sheet open after this file.
+const { controls } = await import('./controls.js');
+const section = controls.section;
+controls.section = () => {};
 const { describe, status, merged, drafting, summary, LIVE_VOICE } = await import('./session-context.js');
+controls.section = section;
 
 const session = { id: '01a0c2d4-9e5a-74e1-8f4b', file: '/sessions/a.jsonl', usage: { tokens: 82000, window: 200000, percent: 41.2 } };
 

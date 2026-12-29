@@ -8,6 +8,7 @@ import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { Reporter } from './viewport.js';
 import { live } from './live.js';
+import { early } from './early.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
@@ -32,6 +33,7 @@ import { sourceAt } from './embed.js';
 import { home } from './home.js';
 import { navigation } from './navigation.js';
 import { selectionExport } from './selection-export.js';
+import { frame } from './frame.js';
 import { Lists, first } from './windows.js';
 
 const $ = id => document.getElementById(id);
@@ -54,11 +56,14 @@ function connect() {
   socket = new WebSocket(`ws://${location.host}/live`);
   socket.binaryType = 'arraybuffer';
   socket.onopen = () => { retry = 400; notice(''); sight.forget(); lists.forget(); };
+  // Preparing early (early.js): only a canvas that asks on this connection is told anything.
+  socket.addEventListener('open', () => early.hear({}));
   socket.onmessage = ({ data }) => {
     if (data instanceof ArrayBuffer) return voice.play(data);
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
+    if (message.type === 'early') return early.hear(message);
     if (message.type === 'render') return void picture(message, send, render, () => document.documentElement.style.colorScheme);
     if (controls.hear(message) || models.hear(message)) return;
     if (message.type === 'stage') update(message);
@@ -72,6 +77,7 @@ function connect() {
     if (message.type === 'unsaid') takeBack(message);
     asking.hear(message, send);
     selectionExport.hear(message);
+    frame.hear(message);
     permissions.hear(message, send);
     talk.hear(message);
     numbers.hear(message);
@@ -382,20 +388,31 @@ live.start({
 liveModel.start({ controls, works: modelLine, later: () => models.later, watch: follow => models.watch(follow) });
 voiceControls.start({ controls, live, voice, worker: liveModel });
 
+// Preparing early (early.js): what is reported about dictated words before they are sent, if the canvas asks for it.
+early.start({ send, now: () => ({ pointed: pointed(), view: shown }) });
+
 talk.start({
+  armed: (text, fuse) => early.armed(text, fuse),
+  snuffed: by => early.snuffed(by),
   changed: () => numbers.typed(talk.typing),
   spoken: line => listener.hear(line),
   resized: arrange,
   say(text) {
     const all = returned.again(text, { pointed: pointed(), view: shown });
-    const sent = [];
-    if (!all.every(words => sent.push(send({ type: 'say', ...words, question: asking.question })) && sent.at(-1))) return false;
+    const sent = [], stamp = early.sending(all);
+    if (!all.every(words => sent.push(send({ type: 'say', ...words, ...stamp, question: asking.question })) && sent.at(-1))) return false;
     returned.forget();
     asking.words('');
     // The server answers only what reached it.
-    return sent.every(how => how === 'here') ? 'here' : true;
+    if (!sent.every(how => how === 'here')) return true;
+    early.kept(stamp);
+    return 'here';
   },
-  edited(text) { asking.words(text); edited(text); },
+  edited(text) {
+    if (!text.trim()) early.cleared();
+    asking.words(text);
+    edited(text);
+  },
   /** Escape stops the assistant, or else takes back what was drawn with the laser pointer or pointed at. */
   escape(busy) {
     if (!busy && laser.wipe()) return;
@@ -439,5 +456,6 @@ new MutationObserver(() => lists.look()).observe(document.body, { subtree: true,
 addEventListener('resize', arrange);
 pictures.start({ notice });
 selectionExport.start({ send, notice, wake, tools, views: () => views });
+controls.row(frame.start({ send, notice, tools, laser }));
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);
