@@ -45,8 +45,9 @@ pub struct Pointed {
 
 #[derive(Debug)]
 enum Ask {
-    /// What was said, the surfaces in view at that moment, and who is told when the voice has fallen silent for it.
-    Say(Utterance, Vec<String>, Option<Arc<Ear>>),
+    /// What was said, the surfaces in view at that moment, who is told when the voice has fallen silent for it, and
+    /// the document it was said to.
+    Say(Utterance, Vec<String>, Option<Arc<Ear>>, String),
     Stop(Option<Arc<Ear>>),
     /// A viewport wants to open its microphone for a live conversation.
     Ring(Caller),
@@ -94,7 +95,7 @@ impl Assistant {
         self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": taken}));
         let view = utterance.view.take().unwrap_or_else(|| self.hub.view());
         // The receiver only goes away with the process.
-        let _ = self.asks.send(Ask::Say(utterance, view, ear));
+        let _ = self.asks.send(Ask::Say(utterance, view, ear, self.hub.doc().0));
     }
 
     pub fn stop(&self, ear: Option<Arc<Ear>>) {
@@ -284,7 +285,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         loop {
             tokio::select! {
                 ask = asks.recv() => match ask {
-                    Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
+                    Some(Ask::Say(utterance, view, ear, doc)) => self.say(utterance, view, ear, doc).await,
                     Some(Ask::Stop(ear)) => self.stop(ear),
                     Some(Ask::Ring(caller)) => self.ring(caller),
                     Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
@@ -343,7 +344,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
-    async fn say(&mut self, utterance: Utterance, view: Vec<String>, ear: Option<Arc<Ear>>) {
+    async fn say(&mut self, utterance: Utterance, view: Vec<String>, ear: Option<Arc<Ear>>, doc: String) {
         let text = utterance.text.trim();
         if instant::find(text) == Some(Action::Stop) {
             return self.stop(ear);
@@ -358,13 +359,16 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.unaware |= self.open > 0;
         let awake = self.wake().await;
         let utterance = Utterance { view: Some(view), ..utterance };
-        if !awake {
+        // Words that waited while another canvas was opened were about the one that was put away.
+        if !awake || doc != self.hub.doc().0 {
             return give_back(&self.hub, &utterance);
         }
         let view = utterance.view.as_deref().unwrap_or_default();
         let message = format!("{}The person says: {}", self.context(view, &utterance.pointed), utterance.text.trim());
         if self.open == 0 {
             self.asked = self.hub.begin();
+            // It answers nothing older, so what it paints from here on is meant for the canvas that is open.
+            self.hub.current();
         }
         self.open += 1;
         self.prompts += 1;
@@ -497,6 +501,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Heard => {
                 self.unheard.drain(..1.min(self.unheard.len()));
                 self.unaware &= !self.unheard.is_empty();
+                if self.unheard.is_empty() {
+                    self.hub.current();
+                }
             }
             _ if self.stopped > 0 => {}
             Event::Say { block, delta } => {

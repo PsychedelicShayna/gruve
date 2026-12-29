@@ -41,8 +41,11 @@ struct State {
     tagged: bool,
     /// The last call the assistant began before this document was opened. Up to that one, calls were for another.
     since: u64,
-    /// The title of this document, until the assistant has heard that it was opened in place of another.
+    /// The title of this document, until the assistant is told that it was opened in place of another.
     opened: Option<String>,
+    /// The assistant may still be answering words that were said to the document before this one. Telling it about
+    /// this one does not end that: it ends when it has read what it was told, or is refused a call.
+    stale: bool,
     stage: Stage,
     names: Names,
     past: Vec<Stage>,
@@ -269,6 +272,7 @@ impl Hub {
             rev: old.rev,
             since: old.calls,
             opened: Some(title),
+            stale: true,
             ..State::of(opened)
         };
         self.tell_stage(&mut state);
@@ -360,11 +364,21 @@ impl Hub {
         state.calls
     }
 
+    /// The assistant answers nothing any more that was said before the open document was opened: it is idle, or has
+    /// read everything that was said since. What it begins from now on is meant for this document.
+    pub fn current(&self) {
+        let mut state = self.state();
+        if std::mem::take(&mut state.stale) {
+            state.since = state.calls;
+        }
+    }
+
     /// Shows calls that the assistant is still writing, or stops showing them.
     pub fn draft(&self, calls: Vec<Written>) {
         let mut state = self.state();
-        // What it began for another document is not shown on this one.
-        let calls: Vec<_> = calls.into_iter().filter(|written| written.call > state.since).collect();
+        // What it began for another document, or may still mean for it, is not shown on this one.
+        let fresh = |written: &Written| written.call > state.since && !state.stale;
+        let calls: Vec<_> = calls.into_iter().filter(fresh).collect();
         if calls.is_empty() && state.draft.is_none() {
             return;
         }
@@ -440,12 +454,14 @@ impl Hub {
     /// it. `rest` is what it has written beyond this call, which stays a draft.
     pub fn paint(&self, written: &Written, rest: Vec<Written>) -> Result<String, String> {
         let mut state = self.state();
-        if written.call <= state.since || state.opened.is_some() {
+        if written.call <= state.since || state.stale {
             // It knows from this answer, so what it begins from now on is meant for this document.
             let title = state.opened.take().unwrap_or_else(|| library::title(&state.stage).to_owned());
-            state.since = state.calls;
+            (state.since, state.stale) = (state.calls, false);
             return Err(format!(
-                "Another canvas, `{title}`, was opened while you wrote this, so nothing was painted. Look at it first."
+                "The person opened another canvas, `{title}`, so nothing was painted. If the words you are answering \
+                 were said before that, they were about the canvas that was put away: do not carry them out here \
+                 unless the person asks again. Otherwise look at this canvas and paint again."
             ));
         }
         let result = state.imagine(&state.stage, written.call, &written.edits);
@@ -1335,10 +1351,36 @@ mod tests {
         hub.draft(vec![written(early, &[open("s"), note("s", "b")])]);
         assert_eq!(hub.picture(), hub.stage());
         let refused = hub.paint(&written(early, &[open("s"), note("s", "b")]), vec![]).unwrap_err();
-        assert!(refused.contains("Another canvas, `Other`, was opened"), "{refused}");
+        assert!(refused.contains("another canvas, `Other`,"), "{refused}");
+        assert!(refused.contains("unless the person asks again"), "{refused}");
         assert!(hub.stage().surface("s").is_none());
         // It was told with that, so what it begins now is meant for this canvas.
         hub.paint(&written(hub.begin(), &[note("o", "c")]), vec![]).unwrap();
+        assert_eq!(hub.stage().current().unwrap().things.len(), 1);
+    }
+
+    #[test]
+    fn an_answer_to_older_words_is_not_painted_after_the_person_spoke_to_the_new_canvas() {
+        let hub = hub();
+        hub.switch(another("Other"));
+        // The person speaks again, and the news goes out with those words. The assistant has not read them yet: the
+        // call it begins now still answers what was said to the canvas that was put away.
+        news(&hub);
+        let late = written(hub.begin(), &[open("s"), note("s", "b")]);
+        hub.draft(vec![late.clone()]);
+        assert_eq!(hub.picture(), hub.stage());
+        hub.paint(&late, vec![]).unwrap_err();
+        assert!(hub.stage().surface("s").is_none());
+        assert_eq!(hub.picture(), hub.stage());
+
+        // Once it has read the words, or was idle when they came, nothing is refused.
+        hub.switch(another("Third"));
+        news(&hub);
+        hub.current();
+        let meant = written(hub.begin(), &[note("o", "c")]);
+        hub.draft(vec![meant.clone()]);
+        assert_ne!(hub.picture(), hub.stage());
+        hub.paint(&meant, vec![]).unwrap();
         assert_eq!(hub.stage().current().unwrap().things.len(), 1);
     }
 
