@@ -51,7 +51,7 @@ pub struct Pointed {
 #[derive(Debug)]
 enum Ask {
     /// What was said, the surfaces in view at that moment, and who is told when the voice has fallen silent for it.
-    Say(Utterance, Vec<String>, Option<Arc<Ear>>),
+    Say(Utterance, Vec<String>, Option<Arc<Ear>>, chat_tools::Seen),
     Stop(Option<Arc<Ear>>),
     /// A viewport wants to open its microphone for a live conversation.
     Ring(Caller),
@@ -119,7 +119,9 @@ impl Assistant {
         self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": taken}));
         let view = utterance.view.take().unwrap_or_else(|| self.hub.view());
         // The receiver only goes away with the process.
-        let _ = self.asks.send(Ask::Say(utterance, view, ear));
+        // chats (tools): the chat pages as they are now, when the words arrive, and not when the assistant is awake.
+        let seen = chat_tools::note(&self.hub, &view, &utterance.pointed, Some(utterance.text.trim()));
+        let _ = self.asks.send(Ask::Say(utterance, view, ear, seen));
     }
 
     pub fn stop(&self, ear: Option<Arc<Ear>>) {
@@ -335,7 +337,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         loop {
             tokio::select! {
                 ask = asks.recv() => match ask {
-                    Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
+                    Some(Ask::Say(utterance, view, ear, seen)) => {
+                        // chats (tools): a call of the answer that is still open may be about the earlier words.
+                        let seen = if self.open > 0 { seen.since(&self.seen) } else { seen };
+                        self.say(utterance, view, ear).await;
+                        self.seen = seen;
+                    }
                     Some(Ask::Stop(ear)) => self.stop(ear),
                     Some(Ask::Ring(caller)) => self.ring(caller),
                     Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
@@ -506,8 +513,6 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         let view = utterance.view.as_deref().unwrap_or_default();
         let message = format!("{}The person says: {}", self.context(view, &utterance.pointed), utterance.text.trim());
-        // chats (tools): a call about a chat acts on the pages as they are now, when the words arrive.
-        self.seen = chat_tools::note(&self.hub, view, &utterance.pointed, Some(utterance.text.trim()));
         if self.open == 0 {
             self.asked = self.hub.begin();
         }

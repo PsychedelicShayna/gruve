@@ -254,7 +254,7 @@ fn key(thing: &str, row: &Row, open: bool) -> String {
 
 /// A message as it can be painted: no characters that move the cursor or turn the direction of the text around it, and
 /// no more of it than a page can show. Whoever wrote it is not the person at the canvas.
-fn plain(text: &str, most: usize) -> String {
+pub fn plain(text: &str, most: usize) -> String {
     let hidden = |c: &char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}');
     let shown = text.chars().filter(|c| !hidden(c)).map(|c| if c == '\t' { ' ' } else { c });
     shown.filter(|c| *c == '\n' || !c.is_control()).take(most).collect()

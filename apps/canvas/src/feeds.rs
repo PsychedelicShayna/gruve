@@ -251,6 +251,11 @@ impl Feed {
     fn push(&mut self, row: Row) {
         self.bytes += weight(&row);
         self.entries.push_back(row);
+        self.trim();
+    }
+
+    /// Lets the oldest rows go until what is kept is within its bounds.
+    fn trim(&mut self) {
         while self.entries.len() > KEPT || self.bytes > KEPT_BYTES {
             let Some(old) = self.entries.pop_front() else { break };
             self.bytes -= weight(&old);
@@ -376,6 +381,7 @@ impl Feeds {
                         *entry = row;
                         let after = weight(entry);
                         source.bytes = source.bytes - before + after;
+                        source.trim();
                     }
                     None => source.push(row),
                 }
@@ -417,10 +423,16 @@ impl Feeds {
 
     /// Turns the page of a surface, and returns the new one. The caller tells the windows with `Hub::refresh`. This is no
     /// edit: nothing is saved and there is nothing to undo.
-    pub fn turn(&self, surface: &str, feed: &str, to: Turn) -> Result<Page, Refusal> {
+    ///
+    /// `seen` is the revision of the page that a row number was said about. With it, nothing is turned unless the page
+    /// is still that one, and that is looked at in the same breath as the turn.
+    pub fn turn(&self, surface: &str, feed: &str, to: Turn, seen: Option<u64>) -> Result<Page, Refusal> {
         self.granted(feed, Grant::Show)?;
         let store = &mut *self.store();
         let before = store.page(surface, feed);
+        if seen.is_some_and(|seen| seen != before.rev) {
+            return Err(Refusal::Changed);
+        }
         let (Some(source), Some(view)) = (store.feeds.get(feed), store.views.get_mut(surface)) else {
             return Err(Refusal::NoFeed(feed.to_owned()));
         };
@@ -688,10 +700,10 @@ pub mod tests {
         feeds.take("team", parse(r#"{"id":"m9","text":"i"}"#).unwrap());
         let later = feeds.page("s", "team");
         assert_eq!((later.rev, later.newer, &later.rows), (page.rev, 1, &page.rows));
-        let latest = feeds.turn("s", "team", Turn::Latest).unwrap();
+        let latest = feeds.turn("s", "team", Turn::Latest, None).unwrap();
         assert_eq!((latest.rows[5].text.as_str(), latest.newer), ("i", 0));
         assert_ne!(latest.rev, page.rev);
-        assert_eq!(feeds.turn("s", "team", Turn::Latest), Err(Refusal::NoFurther));
+        assert_eq!(feeds.turn("s", "team", Turn::Latest, None), Err(Refusal::NoFurther));
     }
 
     #[test]
@@ -744,10 +756,14 @@ pub mod tests {
         assert_ne!(withdrawn.rev, page.rev);
         let row = &withdrawn.rows[1];
         assert_eq!((row.kind, row.text.as_str(), row.n), (RowKind::Gone, "", 2));
-        assert_eq!(feeds.turn("s", "team", Turn::Earlier), Err(Refusal::NoFurther));
-        let later = feeds.turn("s", "team", Turn::Later).unwrap();
+        assert_eq!(feeds.turn("s", "team", Turn::Earlier, None), Err(Refusal::NoFurther));
+        let later = feeds.turn("s", "team", Turn::Later, None).unwrap();
         assert_eq!((later.rows.len(), later.rows[0].id.as_str(), later.rows[0].n), (ROWS, "n10", 1));
-        assert_eq!(feeds.turn("s", "team", Turn::Earlier), Err(Refusal::NoFurther), "what went does not come back");
+        assert_eq!(
+            feeds.turn("s", "team", Turn::Earlier, None),
+            Err(Refusal::NoFurther),
+            "what went does not come back"
+        );
     }
 
     #[test]
@@ -763,6 +779,22 @@ pub mod tests {
         feeds.take("team", message("m8", "Budget"));
         feeds.take("team", message("m9", &long));
         assert_eq!(feeds.page("s", "team").kept, 4);
+        // An edit that makes messages long lets the oldest go at once, and not with the next message.
+        let short = filled("team", &["a", "b", "c", "d", "e", "f"]);
+        for i in 1..=6 {
+            short.take("team", message(&format!("m{i}"), &long));
+        }
+        assert_eq!(short.page("t", "team").kept, 3);
+    }
+
+    #[test]
+    fn a_row_is_opened_only_on_the_page_that_was_seen() {
+        let feeds = filled("team", &["a", "b", "c"]);
+        let page = feeds.page("s", "team");
+        feeds.take("team", message("m2", "Budget"));
+        assert_eq!(feeds.turn("s", "team", Turn::Open(2), Some(page.rev)), Err(Refusal::Changed));
+        let now = feeds.page("s", "team");
+        assert!(feeds.turn("s", "team", Turn::Open(2), Some(now.rev)).unwrap().open);
     }
 
     #[test]
@@ -805,30 +837,30 @@ pub mod tests {
         let feeds = filled("team", &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"]);
         let page = feeds.page("s", "team");
         assert_eq!(texts(&page), ["i", "j", "k", "l", "m", "n"]);
-        assert_eq!(feeds.turn("s", "team", Turn::Later), Err(Refusal::NoFurther));
-        let earlier = feeds.turn("s", "team", Turn::Earlier).unwrap();
+        assert_eq!(feeds.turn("s", "team", Turn::Later, None), Err(Refusal::NoFurther));
+        let earlier = feeds.turn("s", "team", Turn::Earlier, None).unwrap();
         assert_eq!((texts(&earlier), earlier.newer), (vec!["c", "d", "e", "f", "g", "h"], 6));
-        let first = feeds.turn("s", "team", Turn::Earlier).unwrap();
+        let first = feeds.turn("s", "team", Turn::Earlier, None).unwrap();
         assert_eq!((texts(&first), first.newer), (vec!["a", "b", "c", "d", "e", "f"], 8));
-        assert_eq!(feeds.turn("s", "team", Turn::Earlier), Err(Refusal::NoFurther));
-        assert_eq!(feeds.turn("s", "team", Turn::Open(7)), Err(Refusal::NoRow(7)));
-        let open = feeds.turn("s", "team", Turn::Open(4)).unwrap();
+        assert_eq!(feeds.turn("s", "team", Turn::Earlier, None), Err(Refusal::NoFurther));
+        assert_eq!(feeds.turn("s", "team", Turn::Open(7), None), Err(Refusal::NoRow(7)));
+        let open = feeds.turn("s", "team", Turn::Open(4), None).unwrap();
         assert_eq!((open.open, open.rows.len(), open.rows[0].n, open.rows[0].text.as_str()), (true, 1, 4, "d"));
         assert_eq!(open.newer, first.newer);
         assert_eq!(feeds.pick("s", "team", open.rev, &[4]).unwrap()[0].text, "d");
         assert_eq!(feeds.pick("s", "team", open.rev, &[1]), Err(Refusal::NoRow(1)));
         // Turning a way that leads nowhere still closes the row.
-        let closed = feeds.turn("s", "team", Turn::Earlier).unwrap();
+        let closed = feeds.turn("s", "team", Turn::Earlier, None).unwrap();
         assert_eq!((closed.open, &closed.rows), (false, &first.rows));
-        let later = feeds.turn("s", "team", Turn::Later).unwrap();
+        let later = feeds.turn("s", "team", Turn::Later, None).unwrap();
         assert_eq!(texts(&later), ["g", "h", "i", "j", "k", "l"]);
         let revs = [page.rev, earlier.rev, first.rev, open.rev, closed.rev, later.rev];
         assert!(revs.windows(2).all(|pair| pair[0] < pair[1]), "{revs:?}");
         // A page of one row is another page when that row is open.
         let one = filled("team", &["a"]);
-        let (page, open) = (one.page("s", "team"), one.turn("s", "team", Turn::Open(1)).unwrap());
+        let (page, open) = (one.page("s", "team"), one.turn("s", "team", Turn::Open(1), None).unwrap());
         assert_ne!(page.rev, open.rev);
-        assert_eq!(one.turn("s", "other", Turn::Latest), Err(Refusal::NoFeed("other".into())));
+        assert_eq!(one.turn("s", "other", Turn::Latest, None), Err(Refusal::NoFeed("other".into())));
     }
 
     #[test]

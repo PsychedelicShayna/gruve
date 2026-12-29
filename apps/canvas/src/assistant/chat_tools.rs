@@ -91,12 +91,37 @@ pub struct Seen {
     pub words: Option<String>,
     /// One for each chat in view, in the order of the view.
     pub pages: Vec<SeenPage>,
+    /// The kanbans in view, where rows go when no surface is named.
+    pub kanbans: Vec<String>,
+}
+
+impl Seen {
+    /// These words came while an answer to `earlier` ones was still open, or after the moment `earlier` was noted at. A
+    /// call can then be about either, so a page counts as seen only as it was then: one that changed since, or was not
+    /// there, is refused. And rows go nowhere unnamed unless both moments had the same kanbans in view.
+    pub fn since(mut self, earlier: &Seen) -> Seen {
+        for page in &mut self.pages {
+            let then = earlier.pages.iter().find(|then| then.surface == page.surface && then.feed == page.feed);
+            // No page has the revision 0.
+            page.rev = then.map_or(0, |then| then.rev);
+        }
+        for kanban in &earlier.kanbans {
+            if !self.kanbans.contains(kanban) {
+                self.kanbans.push(kanban.clone());
+            }
+        }
+        self
+    }
 }
 
 /// Notes the pages in view. Called when the person's words arrive, and when the assistant catches up with what words
 /// from a live conversation were about.
 pub fn note(hub: &Hub, view: &[String], pointed: &[Pointed], words: Option<&str>) -> Seen {
-    let (stage, feeds) = (hub.picture(), hub.feeds());
+    let feeds = hub.feeds();
+    if !feeds.on() {
+        return Seen::default();
+    }
+    let stage = hub.picture();
     let page = |surface: &Surface| {
         let feed = chat::feed_of(surface)?;
         let on_it = pointed.iter().filter(|p| p.surface == surface.id);
@@ -108,7 +133,9 @@ pub fn note(hub: &Hub, view: &[String], pointed: &[Pointed], words: Option<&str>
         })
     };
     let pages = view.iter().filter_map(|id| stage.surface(id)).filter_map(page).collect();
-    Seen { words: words.map(str::to_owned), pages }
+    let kanban = |id: &&String| stage.surface(id).is_some_and(|surface| surface.module == "kanban");
+    let kanbans = view.iter().filter(kanban).cloned().collect();
+    Seen { words: words.map(str::to_owned), pages, kanbans }
 }
 
 /// Carries out a call of one of the tools. The answer is the sentence for the voice, whether it worked or not: an `Err`
@@ -128,7 +155,7 @@ pub fn call(hub: &Hub, seen: &Seen, tool: &str, arguments: &Value) -> Result<Str
         if stage.surface(&page.surface).and_then(chat::feed_of) != Some(page.feed.as_str()) {
             return Err(why(&Refusal::Changed));
         }
-        if tool == PAGE { turn(hub, &feeds, page, arguments) } else { copy(hub, &feeds, &stage, page, arguments) }
+        if tool == PAGE { turn(hub, &feeds, page, arguments) } else { copy(hub, &feeds, &stage, seen, page, arguments) }
     };
     done().map_err(|why| format!("{nothing}: {why}"))
 }
@@ -181,7 +208,9 @@ fn capital(text: &str) -> String {
 /// The rows the person pointed at, by their numbers on the page as it is.
 fn pointed_rows(feeds: &Feeds, page: &SeenPage) -> Vec<u32> {
     let rows = feeds.page(&page.surface, &page.feed).rows;
-    rows.iter().filter(|row| page.pointed.contains(&row.id)).map(|row| row.n).collect()
+    // A gap is never meant, whatever a source calls its messages.
+    let meant = |row: &&feeds::Row| row.kind != feeds::RowKind::Gap && page.pointed.contains(&row.id);
+    rows.iter().filter(meant).map(|row| row.n).collect()
 }
 
 /// A row number that was given as a number or as its digits.
@@ -201,18 +230,31 @@ fn turn(hub: &Hub, feeds: &Feeds, page: &SeenPage, arguments: &Value) -> Result<
             if feeds.page(&page.surface, &page.feed).rev != page.rev {
                 return Err(why(&Refusal::Changed));
             }
-            let said = row(&arguments["row"]).or_else(|| pointed_rows(feeds, page).first().copied());
-            Turn::Open(said.ok_or("no row was named.")?)
+            let said = match (row(&arguments["row"]), &pointed_rows(feeds, page)[..]) {
+                (Some(said), _) => said,
+                (None, [only]) => *only,
+                (None, []) => return Err("no row was named.".into()),
+                (None, _) => return Err("more than one row is pointed at. Say which one.".into()),
+            };
+            Turn::Open(said)
         }
         _ => return Err("`to` must be latest, earlier, later or open.".into()),
     };
-    let turned = feeds.turn(&page.surface, &page.feed, to).map_err(|refusal| match (refusal, to) {
+    let before = feeds.page(&page.surface, &page.feed);
+    // The store looks at the revision once more, together with the turn.
+    let seen = matches!(to, Turn::Open(_)).then_some(page.rev);
+    let turned = feeds.turn(&page.surface, &page.feed, to, seen).map_err(|refusal| match (refusal, to) {
         (Refusal::NoFurther, Turn::Latest) => "this is the latest page.".into(),
         (Refusal::NoFurther, Turn::Earlier) => "there is no earlier page.".into(),
         (Refusal::NoFurther, Turn::Later) => "there is no later page.".into(),
         (refusal, _) => why(&refusal),
     })?;
     hub.refresh();
+    // A turn that only closed the open row went nowhere, and says so.
+    let stayed = |row: &feeds::Row| turned.rows.iter().any(|now| now.n == row.n && now.id == row.id);
+    if before.open && !turned.open && before.rows.first().is_some_and(stayed) {
+        return Ok("The row is closed. The page is the same.".into());
+    }
     Ok(match to {
         Turn::Latest => "The latest page.".into(),
         Turn::Earlier => "An earlier page.".into(),
@@ -227,19 +269,25 @@ fn called(surface: &Surface) -> &str {
     if surface.title.trim().is_empty() { &surface.id } else { surface.title.trim() }
 }
 
-/// The kanban that rows go to: the one named by id or title, else the only one in view.
-fn board<'a>(stage: &'a Stage, named: Option<&str>) -> Result<&'a Surface, String> {
+/// The kanban that rows go to: the one named by id or title, else the only one that was in view when the person spoke.
+fn board<'a>(stage: &'a Stage, seen: &Seen, named: Option<&str>) -> Result<&'a Surface, String> {
     let kanban = |surface: &&Surface| surface.module == "kanban";
     let Some(name) = named.filter(|name| !name.is_empty()) else {
-        let in_view: Vec<_> = stage.in_view().filter(kanban).collect();
+        let in_view: Vec<_> = seen.kanbans.iter().filter_map(|id| stage.surface(id)).filter(kanban).collect();
         return match in_view[..] {
             [only] => Ok(only),
-            [] => Err("no kanban is in view. Say where the rows go.".into()),
-            _ => Err("more than one kanban is in view. Say where the rows go.".into()),
+            [] => Err("no kanban was in view when you spoke. Say where the rows go.".into()),
+            _ => Err("more than one kanban was in view. Say where the rows go.".into()),
         };
     };
-    let titled = |surface: &&Surface| surface.title.trim().eq_ignore_ascii_case(name.trim());
-    match stage.surface(name).or_else(|| stage.surfaces.iter().filter(kanban).find(titled)) {
+    let titled: Vec<_> =
+        stage.surfaces.iter().filter(kanban).filter(|s| s.title.trim().eq_ignore_ascii_case(name.trim())).collect();
+    let by_title = match titled[..] {
+        [] => None,
+        [only] => Some(only),
+        _ => return Err(format!("more than one kanban is called `{name}`. Say which one by its id.")),
+    };
+    match stage.surface(name).or(by_title) {
         Some(surface) if kanban(&surface) => Ok(surface),
         Some(surface) => Err(format!("`{}` is no kanban, and a row can only become a task.", called(surface))),
         None => Err(format!("there is no kanban `{name}`.")),
@@ -259,6 +307,8 @@ fn column<'a>(board: &'a Surface, named: Option<&str>) -> Result<&'a Thing, Stri
     found.copied().ok_or_else(|| format!("`{}` has no column `{name}`.", called(board)))
 }
 
+/// Whoever wrote a message chose the length of their name; a task shows this much of it.
+const LONGEST_NAME: usize = 60;
 /// A title is short enough to be read at a glance.
 const LONGEST_TITLE: usize = 80;
 /// A task stays a task: what is longer than this is cut, and the report says so.
@@ -310,7 +360,7 @@ fn split(message: &Message) -> (String, String, bool) {
 
 /// Whose words a task was copied from, and when: `Sam in team, Tue 09:14`.
 fn source(message: &Message, feed: &str) -> String {
-    let from = message.from.trim();
+    let from = chat::plain(message.from.trim(), LONGEST_NAME);
     let who = if from.is_empty() { feed.to_owned() } else { format!("{from} in {feed}") };
     match message.at.as_deref().and_then(feeds::when) {
         Some(when) => format!("{who}, {when}"),
@@ -320,7 +370,14 @@ fn source(message: &Message, feed: &str) -> String {
 
 /// Copies rows of the page the person saw to a kanban: one task for each, all in one batch, so that one undo takes them
 /// all back. Every row is copied or none is.
-fn copy(hub: &Hub, feeds: &Feeds, stage: &Stage, page: &SeenPage, arguments: &Value) -> Result<String, String> {
+fn copy(
+    hub: &Hub,
+    feeds: &Feeds,
+    stage: &Stage,
+    seen: &Seen,
+    page: &SeenPage,
+    arguments: &Value,
+) -> Result<String, String> {
     let mut rows = Vec::new();
     let given = match &arguments["rows"] {
         Value::Array(rows) => rows.clone(),
@@ -339,7 +396,7 @@ fn copy(hub: &Hub, feeds: &Feeds, stage: &Stage, page: &SeenPage, arguments: &Va
     if rows.is_empty() {
         return Err("no row was named.".into());
     }
-    let board = board(stage, arguments["surface"].as_str())?;
+    let board = board(stage, seen, arguments["surface"].as_str())?;
     let number = arguments["column"].as_u64().map(|n| format!("#{n}"));
     let column = column(board, arguments["column"].as_str().or(number.as_deref()))?;
     let messages = feeds.pick(&page.surface, &page.feed, page.rev, &rows).map_err(|refusal| why(&refusal))?;
@@ -347,9 +404,14 @@ fn copy(hub: &Hub, feeds: &Feeds, stage: &Stage, page: &SeenPage, arguments: &Va
     let (mut edits, mut already, mut cut) = (Vec::new(), 0, 0);
     for message in &messages {
         let id = task_id(&page.feed, &message.id);
-        if board.thing(&id).is_some() {
-            already += 1;
-            continue;
+        match board.thing(&id) {
+            Some(thing) if thing.kind == "task" && !thing.text("source").is_empty() => {
+                already += 1;
+                continue;
+            }
+            // Something else has the name this row's task would get. It is not replaced, and it is no copy.
+            Some(_) => return Err(format!("{} already has something else called `{id}`.", called(board))),
+            None => {}
         }
         let (title, text, shortened) = split(message);
         cut += usize::from(shortened);
@@ -368,7 +430,9 @@ fn copy(hub: &Hub, feeds: &Feeds, stage: &Stage, page: &SeenPage, arguments: &Va
     // The person is told once what copying means: the first time anything on this canvas comes from a chat.
     let copied = |thing: &Thing| thing.kind == "task" && !thing.text("source").is_empty();
     let first = !stage.surfaces.iter().flat_map(|surface| &surface.things).any(copied);
-    let report = hub.edit(&edits)?;
+    // Why the canvas did not take them names the tasks, and so the messages. The assistant is not told.
+    let changed = "the kanban changed as you spoke. Say it again.";
+    let report = hub.edit(&edits).map_err(|_| changed.to_owned())?;
     let mut said = format!("{} added to {name}", capital(&word(edits.len())));
     match already {
         0 => {}
@@ -461,6 +525,71 @@ mod tests {
         assert_eq!(texts(&tasks[1]), ["Budget by Friday", "", "Sam in team, Tue 09:02", "todo"]);
         // Neither field means something else to the canvas.
         assert!(tasks.iter().all(|task| task.text("who").is_empty() && !task.is_link()));
+    }
+
+    #[test]
+    fn words_during_an_open_answer_do_not_renew_what_was_seen() {
+        let hub = canvas(DAY);
+        let first = seeing(&hub, &[]);
+        // The page changes, and more words come before the earlier answer has made its call.
+        hub.feeds().take("team", feeds::parse(r#"{"id":"m2","text":"Something else"}"#).unwrap());
+        let second = seeing(&hub, &[]).since(&first);
+        let before = hub.stage();
+        let said = call(&hub, &second, COPY, &json!({"rows": [2]})).unwrap_err();
+        assert_eq!(said, "Nothing copied: the page changed after you spoke. Say the rows again as they are now.");
+        assert_eq!(hub.stage(), before);
+        // A chat that the earlier words did not have in view is none to act on, and neither is a page that was turned.
+        let fresh = seeing(&hub, &[]);
+        assert!(call(&hub, &fresh.clone().since(&Seen::default()), COPY, &json!({"rows": [1]})).is_err());
+        assert_eq!(fresh.clone().since(&fresh), fresh);
+        assert!(call(&hub, &fresh, COPY, &json!({"rows": [1]})).is_ok());
+    }
+
+    #[test]
+    fn rows_go_to_the_kanban_that_was_in_view_with_the_words_or_nowhere() {
+        let hub = canvas(DAY);
+        let seen = seeing(&hub, &[]);
+        hub.edit(&[
+            json!({"op": "open", "surface": "week", "module": "kanban", "title": "Today"}),
+            json!({"kind": "column", "id": "later", "title": "Later"}),
+            json!({"op": "show", "surfaces": ["week", "team"]}),
+        ])
+        .unwrap();
+        // Two kanbans have the same title now: by title neither is meant.
+        let twice = call(&hub, &seen, COPY, &json!({"rows": [1], "surface": "Today"})).unwrap_err();
+        assert_eq!(twice, "Nothing copied: more than one kanban is called `Today`. Say which one by its id.");
+        // Unnamed, the rows go to the one the person saw, and not to the one that is in view by now.
+        call(&hub, &seen, COPY, &json!({"rows": [1]})).unwrap();
+        assert_eq!(tasks(&hub).len(), 1);
+        assert!(hub.stage().surface("week").unwrap().things.iter().all(|thing| thing.kind != "task"));
+        // Words that had both in view, as when one answer was still open, name none.
+        let both = seeing(&hub, &[]).since(&seen);
+        let said = call(&hub, &both, COPY, &json!({"rows": [2]})).unwrap_err();
+        assert_eq!(said, "Nothing copied: more than one kanban was in view. Say where the rows go.");
+    }
+
+    #[test]
+    fn a_thing_that_only_has_the_name_of_a_copy_is_no_copy() {
+        let hub = canvas(DAY);
+        hub.edit(&[json!({"surface": "today", "kind": "task", "id": "team.m1", "title": "Mine", "column": "todo"})])
+            .unwrap();
+        let said = copy_rows(&hub, json!({"rows": [1]})).unwrap_err();
+        assert_eq!(said, "Nothing copied: Today already has something else called `team.m1`.");
+        // A name is as long as a task can show, and turns no text around.
+        let long = Message { from: format!("\u{202e}{}", "n".repeat(900)), ..Message::default() };
+        assert_eq!(source(&long, "team"), format!("{} in team", "n".repeat(LONGEST_NAME)));
+    }
+
+    #[test]
+    fn a_turn_that_only_closes_a_row_says_so_and_two_pointed_rows_open_none() {
+        let hub = canvas(DAY);
+        let open = call(&hub, &seeing(&hub, &[]), PAGE, &json!({"to": "open", "row": 2})).unwrap();
+        assert_eq!(open, "Row two is open.");
+        let closed = call(&hub, &seeing(&hub, &[]), PAGE, &json!({"to": "earlier"})).unwrap();
+        assert_eq!(closed, "The row is closed. The page is the same.");
+        let two = seeing(&hub, &[("team", "m1"), ("team", "m3")]);
+        let said = call(&hub, &two, PAGE, &json!({"to": "open"})).unwrap_err();
+        assert_eq!(said, "Nothing turned: more than one row is pointed at. Say which one.");
     }
 
     #[test]
@@ -591,10 +720,13 @@ mod tests {
         hub.edit(&[json!({"op": "show", "surfaces": ["today", "week", "team"]})]).unwrap();
         assert_eq!(
             copy_rows(&hub, json!({"rows": [1]})),
-            nowhere("more than one kanban is in view. Say where the rows go.")
+            nowhere("more than one kanban was in view. Say where the rows go.")
         );
         hub.edit(&[json!({"op": "show", "surfaces": ["team"]})]).unwrap();
-        assert_eq!(copy_rows(&hub, json!({"rows": [1]})), nowhere("no kanban is in view. Say where the rows go."));
+        assert_eq!(
+            copy_rows(&hub, json!({"rows": [1]})),
+            nowhere("no kanban was in view when you spoke. Say where the rows go.")
+        );
         // Named, it does not have to be in view.
         assert_eq!(
             copy_rows(&hub, json!({"rows": [1], "surface": "today"})).unwrap(),

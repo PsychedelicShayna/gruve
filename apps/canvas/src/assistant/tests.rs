@@ -1640,6 +1640,8 @@ impl Actor {
         between();
         let (said, failed) = self.call_tool(call.0, call.1).await;
         self.finish(&prompt).await;
+        // Idle after these words, and not from before them: words during an open answer are another case.
+        while see(viewport, "mood").await["mood"] != "thinking" {}
         while see(viewport, "mood").await["mood"] != "idle" {}
         (prompt["message"].as_str().unwrap().to_owned(), said, failed)
     }
@@ -1704,7 +1706,7 @@ async fn a_copy_that_cannot_be_meant_is_refused_in_a_sentence_and_changes_nothin
     let before = hub.stage();
     let changed = "Nothing copied: the page changed after you spoke. Say the rows again as they are now.";
     let withdraw = || hub.feeds().take("team", crate::feeds::Line::Gone("m2".into()));
-    let turn = || drop(hub.feeds().turn("team", "team", crate::feeds::Turn::Open(1)));
+    let turn = || drop(hub.feeds().turn("team", "team", crate::feeds::Turn::Open(1), None));
     let both = || hub.edit(&[json!({"op": "show", "surfaces": ["today", "team", "session"]})]).map(drop).unwrap();
     type Between<'a> = Box<dyn FnOnce() + 'a>;
     let cases: [(&str, Between, Value, &str); 6] = [
