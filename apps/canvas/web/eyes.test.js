@@ -45,3 +45,17 @@ test('other messages are not for it', async () => {
   for (const message of [{ type: 'stage' }, { type: 'rendered', id: 1 }, null]) expect(await answer(message, m => sent.push(m), async () => png())).toBe(false);
   expect(sent).toEqual([]);
 });
+
+test('a chat is drawn from the panel the server sent, and nothing of the page it shows the person', async () => {
+  // The server leaves a chat out of a picture for the assistant: it sends one node that says so. This page holds the
+  // real rows for the person, and none of them may get into the picture, so only what was sent is drawn.
+  const panel = { bounds: { x: 0, y: 0, w: 720, h: 700 }, dots: false, nodes: [{ key: 'chat', at: [360, 350], shapes: [{ text: ['chat, not shown to the assistant'] }] }] };
+  const kept = structuredClone(panel);
+  const sent = [], drawn = [];
+  const render = async (...asked) => { drawn.push(asked); return png(); };
+  await answer(request({ surface: 'team', scene: panel }), m => sent.push(m), render, () => 'dark');
+  expect(drawn.length).toBe(1);
+  expect(drawn[0][0]).toBe(panel);
+  expect(drawn[0][0]).toEqual(kept);
+  expect(JSON.stringify(sent)).not.toContain('team');
+});

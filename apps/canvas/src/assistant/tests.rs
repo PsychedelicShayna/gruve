@@ -3312,3 +3312,47 @@ async fn nothing_of_a_row_reaches_the_assistant_by_looking_pointing_the_laser_or
     silent(&seen, "canvas_look at the chat");
     actor.finish(&prompt).await;
 }
+
+#[tokio::test]
+async fn a_chat_is_left_out_of_what_the_assistant_measures_and_of_the_pictures_it_gets() {
+    let (hub, _authority, assistant, mut actor, _viewport, _file) =
+        chats_under("sight", &[(Kind::Pictures, Decision::Allow)]);
+    actor.greet().await;
+    // A window shows the chat, with its rows, to the person.
+    assert!(hub.watch().0[0].contains(THEIRS));
+    let (page, mut own) = Page::new();
+    let shows = json!({"surface": "team", "zoom": 1, "size": {"w": 800, "h": 600}, "fitted": true,
+        "frame": {"x": 0, "y": 0, "w": 800, "h": 600}});
+    hub.sight.keep(&page, serde_json::from_value(shows).unwrap());
+    let silent = |words: &str, by: &str| {
+        assert!(words.contains(eyes::CHAT), "{by} does not say what it is: {words}");
+        for theirs in [THEIRS, "Sam", "Budget", "Confirm", "m2", "kept", "09:0"] {
+            assert!(!words.contains(theirs), "{by} tells `{theirs}`: {words}");
+        }
+    };
+    assistant.say(say("how does the chat look"));
+    let prompt = actor.receive().await;
+    // Measured, it is one thing without rows, by name or as the surface in view.
+    let (said, failed) = actor.call_tool(eyes::MEASURE, json!({"surface": "team"})).await;
+    assert!(!failed && !said.contains('#') && !said.contains("bounds"), "{said}");
+    silent(&said, "canvas_measure");
+    // The page is asked to draw an empty panel that says so, whatever part of the chat was asked for.
+    for arguments in [json!({"surface": "team"}), json!({"surface": "team", "view": true})] {
+        let call = json!({"type": "host_tool_call", "id": "p", "toolName": eyes::PICTURE, "arguments": arguments});
+        actor.send(call).await;
+        let asked = tokio::time::timeout(Duration::from_secs(5), own.recv()).await.unwrap().unwrap();
+        silent(&asked, "the scene of a picture");
+        let asked: Value = serde_json::from_str(&asked).unwrap();
+        let nodes = asked["scene"]["nodes"].as_array().unwrap();
+        assert_eq!((&asked["type"], nodes.len()), (&json!("render"), 1));
+        assert_eq!(nodes[0]["thing"], Value::Null);
+        // The page could not draw it: that is an answer too, and the next call can be made.
+        let failed = json!({"id": asked["id"], "error": "no"});
+        eyes::rendered(&hub, &page, serde_json::from_value(failed).unwrap());
+        assert_eq!(actor.receive().await["isError"], true);
+    }
+    // The board beside it is measured as ever.
+    let (said, failed) = actor.call_tool(eyes::MEASURE, json!({"surface": "today"})).await;
+    assert!(!failed && said.contains("#1 todo column"), "{said}");
+    actor.finish(&prompt).await;
+}

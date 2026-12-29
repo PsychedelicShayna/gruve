@@ -23,8 +23,9 @@ use crate::embed;
 use crate::hub::Hub;
 use crate::measure::{self, GAP, LARGEST, NARROWEST, Region};
 use crate::permissions::Operation;
-use crate::scene::Rect;
+use crate::scene::{Enter, Node, Rect, Scene, Shape};
 use crate::stage::{Stage, Surface};
+use crate::text::Style;
 
 pub const MEASURE: &str = "canvas_measure";
 pub const PICTURE: &str = "canvas_picture";
@@ -152,7 +153,7 @@ fn picture_within(
             (options["crop"], options["padding"]) = (json!(region), json!(0));
         }
         // The scene travels along, so the page needs to know nothing, and a surface that is not in view can be drawn.
-        let scene = embed::scene(&stage, found);
+        let scene = drawn(&stage, found);
         let message = json!({"type": "render", "id": id, "surface": surface, "scene": scene, "options": options});
         // Waited for before it is asked, so that an answer that comes at once finds who waits.
         waiting().push(Waiting { id, page: page.clone(), turn, surface: surface.to_owned(), region, answer });
@@ -171,6 +172,38 @@ fn picture_within(
         Err((problem, answer)) => drop(answer.send(Err(problem))),
     }
     answered
+}
+
+/// Whether a surface is a chat, by the test the chats themselves use. What others wrote there is not the assistant's to
+/// see before the person copies it, so neither a picture nor a measurement holds anything of its rows.
+fn chat(surface: &Surface) -> bool {
+    surface.module == crate::modules::chat::NAME
+}
+
+/// All that a picture or a measurement says of a chat.
+pub const CHAT: &str = "chat, not shown to the assistant";
+
+/// The scene a picture is drawn from. A chat is an empty panel of its own size with nothing but `CHAT` on it: not its
+/// page, which the server paints for the person alone, and nothing of its feed either.
+fn drawn(stage: &Stage, surface: &Surface) -> Scene {
+    let mut scene = embed::scene(stage, surface);
+    if chat(surface) {
+        let Rect { x, y, w, h } = scene.bounds;
+        let says = Shape::text([0.0, -9.0], vec![CHAT.to_owned()], Style::body(17.0, 420), 1.4, "ink/60").centered();
+        scene.nodes = vec![Node {
+            key: "chat".to_owned(),
+            thing: None,
+            part: None,
+            n: None,
+            at: [x + w / 2.0, y + h / 2.0],
+            area: Rect::centered([0.0, 0.0], [w, h]),
+            traced: false,
+            drag: false,
+            enter: Enter::Fade,
+            shapes: vec![says],
+        }];
+    }
+    scene
 }
 
 /// What the page whose view counts shows of a surface, if that surface is in view now. A page says nothing more about
@@ -288,6 +321,10 @@ fn things(arguments: &Value) -> Result<Vec<String>, String> {
 
 fn measured(hub: &Hub, stage: &Stage, arguments: &Value) -> Result<String, String> {
     let surface = meant(stage, arguments)?;
+    if chat(surface) {
+        // One opaque thing: no rows, no senders, no words, and nothing of it to move.
+        return Ok(format!("`{}` is a {CHAT}. It is one thing that cannot be measured or moved.", surface.id));
+    }
     let gap = match arguments.get("gap").filter(|gap| !gap.is_null()) {
         Some(gap) => gap.as_f64().ok_or("`gap` is a number of surface units")? as f32,
         None => GAP,
