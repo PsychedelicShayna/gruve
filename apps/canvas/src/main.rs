@@ -111,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
     let listener =
         tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
     feeds::start(&hub, options.feeds); // chats (store)
-    let instructions = assistant::instructions();
+    let instructions = assistant::instructions() + &assistant::chat_tools::guide(&hub.feeds()); // chats (tools)
     let launch = options.assistant.map(|program| Launch {
         program,
         model: options.model,

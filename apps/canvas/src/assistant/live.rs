@@ -319,6 +319,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// What the assistant should have been told along with words from the live conversation.
     pub(super) fn catch_up(&mut self) -> Option<String> {
         let (view, pointed) = self.untold.take()?;
+        // chats (tools): words from a live conversation are about the chat pages as they are now.
+        self.seen = super::chat_tools::note(&self.hub, &view, &pointed, None);
         Some(self.context(&view, &pointed))
     }
 

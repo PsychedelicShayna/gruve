@@ -1,5 +1,6 @@
 //! The conversation: what a person says goes to the assistant, and what the assistant says and paints comes back.
 
+pub mod chat_tools;
 mod draft;
 mod instant;
 mod live;
@@ -248,6 +249,8 @@ struct Conversation<C> {
     /// Such words came without what they are about: the surfaces in view and what was pointed at. It is told when it looks
     /// at the canvas or changes it.
     untold: Option<(Vec<String>, Vec<Pointed>)>,
+    /// chats (tools): the chat pages the person saw when they last spoke.
+    seen: chat_tools::Seen,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
@@ -272,6 +275,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             calls: 0,
             spoken: false,
             untold: None,
+            seen: chat_tools::Seen::default(),
         }
     }
 
@@ -304,7 +308,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         let started = async {
             let mut neopi = (self.connect)()?;
-            neopi.greet(&tools()).await?;
+            // chats (tools): its tools come after the two that are always there, and only with a feed.
+            let tools: Vec<Tool> = tools().into_iter().chain(chat_tools::tools(&self.hub.feeds())).collect();
+            neopi.greet(&tools).await?;
             anyhow::Ok(neopi)
         };
         match tokio::time::timeout(Duration::from_secs(60), started).await {
@@ -359,6 +365,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         let view = utterance.view.as_deref().unwrap_or_default();
         let message = format!("{}The person says: {}", self.context(view, &utterance.pointed), utterance.text.trim());
+        // chats (tools): a call about a chat acts on the pages as they are now, when the words arrive.
+        self.seen = chat_tools::note(&self.hub, view, &utterance.pointed, Some(utterance.text.trim()));
         if self.open == 0 {
             self.asked = self.hub.begin();
         }
@@ -377,6 +385,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
         for Pointed { surface, id, part } in pointed {
+            // chats (module): a row of a chat is a message, and no part of the thing it is painted for.
+            if let Some(row) = modules::chat::pointing(&stage, &self.hub.feeds(), surface, id, part.as_deref()) {
+                news.push(row);
+                continue;
+            }
             let thing = stage.surface(surface).and_then(|s| s.thing(id));
             let known = |thing: &&Thing| match part {
                 Some(part) => thing.props.get("values").is_some_and(|values| values.get(part).is_some()),
@@ -637,6 +650,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     None => Ok(context.unwrap_or_else(|| self.hub.look())),
                 }
             }
+            // chats (tools): refused there unless a feed was started.
+            _ if chat_tools::is(tool) => chat_tools::call(&self.hub, &self.seen, tool, arguments),
             _ => Err(format!("there is no tool `{tool}`")),
         }
     }

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
+use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance, chat_tools};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
 use crate::voice::{Ear, Sentence, Sound, Voice};
@@ -64,10 +64,15 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/edit", post(edit))
         .route("/look", get(look))
         .route("/say", post(say))
-        .route("/guide", get(async || modules::guide()))
+        .route("/guide", get(guide))
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
         .with_state(app)
+}
+
+/// chats (tools): the guide says nothing about chats unless a feed was started.
+async fn guide(State(app): State<Arc<App>>) -> String {
+    modules::guide() + &chat_tools::guide(&app.hub.feeds())
 }
 
 /// Refuses requests that another website made this browser send, and names that only pretend to be this machine.
