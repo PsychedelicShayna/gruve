@@ -57,6 +57,7 @@ pub struct Script {
     pub replies: VecDeque<Reply>,
     /// Every prompt that arrived.
     pub prompts: Vec<String>,
+    pub deliveries: Vec<String>,
     /// What the tool calls returned.
     pub answers: Vec<String>,
     pub programs: usize,
@@ -254,6 +255,11 @@ impl Program {
         let reply = {
             let mut script = self.script.lock().unwrap();
             let message = command["message"].as_str().unwrap().to_owned();
+            let mode = command["streamingBehavior"]
+                .as_str()
+                .or_else(|| command["type"].as_str())
+                .unwrap();
+            script.deliveries.push(mode.to_owned());
             script.prompts.push(message);
             script.replies.pop_front().expect("a prompt too many")
         };
@@ -289,6 +295,10 @@ impl Program {
     async fn obey(&mut self, command: &Value) -> bool {
         match command["type"].as_str().unwrap() {
             "prompt" => return self.take_prompt(command).await,
+            "abort_and_prompt" => {
+                self.end_turn("aborted", Value::Null).await;
+                return self.take_prompt(command).await;
+            }
             "host_tool_result" => {
                 let answer = command["result"]["content"][0]["text"].as_str().unwrap();
                 self.script.lock().unwrap().answers.push(answer.to_owned());

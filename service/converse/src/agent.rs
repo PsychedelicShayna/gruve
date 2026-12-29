@@ -52,6 +52,7 @@ pub enum Errand {
     Prompt {
         prompt: PromptId,
         body: Box<Prompting>,
+        capture_gap: bool,
         data_mark: String,
         target: Option<WindowAtStart>,
         image: Option<crate::wake::Image>,
@@ -132,16 +133,12 @@ impl Unfinished {
 /// Only a separate word at the start of the actual order controls dispatch.
 /// A model's proposed transcript repair can never turn a request into an abort.
 fn delivery_prefix(text: &str) -> Option<(Delivery, &str)> {
-    let text = text.trim_start();
-    let split = text.find(|c: char| c.is_whitespace() || ",:;.!?–—".contains(c))?;
-    let directive = text[..split].to_ascii_lowercase();
-    let body =
-        text[split..].trim_start_matches(|c: char| c.is_whitespace() || ",:;.!?–—".contains(c));
+    let (directive, body) = crate::wake::route(text)?;
     if body.is_empty() {
         return None;
     }
-    let delivery = match directive.as_str() {
-        "queue" | "q" | "cue" => Delivery::AfterTurn,
+    let delivery = match directive {
+        "queue" => Delivery::AfterTurn,
         "steer" => Delivery::Interrupt,
         "interrupt" => Delivery::AbortAndPrompt,
         _ => return None,
@@ -173,6 +170,7 @@ fn delivery_words_must_start_an_order_and_leave_a_request() {
         "Q: what changed",
         "queue, what changed",
         "Cue — what changed",
+        "Please queue what changed",
     ] {
         assert_eq!(
             delivery_prefix(raw),
@@ -190,7 +188,7 @@ fn delivery_words_must_start_an_order_and_leave_a_request() {
     for text in [
         "interrupt",
         "interruptions happen",
-        "please queue this",
+        "please do not queue this",
         "queue: ",
         "Q&A time",
     ] {
@@ -207,6 +205,7 @@ async fn run_errand(
         Errand::Prompt {
             prompt,
             mut body,
+            capture_gap,
             data_mark,
             target,
             image,
@@ -240,7 +239,10 @@ async fn run_errand(
                     cause: Some(cause),
                 });
             }
-            let message = render(&body, &surroundings);
+            let mut message = render(&body, &surroundings);
+            if capture_gap && let Some(end) = message.find("\n\n") {
+                message.insert_str(end, "\nprevious wake capture: interrupted locally, NOT SENT. It started no work. Check live jobs before reporting status. Do not infer an assignment from an earlier topic.");
+            }
             assistant
                 .prompt_with_image(
                     prompt,

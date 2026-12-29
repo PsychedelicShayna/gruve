@@ -259,6 +259,12 @@ fn left_button() -> u8 {
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Stop,
+    /// Give the floor to a named correction without stopping unrelated jobs.
+    YieldVoice,
+    /// A local status question after a capture which never reached the agent.
+    UnsentStatus {
+        resumable: bool,
+    },
     NeverMind,
     TryAgain,
     ThatWasForYou,

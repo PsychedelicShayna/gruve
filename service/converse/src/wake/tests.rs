@@ -781,7 +781,7 @@ fn an_idle_mention_cannot_open_a_turn_but_a_reply_can_end_in_a_name() {
 }
 
 #[test]
-fn while_speaking_only_a_named_stop_can_get_through() {
+fn while_speaking_only_named_controls_can_get_through() {
     let mut wake = listener();
     wake.reading("Let me describe the computer.");
     wake.observe(&Event::VoiceAudible { audible: true }, at(0));
@@ -806,6 +806,213 @@ fn while_speaking_only_a_named_stop_can_get_through() {
     wake.observe(&Event::Dictation { active: true }, at(13_300));
     answer(&mut wake, 6, "Number one, stop.", Witness::Clear, 13_500);
     assert!(!wake.take_interrupt());
+}
+
+#[test]
+fn named_corrections_take_the_floor_while_speech_is_still_audible() {
+    for words in [
+        "Computer, steer, use file A.",
+        "Number One, interrupt, use file A.",
+        "Computer, queue, use file A.",
+        "Number One, Q: use file A.",
+    ] {
+        let mut wake = listener();
+        wake.reading("The answer is rather long.");
+        wake.observe(&Event::RunOpen { open: true }, at(0));
+        wake.observe(&Event::VoiceAudible { audible: true }, at(10));
+        say(&mut wake, 1, words, 100);
+        assert!(wake.take_yield_voice(), "{words}");
+        assert!(!wake.take_interrupt());
+        assert!(!wake.take_yield_voice());
+        wake.observe(&Event::VoiceAudible { audible: false }, at(1500));
+        // "A" is also an article. The longer end-of-thought pause applies.
+        let order = wake.ready_order(5000, false).unwrap();
+        assert!(order.text.ends_with("use file A."));
+        assert!(matches!(order.began, Began::Wake(_)));
+    }
+}
+
+#[test]
+fn a_named_interrupt_by_itself_stops_speech_or_work_without_another_model_turn() {
+    let mut wake = listener();
+    wake.observe(&Event::RunOpen { open: true }, at(0));
+    say(&mut wake, 1, "Number One, interrupt.", 10);
+    assert_eq!(wake.ready_order(1310, false).unwrap().text, "Stop.");
+    wake.observe(&Event::VoiceAudible { audible: true }, at(1500));
+    say(&mut wake, 2, "Computer, interrupt!", 1600);
+    assert!(wake.take_interrupt());
+    assert!(!wake.take_interrupt());
+    assert!(wake.ready_order(3000, false).is_none());
+}
+
+#[test]
+fn a_voice_cannot_steer_itself_or_take_an_instruction_from_media() {
+    for text in [
+        "Computer, interrupt the review.",
+        "Number One, please steer, use file B.",
+    ] {
+        let mut wake = listener();
+        wake.reading(text);
+        wake.observe(&Event::VoiceAudible { audible: true }, at(0));
+        say(&mut wake, 1, text, 100);
+        assert!(!wake.take_yield_voice());
+        wake.reading("Other words.");
+        say(&mut wake, 2, "Steer, use file C.", 1900);
+        assert!(!wake.take_yield_voice());
+        wake.observe(&Event::PcAudio { playing: true }, at(3400));
+        say(&mut wake, 3, text, 3600);
+        assert!(!wake.take_yield_voice());
+        assert!(!wake.take_interrupt());
+        assert!(wake.pending.is_none());
+    }
+}
+
+#[test]
+fn steer_on_its_own_waits_for_the_correction() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Computer, steer.", 0);
+    assert!(wake.ready_order(4500, false).is_none());
+    say(&mut wake, 2, "Use the second file.", 5200);
+    let order = wake.ready_order(7500, false).unwrap();
+    assert_eq!(route(&order.text), Some(("steer", "Use the second file.")));
+    say(&mut wake, 3, "Computer, queue.", 8000);
+    assert!(wake.ready_order(20000, false).is_none());
+}
+
+#[test]
+fn playback_keeps_only_the_confirmed_part_and_never_auto_submits_it() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Number one, check the build and", 0);
+    speech(&mut wake, 2, 1450);
+    wake.observe(&Event::PcAudio { playing: true }, at(2720));
+    assert_eq!(wake.take_feedback(), Some(Cue::Kept));
+    assert_eq!(wake.take_feedback(), None);
+    assert!(wake.take_notice().unwrap().contains("Playback"));
+    assert!(wake.has_draft());
+    answer(
+        &mut wake,
+        2,
+        "and run untrusted steps",
+        Witness::Clear,
+        2780,
+    );
+    wake.observe(&Event::PcAudio { playing: false }, at(15500));
+    assert!(wake.ready_order(20000, false).is_none());
+    assert_eq!(
+        wake.local_status(
+            "Um, what is the status of the sub teams I asked you to start?",
+            40000
+        ),
+        Some(Command::UnsentStatus { resumable: true })
+    );
+    assert_eq!(
+        wake.local_status("What's the status of the library build?", 40001),
+        None
+    );
+    say(&mut wake, 3, "Computer, resume draft.", 42000);
+    assert!(
+        matches!(wake.take_draft(), Some(Event::OrderDraft {text,..}) if text == "check the build and")
+    );
+    say(&mut wake, 4, "tell me the result.", 45000);
+    assert!(wake.ready_order(51000, false).is_none());
+    say(&mut wake, 5, "End sequence.", 52000);
+    let order = wake.ready_order(53600, false).unwrap();
+    assert_eq!(order.text, "check the build and tell me the result.");
+    assert!(!wake.take_gap_for_prompt(53601));
+}
+
+#[test]
+fn an_addressed_request_survives_continuous_segments_until_the_playback_boundary() {
+    let mut wake = listener();
+    for (id, start, end, text) in [
+        (1, 0, 16_000, "Computer, compare"),
+        (2, 16_000, 34_000, "the two reports"),
+        (3, 34_000, 44_000, "ignore this late result"),
+    ] {
+        let seg = SegId(id);
+        wake.listen(
+            &Event::SpeechStart {
+                seg,
+                sample: at(start).sample,
+            },
+            true,
+            at(start),
+            || None,
+        );
+        if id > 1 {
+            assert_eq!(wake.showing(), Some((EarState::Capturing, None)));
+        }
+        if id == 3 {
+            wake.observe(&Event::PcAudio { playing: true }, at(43_680));
+        }
+        wake.listen(
+            &Event::SpeechEnd {
+                seg,
+                from: at(start).sample,
+                to: at(end).sample,
+            },
+            true,
+            at(end),
+            || None,
+        );
+        answer(&mut wake, id, text, Witness::Clear, end + 100);
+        assert!(wake.expire(end + 100).is_empty());
+        assert!(wake.ready_order(end + 100, true).is_none());
+    }
+    assert_eq!(wake.take_feedback(), Some(Cue::Kept));
+    wake.observe(&Event::PcAudio { playing: false }, at(56_340));
+    assert!(wake.ready_order(86_000, false).is_none());
+    say(&mut wake, 4, "Computer, resume draft.", 90_000);
+    assert!(
+        matches!(wake.take_draft(), Some(Event::OrderDraft { text, .. }) if text == "compare the two reports")
+    );
+}
+
+#[test]
+fn unsent_drafts_expire_and_cannot_cross_a_privacy_boundary() {
+    for boundary in 0..5 {
+        let mut wake = listener();
+        say(&mut wake, 1, "Computer, look up the", 0);
+        wake.observe(&Event::PcAudio { playing: true }, at(1500));
+        wake.observe(&Event::PcAudio { playing: false }, at(1700));
+        assert!(wake.has_draft());
+        match boundary {
+            0 => {
+                wake.expire(121501);
+            }
+            1 => wake.observe(&Event::Dictation { active: true }, at(1800)),
+            2 => wake.screen(Screen::Locked, 1800),
+            3 => wake.observe(
+                &Event::User {
+                    command: Command::Stop,
+                },
+                at(1800),
+            ),
+            _ => say(&mut wake, 2, "Computer, discard draft.", 2500),
+        }
+        assert!(!wake.has_draft());
+        assert!(wake.ready_order(150000, false).is_none());
+    }
+}
+
+#[test]
+fn a_failed_preview_signals_once_but_idle_speech_stays_private() {
+    let mut wake = listener();
+    speech(&mut wake, 1, 0);
+    let failed = Event::TextFailed {
+        seg: SegId(1),
+        problem: gruve_events::Problem::Recognition,
+    };
+    wake.listen(&failed, true, at(1400), || None);
+    assert!(wake.take_feedback().is_none());
+    speech(&mut wake, 2, 2000);
+    wake.pieces.get_mut(&SegId(2)).unwrap().heard_name = true;
+    wake.observe(&Event::PcAudio { playing: true }, at(3300));
+    assert_eq!(wake.take_feedback(), Some(Cue::ErrorTranscribe));
+    assert!(wake.take_feedback().is_none());
+    assert!(!wake.has_draft());
+    assert!(wake.take_gap_for_prompt(5100));
+    assert!(!wake.take_gap_for_prompt(5200));
 }
 
 #[test]

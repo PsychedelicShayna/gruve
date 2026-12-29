@@ -23,6 +23,8 @@ const REPLY: &str = "Their reply, if any, arrives as your next message.";
 struct Passage {
     text: String,
     purpose: Purpose,
+    /// A local status check has no assistant turn to notify on failure.
+    local: bool,
     /// What it is about, for the news of its end.
     origin: Origin,
 }
@@ -209,7 +211,18 @@ impl Machine {
         self.mouth.waiting.push_back(Passage {
             text,
             purpose,
+            local: false,
             origin: self.turn.find_origin(),
+        });
+    }
+
+    pub(crate) fn say_local_status(&mut self, text: &str) {
+        self.open_run();
+        self.mouth.waiting.push_back(Passage {
+            text: text.to_owned(),
+            purpose: Purpose::Answer,
+            local: true,
+            origin: Origin::default(),
         });
     }
 
@@ -464,9 +477,11 @@ impl Machine {
         if waiting.any(|it| it.purpose == Purpose::Question) {
             self.held_seq = self.seq;
         }
+        let mut inform_agent = !failed.words.local;
         let mut origin = failed.words.origin;
         let mut unheard = vec![failed.words.text];
         for words in std::mem::take(&mut self.mouth.waiting) {
+            inform_agent |= !words.local;
             origin.join(&words.origin);
             unheard.push(words.text);
         }
@@ -481,7 +496,9 @@ impl Machine {
             unheard.join("\n")
         );
         self.complain(Cue::ErrorAction, problem, text, None);
-        self.tell(News::SpeechFailed, &origin);
+        if inform_agent {
+            self.tell(News::SpeechFailed, &origin);
+        }
     }
 
     /// The whole matter is over, and the assistant need not know where the speech was.

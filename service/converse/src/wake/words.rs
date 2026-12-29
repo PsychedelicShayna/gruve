@@ -26,6 +26,24 @@ pub(super) fn after(mut text: &str, count: usize) -> &str {
     text.trim_start_matches(|c: char| c.is_whitespace() || ",.!?:;…—–".contains(c))
 }
 
+/// A complete, separate word at the front. Preserve the rest exactly, including
+/// negation, case and shell punctuation. "Q&A" is not a queue request.
+pub(crate) fn route(text: &str) -> Option<(&'static str, &str)> {
+    let split = |c: char| c.is_whitespace() || ",:;.!?…–—".contains(c);
+    let mut text = text.trim_start();
+    if text.split(split).next()?.eq_ignore_ascii_case("please") {
+        text = text[6..].trim_start_matches(split);
+    }
+    let first = text.split(split).next()?;
+    let kind = match first.to_ascii_lowercase().as_str() {
+        "interrupt" => "interrupt",
+        "steer" => "steer",
+        "queue" | "cue" | "q" => "queue",
+        _ => return None,
+    };
+    Some((kind, text[first.len()..].trim_start_matches(split)))
+}
+
 pub(super) fn address(text: &str) -> Option<(Phrase, &str)> {
     let (mut first, mut rest) = next(text);
     for _ in 0..3 {
@@ -154,7 +172,7 @@ pub(super) fn final_address(text: &str, replying: bool) -> Option<(Phrase, &str)
     let words = plain(request);
     let interruption = matches!(
         words.as_str(),
-        "stop" | "please stop" | "cancel" | "stop talking" | "stop speaking"
+        "stop" | "please stop" | "cancel" | "stop talking" | "stop speaking" | "interrupt"
     );
     let question = replying
         && matches!(

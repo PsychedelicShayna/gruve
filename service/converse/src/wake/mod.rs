@@ -4,16 +4,20 @@
 pub(crate) mod check;
 mod glance;
 mod knock;
+mod recovery;
 mod sequence;
 #[cfg(test)]
 mod tests;
 mod words;
+pub(crate) use words::route;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gruve_events::{AskId, Began, Command, EarState, Ending, Event, SegId, State, Window, Witness};
+use gruve_events::{
+    AskId, Began, Command, Cue, EarState, Ending, Event, SegId, State, Window, Witness,
+};
 use gruve_session::Screen;
 use gruve_steps::WindowAtStart;
 
@@ -88,7 +92,9 @@ pub struct HandsFree {
     pub playing: Option<bool>,
     pub speaking: bool,
     echo_stop: bool,
+    echo_route: bool,
     interrupt: bool,
+    yield_voice: bool,
     quiet_after: u64,
     busy: bool,
     holding_result: bool,
@@ -97,6 +103,8 @@ pub struct HandsFree {
     pending: Option<Order>,
     sequence: Option<Mode>,
     notice: Option<&'static str>,
+    feedback: Option<Cue>,
+    gap: Option<recovery::Gap>,
     reply: Option<Reply>,
     after_voice: Option<Window>,
     cue: bool,
@@ -120,6 +128,7 @@ impl HandsFree {
         }
         self.screen = screen;
         self.cancel();
+        self.clear_gap();
         self.quiet_after = now + TAIL_MS;
     }
 
@@ -127,6 +136,7 @@ impl HandsFree {
         self.pending = None;
         self.knock = None;
         self.interrupt = false;
+        self.yield_voice = false;
         self.sequence = None;
         self.notice = None;
         self.reply = None;
@@ -144,9 +154,17 @@ impl HandsFree {
         }
     }
 
-    /// Keep the confirmed part of an explicit sequence, never a guess or
-    /// an automatic step across a gap. Privacy boundaries still cancel it.
-    fn missed_piece(&mut self, now: u64) {
+    pub fn acknowledged(&self) -> bool {
+        self.pending.is_some() || self.pieces.values().any(|p| p.heard_name && !p.blocked)
+    }
+
+    /// A sequence already requires a spoken end marker. A normal order
+    /// needs a separate, named resumption after any gap in recognition.
+    fn missed_piece(&mut self, now: u64, reason: &'static str, heard_name: bool) {
+        if self.sequence.is_none() && (heard_name || self.acknowledged()) {
+            self.interrupted(now, reason);
+            return;
+        }
         let held = self
             .pending
             .take()
@@ -158,6 +176,7 @@ impl HandsFree {
             order.due = now + sequence::PAUSE_MS;
             self.pending = Some(order);
             self.sequence = Some(Mode::Together);
+            self.feedback = Some(Cue::Kept);
             self.notice =
                 Some("Kept the earlier steps. Repeat the last part, then say “end sequence”.");
         }
@@ -197,14 +216,21 @@ impl HandsFree {
         match event {
             Event::MicDown { .. } => {
                 self.ready = false;
-                self.cancel();
+                self.missed_piece(now, "Microphone disconnected. Request not sent.", false);
             }
             Event::PcAudio { playing } => {
                 self.playing = Some(*playing);
                 if *playing {
-                    self.missed_piece(now);
+                    self.missed_piece(
+                        now,
+                        "Playback interrupted listening. Request not sent.",
+                        false,
+                    );
                 } else if self.ready {
                     self.quiet_after = now + TAIL_MS;
+                    if self.has_draft() {
+                        self.notice = Some("Playback ended. Earlier words are still unsent.");
+                    }
                 }
             }
             Event::Dictation { active } => {
@@ -214,6 +240,7 @@ impl HandsFree {
                     Ordering::Release,
                 );
                 self.cancel();
+                self.clear_gap();
                 self.quiet_after = now + TAIL_MS;
             }
             Event::VoiceAudible { audible } => {
@@ -231,7 +258,11 @@ impl HandsFree {
                         if self.pending.is_some() {
                             self.sequence = Some(Mode::Together);
                         }
-                        self.missed_piece(now);
+                        self.missed_piece(
+                            now,
+                            "Voice playback interrupted listening. Request not sent.",
+                            false,
+                        );
                     }
                     if keep_sequence {
                         self.sequence = Some(Mode::Each);
@@ -249,12 +280,15 @@ impl HandsFree {
             Event::Typed { .. }
             | Event::KeyTalk { down: true }
             | Event::User {
-                command: Command::Stop,
+                command: Command::Stop | Command::Fresh,
             }
             | Event::UttEnded {
                 ending: Ending::Command(_),
                 ..
-            } => self.cancel(),
+            } => {
+                self.cancel();
+                self.clear_gap();
+            }
             Event::RunOpen { open } => self.busy = *open,
             Event::Held { report } => {
                 self.holding_result = report.as_ref().is_some_and(|r| r.state == State::Holding);
@@ -334,16 +368,27 @@ impl HandsFree {
             }
             EarState::Off => "Waiting for the local listener.",
             _ if self.dictating => "Wake words paused during dictation.",
-            _ if self.speaking => "Speaking. Say “Number One, stop” to interrupt.",
+            _ if self.speaking => {
+                "Speaking. Say “Computer, steer…” to correct me or “Computer, interrupt” to stop."
+            }
             _ if !self.ready => "Waiting for microphone audio.",
             _ if self.loading => "Loading local speech recognition.",
             _ if self.decoder_failed => {
                 "Local speech recognition failed to load. Restart the listener."
             }
             _ if self.playing.is_none() => "Wake words paused until playback can be checked.",
+            _ if self.playing == Some(true) && self.has_draft() => {
+                "Playback interrupted the request. Pause audio, then say “Computer, resume draft”."
+            }
             _ if self.playing == Some(true) => "Wake words paused during playback.",
             _ if self.sequence == Some(Mode::Together) => Mode::Together.status(),
             _ if self.sequence == Some(Mode::Each) => Mode::Each.status(),
+            EarState::Asleep if self.has_draft() => {
+                "Not sent. Say “Computer, resume draft” or give a new order."
+            }
+            EarState::Asleep if self.busy => {
+                "Working. Say “Computer, steer…” or “Computer, interrupt…”."
+            }
             EarState::Asleep => "Listening locally for “Number One” or “Computer”.",
             EarState::OpenShort => "Listening for a short follow-up such as “explain”.",
             EarState::OpenLong => "Listening for your answer.",
@@ -358,7 +403,10 @@ impl HandsFree {
             return None;
         }
         if let Some(pending) = &self.pending {
-            return Some((EarState::Capturing, Some(pending.due)));
+            // The deadline is for silence. A second segment may still be
+            // arriving or waiting for its final local recognition.
+            let active = self.pieces.values().any(|p| !p.blocked);
+            return Some((EarState::Capturing, (!active).then_some(pending.due)));
         }
         if self.pieces.values().any(|p| p.heard_name) {
             return Some((EarState::Capturing, None));
@@ -479,7 +527,12 @@ impl HandsFree {
         self.notice.take()
     }
 
-    /// Only an explicit request to collect instructions can show an unsent draft.
+    pub fn recovery_hint(&self) -> Option<String> {
+        self.has_draft()
+            .then(|| "Computer, resume draft".to_owned())
+    }
+
+    /// Only a requested sequence or explicit draft resumption shows unsent words.
     pub fn take_draft(&mut self) -> Option<Event> {
         let order = self.pending.as_mut()?;
         (self.sequence == Some(Mode::Together) && std::mem::take(&mut order.changed)).then(|| {
@@ -490,10 +543,17 @@ impl HandsFree {
         })
     }
 
-    /// Only a named stop is allowed through while the assistant is speaking.
-    /// Do not interrupt an explanation that actually quotes that command.
+    /// Exclude commands that the assistant is reading aloud.
     pub fn reading(&mut self, text: &str) {
         let text = words::plain(text);
+        self.echo_route = ["number one", "number 1", "no 1", "computer"]
+            .iter()
+            .any(|name| {
+                text.match_indices(name).any(|(at, found)| {
+                    let after = text[at + found.len()..].trim_start();
+                    words::route(after).is_some() || text[..at].trim_end().ends_with("interrupt")
+                })
+            });
         self.echo_stop = ["number one", "number 1", "no 1", "computer"]
             .iter()
             .any(|name| {
@@ -514,6 +574,10 @@ impl HandsFree {
         std::mem::take(&mut self.interrupt)
     }
 
+    pub fn take_yield_voice(&mut self) -> bool {
+        std::mem::take(&mut self.yield_voice)
+    }
+
     /// Returns true if this piece belongs to the private, hands-free path.
     /// A piece is assigned once at onset. Manual talk has its own recording.
     pub fn listen(
@@ -529,6 +593,11 @@ impl HandsFree {
         match event {
             Event::SpeechStart { seg, sample } if asleep => {
                 let blocked = self.blocked(at.mono_ms);
+                let interrupt_only = self.speaking
+                    && !self.paused()
+                    && self.listener_ready()
+                    && !self.dictating
+                    && self.playing == Some(false);
                 let reply = self.reply.filter(|r| r.until > at.mono_ms).map(|r| r.kind);
                 self.pieces.insert(
                     *seg,
@@ -537,16 +606,15 @@ impl HandsFree {
                         end: None,
                         began_ms: at.mono_ms,
                         blocked,
-                        interrupt_only: self.speaking
-                            && !self.echo_stop
-                            && !self.paused()
-                            && self.ready
-                            && !self.dictating
-                            && self.playing == Some(false),
+                        interrupt_only,
                         checked: false,
                         heard_name: false,
                         reply,
-                        target: if blocked { None } else { look() },
+                        target: if !blocked || interrupt_only {
+                            look()
+                        } else {
+                            None
+                        },
                         visual_probe: false,
                         glance: None,
                     },
@@ -576,19 +644,31 @@ impl HandsFree {
                 // Admission was fixed at onset and is revoked by cancel().
                 if piece.interrupt_only
                     && !self.paused()
-                    && !self.echo_stop
                     && asleep
                     && piece.end.is_some()
                     && *witness == Witness::Clear
                     && !self.dictating
                     && self.playing == Some(false)
                     && let Some((_, order)) = words::final_address(text, false)
-                    && matches!(
-                        words::plain(order).as_str(),
-                        "stop" | "please stop" | "stop talking" | "stop speaking" | "cancel"
-                    )
                 {
-                    self.interrupt = true;
+                    let plain = words::plain(order);
+                    if !self.echo_stop
+                        && matches!(
+                            plain.as_str(),
+                            "stop" | "please stop" | "stop talking" | "stop speaking" | "cancel"
+                        )
+                    {
+                        self.interrupt = true;
+                    } else if !self.echo_route && words::route(order).is_some() {
+                        if matches!(plain.as_str(), "interrupt" | "please interrupt") {
+                            self.interrupt = true;
+                        } else {
+                            self.after_voice = None;
+                            self.accept(piece, text, at);
+                            self.yield_voice = self.speaking;
+                        }
+                    }
+                    return true;
                 }
                 if asleep && self.clear(&piece, at.mono_ms, *witness) {
                     if !piece.heard_name
@@ -597,9 +677,18 @@ impl HandsFree {
                     {
                         self.final_wake = Some(Self::wake_event(*seg, phrase, piece.from));
                     }
+                    let provisional = piece.heard_name;
                     self.accept(piece, text, at);
+                    if provisional && self.pending.is_none() && self.notice.is_none() {
+                        self.notice = Some("Wake name not confirmed. Nothing sent.");
+                        self.feedback = Some(Cue::Closed);
+                    }
                 } else if !piece.blocked && asleep && !self.blocked(at.mono_ms) {
-                    self.missed_piece(at.mono_ms);
+                    self.missed_piece(
+                        at.mono_ms,
+                        "Unclear audio. Request not sent.",
+                        piece.heard_name,
+                    );
                 }
             }
             Event::TextFailed { seg, .. } => {
@@ -607,7 +696,11 @@ impl HandsFree {
                     return false;
                 };
                 if !piece.blocked {
-                    self.missed_piece(at.mono_ms);
+                    self.missed_piece(
+                        at.mono_ms,
+                        "Recognition failed. Request not sent.",
+                        piece.heard_name,
+                    );
                 }
             }
             _ => return false,
@@ -636,10 +729,12 @@ impl HandsFree {
                 | "never mind"
                 | "go to sleep"
         );
-        if cancel
+        let interrupt = matches!(words.as_str(), "interrupt" | "please interrupt");
+        if (cancel || interrupt)
             && (call.is_some() || self.busy || self.pending.is_some() || piece.reply.is_some())
         {
             self.cancel();
+            self.clear_gap();
             self.pending = Some(Order {
                 began: call.map_or(Began::Window(Window::Short), |(name, _)| Began::Wake(name)),
                 from: piece.from,
@@ -650,6 +745,9 @@ impl HandsFree {
                 changed: false,
                 due: at.mono_ms,
             });
+            return;
+        }
+        if call.is_some() && self.pending.is_none() && self.draft_control(&words, at.mono_ms) {
             return;
         }
         if let Some(order) = &self.pending {
@@ -742,7 +840,7 @@ impl HandsFree {
             return;
         }
         if pending.text.len() + order.len() > MAX_TRANSCRIPT {
-            self.cancel();
+            self.interrupted(at.mono_ms, "Request too long. Nothing sent.");
             return;
         }
         if self.sequence.is_some() {
@@ -754,6 +852,13 @@ impl HandsFree {
         }
         pending.image = None;
         pending.text.push_str(order);
+        if self.sequence.is_none()
+            && words::route(&pending.text).is_some_and(|(_, rest)| rest.is_empty())
+        {
+            pending.due = at.mono_ms + CALL_MS;
+            self.notice = Some("Listening for the rest of your instruction.");
+            return;
+        }
         let words = words::plain(&pending.text);
         // The detector can split a single reply at a pause. A permitted opening
         // must not admit unrelated speech before the silence timer fires.
@@ -794,18 +899,21 @@ impl HandsFree {
     /// The listener splits continuous speech at 20 seconds. Retire missing
     /// replies in both maps so even a much later answer remains private.
     pub fn expire(&mut self, now: u64) -> Vec<SegId> {
+        self.expire_gap(now);
         let mut stale = Vec::new();
         let mut interrupted = false;
+        let mut heard_name = false;
         self.pieces.retain(|seg, piece| {
             if piece.began_ms + 35_000 >= now {
                 return true;
             }
             stale.push(*seg);
             interrupted |= !piece.blocked;
+            heard_name |= piece.heard_name && !piece.blocked;
             false
         });
         if interrupted {
-            self.missed_piece(now);
+            self.missed_piece(now, "Recognition timed out. Request not sent.", heard_name);
         }
         stale
     }
@@ -823,6 +931,7 @@ impl HandsFree {
         {
             self.cancel();
             self.notice = Some("Sequence timed out. Nothing pending was sent.");
+            self.feedback = Some(Cue::Closed);
         }
         if in_speech || self.pieces.values().any(|p| !p.blocked) || self.blocked(now) {
             return None;
@@ -832,11 +941,22 @@ impl HandsFree {
             if mode == Mode::Together || !sequence::independent(&words::plain(&order.text)) {
                 self.cancel();
                 self.notice = Some("Sequence timed out. Nothing pending was sent.");
+                self.feedback = Some(Cue::Closed);
                 return None;
             }
             self.reply = Some(Reply::new(Window::Long, now));
         }
-        (!order.text.is_empty()).then_some(order)
+        if order.text.is_empty()
+            || words::route(&order.text).is_some_and(|(_, rest)| rest.is_empty())
+        {
+            if self.notice != Some("Sequence ended.") {
+                self.notice = Some("Listening ended without an instruction. Nothing sent.");
+                self.feedback = Some(Cue::Closed);
+            }
+            None
+        } else {
+            Some(order)
+        }
     }
 }
 

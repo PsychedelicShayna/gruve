@@ -266,6 +266,16 @@ impl Machine {
     pub(crate) fn obey(&mut self, command: Command) {
         match command {
             Command::Stop => self.stop_everything(),
+            Command::YieldVoice => self.forget_speech(),
+            Command::UnsentStatus { resumable } => {
+                let answer = if resumable {
+                    "That request was interrupted before I could send it. Say “Computer, resume draft” to continue."
+                } else {
+                    "That request was interrupted before I could send it. Please repeat it with a wake name."
+                };
+                self.notify(answer);
+                self.say_local_status(answer);
+            }
             Command::Compact => self.compact(),
             Command::NeverMind => self.never_mind(),
             Command::TryAgain => self.try_again(),

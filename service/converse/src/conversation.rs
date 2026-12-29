@@ -97,6 +97,9 @@ pub struct Conversation {
     is_listener_problem_told: bool,
     speaker: Speaker,
     players: Option<Box<dyn Players>>,
+    /// The speaker yielded to a voice correction. Resuming media now would
+    /// invalidate the very utterance that interrupted it.
+    resume_after_capture: bool,
     journal: Journal,
     stream: Stream,
     timers: Timers,
@@ -167,6 +170,7 @@ impl Conversation {
             is_listener_problem_told: false,
             speaker,
             players,
+            resume_after_capture: false,
             journal,
             stream: Stream::new(last_seq),
             timers: Timers::default(),
@@ -480,9 +484,12 @@ impl Conversation {
                         }
                         Prompting::News(_) => (None, None),
                     };
+                    let capture_gap = matches!(body, Prompting::Order(_))
+                        && self.wake.take_gap_for_prompt(from.mono_ms);
                     self.agent.send(Errand::Prompt {
                         prompt,
                         body: Box::new(body),
+                        capture_gap,
                         data_mark,
                         target,
                         image,
@@ -523,7 +530,11 @@ impl Conversation {
                 let known = self.repairs.begin(utt, raw, cause);
                 self.answer_all(known.map(|event| (event, cause)));
             }
+            Effect::ResumeMedia if self.wake.acknowledged() => {
+                self.resume_after_capture = true;
+            }
             Effect::PauseMedia | Effect::ResumeMedia => {
+                self.resume_after_capture = false;
                 if let Some(players) = &self.players {
                     players.carry_out(&effect);
                 }
@@ -676,6 +687,14 @@ impl Conversation {
                 None,
             );
         }
+        if self.wake.take_yield_voice() {
+            self.take(
+                Event::User {
+                    command: Command::YieldVoice,
+                },
+                None,
+            );
+        }
         if let Some(event) = self.wake.take_wake_event() {
             self.show_live(event, now);
         }
@@ -689,18 +708,22 @@ impl Conversation {
             .wake
             .ready_order(now.mono_ms, self.hearing.find_going_on().is_some())
         {
-            self.original = order.target;
-            self.next_image = order.image;
-            self.take(
-                Event::Addressed {
-                    began: order.began,
-                    text: order.text,
-                    from: order.from,
-                },
-                None,
-            );
-            self.original = None;
-            self.next_image = None;
+            if let Some(command) = self.wake.local_status(&order.text, now.mono_ms) {
+                self.take(Event::User { command }, None);
+            } else {
+                self.original = order.target;
+                self.next_image = order.image;
+                self.take(
+                    Event::Addressed {
+                        began: order.began,
+                        text: order.text,
+                        from: order.from,
+                    },
+                    None,
+                );
+                self.original = None;
+                self.next_image = None;
+            }
         }
         if let Some(draft) = self.wake.take_draft() {
             self.show_live(draft, now);
@@ -709,12 +732,15 @@ impl Conversation {
             self.publish(
                 Event::Notice {
                     text: text.into(),
-                    hint: None,
+                    hint: self.wake.recovery_hint(),
                     problem: None,
                 },
                 None,
                 now,
             );
+        }
+        if let Some(cue) = self.wake.take_feedback() {
+            self.play(cue, 0, self.stream.last_seq());
         }
         let showing = self.wake.showing();
         if self.shown != showing {
@@ -962,6 +988,12 @@ impl Conversation {
                 }
             }
             self.service_wake();
+            if self.resume_after_capture && !self.wake.acknowledged() {
+                self.resume_after_capture = false;
+                if let Some(players) = &self.players {
+                    players.carry_out(&Effect::ResumeMedia);
+                }
+            }
         }
         if let Some(players) = &self.players {
             players.carry_out(&Effect::ResumeMedia);
