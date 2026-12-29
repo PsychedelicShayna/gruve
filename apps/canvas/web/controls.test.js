@@ -1,0 +1,413 @@
+// The settings sheet on a page that only pretends to be one.
+import { afterAll, beforeEach, expect, test } from 'bun:test';
+
+let timers = [], layers = [];
+const listeners = {}, stored = new Map();
+function element(tag = '') {
+  const on = {}, classes = new Set(), attributes = new Map();
+  const node = {
+    tagName: tag.toUpperCase(), children: [], textContent: '', value: '', hidden: false, disabled: false, parent: null,
+    classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c), toggle: (c, to) => (to ?? !classes.has(c) ? classes.add(c) : classes.delete(c)) },
+    setAttribute: (name, value) => { attributes.set(name, value); if (name === 'class') value.split(' ').forEach(c => classes.add(c)); },
+    getAttribute: name => attributes.get(name) ?? null,
+    removeAttribute: name => attributes.delete(name),
+    get parentNode() { return node.parent; },
+    addEventListener: (name, act) => { (on[name] ??= []).push(act); },
+    tell: (name, event = {}) => (on[name] || []).forEach(act => act({ target: node, preventDefault() {}, stopPropagation() {}, ...event })),
+    append(...more) { for (const child of more) { child.parent = node; node.children.push(child); } },
+    replaceChildren(...more) { node.children = []; node.append(...more); },
+    insertBefore(child) { node.append(child); },
+    contains: other => { for (let at = other; at; at = at.parent) if (at === node) return true; return false; },
+    closest: selector => { for (let at = node; at; at = at.parent) if (selector === '[hidden]' ? at.hidden : selector === '[data-keeps-focus]' && at.getAttribute?.('data-keeps-focus') !== null) return at; return null; },
+    querySelectorAll: () => all(node).filter(n => ['BUTTON', 'INPUT'].includes(n.tagName) && !n.disabled && n.getAttribute('tabindex') !== '-1'),
+    focus() { document.activeElement = node; },
+    blur() { document.activeElement = document.body; node.tell('blur'); },
+  };
+  return node;
+}
+const all = node => node.children.flatMap(child => [child, ...all(child)]);
+const elements = {};
+const $ = id => (elements[id] ??= element('div'));
+const find = (root, test) => all(root).find(test);
+
+// Other files' tests wait with the real clock, so it is given back when these are done.
+const clock = globalThis.setTimeout;
+afterAll(() => { globalThis.setTimeout = clock; });
+
+Object.assign(globalThis, {
+  document: { querySelectorAll: () => layers, getElementById: $, createElement: element, createElementNS: (_, tag) => element(tag), body: element('body'), activeElement: null, visibilityState: 'visible' },
+  localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) },
+  addEventListener: (name, act) => { listeners[name] = act; },
+  setTimeout: act => timers.push(act),
+});
+
+const { controls, note, when, STOPS } = await import('./controls.js');
+let sent = [], accepts = true, noticed = [], held = 0;
+controls.start({ send: message => accepts && Boolean(sent.push(message)), notice: text => noticed.push(text), hold: () => held++ });
+const [dock, sheet] = document.body.children, [scroller] = sheet.children;
+const words = $('words');
+const key = event => { let stopped = false; listeners.keydown({ preventDefault() {}, stopImmediatePropagation() { stopped = true; }, ...event }); return stopped; };
+
+const option = (applies, more = {}) => ({ applies, from: 'default', flag: '--port N', command: '--port 8790', ...more });
+const settings = (more = {}) => ({
+  type: 'settings',
+  values: { port: 8790, thinking: 'low', quiet: false },
+  capabilities: { saves: true, file: 'settings.json', options: { port: option('next-start'), thinking: option('next-start', { choices: ['low', 'high'] }), quiet: option('live'), file: option('fixed') } },
+  ...more,
+});
+
+beforeEach(() => {
+  controls.close();
+  [sent, accepts, noticed, timers, layers, held] = [[], true, [], [], [], 0];
+  document.activeElement = words;
+  controls.hear(settings());
+});
+
+test('the line under a setting says when a change of it counts', () => {
+  expect(note(option('live'), 1, true)).toBe('');
+  expect(note(option('fixed', { from: 'command-line' }), 'a', true)).toBe('');
+  expect(note(option('next-start'), 8790, true)).toBe('');
+  expect([when(option('next-start')), when(option('live')), when(option('fixed'))]).toEqual(['next start', '', '']);
+  expect(note(option('next-start', { next: 9000 }), 8790, true)).toBe('Running now: 8790.');
+  expect(note(option('next-start', { from: 'command-line', next: 9000 }), 9100, true)).toBe('Set on the command line for this run: 9100. Your choice applies from the next start without it.');
+  expect(note(option('next-start', { from: 'command-line' }), null, false)).toBe('Set on the command line for this run: none.');
+  expect(note(option('next-start'), 8790, false)).toBe('Nothing is saved in this run, so this is set on the command line.');
+  expect(note(option('live', { from: 'command-line' }), 1, true)).toContain('applies at once');
+});
+
+test('sections come in their order and are built at the first opening only', () => {
+  const mounted = [];
+  controls.section({ id: 'late', title: 'Late', order: 800, mount: () => { mounted.push('late'); } });
+  controls.section({ id: 'b', title: 'B', order: 100, mount: () => { mounted.push('b'); } });
+  controls.section({ id: 'a', title: 'A', order: 100, mount: () => { mounted.push('a'); return state => mounted.push(state.values.port); } });
+  expect(mounted).toEqual([]);
+  controls.open();
+  expect(scroller.children.map(section => section.getAttribute('data-section'))).toEqual(['a', 'b', 'late']);
+  expect(mounted).toEqual(['late', 'b', 'a', 8790].sort((x, y) => ['a', 'b', 'late', 8790].indexOf(x) - ['a', 'b', 'late', 8790].indexOf(y)));
+  controls.close();
+  controls.open();
+  expect(mounted.filter(name => name === 'a')).toHaveLength(1);
+  // A section that comes while the sheet is open is there at once.
+  controls.section({ id: 'now', title: 'Now', order: 50, mount: () => { mounted.push('now'); } });
+  expect(scroller.children[0].getAttribute('data-section')).toBe('now');
+});
+
+test('a change is answered to whoever asked, and nobody else', async () => {
+  const first = controls.configure({ port: 9000 });
+  const second = controls.configure({ port: 'many' });
+  expect(sent.map(({ type, patch }) => [type, patch.port])).toEqual([['configure', 9000], ['configure', 'many']]);
+  let done = null;
+  first.then(state => { done = state; });
+  // What another window changed is not the answer.
+  controls.hear(settings());
+  await null;
+  expect(done).toBe(null);
+  controls.hear(settings({ reply: sent[0].id, values: { port: 8790, thinking: 'high' } }));
+  expect((await first).values.thinking).toBe('high');
+  controls.hear({ type: 'settings', reply: sent[1].id, error: { key: 'port', text: 'A port is a number.' } });
+  expect(await second.catch(problem => problem)).toEqual({ key: 'port', text: 'A port is a number.' });
+  // A refusal changes nothing that is known.
+  expect(controls.settings.values.thinking).toBe('high');
+  accepts = false;
+  expect((await controls.configure({ port: 1 }).catch(problem => problem)).text).toBe('The canvas is not running.');
+  expect(controls.hear({ type: 'stage' })).toBe(false);
+});
+
+test('a row shows what the server says and asks it for every change', async () => {
+  let rows;
+  controls.section({ id: 'rows', title: 'Rows', order: 1, mount(body, { field }) {
+    rows = [field({ kind: 'choice', label: 'Thinking', key: 'thinking', options: [{ value: 'high', label: 'High' }] }), field({ kind: 'text', label: 'Port', key: 'port' }), field({ kind: 'toggle', label: 'Quiet', key: 'quiet' }), field({ kind: 'info', label: 'File', key: 'file', empty: 'Nothing is saved' }), field({ kind: 'text', label: 'Gone', key: 'gone' })];
+    body.append(...rows);
+    return state => rows.forEach(row => row.show(state));
+  } });
+  controls.open();
+  const [thinking, port, quiet, file, gone] = rows;
+  const part = (row, name) => find(row, node => node.classList.contains(name));
+  const pills = part(thinking, 'controls-pills').children;
+  expect(pills.map(pill => [pill.textContent, pill.getAttribute('aria-checked'), pill.getAttribute('tabindex')])).toEqual([['low', 'true', '0'], ['High', 'false', '-1']]);
+  expect(part(file, 'controls-value').textContent).toBe('Nothing is saved');
+  expect(part(file, 'controls-chip').textContent).toBe('--port N');
+  expect(part(quiet, 'controls-chip').hidden).toBe(true);
+  expect(gone.hidden).toBe(true);
+  // The choice does not move before the server has answered, and then shows what will run next.
+  pills[1].tell('click');
+  expect(pills[1].getAttribute('aria-checked')).toBe('false');
+  const answer = settings({ reply: sent[0].id });
+  answer.capabilities.options.thinking.next = 'high';
+  controls.hear(answer);
+  expect(pills[1].getAttribute('aria-checked')).toBe('true');
+  expect(part(thinking, 'controls-note').textContent).toBe('Running now: low.');
+  // A refusal stands under its row.
+  const input = part(port, 'controls-text');
+  input.value = 'many';
+  input.tell('keydown', { key: 'Enter' });
+  expect(sent[1].patch).toEqual({ port: 'many' });
+  controls.hear({ type: 'settings', reply: sent[1].id, error: { key: 'port', text: 'A port is a number.' } });
+  await null; await null;
+  expect(part(port, 'controls-error').textContent).toBe('A port is a number.');
+  input.value = '';
+  input.tell('change');
+  expect(sent[2].patch).toEqual({ port: null });
+  part(quiet, 'controls-switch').tell('click');
+  expect(sent[3].patch).toEqual({ quiet: true });
+  // Without a place to save, a setting of the next start cannot be chosen.
+  const unsaved = settings();
+  unsaved.capabilities.saves = false;
+  controls.hear(unsaved);
+  expect([pills[0].disabled, input.disabled, part(quiet, 'controls-switch').disabled]).toEqual([true, true, false]);
+});
+
+test('the dock has the one button that opens the sheet, and more can join it', () => {
+  const [opener] = dock.children;
+  expect([opener.getAttribute('data-action'), opener.getAttribute('aria-pressed'), opener.getAttribute('aria-label')]).toEqual(['settings', 'false', 'Settings']);
+  opener.tell('click');
+  expect([controls.isOpen, sheet.classList.contains('on'), opener.getAttribute('aria-pressed')]).toEqual([true, true, 'true']);
+  // The focus stays in the words, so that dictation goes on.
+  expect(document.activeElement).toBe(words);
+  opener.tell('click');
+  expect(controls.isOpen).toBe(false);
+  let muted = false, ran = 0;
+  const mute = controls.action({ id: 'mute', label: 'Mute', glyph: '<path d="M4 4l16 16"/>', run: () => ran++, state: () => ({ on: muted, label: muted ? 'Unmute' : 'Mute' }) });
+  const button = dock.children.find(b => b.getAttribute('data-action') === 'mute');
+  expect(dock.children.map(b => b.getAttribute('data-action'))).toEqual(['settings', 'mute']);
+  button.tell('click');
+  muted = true;
+  mute.refresh();
+  expect([ran, button.getAttribute('aria-label'), button.classList.contains('on')]).toEqual([1, 'Unmute', true]);
+});
+
+test('the key opens the sheet with the focus in it, and Escape gives it back to the words', () => {
+  expect(key({ key: 'Escape' })).toBe(false);
+  expect(key({ key: ',', ctrlKey: true })).toBe(true);
+  expect(controls.isOpen).toBe(true);
+  expect(sheet.contains(document.activeElement)).toBe(true);
+  // Tab goes round the controls and is not left for the canvas, which changes the surface with it.
+  const first = document.activeElement;
+  expect(key({ key: 'Tab' })).toBe(true);
+  expect(document.activeElement).not.toBe(first);
+  expect(sheet.contains(document.activeElement)).toBe(true);
+  expect(key({ key: 'Tab', shiftKey: true })).toBe(true);
+  expect(document.activeElement).toBe(first);
+  expect(key({ key: 'Escape' })).toBe(true);
+  expect([controls.isOpen, document.activeElement]).toEqual([false, words]);
+  // With the focus in the words, Tab is the canvas's.
+  controls.open();
+  expect(key({ key: 'Tab' })).toBe(false);
+});
+
+test('what only this browser cares about stays in it', () => {
+  const seen = [];
+  controls.prefs.watch('theme', value => seen.push(value));
+  expect(controls.prefs.get('theme', 'dark')).toBe('dark');
+  controls.prefs.set('theme', 'light');
+  expect([controls.prefs.get('theme', 'dark'), stored.get('theme'), seen]).toEqual(['light', 'light', ['light']]);
+  controls.prefs.set('theme', null);
+  expect(controls.prefs.get('theme')).toBe(null);
+});
+
+test('what is being typed stays through news, and a click elsewhere asks for it', async () => {
+  let rows;
+  controls.section({ id: 'typed', title: 'Typed', order: 2, mount(body, { field }) {
+    rows = [field({ kind: 'text', label: 'Port', key: 'port' }), field({ kind: 'toggle', label: 'Quiet', key: 'quiet' }), field({ kind: 'choice', label: 'Pace', key: 'pace' })];
+    body.append(...rows);
+    return state => rows.forEach(row => row.show(state));
+  } });
+  controls.open();
+  const part = (row, name) => find(row, node => node.classList.contains(name));
+  const input = part(rows[0], 'controls-text'), quiet = part(rows[1], 'controls-switch');
+  input.tell('pointerdown');
+  input.focus();
+  input.value = '90';
+  // News of something else, from this page or another, leaves the unfinished number alone.
+  controls.hear(settings({ values: { port: 8790, thinking: 'high', quiet: true } }));
+  expect(input.value).toBe('90');
+  // A field that nothing was typed in follows the news.
+  input.value = '8790';
+  controls.hear(settings({ values: { port: 9000, thinking: 'low', quiet: false } }));
+  expect(input.value).toBe('9000');
+  // A click on another control ends the typing: the number is asked for, once, and the field is left.
+  input.value = '9100';
+  listeners.pointerdown({ target: quiet });
+  expect([sent.length, sent[0].patch, document.activeElement === input]).toEqual([1, { port: '9100' }, false]);
+  input.tell('change');
+  expect(sent.length).toBe(1);
+  controls.hear(settings({ reply: sent[0].id, values: { port: 9100, thinking: 'low', quiet: false } }));
+  await null; await null; await null;
+  // Enter gives the focus back to whoever came with the pointer, and leaves it to whoever came with Tab.
+  input.tell('pointerdown');
+  input.focus();
+  input.value = '9200';
+  input.tell('keydown', { key: 'Enter' });
+  expect([sent[1].patch, document.activeElement === input]).toEqual([{ port: '9200' }, false]);
+  controls.hear(settings({ reply: sent[1].id, values: { port: 9200, thinking: 'low', quiet: false } }));
+  await null; await null; await null;
+  input.focus();
+  input.value = '9300';
+  input.tell('keydown', { key: 'Enter' });
+  expect([sent[2].patch, document.activeElement]).toEqual([{ port: '9300' }, input]);
+  // A click in the field itself is not one elsewhere.
+  input.value = '9400';
+  listeners.pointerdown({ target: input });
+  expect(document.activeElement).toBe(input);
+
+  // A setting that changes at once shows what runs, also when the next start would use something else.
+  const given = settings({ values: { port: 8790, thinking: 'low', quiet: true, pace: 'brisk' } });
+  given.capabilities.options.quiet = option('live', { from: 'command-line', next: false });
+  given.capabilities.options.pace = option('live', { from: 'command-line', next: 'calm', choices: ['calm', 'brisk'] });
+  controls.hear(given);
+  const pills = part(rows[2], 'controls-pills').children;
+  expect([quiet.getAttribute('aria-checked'), pills.map(pill => pill.getAttribute('aria-checked'))]).toEqual(['true', ['false', 'true']]);
+  quiet.tell('click');
+  expect(sent.at(-1).patch).toEqual({ quiet: false });
+
+  // After the arrows have gone to another choice, Tab still goes on from that group and not from the top.
+  const order = sheet.querySelectorAll();
+  const stop = order.find(node => node.parentNode === pills[0].parentNode);
+  pills[0].focus();
+  expect(order.includes(pills[0])).toBe(false);
+  expect(key({ key: 'Tab' })).toBe(true);
+  expect(document.activeElement).toBe(order[(order.indexOf(stop) + 1) % order.length]);
+  pills[0].focus();
+  key({ key: 'Tab', shiftKey: true });
+  expect(document.activeElement).toBe(order[order.indexOf(stop) - 1]);
+});
+
+test('an older picture of the settings does not replace a newer one, and whoever asked is still answered', async () => {
+  controls.hear(settings({ run: 1, revision: 1 }));
+  const asked = controls.configure({ port: 9001 });
+  controls.hear(settings({ run: 1, revision: 3, values: { port: 9002, thinking: 'low', quiet: false } }));
+  controls.hear(settings({ run: 1, revision: 2, reply: sent[0].id, values: { port: 9001, thinking: 'low', quiet: false } }));
+  expect((await asked).values.port).toBe(9002);
+  expect(controls.settings.values.port).toBe(9002);
+  // A canvas that was started again counts from the beginning.
+  controls.hear(settings({ run: 2, revision: 0 }));
+  expect(controls.settings.values.port).toBe(8790);
+  // A follower that fails does not keep the answer from whoever asked.
+  const end = controls.watch(() => { throw new Error('follower'); });
+  const again = controls.configure({ port: 9003 });
+  expect(() => controls.hear(settings({ run: 2, revision: 1, reply: sent[1].id }))).toThrow('follower');
+  end();
+  expect((await again).revision).toBe(1);
+});
+
+test('Escape is left to what lies over the sheet, and a key of the sheet holds dictated words back', () => {
+  controls.open();
+  layers = [{ getAttribute: () => '40' }, sheet];
+  expect([key({ key: 'Escape', target: words }), controls.isOpen, held]).toEqual([false, true, 0]);
+  layers = [sheet];
+  expect(sheet.getAttribute('data-layer')).toBe(30);
+  expect([key({ key: 'Escape', target: words }), controls.isOpen, held]).toEqual([true, false, 1]);
+  expect(sheet.getAttribute('data-layer')).toBe(null);
+  expect([key({ key: ',', ctrlKey: true, target: words }), held]).toEqual([true, 2]);
+  // What is being composed is not a key of the sheet's.
+  expect(key({ key: ',', ctrlKey: true, isComposing: true })).toBe(false);
+  controls.close();
+  // With nothing that can be changed, the sheet itself takes the focus, and Tab stays in it.
+  const fixed = settings();
+  fixed.capabilities.saves = false;
+  for (const name of Object.keys(fixed.capabilities.options)) fixed.capabilities.options[name] = option('fixed');
+  controls.hear(fixed);
+  key({ key: ',', ctrlKey: true });
+  expect(document.activeElement).toBe(scroller);
+  expect([key({ key: 'Tab' }), document.activeElement]).toEqual([true, scroller]);
+});
+
+test('a click on the canvas gives the focus back to the words, whatever of the sheet had it', () => {
+  controls.open({ focus: true });
+  const [first, second] = sheet.querySelectorAll();
+  expect(document.activeElement).toBe(first);
+  // A click on another control of the sheet leaves the keyboard where it is.
+  listeners.pointerdown({ target: second });
+  expect(document.activeElement).toBe(first);
+  listeners.pointerdown({ target: $('canvas') });
+  expect(document.activeElement).toBe(words);
+  scroller.focus();
+  listeners.pointerdown({ target: $('canvas') });
+  expect(document.activeElement).toBe(words);
+  // Tab stops at nothing that is hidden or taken out of the order, whatever a section puts in.
+  expect(STOPS.split(', ').every(stop => stop.endsWith(':not([disabled]):not([tabindex="-1"])'))).toBe(true);
+  expect(STOPS).toContain('input:not([type="hidden"])');
+});
+
+test('of several changes of one field the last one counts', async () => {
+  let row;
+  controls.section({ id: 'last', title: 'Last', order: 3, mount(body, { field }) {
+    row = field({ kind: 'text', label: 'Port', key: 'port' });
+    body.append(row);
+    return state => row.show(state);
+  } });
+  controls.open();
+  const input = find(row, node => node.classList.contains('controls-text')), error = find(row, node => node.classList.contains('controls-error'));
+  const enter = text => { input.value = text; input.tell('keydown', { key: 'Enter' }); };
+  const port = (reply, value, revision) => settings({ run: 7, revision, reply, values: { port: 8790, thinking: 'low', quiet: false }, capabilities: { saves: true, options: { port: option('next-start', { next: value }) } } });
+  const settle = async () => { for (let i = 0; i < 4; i++) await null; };
+  input.focus();
+  // A correction back to what was there is sent while the first change is still on its way.
+  enter('9000');
+  input.value = '8790';
+  input.blur();
+  expect(sent.map(message => message.patch.port)).toEqual(['9000', '8790']);
+  controls.hear(port(sent[0].id, 9000, 1));
+  controls.hear(port(sent[1].id, 8790, 2));
+  await settle();
+  expect(input.value).toBe('8790');
+  // The answer to an older change does not let the newer one be asked for again.
+  input.focus();
+  enter('9001');
+  enter('9002');
+  controls.hear(port(sent[2].id, 9001, 3));
+  await settle();
+  input.blur();
+  expect(sent.length).toBe(4);
+  // An older refusal that comes late says nothing about what was asked for since.
+  input.focus();
+  enter('70000');
+  enter('9003');
+  controls.hear({ type: 'settings', reply: sent[4].id, error: { key: 'port', text: 'Too high.' } });
+  await settle();
+  expect(error.textContent).toBe('');
+  controls.hear({ type: 'settings', reply: sent[5].id, error: { key: 'port', text: 'Taken.' } });
+  await settle();
+  expect(error.textContent).toBe('Taken.');
+});
+
+test('an older answer does not put its value back into a field that was corrected since', async () => {
+  let row;
+  controls.section({ id: 'corrected', title: 'Corrected', order: 4, mount(body, { field }) {
+    row = field({ kind: 'text', label: 'Port', key: 'port' });
+    body.append(row);
+    return state => row.show(state);
+  } });
+  controls.open();
+  const input = find(row, node => node.classList.contains('controls-text'));
+  const enter = text => { input.value = text; input.tell('keydown', { key: 'Enter' }); };
+  const port = (reply, value, revision) => settings({ run: 8, revision, reply, values: { port: 8790, thinking: 'low', quiet: false }, capabilities: { saves: true, options: { port: option('next-start', { next: value }) } } });
+  const settle = async () => { for (let i = 0; i < 4; i++) await null; };
+  controls.hear(port(undefined, 8790, 0));
+  const before = sent.length;
+  input.focus();
+  enter('9000');
+  enter('8790');
+  // The first answer comes while the field still has the keyboard, and the field is left before the second one.
+  controls.hear(port(sent[before].id, 9000, 1));
+  await settle();
+  expect(input.value).toBe('8790');
+  input.blur();
+  expect(sent.slice(before).map(message => message.patch.port)).toEqual(['9000', '8790']);
+  controls.hear(port(sent[before + 1].id, 8790, 2));
+  await settle();
+  expect(input.value).toBe('8790');
+  // Once the last answer is there, the field follows the news again.
+  controls.hear(port(undefined, 9100, 3));
+  expect(input.value).toBe('9100');
+});
+
+test('a change that comes as its answer and as news is told once', () => {
+  const told = [];
+  const end = controls.watch(state => told.push(state.revision));
+  controls.hear(settings({ run: 9, revision: 1 }));
+  controls.hear(settings({ run: 9, revision: 1, reply: 99 }));
+  controls.hear(settings({ run: 9, revision: 2 }));
+  end();
+  expect(told).toEqual([1, 2]);
+});

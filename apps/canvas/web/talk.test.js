@@ -1,5 +1,9 @@
 // The conversation and the voice on a page that only pretends to be one, with a clock that the tests turn.
-import { beforeEach, expect, test } from 'bun:test';
+import { afterAll, beforeEach, expect, test } from 'bun:test';
+
+// The clock of these tests is theirs alone. Tests in other files run in the same process and wait on the real one.
+const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+afterAll(() => Object.assign(globalThis, real));
 
 let time = 0, timers = [], frame = null;
 const listeners = {};
@@ -51,7 +55,7 @@ setTheme('dark');
 let sent = [], escaped = [];
 voice.start({ began: () => talk.wake(), blocked() {}, hushed: () => talk.hushed() });
 let edits = 0, spoken = '';
-talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => sent.push(text), escape: busy => escaped.push(busy) });
+talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => text === 'open two' ? 'here' : sent.push(text), escape: busy => escaped.push(busy) });
 const words = $('words');
 
 /** Lets time pass, with timers and pictures. */
@@ -374,6 +378,25 @@ test('the voice holds its breath while the server thinks about what was said', (
   expect(voice.busy).toBe(true);
 });
 
+test('words that the page carries out itself do not make the voice wait for an answer', () => {
+  const text = 'One two three four five six seven eight';
+  write(text);
+  tell('begins', { line: 'l', from: 0, to: text.length });
+  sound(3);
+  tell('ends');
+  pass(1000);
+  const before = said.textContent;
+  type('open two');
+  words.tell('keydown', { key: 'Enter' });
+  pass(1000);
+  // Nobody is going to answer, and it goes on.
+  expect([words.value, sent.includes('open two')]).toEqual(['', false]);
+  expect(said.textContent.length).toBeGreaterThan(before.length);
+  words.tell('keydown', { key: 'Escape' });
+  voice.lost();
+  tell('there');
+});
+
 test('what was heard stays lit, and only that', () => {
   write('First one. ', { done: false });
   tell('begins', { line: 'l', from: 0, to: 11 });
@@ -552,4 +575,21 @@ test('a stop right at the beginning leaves the line that was there', () => {
     talk.hear({ type: 'heard', text: 'next', taken: true });
     pass(2000);
   }
+});
+
+test('the words take the focus back, except from what may keep it', () => {
+  let focused = 0;
+  words.focus = () => focused++;
+  words.tell('blur');
+  pass(20);
+  expect(focused).toBe(1);
+  // The person has asked for the keyboard inside the settings.
+  document.activeElement = { closest: selector => (selector === '[data-keeps-focus]' ? {} : null) };
+  words.tell('blur');
+  listeners.focus();
+  pass(20);
+  expect(focused).toBe(1);
+  document.activeElement = null;
+  listeners.focus();
+  expect(focused).toBe(2);
 });

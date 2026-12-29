@@ -14,7 +14,15 @@ Then just type, or dictate into the page: the place for words always has the foc
 gruve-canvas --model anthropic/claude-sonnet-5-6
 ```
 
-Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*, *voice on*, *voice off*, *talk to me*, *hang up*.
+Some words act at once, without the assistant, when they are all you say: *stop*, *undo*, *redo*, *numbers*, *hide numbers*, *show everything*, *light*, *dark*, *voice on*, *voice off*, *talk to me*, *hang up*, *settings*.
+
+## Settings
+
+The glyph beside the words, `Ctrl+,` or the word *settings* opens a sheet with everything the command line sets. Opened by the glyph or the word, it leaves the focus in the words, so you can go on dictating; opened by the key, the focus is inside, `Tab` goes round its controls and the arrows go through a row of choices. `Escape` or *close settings* closes it. A click anywhere but in a field of the sheet asks for what was typed there and gives the focus back to the words.
+
+The model, how long it thinks, the voice and the port are kept for the next start in `$XDG_CONFIG_HOME/gruve/canvas-settings.json`. An option on the command line comes before what is kept, for that run, and the sheet says so. Where the canvas is saved, which assistant runs and where the page comes from are only ever set on the command line; the sheet shows them with the option that sets them, and a click on it copies the command line. With `--no-file` nothing is kept, the settings neither. Several canvases share the one file, and each changes only the setting it was asked to; of two changes made in the same instant, the later one is kept. A saved port that cannot be used does not keep the canvas from starting: it says so and listens on the usual one.
+
+Other parts of the page add their own sections and dock buttons through [`web/controls.js`](web/controls.js), and their own settings through [`src/settings.rs`](src/settings.rs).
 
 ## Voice
 
@@ -103,7 +111,7 @@ NeoPi's own settings can still switch tools on that `--no-tools` leaves in, such
 
 ## Modules
 
-**`board`** is for ideas and how they relate: cards, notes, groups and links. It arranges them along their links, folds long chains into rows, and leads links around what is in the way.
+**`board`** is for ideas and how they relate: cards, notes, groups and links. It arranges them along their links, folds long chains into rows, and leads links around what is in the way. A board can also show another surface in a frame, such as a chart among the cards: say "put the spending chart on the plan". The frame follows the chart when its numbers change, has one number of its own, and opens the chart on a double click.
 
 **`chart`** is for numbers: bars, lines, areas and donuts, with goals and remarks. "March was forty" changes one bar. Click a bar or a slice and say "this" to mean that one value.
 
@@ -123,10 +131,24 @@ NeoPi's own settings can still switch tools on that `--no-tools` leaves in, such
 
 ## In the viewport
 
-Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant.
+Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans, scrolling zooms, and a double click brings everything into view, or opens what an embed shows. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant. On a board, `Alt+L` or the word "connect" lets you draw a link yourself: drag from one thing to another, or click the first and then the second. `Escape`, `Alt+L` again or "connect off" leaves, and that `Escape` does nothing else.
 
-For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `POST /edit` applies edits, and `POST /say` speaks to the assistant. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
+Say or type *export*, or press `Ctrl+E`, and choose with a number, a click or a word what the surface in view becomes: a picture in 1080p (1920 × 1080), 2K (2560 × 1440) or 4K (3840 × 2160), a web page, or a vector drawing. *Export 4K*, *export HTML* and *export SVG* do it right away. A flat surface is painted whole for the size of the picture and not copied from the window, so it does not matter where the camera is. The web page is one file with its fonts inside and no script: it looks like the canvas and does nothing. Flat surfaces become real shapes in the web page and the SVG. A surface in three dimensions is the picture its renderer makes, also inside those two, and it is seen as you have turned it. Pictures on a surface are in every export: the web page and the SVG carry their bytes, so they need nothing from the canvas.
 
-The server listens on this machine only and refuses requests from other websites. The canvas is saved in `~/.local/share/gruve/canvas.json` after every change.
+Drop a picture on a board or a sketch, or paste one, and it becomes a thing like any other, with a number and a place. PNG, JPEG, WebP and GIF are taken, up to 12 MB each, and told by their bytes; anything else is refused, SVG too, because it can carry script. The assistant can show a picture again or move and size it, but it cannot bring one in.
+
+For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `GET /session` the assistant's model and what else it offers, `POST /edit` applies edits, and `POST /say` speaks to the assistant. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
+
+## Several canvases
+
+Say *home*, or press `Home` while nothing is typed, to see every canvas you have: the one changed last first, each with a small picture, its title, when it changed and which kinds of surfaces it holds. Every canvas has a number. While Home shows, say *open three*, press `3`, or click anywhere on its tile; *open canvas three* works from anywhere. *New canvas* makes an empty one. `Escape` or *close home* goes back. Home comes up by itself when the page loads, there are several canvases, and nobody has chosen one since the canvas was started. Until then the canvas that was changed last is open, or with `--file PATH` the one in that file. Going on with the open canvas, by speaking to the assistant for example, is a choice of it, and Home steps aside.
+
+One canvas is open at a time, in every window. Opening another puts away the undo history of the one before. The conversation with the assistant goes on, and the assistant is told which canvas it now sees. A canvas does not remember its own conversation.
+
+The canvas you always had is saved in `~/.local/share/gruve/canvas.json` after every change, in the format it always had. Further canvases are files in the folder `canvases` beside it, one each, in the same format with an `id` added, so each can be copied or given to `--file` by itself. With `--file PATH` that folder is beside `PATH`. With `--no-file` there is one canvas and nothing is kept. Pictures are not part of those files: they are kept beside each in a folder called like the file with `.assets` added (`canvas.json.assets`), each as a file named by the SHA-256 of its bytes, and a thing names its picture by that hash. A canvas shows the pictures beside its own file.
+
+For scripts, `GET /canvases` lists them, `POST /canvases` makes one and opens it, and `POST /canvases/{id}/open` opens one. `/edit` and `/look` are about the canvas that is open. Stage messages on `/live` name it in `doc` and count up in `rev`. A page may send `doc` with what it does, and is refused if another canvas was opened since. `POST /assets` takes the bytes of a picture for the open canvas and answers with its hash, `GET /assets/HASH` gives them back.
+
+The server listens on this machine only and refuses requests from other websites.
 
 The fonts in `web/fonts` are Figtree, Newsreader and Patrick Hand, under the SIL Open Font License.
