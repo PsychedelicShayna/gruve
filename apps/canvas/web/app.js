@@ -11,13 +11,16 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import './session-context.js';
+import { answer as picture } from './eyes.js';
+import { permissions } from './permissions.js';
 import { models, summary as modelLine } from './models.js';
 import { canvasRows } from './canvas-rows.js';
 import { numbers } from './numbers.js';
 import { voiceControls } from './voice-controls.js';
 import { liveModel } from './live-model.js';
 import { mute } from './mute.js';
-import { pictures } from './export.js';
+import { pictures, render } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
@@ -27,6 +30,8 @@ import { laser } from './laser.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
 import { home } from './home.js';
+import { navigation } from './navigation.js';
+import { selectionExport } from './selection-export.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -53,6 +58,7 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
+    if (message.type === 'render') return void picture(message, send, render, () => document.documentElement.style.colorScheme);
     if (controls.hear(message) || models.hear(message)) return;
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
@@ -64,13 +70,16 @@ function connect() {
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
     asking.hear(message, send);
+    selectionExport.hear(message);
+    permissions.hear(message, send);
     talk.hear(message);
     numbers.hear(message);
   };
   socket.onclose = () => {
     voice.lost();
     live.lost();
-    asking.hear({ type: 'ask', done: true });
+    asking.lost();
+    permissions.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -80,6 +89,7 @@ function connect() {
 /** Several that come back one after the other are said again together. */
 function takeBack({ text, pointed: at, view }) {
   if (!talk.takeBack(text, returned.text)) return;
+  asking.returned();
   returned.add({ text, pointed: at, view });
   views.forEach(view => view.pointed.clear());
   for (const { surface, id, part } of returned.pointed) views.get(surface)?.pointAt(id, part);
@@ -105,6 +115,8 @@ const DO = {
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
   home: () => home.show(),
   'no-home': () => home.leave(),
+  switcher: () => { if (document.visibilityState === 'visible') navigation.open(); },
+  'no-switcher': () => navigation.close(),
   // Words from elsewhere reach every page, and only the one the person looks at opens.
   settings: () => { if (document.visibilityState === 'visible') controls.open(); },
   'no-settings': () => controls.close(),
@@ -118,9 +130,9 @@ const DO = {
 /** Returns whether there is a connection to send it on, and `'here'` for words that the page carried out itself. */
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
-  if (message.type === 'say' && home.said(message.text)) return 'here';
-  // Which canvas this is about, in case another one is opened before it arrives.
-  socket.send(JSON.stringify({ ...message, doc }));
+  if (message.type === 'say' && (home.said(message.text) || navigation.said(message.text))) return 'here';
+  // Which canvas this is about, in case another one is opened before it arrives. An answer to an order names its own.
+  socket.send(JSON.stringify({ doc, ...message }));
   return true;
 }
 /** Tells the server what is on the screen, whenever that has come to rest. */
@@ -145,9 +157,12 @@ function update(message) {
     views.forEach(view => view.close());
     views.clear();
     if (doc !== undefined) { talk.wait(); returned.moved(); }
+    // The server has dropped what this page showed of the other canvas, so it is told anew.
+    sight.forget();
   }
   doc = message.doc;
   home.stage(message);
+  navigation.stage(message);
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
   pictures.see(message, views);
@@ -161,7 +176,8 @@ function update(message) {
     views.get(id).update(scene, now, message.live);
     Object.assign(views.get(id), { names, module, embeds, handles });
   }
-  listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
+  // A row of a chat is no name: what its part says is the id of a message, which nobody says.
+  listener.among(message.shown.flatMap(({ id, module }) => module === 'chat' ? [] : views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(surface => heading(surface)));
   for (const view of views.values()) for (const key of view.pointed) if (!view.meaning(key)) view.pointed.delete(key);
   live.point(pointed());
@@ -260,7 +276,7 @@ tools.register('move', handleTool(moveTool({ send, point: held => point(held), c
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
 laser.start({ tools, send, say: notice, wake, cursor, hold: on => talk.gesture(on), still: () => still.matches, view: id => views.get(id) });
 // What has no button of its own is a row of the settings. After the tools are there, which the rows ask how they stand.
-for (const row of canvasRows({ tools, pictures, laser, home })) controls.row(row);
+for (const row of canvasRows({ tools, pictures, laser, home, switcher: navigation.button })) controls.row(row);
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
 canvas.addEventListener('mousedown', event => event.preventDefault());
@@ -367,12 +383,13 @@ talk.start({
   say(text) {
     const all = returned.again(text, { pointed: pointed(), view: shown });
     const sent = [];
-    if (!all.every(words => sent.push(send({ type: 'say', ...words })) && sent.at(-1))) return false;
+    if (!all.every(words => sent.push(send({ type: 'say', ...words, question: asking.question })) && sent.at(-1))) return false;
     returned.forget();
+    asking.words('');
     // The server answers only what reached it.
     return sent.every(how => how === 'here') ? 'here' : true;
   },
-  edited,
+  edited(text) { asking.words(text); edited(text); },
   /** Escape stops the assistant, or else takes back what was drawn with the laser pointer or pointed at. */
   escape(busy) {
     if (!busy && laser.wipe()) return;
@@ -406,10 +423,13 @@ addEventListener('keydown', event => {
 
 mute.start();
 home.start({ notice, wait: talk.wait });
+navigation.start({ notice, wait: talk.wait, left: () => edited(''), open: id => home.open(id), home: () => home.show(), show: id => { if (send({ type: 'show', surfaces: [id] })) edited(''); } });
 controls.start({ send, notice, hold: () => talk.hold() });
+controls.section(permissions.section);
 models.start({ send, notice });
 
 addEventListener('resize', arrange);
 pictures.start({ notice });
+selectionExport.start({ send, notice, wake, tools, views: () => views });
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);

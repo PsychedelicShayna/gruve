@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance, models};
+use crate::assistant::export::{Meant, To};
+use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance, chat_tools, models};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
 use crate::permissions::{self, Authority};
@@ -69,13 +70,21 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/edit", post(edit))
         .route("/look", get(look))
         .route("/session", get(async |State(app): State<Arc<App>>| Json(app.hub.session())))
+        .route("/session/now", get(crate::assistant::session_context::now))
         .route("/say", post(say))
-        .route("/guide", get(async || modules::guide()))
+        .route("/guide", get(guide))
         .merge(crate::library::routes())
+        .merge(crate::navigation::routes())
         .merge(crate::assets::routes())
+        .merge(assistant::eyes::routes())
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
         .with_state(app)
+}
+
+/// chats (tools): the guide says nothing about chats unless a feed was started.
+async fn guide(State(app): State<Arc<App>>) -> String {
+    modules::guide() + &chat_tools::guide(&app.hub.feeds())
 }
 
 /// Refuses requests that another website made this browser send, and names that only pretend to be this machine.
@@ -126,14 +135,19 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "asking.js" "text/javascript; charset=utf-8"
     "controls.css" "text/css; charset=utf-8"
     "controls.js" "text/javascript; charset=utf-8"
+    "session-context.js" "text/javascript; charset=utf-8"
     "connect-tool.js" "text/javascript; charset=utf-8"
+    "context-menu.js" "text/javascript; charset=utf-8"
     "embed.js" "text/javascript; charset=utf-8"
     "handle-tool.js" "text/javascript; charset=utf-8"
     "export.js" "text/javascript; charset=utf-8"
+    "eyes.js" "text/javascript; charset=utf-8"
     "images.js" "text/javascript; charset=utf-8"
     "home.css" "text/css; charset=utf-8"
     "home.js" "text/javascript; charset=utf-8"
     "laser.js" "text/javascript; charset=utf-8"
+    "navigation.css" "text/css; charset=utf-8"
+    "navigation.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "live-model.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
@@ -143,9 +157,12 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "numbers.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
+    "permissions.css" "text/css; charset=utf-8"
+    "permissions.js" "text/javascript; charset=utf-8"
     "preview.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
     "runtime.js" "text/javascript; charset=utf-8"
+    "selection-export.js" "text/javascript; charset=utf-8"
     "space.js" "text/javascript; charset=utf-8"
     "surface-title.js" "text/javascript; charset=utf-8"
     "svg.js" "text/javascript; charset=utf-8"
@@ -242,6 +259,19 @@ enum FromViewport {
     Laser(crate::laser::Sent),
     /// An answer to the question that is shown, or a change of what the assistant may do.
     Permit(permissions::Request),
+    /// It wants a picture of these things, by id or call number, and is told what belongs in it.
+    Export {
+        surface: String,
+        things: Vec<String>,
+        to: To,
+    },
+    /// What came of a picture it was asked for, and which telling of the canvas it painted.
+    Exported {
+        id: u64,
+        rev: u64,
+        ok: bool,
+        text: String,
+    },
     /// It changes settings. With an `id` it is told what came of it, in a message of its own that names the `id`.
     Configure {
         id: Option<u64>,
@@ -264,6 +294,8 @@ async fn serve_viewport(app: Arc<App>, socket: WebSocket) {
     let (mut held, ear) = (None, Arc::new(Ear::default()));
     let (back, own) = Page::new();
     app.pages.uses(&back);
+    // A window that was only opened can already paint what the assistant orders.
+    app.hub.exports.uses(&back);
     talk(&app, socket, &mut held, &ear, back.clone(), own).await;
     if let Some(assistant) = &app.assistant {
         assistant.hang_up(back, None);
@@ -377,24 +409,38 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
     let message: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if message["type"] == "viewport" {
         // Where its camera has come to rest. That happens by itself, too, so it is not the person using this viewport.
+        let doc = message["doc"].as_str().map(str::to_owned);
         let report: Report = serde_json::from_value(message).map_err(|e| e.to_string())?;
-        app.hub.sight.keep(back, report);
+        app.hub.sees(back, doc.as_deref(), report);
+        return Ok(());
+    }
+    if message["type"] == "rendered" {
+        // A picture that the assistant asked this page for. The page drew it by itself, so nobody used the page.
+        let reply = serde_json::from_value(message).map_err(|e| e.to_string())?;
+        assistant::eyes::rendered(&app.hub, back, reply);
         return Ok(());
     }
     let message = serde_json::from_value(message).map_err(|e| e.to_string())?;
+    // A page says which document it shows. What it sends about one that was put away since must not land on another.
+    let meant = serde_json::from_str::<Value>(text).ok().and_then(|all| all["doc"].as_str().map(str::to_owned));
+    if let FromViewport::Exported { id, rev, ok, text } = message {
+        // A window answers an order by itself, so that is not the person using it. It is checked against the order,
+        // not against what is open now: the order says which canvas the picture is of.
+        app.hub.exports.done(back, id, meant.as_deref(), rev, if ok { Ok(text) } else { Err(text) });
+        return Ok(());
+    }
     if matches!(message, FromViewport::Say(_) | FromViewport::Call { .. }) {
         // Their words are about what this viewport shows.
         app.hub.sight.speaks(back);
     }
     app.pages.uses(back);
+    app.hub.exports.uses(back);
     if let Some(voice) = &app.voice {
         // The voice follows the person to the viewport they use. If they only look at another one, it finishes first.
         voice.listen(ear, matches!(message, FromViewport::Say(_) | FromViewport::Stop));
     }
     // The viewport has gone quiet for whatever was asked. This was nothing that ends what is being said.
     let goes_on = || app.voice.iter().for_each(|voice| voice.answer(ear, true));
-    // A page says which document it shows. What it sends about one that was put away since must not land on another.
-    let meant = serde_json::from_str::<Value>(text).ok().and_then(|all| all["doc"].as_str().map(str::to_owned));
     let acts = matches!(
         message,
         FromViewport::Say(_)
@@ -404,9 +450,10 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             | FromViewport::Redo
             | FromViewport::Show { .. }
             | FromViewport::Point { .. }
+            | FromViewport::Export { .. }
             | FromViewport::Laser(_)
     );
-    if acts && meant.is_some_and(|doc| doc != app.hub.doc().0) {
+    if acts && meant.as_deref().is_some_and(|doc| doc != app.hub.doc().0) {
         if let FromViewport::Say(utterance) = &message {
             goes_on();
             assistant::give_back(&app.hub, utterance);
@@ -459,6 +506,12 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::Point { pointed } => assistant()?.point(pointed, back.clone()),
         FromViewport::Laser(sent) => crate::laser::hear(&app.hub, sent)?,
         FromViewport::Permit(request) => app.authority.request(request),
+        // The person asked with their own hand, so nothing is asked of them. The window that asked paints.
+        FromViewport::Export { surface, things, to } => {
+            let meant = Meant { doc: meant.as_deref(), turn: None };
+            drop(app.hub.exports.order(&app.hub, Some(&surface), &things, to, Some(back), meant)?);
+        }
+        FromViewport::Exported { .. } => {}
         FromViewport::Configure { id, patch } => match (app.settings.configure(&patch), id) {
             (Ok(mut settings), Some(id)) => {
                 settings["reply"] = json!(id);
@@ -559,10 +612,68 @@ mod tests {
         send(json!({"type": "permit", "do": "grant", "kind": "everything", "level": "allow"})).unwrap_err();
         send(json!({"type": "permit", "do": "open", "kind": "shell"})).unwrap_err();
         for operation in Operation::ALL {
-            let expected =
-                if operation.kind().is_some_and(|kind| kind != Kind::Paint) { Decision::Deny } else { Decision::Allow };
+            let expected = match operation.kind() {
+                // Whoever keeps a standing instruction asks about each one, whatever is granted.
+                _ if operation == Operation::Instruct => Decision::Ask,
+                kind => kind.map_or(Decision::Allow, Kind::unset),
+            };
             assert_eq!(app.authority.authorize(operation, "x"), expected, "{operation:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_page_that_asks_for_a_picture_is_told_what_belongs_in_it_and_only_its_answer_counts() {
+        let (app, (page, mut own), (other, mut other_own)) = (app(), Page::new(), Page::new());
+        app.hub
+            .edit(&[
+                json!({"op": "open", "surface": "k", "module": "kanban", "title": "Budget"}),
+                json!({"kind": "column", "id": "todo", "title": "To do"}),
+                json!({"kind": "task", "id": "count", "title": "Count", "column": "todo"}),
+            ])
+            .unwrap();
+        let (doc, rev) = app.hub.doc();
+        let send = |from: &Page, message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), from);
+        let told = |own: &mut mpsc::Receiver<Arc<str>>| {
+            own.try_recv().ok().map(|text| serde_json::from_str::<Value>(&text).unwrap())
+        };
+
+        // The page that asked paints, and the column brings its task.
+        send(&page, json!({"type": "export", "surface": "k", "things": ["#1"], "to": "file", "doc": doc})).unwrap();
+        assert_eq!(
+            told(&mut own).unwrap(),
+            json!({"type": "export", "id": 1, "doc": doc, "rev": rev, "surface": "k",
+                "things": ["todo"], "keys": ["todo", "count"], "to": "file"})
+        );
+        assert_eq!(told(&mut other_own), None);
+        // What it says came of it is taken, whatever it was, and is nothing a page is told about.
+        send(&page, json!({"type": "exported", "id": 1, "rev": rev, "ok": true, "text": "Saved.", "doc": doc}))
+            .unwrap();
+        send(&other, json!({"type": "exported", "id": 9, "rev": rev, "ok": false, "text": "No.", "doc": doc})).unwrap();
+
+        // What is not there, a place that is none, and a page that shows another canvas: nothing is ordered.
+        send(&page, json!({"type": "export", "surface": "k", "things": ["#9"], "to": "file", "doc": doc})).unwrap_err();
+        send(&page, json!({"type": "export", "surface": "x", "things": ["#1"], "to": "file", "doc": doc})).unwrap_err();
+        send(&page, json!({"type": "export", "surface": "k", "things": ["#1"], "to": "printer", "doc": doc}))
+            .unwrap_err();
+        send(&page, json!({"type": "export", "surface": "k", "things": ["#1"], "to": "file", "doc": "another"}))
+            .unwrap_err();
+        assert_eq!((told(&mut own), told(&mut other_own)), (None, None));
+
+        // What the assistant orders goes to the window that was used last, and only that window can answer it.
+        let answered =
+            app.hub.exports.order(&app.hub, None, &["#2".into()], To::Clipboard, None, Meant::default()).unwrap();
+        let order = told(&mut own).unwrap();
+        assert_eq!((&order["id"], &order["keys"], told(&mut other_own)), (&json!(2), &json!(["count"]), None));
+        send(&other, json!({"type": "exported", "id": 2, "rev": rev, "ok": true, "text": "Not mine.", "doc": doc}))
+            .unwrap();
+        send(&page, json!({"type": "exported", "id": 2, "rev": rev, "ok": true, "text": "Copied.", "doc": doc}))
+            .unwrap();
+        assert_eq!(answered.await, Ok(Ok("Copied.".into())));
+        // A window answers by itself, so its answer does not make it the one that was used last.
+        send(&other, json!({"type": "exported", "id": 9, "rev": rev, "ok": true, "text": "Late.", "doc": doc}))
+            .unwrap();
+        drop(app.hub.exports.order(&app.hub, None, &["#2".into()], To::Clipboard, None, Meant::default()).unwrap());
+        assert_eq!((told(&mut own).map(|order| order["id"].clone()), told(&mut other_own)), (Some(json!(3)), None));
     }
 
     #[test]
@@ -634,6 +745,34 @@ mod tests {
             seen.ends_with("\nOn `s` the person sees none of its things, only an empty part of it. Out of view: #1."),
             "{seen}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_that_sends_a_picture_is_not_used_by_that() {
+        use crate::measure::Region;
+        let app = app();
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+        let ((one, mut own), (other, _others)) = (Page::new(), Page::new());
+        let send = |page: &Page, message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), page);
+        let shows = json!({"type": "viewport", "surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "fitted": true,
+            "frame": {"x": 0, "y": 0, "w": 800, "h": 600}});
+        // The other one was used last and reported last, but the person spoke at the first.
+        send(&one, shows.clone()).unwrap();
+        send(&other, shows).unwrap();
+        // Without an assistant the words go nowhere, but they were said at this page.
+        send(&one, json!({"type": "say", "text": "how does it look"})).unwrap_err();
+        app.pages.uses(&other);
+        let answered = assistant::eyes::picture(&app.hub, app.hub.stage_at(), "s", &Region::All, 512);
+        let asked: Value = serde_json::from_str(&own.try_recv().unwrap()).unwrap();
+        assert_eq!(asked["type"], "render");
+        let picture = json!({"type": "rendered", "id": asked["id"], "mime": "image/png",
+            "data": assistant::eyes::png_of(512, 256), "width": 512, "height": 256, "theme": "light"});
+        send(&one, picture).unwrap();
+        assert_eq!(answered.await.unwrap().unwrap().theme, "light");
+        assert!(matches!(&app.pages.meant("talk to me")[..], [only] if only.is(&other)));
+        // What is no answer at all is a problem of the page that sent it, and of nobody else.
+        send(&one, json!({"type": "rendered", "id": "seven"})).unwrap_err();
     }
 
     #[test]

@@ -25,8 +25,9 @@
 .dock-button .mute-none, .dock-button.on .mute-sound { display: none; }
 .dock-button.on .mute-none { display: inline; }
 
-/* The sheet is no window of its own: the picture stays, and so does the focus in the words. */
-#controls { position: fixed; left: 26px; bottom: 96px; width: min(560px, calc(100vw - 52px)); max-height: calc(100vh - 112px); z-index: 30; display: flex; overflow: hidden; border-radius: 22px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }
+/* The sheet is no window of its own: the picture stays, and so does the focus in the words. A question that is asked
+   above the words raises `--floor`, and the sheet stands on it. */
+#controls { position: fixed; left: 26px; bottom: var(--floor, 96px); width: min(560px, calc(100vw - 52px)); max-height: calc(100vh - 16px - var(--floor, 96px)); z-index: 30; display: flex; overflow: hidden; border-radius: 22px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }
 #controls.on { opacity: 1; visibility: visible; transform: none; transition: opacity .25s, transform .25s; }
 .controls-scroll { position: relative; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; padding: 8px 10px; }
 
@@ -81,9 +82,17 @@
 #controls :is(button, input):focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 #controls :is(button, input):disabled { opacity: .45; cursor: default; }
 
+/* A field for more than a line, such as the standing instructions. It grows with what is written in it. */
+.controls-area { display: block; width: 100%; min-height: 132px; max-height: 40vh; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--soft) 30%, transparent); border-radius: 14px; background: none; color: var(--ink); font: 16px/1.45 Figtree, sans-serif; resize: none; outline: 0; field-sizing: content; transition: border-color .25s; }
+.controls-area:focus { border-color: color-mix(in srgb, var(--ink) 70%, transparent); }
+.controls-area::placeholder { color: var(--soft); opacity: .8; }
+/* A setting without an option on the command line has no command to copy. */
+.controls-chip:empty { display: none; }
+/* A switch that says under it what it is about stands beside its name, so that five of them stay short. */
+.controls-beside > .controls-switch { grid-area: 1 / 2; justify-self: end; }
 /* What lies over the canvas is painted in the order in which Escape closes it: a higher layer lies on a lower one,
    whatever came into the page last. The sheet is at 30. Lists and Home (layer 20) choose their own place below that,
-   since some of them lie under the words and the dock and some over them. A question (layer 40) is above the sheet,
-   and takes the words along when it stands among them. A notice is above all of them. */
-[data-layer="40"]:not(canvas), #talk:has([data-layer="40"]) { z-index: 40; }
+   since some of them lie under the words and the dock and some over them. A question (layer 40) is never under the
+   sheet, because the sheet stands on top of it (`--floor`), so it needs no place in this order. A notice is above all
+   of them. */
 #notice { z-index: 50; }

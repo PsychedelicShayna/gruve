@@ -14,6 +14,8 @@ pub enum Action {
     Model(super::models::Wish),
     /// Opens or makes a canvas.
     Library(crate::library::Ask),
+    /// Goes back, forward, or to a surface by its number.
+    Go(crate::navigation::Go),
 }
 
 pub fn find(text: &str) -> Option<Action> {
@@ -25,9 +27,14 @@ pub fn find(text: &str) -> Option<Action> {
     if let Some(ask) = crate::library::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
         return Some(Action::Library(ask));
     }
+    if let Some(go) = crate::navigation::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
+        return Some(Action::Go(go));
+    }
     Some(match words.join(" ").as_str() {
         "home" => Action::Viewport("home"),
         "close home" => Action::Viewport("no-home"),
+        "switcher" => Action::Viewport("switcher"),
+        "close switcher" => Action::Viewport("no-switcher"),
         "stop" | "stop it" | "quiet" | "be quiet" => Action::Stop,
         "undo" | "undo that" | "undo it" => Action::Undo,
         "redo" | "redo that" | "redo it" => Action::Redo,
@@ -128,6 +135,71 @@ mod tests {
             "export this image to the canvas",
             "export it as SVG",
             "export 4k 2k",
+        ] {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn going_back_and_the_switcher_are_single_words() {
+        use crate::navigation::Go;
+        assert_eq!(find("Back."), Some(Action::Go(Go::Back)));
+        assert_eq!(find("forward"), Some(Action::Go(Go::Forward)));
+        assert_eq!(find("Go to three, please."), Some(Action::Go(Go::Surface(3))));
+        assert_eq!(find("Surface 2"), Some(Action::Go(Go::Surface(2))));
+        assert_eq!(find("Switcher."), Some(Action::Viewport("switcher")));
+        assert_eq!(find("close switcher"), Some(Action::Viewport("no-switcher")));
+        for text in
+            ["switch", "switch to the chart", "go back to the budget", "what is open", "back menu", "move it back"]
+        {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_way_back_and_the_words_of_other_parts_leave_each_other_alone() {
+        use crate::navigation::Go;
+        // Next to the switcher, "switch to" still chooses a model, and the words of the other lists stay theirs.
+        assert_eq!(find("switcher"), Some(Action::Viewport("switcher")));
+        assert!(matches!(find("switch to opus"), Some(Action::Model(_))));
+        assert_eq!(find("home"), Some(Action::Viewport("home")));
+        assert_eq!(find("numbers"), Some(Action::Viewport("numbers")));
+        assert_eq!(find("laser off"), Some(Action::Viewport("no-laser")));
+        assert!(matches!(find("open canvas 2"), Some(Action::Library(_))));
+        assert_eq!(find("go to 2"), Some(Action::Go(Go::Surface(2))));
+        for text in [
+            "back to sol",
+            "forward to opus",
+            "use the switcher",
+            "switcher off",
+            "switch to the switcher",
+            "laser back",
+            "back home",
+            "close switcher and home",
+            "go to canvas 2",
+            "go to home",
+            "numbers back",
+        ] {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_words_that_answer_a_question_are_no_instant_words() {
+        // Without a question on the screen they go to the assistant as they are, and never choose a model or a tool.
+        for text in [
+            "yes",
+            "allow it",
+            "okay",
+            "sure",
+            "go ahead",
+            "do it",
+            "always",
+            "always allow it",
+            "no",
+            "don't",
+            "no thanks",
+            "never",
         ] {
             assert_eq!(find(text), None, "{text}");
         }

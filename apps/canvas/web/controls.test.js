@@ -665,9 +665,11 @@ test('the laser and Home are rows of the Canvas part, which makes way for them a
   // The pointer as `laser.js` gives it to a dock: what its button does and how it stands.
   const laser = { button: { run: () => { did.push(['laser', controls.isOpen]); pointing = !pointing; }, state: () => ({ on: pointing, label: pointing ? 'Put the laser pointer away' : 'Laser pointer' }) } };
   const home = { show: () => did.push(['home', controls.isOpen]) };
-  const made = canvasRows({ tools: { active: null, toggle() {} }, pictures: { close() {}, choose() {} }, laser, home });
-  expect(made.map(row => row.id)).toEqual(['connect', 'export', 'laser', 'home']);
-  // The names of the other tests' rows are taken, so these two come under their own.
+  let places = 1;
+  const switcher = { run: () => did.push(['switcher', controls.isOpen]), state: () => ({ on: false, hidden: places < 2 }) };
+  const made = canvasRows({ tools: { active: null, toggle() {} }, pictures: { close() {}, choose() {} }, laser, home, switcher });
+  expect(made.map(row => row.id)).toEqual(['connect', 'export', 'laser', 'home', 'switcher']);
+  // The names of the other tests' rows are taken, so these come under their own.
   for (const row of made.slice(2)) controls.row({ ...row, id: `real-${row.id}` });
   controls.open({ section: 'canvas' });
   const canvas = part('canvas'), row = id => canvas.body.children.find(one => one.getAttribute('data-row') === `real-${id}`);
@@ -684,4 +686,34 @@ test('the laser and Home are rows of the Canvas part, which makes way for them a
   controls.open({ section: 'canvas' });
   row('home').tell('click');
   expect([did.at(-1), controls.isOpen, document.activeElement]).toEqual([['home', false], false, words]);
+  // The switcher is a row only when there is somewhere to go, and it too opens after the sheet has gone.
+  controls.open({ section: 'canvas' });
+  expect(row('switcher').hidden).toBe(true);
+  places = 2;
+  controls.refresh();
+  expect([row('switcher').hidden, row('switcher').children.map(text => text.textContent)]).toEqual([false, ['Switcher', 'Where you can go from here · Alt+Down or say "switcher"']]);
+  row('switcher').tell('click');
+  expect([did.at(-1), controls.isOpen]).toEqual([['switcher', false], false]);
+});
+
+test('Permissions is a folded part above Runtime, whose line says how it stands, and Tab goes through what is open in it', async () => {
+  const { permissions } = await import('./permissions.js');
+  await import('./runtime.js');
+  controls.section(permissions.section);
+  const policy = more => permissions.hear({ type: 'permissions', kinds: [{ kind: 'paint', title: 'Paint on this canvas', level: 'ask', levels: ['ask', 'allow', 'deny'] }], remembered: [], damaged: null, ...more }, () => true);
+  policy({ remembered: [{ operation: 'open', resource: 'a', allow: true, text: 'open "Budget"' }, { operation: 'open', resource: 'b', allow: false, text: 'open "Form"' }] });
+  controls.open();
+  const mine = part('permissions');
+  // Folded like every other part: one row, and its line.
+  expect([mine.head.getAttribute('aria-expanded'), mine.body.hidden, mine.line.textContent]).toEqual(['false', true, 'asks first · 2 remembered']);
+  expect(scroller.children.indexOf(mine.element)).toBeLessThan(scroller.children.indexOf(part('runtime').element));
+  // What the server says next is in the line at once, also while the part is folded.
+  policy({ kinds: [{ kind: 'paint', title: 'Paint on this canvas', level: 'allow', levels: ['ask', 'allow', 'deny'] }] });
+  expect(mine.line.textContent).toBe('allows everything');
+  controls.open({ section: 'permissions', focus: true });
+  expect([mine.head.getAttribute('aria-expanded'), mine.body.hidden, document.activeElement]).toEqual(['true', false, mine.head]);
+  // Tab goes from the row of the part into what it shows, and stays in the sheet.
+  expect(key({ key: 'Tab' })).toBe(true);
+  expect([mine.body.contains(document.activeElement), document.activeElement.textContent]).toEqual([true, 'Allow']);
+  controls.close();
 });

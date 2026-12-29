@@ -57,7 +57,7 @@ pub struct Spec {
 
 /// Every setting there is. Another part of the program adds its own with one more `chain`.
 pub fn specs() -> Vec<&'static Spec> {
-    RUNTIME.iter().collect()
+    RUNTIME.iter().chain(crate::assistant::session_context::SETTINGS).collect()
 }
 
 /// Everything the command line has.

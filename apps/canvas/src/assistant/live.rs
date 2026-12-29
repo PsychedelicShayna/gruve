@@ -83,6 +83,8 @@ pub enum Phone {
         /// What the person said last, by its turn, and what they had in view when they began to say it.
         turn: Option<u64>,
         view: Vec<String>,
+        /// chats (tools): the chat pages as they were when `view` was noted.
+        seen: super::chat_tools::Seen,
         /// Which opening of a document they began to say it to.
         said_to: u64,
         /// What the voice is just saying: the line and the words so far.
@@ -171,6 +173,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     pointed,
                     turn: None,
                     view: self.hub.view(),
+                    seen: super::chat_tools::note(&self.hub, &self.hub.view(), &[], None),
                     said_to: self.hub.turn(),
                     saying: None,
                 };
@@ -229,7 +232,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return;
         }
         // What still comes from a conversation that is over does not count.
-        let Phone::Busy { caller, call: current, nth, turn: last, view, said_to, saying, .. } = &mut self.phone else {
+        let Phone::Busy { caller, call: current, nth, turn: last, view, seen, said_to, saying, .. } = &mut self.phone
+        else {
             return;
         };
         let (caller, nth) = (caller.clone(), *nth);
@@ -248,6 +252,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Live::Transcript { person: true, turn, text, done } => {
                 if last.replace(turn) != Some(turn) {
                     (*view, *said_to) = (self.hub.view(), self.hub.turn());
+                    *seen = super::chat_tools::note(&self.hub, view, &[], None);
                     // Its words make way for those of the person.
                     *saying = None;
                 }
@@ -315,18 +320,32 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             }
             return;
         }
-        let (view, pointed) = match &mut self.phone {
-            Phone::Busy { caller, pointed, view, .. } => {
+        let (view, pointed, then) = match &mut self.phone {
+            Phone::Busy { caller, pointed, view, seen, .. } => {
                 if !pointed.is_empty() {
                     caller.tell("taken", json!({}));
                 }
-                (view.clone(), std::mem::take(pointed))
+                (view.clone(), std::mem::take(pointed), Some(seen.clone()))
             }
-            _ => (self.hub.view(), vec![]),
+            _ => (self.hub.view(), vec![], None),
         };
         // Words can follow others before the assistant has looked, and it still has to know what those were about.
         let mut all = self.untold.take().map(|(_, pointed)| pointed).unwrap_or_default();
         all.extend(pointed);
+        // chats: a row that was pointed at on a canvas that was put away since is no row of a chat of this one, even
+        // if this one has a chat of the same name.
+        if self.bound != self.hub.turn() {
+            let stage = self.hub.picture();
+            let chat = |surface: &str| stage.surface(surface).is_some_and(|s| s.module == crate::modules::chat::NAME);
+            all.retain(|pointed| !chat(&pointed.surface));
+        }
+        // chats (tools): a call about a chat acts on its pages as they were when the person began to speak, news or not,
+        // and on none that changed while an earlier answer was open.
+        let mut seen = super::chat_tools::note(&self.hub, &view, &all, None);
+        if let Some(then) = &then {
+            seen = seen.begun(then);
+        }
+        self.seen = if idle { seen } else { seen.since(&self.seen) };
         if !all.is_empty() || self.hub.has_news(&view) || self.hub.marks.waiting(&view) {
             self.untold = Some((view, all));
         }
