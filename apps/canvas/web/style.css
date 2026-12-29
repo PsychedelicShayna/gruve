@@ -13,7 +13,7 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #titles h1.small { font-size: 20px; padding: 18px 24px 0; }
 /* The kind of surface, said quietly beside its title. */
 #titles h1 { overflow-wrap: break-word; }
-#titles .kind { font: 500 11px/1 Figtree, system-ui, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--soft); opacity: .75; white-space: nowrap; vertical-align: .25em; }
+#titles .kind { font: 500 11px/1 Figtree, system-ui, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: light-dark(color-mix(in srgb, var(--soft) 80%, var(--ink)), color-mix(in srgb, var(--soft) 75%, var(--canvas))); white-space: nowrap; vertical-align: .25em; }
 #titles .kind:not(.alone) { margin-left: .4em; }
 
 #welcome { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; opacity: 0; transition: opacity .5s; }
