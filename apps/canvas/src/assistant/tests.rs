@@ -1705,6 +1705,53 @@ async fn a_model_that_comes_back_fast_is_set_to_its_standard_serving_or_the_wish
 }
 
 #[tokio::test]
+async fn the_fast_mode_of_a_model_that_was_not_wished_for_is_left_alone() {
+    let (hub, settings, mut actor, _viewport, folder) = with_models("kept-mode").await;
+    let (page, mut own) = Page::new();
+    // It says yes to the model and still runs the one before, which is in its fast mode.
+    actor.plays("set_model", Ok(json!({})));
+    let luna = listed_model("openai-codex", "gpt-6-luna");
+    actor.plays("get_state", Ok(json!({"model": luna, "thinkingLevel": "medium", "fastModeActive": true})));
+    hub.models.ask(models::Wish::read(Some("sol"), None, None).unwrap(), Some((page, 3)));
+    for expected in ["set_model", "get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    let reply: Value = serde_json::from_str(&own.recv().await.unwrap()).unwrap();
+    assert!(reply["error"].as_str().unwrap().starts_with("The assistant did not take that."), "{reply}");
+    assert!(actor.hears_nothing(Duration::from_millis(100)).await);
+    assert!(settings.next("model").is_null());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn a_page_hears_that_the_assistant_could_not_start_and_choices_add_up_until_it_does() {
+    let (hub, assistant, actor, mut viewport) = start_quiet();
+    // Nothing is saved in this run, so only the run itself can keep a choice.
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), None, &crate::settings::Values::new()));
+    models::start(hub.clone(), settings.clone(), Some(assistant.clone()));
+    // It goes before it has said anything, with a page already there: the session is as empty as before.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    drop(actor);
+    let news = every_page_heard(&mut viewport, |message| message["type"] == "models").await;
+    assert_eq!((&news["away"], &news["now"]), (&json!(true), &Value::Null));
+
+    let ask = |entry, serving, effort| {
+        let (page, own) = Page::new();
+        hub.models.ask(models::Wish::read(entry, serving, effort).unwrap(), Some((page, 1)));
+        own
+    };
+    let answer = |text: Arc<str>| serde_json::from_str::<Value>(&text).unwrap();
+    assert!(answer(ask(Some("terra"), None, None).recv().await.unwrap())["error"].is_null());
+    // The level is one of the model chosen a moment ago, and is added to it.
+    let refused = answer(ask(None, None, Some("max")).recv().await.unwrap());
+    assert_eq!(refused["error"], "Terra does not offer max thinking.");
+    assert!(answer(ask(None, None, Some("high")).recv().await.unwrap())["error"].is_null());
+    let (model, thinking) = assistant.begins_with().unwrap();
+    assert_eq!(model.unwrap().rsplit('/').next(), Some("gpt-6.1-terra"));
+    assert_eq!(thinking.as_deref(), Some("high"));
+}
+
+#[tokio::test]
 async fn a_level_for_the_next_start_is_one_of_the_model_that_starts() {
     let hub = Arc::new(Hub::open(None).unwrap());
     let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-level", std::process::id()));
@@ -1745,5 +1792,13 @@ async fn without_an_assistant_a_wish_is_kept_for_the_next_start() {
     assert!(at_once(&hub, "fast mode", &[]));
     let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
     assert_eq!(problem["text"], "Without the assistant nobody knows whether this account offers that.");
+    // Nor is a faster serving that is saved taken off by a word that could not be carried out.
+    settings
+        .configure(&[("model".to_owned(), json!("openai-codex/gpt-6.3-astra-fast"))].into_iter().collect())
+        .unwrap();
+    assert!(at_once(&hub, "fast mode off", &[]));
+    let problem = every_page_heard(&mut viewport, |message| message["type"] == "problem").await;
+    assert!(problem["text"].as_str().unwrap().starts_with("No assistant is running. Choose the model again"));
+    assert_eq!(settings.next("model"), "openai-codex/gpt-6.3-astra-fast");
     let _ = std::fs::remove_dir_all(folder);
 }

@@ -90,7 +90,7 @@ pub struct Assistant {
 }
 
 /// The model and the thinking chosen in this run, for when the assistant has to start again within it.
-type Chosen = Arc<Mutex<Option<(String, Option<String>)>>>;
+type Chosen = Arc<Mutex<Option<(Option<String>, Option<String>)>>>;
 
 impl Assistant {
     /// Starts the conversation. The assistant itself starts right away, so that the first words do not wait for it.
@@ -101,7 +101,7 @@ impl Assistant {
         let connect = move || {
             let mut launch = launch.clone();
             if let Some((model, thinking)) = again.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
-                launch.model = Some(model);
+                launch.model = model.or(launch.model);
                 launch.thinking = thinking.unwrap_or(launch.thinking);
             }
             NeoPi::launch(&launch)
@@ -111,8 +111,14 @@ impl Assistant {
 
     /// What the assistant starts with if it has to start again within this run: what was chosen while it ran, and not
     /// what the run began with.
-    pub fn begin_with(&self, model: String, thinking: Option<String>) {
+    /// Without a model, only the thinking is another, and the model is the one the run began with.
+    pub fn begin_with(&self, model: Option<String>, thinking: Option<String>) {
         *self.chosen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((model, thinking));
+    }
+
+    /// What was chosen in this run for when the assistant starts again, if anything was.
+    pub fn begins_with(&self) -> Option<(Option<String>, Option<String>)> {
+        self.chosen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     fn with(

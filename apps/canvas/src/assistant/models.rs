@@ -480,7 +480,8 @@ pub fn resolve(wish: &Wish, session: &Session) -> Result<Plan, String> {
 }
 
 /// What is saved for the next start when no assistant runs that could be asked: only what needs no asking.
-fn later(wish: &Wish, settings: &Settings) -> Result<Values, String> {
+/// `begins` is the model the next start uses as things are, as `provider/id`.
+fn later(wish: &Wish, begins: Option<&str>) -> Result<Values, String> {
     let mut patch = Values::new();
     if wish.serving.is_some_and(|serving| serving != Serving::Standard) || wish.quick == Some(true) {
         return Err("Without the assistant nobody knows whether this account offers that.".into());
@@ -491,9 +492,13 @@ fn later(wish: &Wish, settings: &Settings) -> Result<Values, String> {
         patch.insert("thinking".into(), json!(entry.effort));
     }
     // The level has to be one of the model that starts next: the one just wished, or else the saved one.
-    let saved = settings.next("model");
-    let saved = saved.as_str().and_then(|model| model.split_once('/')).and_then(|(provider, id)| place(provider, id));
+    let saved = begins.and_then(|model| model.split_once('/')).and_then(|(provider, id)| place(provider, id));
     let starts = chosen.or(saved.map(|(entry, _)| entry));
+    // Taking the faster serving off a saved choice needs the account's other way to that model, which nobody knows.
+    let slow = [Serving::Standard, Serving::Long];
+    if wish.quick == Some(false) && chosen.is_none() && saved.is_some_and(|(_, serving)| !slow.contains(&serving)) {
+        return Err("No assistant is running. Choose the model again to start it without its faster serving.".into());
+    }
     match wish.effort {
         Some(Effort::Level(level)) if efforts(starts, [level]).is_empty() => {
             let name = starts.map_or("It", |entry| entry.name);
@@ -503,7 +508,7 @@ fn later(wish: &Wish, settings: &Settings) -> Result<Values, String> {
         Some(_) => return Err("No assistant is running. Choose a level of thinking in the settings.".into()),
         None => {}
     }
-    if patch.is_empty() && settings.next("model").is_null() {
+    if patch.is_empty() && begins.is_none() {
         return Err("No assistant is running, and no model is chosen for the next start.".into());
     }
     Ok(patch)
@@ -553,7 +558,8 @@ pub fn start(hub: Arc<Hub>, settings: Arc<Settings>, assistant: Option<Assistant
     let taken = hub.models.taken.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
     let Some(mut wishes) = taken else { return };
     tokio::spawn(async move {
-        let mut told = view(&hub.session());
+        // What a page is told is compared whole: that the assistant has gone changes nothing in its session.
+        let mut told = message(&hub, &settings);
         loop {
             let asked = tokio::select! {
                 asked = wishes.recv() => asked,
@@ -563,8 +569,8 @@ pub fn start(hub: Arc<Hub>, settings: Arc<Settings>, assistant: Option<Assistant
                 Some((wish, _)) => Some(carry(&hub, &settings, assistant.as_ref(), wish).await),
                 None => None,
             };
-            let seen = view(&hub.session());
-            let mut news = message(&hub, &settings);
+            let seen = message(&hub, &settings);
+            let mut news = seen.clone();
             // A page says in a line what was chosen, and what another window or a word has changed.
             let other = !told["now"].is_null() && !seen["now"].is_null() && told["now"] != seen["now"];
             let runs = news["now"]["label"].as_str().map(str::to_owned);
@@ -601,20 +607,28 @@ async fn carry(
     wish: &Wish,
 ) -> Result<Option<String>, String> {
     let mut session = hub.session();
+    let there = assistant.filter(|_| !hub.models.away.load(Ordering::Relaxed));
+    if let Some(assistant) = there.filter(|_| !session.models.is_empty() && session.model.is_none()) {
+        // Reading back failed after an earlier change. It is asked once more before anything is said or refused.
+        for question in Session::questions_after_a_change() {
+            let _ = assistant.command(question).await;
+        }
+        session = hub.session();
+    }
     if wish.tell {
         let known = session.model.is_some() || !settings.next("model").is_null();
         return known.then_some(None).ok_or_else(|| "No assistant is running, and no model is chosen.".into());
     }
-    let Some(assistant) = assistant.filter(|_| !hub.models.away.load(Ordering::Relaxed)) else {
-        let patch = later(wish, settings)?;
+    let Some(assistant) = there else {
+        // One that is to run starts again with what was chosen in this run, saved or not; otherwise with what is saved.
+        let (model, thinking) = assistant.and_then(Assistant::begins_with).unwrap_or_default();
+        let saved = |key: &str| settings.next(key).as_str().map(str::to_owned);
+        let (model, thinking) = (model.or_else(|| saved("model")), thinking.or_else(|| saved("thinking")));
+        let patch = later(wish, model.as_deref())?;
         let kept = settings.configure(&patch).map_err(|(_, problem)| problem);
-        // One that is to run starts again with the next words, and then with this choice, saved or not.
         let Some(assistant) = assistant else { return kept.map(|_| None) };
-        let text =
-            |key: &str| patch.get(key).cloned().unwrap_or_else(|| settings.next(key)).as_str().map(str::to_owned);
-        if let Some(model) = text("model") {
-            assistant.begin_with(model, text("thinking"));
-        }
+        let text = |key: &str, was: Option<String>| patch.get(key).and_then(Value::as_str).map(str::to_owned).or(was);
+        assistant.begin_with(text("model", model), text("thinking", thinking));
         return Ok(kept
             .err()
             .map(|problem| format!("Chosen for when the assistant starts again. Not saved: {problem}")));
@@ -622,20 +636,15 @@ async fn carry(
     if session.models.is_empty() {
         return Err("The assistant has not told which models it has. Try again in a moment.".into());
     }
-    if session.model.is_none() {
-        // Reading back failed after an earlier change. It is asked once more before anything is refused.
-        for question in Session::questions_after_a_change() {
-            let _ = assistant.command(question).await;
-        }
-        session = hub.session();
-    }
     let plan = resolve(wish, &session)?;
     for command in &plan.commands {
         assistant.command(command.clone()).await.map_err(|why| why.to_string())?;
     }
     // The fast mode of the model that runs now, which may be of another family than the one before.
+    // Only if that is the model wished for: the mode of another one is not this wish's to change.
     let read = hub.session();
-    if let Some(enabled) = plan.mode.filter(|enabled| read.model.is_some() && *enabled != read.fast) {
+    let took = read.model.as_ref().is_some_and(|model| format!("{}/{}", model.provider, model.id) == plan.model);
+    if let Some(enabled) = plan.mode.filter(|enabled| took && *enabled != read.fast) {
         let mode = json!({"type": "set_fast_mode", "enabled": enabled});
         assistant.command(mode).await.map_err(|why| why.to_string())?;
     }
@@ -651,7 +660,7 @@ async fn carry(
     }
     // What runs is what the assistant starts with again in this run, and what the next start begins with. Where
     // nothing is saved, the sheet says so.
-    assistant.begin_with(plan.model.clone(), session.thinking.clone());
+    assistant.begin_with(Some(plan.model.clone()), session.thinking.clone());
     let mut patch = Values::new();
     patch.insert("model".into(), json!(plan.model));
     if let Some(level) = session.thinking.as_deref().filter(|level| LEVELS.contains(level)) {
