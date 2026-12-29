@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 
 use super::navigation;
-use super::tools::{Finish, Host, PAINT, Run, ToolSpec};
+use super::tools::{Finish, Host, Run, ToolSpec};
 use crate::groups::{self, Change, Group, Groups};
 use crate::names::Names;
 use crate::permissions::{Decision, Operation};
@@ -307,8 +307,7 @@ fn carried_over(host: &Host, arguments: &Value, turn: Option<u64>) -> Result<Str
             Err(Some(why)) => return Err(nothing(why)),
         };
         let came = format!(
-            "{} on this canvas now, as the surface `{}`.{} It is not in view: show it with `{PAINT}` if the person \
-             wants to see it.",
+            "{} on this canvas now, as the surface `{}`.{} It is in view, beside what was there.",
             what(&carried, whole, &format!("`{other}`")),
             adopted.surface,
             beside(&carried, &adopted.renamed),

@@ -646,13 +646,17 @@ impl Hub {
 
     /// groups (tools): puts a surface that was carried over from another canvas on this one, as one step that can be
     /// undone, and tells every viewport. It answers words said to the opening `turn`, and does nothing if another
-    /// document was opened since: `Err(None)` then. What is in view stays in view.
+    /// document was opened since: `Err(None)` then. What is in view stays in view, and what came joins it: the person
+    /// asked for it here, and must not have to ask again to see it.
     pub fn adopt(&self, turn: u64, carried: &crate::transfer::Carried) -> Result<Adopted, Option<String>> {
         let state = &mut *self.state();
         if state.turn != turn {
             return Err(None);
         }
-        let landed = crate::transfer::land(&state.stage, &state.names, carried).map_err(Some)?;
+        let mut landed = crate::transfer::land(&state.stage, &state.names, carried).map_err(Some)?;
+        if !landed.stage.shown.contains(&landed.surface) {
+            landed.stage.shown.push(landed.surface.clone());
+        }
         modules::chat::admit(&state.feeds, &state.stage, &landed.stage).map_err(Some)?;
         state.let_go();
         // Its things keep the numbers they had, and the surface is one that was here from now on.
@@ -1817,19 +1821,20 @@ mod tests {
         let file = folder.join("canvas.json");
         let hub = Hub::open(Some(file.clone())).unwrap();
         hub.edit(&[open("s"), note("s", "a")]).unwrap();
-        // This canvas has an `s` of its own, so what comes is called otherwise, and what is in view stays in view.
+        // This canvas has an `s` of its own, so what comes is called otherwise. It comes into view beside what is there.
         let adopted = hub.adopt(hub.turn(), &carried()).unwrap();
         let renamed = vec![("s".to_owned(), "s-2".to_owned())];
         assert_eq!(adopted, Adopted { surface: "s-2".into(), renamed, unsaved: None });
-        assert_eq!(hub.stage().shown, ["s"]);
+        assert_eq!(hub.stage().shown, ["s", "s-2"]);
         assert_eq!(hub.stage().surface("s-2").unwrap().things.len(), 2);
         assert!(std::fs::read_to_string(&file).unwrap().contains("\"Confirm\""));
         // Its things keep their numbers, and the next one goes on from them.
         let report = hub.edit(&[json!({"surface": "s-2", "kind": "note", "id": "b", "text": "b"})]).unwrap();
-        assert_eq!(report, "Done. New: #3 b.");
+        assert_eq!(report, "Done. New: #3 b on `s-2`.");
         // One step back for the note, and one for all that came.
         assert!(hub.step(true) && hub.step(true));
         assert!(hub.stage().surface("s-2").is_none());
+        assert_eq!(hub.stage().shown, ["s"]);
         assert_eq!(hub.stage().surface("s").unwrap().things.len(), 1);
         assert!(!std::fs::read_to_string(&file).unwrap().contains("\"Confirm\""));
         // What was said about `s-2` must not come to mean something else.

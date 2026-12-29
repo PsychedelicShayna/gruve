@@ -5126,10 +5126,10 @@ async fn a_surface_is_brought_from_another_canvas_and_a_move_takes_it_away_there
     let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"from": "main", "surface": "s"})).await;
     assert!(!failed, "{text}");
     let copied = "Copied. The surface `s` of `main` (board \"Sign-up\", 3 things) is on this canvas now, as the \
-                  surface `s-2`. It is not in view: show it with `canvas_paint` if the person wants to see it.";
+                  surface `s-2`. It is in view, beside what was there.";
     assert_eq!(text, copied);
     assert_eq!(things_of(&hub, &hub.doc().0, "s-2"), ["form", "confirm", "l1"]);
-    assert_eq!(hub.stage().shown, ["s"]);
+    assert_eq!(hub.stage().shown, ["s", "s-2"]);
     assert_eq!(things_of(&hub, "main", "s"), ["form", "confirm", "l1"]);
 
     // One card of two that are linked: the link could be on neither canvas afterwards, so nothing is moved.
