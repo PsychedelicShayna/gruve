@@ -15,16 +15,20 @@
 // finds there, and the place on the screen and on the view's surface. A gesture is { pointer, start, moved, tool, data }:
 // `start` is the point where it went down, and `data` belongs to the tool.
 
+/** Where an active tool lies among the things Escape closes, as `data-layer` on the canvas: below every sheet and list. */
+export const LAYER = 10;
+
 /** A trembling hand is not a drag. */
 export const THRESHOLD = 6;
 
 export class Tools {
   /**
    * `viewAt(x, y)` finds the view under a point on the screen. `capture(id)` and `release(id)` keep a pointer and let
-   * it go. `settled()` runs after every gesture has ended, and `wake()` asks for a new picture.
+   * it go. `settled()` runs after every gesture has ended, `changed()` after another tool became the active one, and
+   * `wake()` asks for a new picture.
    */
-  constructor({ viewAt, capture = () => {}, release = () => {}, settled = () => {}, wake = () => {} } = {}) {
-    Object.assign(this, { viewAt, capture, release, settled, wake });
+  constructor({ viewAt, capture = () => {}, release = () => {}, settled = () => {}, changed = () => {}, wake = () => {} } = {}) {
+    Object.assign(this, { viewAt, capture, release, settled, changed, wake });
     this.known = new Map();
     this.first = null;      // the tool that is there when no other was asked for
     this.active = null;     // the name of the tool that gets the next gesture
@@ -49,6 +53,7 @@ export class Tools {
     this.drop();
     this.known.get(this.active)?.leave?.();
     this.active = name;
+    this.changed();
     this.wake();
     return true;
   }

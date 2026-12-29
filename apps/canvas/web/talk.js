@@ -19,7 +19,7 @@ export const talk = {
   typing: false,
 
   /**
-   * `spoken({ line, text, to, done })` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited(text)` when the person changes the words to this, `escape(busy)`, `leaves()` (optional) for whether Escape leaves something else before the words,
+   * `spoken({ line, text, to, done })` when more words have been said, `say(text)`, which returns whether the words are on their way, `edited(text)` when the person changes the words to this, `escape(busy)`,
    * and `changed()` when `typing` changed.
    */
   start(given) {
@@ -42,8 +42,7 @@ export const talk = {
         // Stopping comes first, and keeps what was dictated in the meantime.
         const stops = busy || Boolean(saying) || voice.busy || waits;
         if (stops) voice.stop();
-        // What else Escape leaves, such as a tool, is left before the words are taken back.
-        if (stops || words.value === '' || handlers.leaves?.()) return handlers.escape(stops);
+        if (stops || words.value === '') return handlers.escape(stops);
         words.value = '';
         handlers.edited('');
         typed(false);

@@ -7,7 +7,7 @@ import { SpaceView } from './space.js';
 import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { live } from './live.js';
-import { tools } from './tools.js';
+import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
 import { connectTool } from './connect-tool.js';
 
@@ -197,6 +197,8 @@ Object.assign(tools, {
   release: id => canvas.hasPointerCapture(id) && canvas.releasePointerCapture(id),
   settled: () => arrange(),
   wake: () => wake(),
+  // The canvas says that a tool is on, so that Escape goes to whatever is open on top.
+  changed: () => (tools.special ? canvas.dataset.layer = LAYER : delete canvas.dataset.layer),
 });
 tools.register('move', moveTool({ send, point: held => point(held), cursor, wake }));
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
@@ -208,6 +210,13 @@ canvas.addEventListener('pointermove', event => tools.move(event));
 canvas.addEventListener('pointerup', event => tools.up(event));
 canvas.addEventListener('pointercancel', event => tools.cancel(event));
 canvas.addEventListener('contextmenu', event => tools.context(event));
+// Escape leaves a tool and does nothing else then, unless something is open over the canvas, which it closes first.
+addEventListener('keydown', event => {
+  const above = () => [...document.querySelectorAll('[data-layer]')].some(open => Number(open.dataset.layer) > LAYER);
+  if (event.key !== 'Escape' || !tools.special || above() || !tools.activate()) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 
 /** A click points at a thing, so that "this" has a meaning. Another click takes it back. */
 function point({ view, key }) {
@@ -293,13 +302,10 @@ talk.start({
     return true;
   },
   edited,
-  /** Whether Escape leaves a tool, which it does before it takes the words back. */
-  leaves: () => tools.special,
-  /** Escape stops the assistant and leaves a tool, or else takes back what was pointed at. */
+  /** Escape stops the assistant, or else takes back what was pointed at. */
   escape(busy) {
-    const left = tools.special && tools.activate();
-    if (!left && !busy && [...views.values()].some(view => view.pointed.size)) point({});
-    else if (busy || !left) send({ type: 'stop' });
+    if (!busy && [...views.values()].some(view => view.pointed.size)) point({});
+    else send({ type: 'stop' });
   },
 });
 

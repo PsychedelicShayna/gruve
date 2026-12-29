@@ -113,6 +113,17 @@ test('the first tool is the default one, which comes back when another is left o
   expect(seen).toEqual(['enter', 'leave']);
 });
 
+test('whoever shows that a tool is on hears of every change, and of nothing that changed nothing', () => {
+  const { tools } = page(), seen = [];
+  tools.changed = () => seen.push(tools.special);
+  tools.register('move', {}).register('other', {}).register('shy', { enter: () => false });
+  tools.activate('other');
+  tools.activate('other');
+  tools.activate('shy');
+  tools.activate();
+  expect(seen).toEqual([true, false]);
+});
+
 test('a right click asks whoever offers a menu, the latest first, and keeps the browser\'s own menu away only then', () => {
   const { tools, at } = page(), seen = [];
   let prevented = 0;
