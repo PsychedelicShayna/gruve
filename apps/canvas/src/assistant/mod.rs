@@ -478,6 +478,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     fn hear(&mut self, event: Event) {
         match event {
+            // Nobody sends a command yet.
+            Event::Reply { .. } => {}
             Event::Call { id, .. } if self.stopped > 0 => {
                 if let Some(neopi) = &mut self.neopi {
                     let sent = neopi.answer(id, Err("The person said stop. Nothing was changed.".into()));
