@@ -11,6 +11,7 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import { permissions } from './permissions.js';
 import { pictures } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
@@ -55,6 +56,7 @@ function connect() {
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
     asking.hear(message, send);
+    permissions.hear(message, send);
     talk.hear(message);
   };
   socket.onclose = () => {
@@ -387,6 +389,7 @@ addEventListener('keydown', event => {
 
 home.start({ notice, wait: talk.wait });
 controls.start({ send, notice, hold: () => talk.hold() });
+controls.section(permissions.section);
 
 addEventListener('resize', arrange);
 pictures.start({ notice });
