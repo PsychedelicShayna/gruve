@@ -44,7 +44,9 @@ impl Module for Chat {
     fn guide(&self) -> &'static str {
         "A chat shows one feed, a page of six rows at a time. Open one chat for a feed, and put nothing else on it. Its \
          rows are messages and not things: you do not see them and cannot change them, and the numbers 1 to 6 written \
-         on it are rows of the page as the person sees it.\n\
+         on it are rows of the page as the person sees it. While another surface is in view beside a chat, its rows \
+         are written and said as \"row 1\" to \"row 6\": \"row N\" then means a row of the chat, and a bare number \
+         means a thing on the other surface.\n\
          Example: [{\"op\":\"open\",\"surface\":\"team\",\"module\":\"chat\",\"title\":\"Team\"},\
          {\"kind\":\"feed\",\"id\":\"feed\",\"source\":\"team\"}]"
     }
@@ -71,7 +73,7 @@ impl Module for Chat {
 
     /// Without the store there is no page: this is what a chat looks like where no feed was started.
     fn paint(&self, surface: &Surface) -> Scene {
-        scene(surface, &Page::default())
+        scene(surface, &Page::default(), false)
     }
 
     /// Nothing here moves.
@@ -87,15 +89,17 @@ pub fn feed_of(surface: &Surface) -> Option<&str> {
 }
 
 /// Paints a chat with the page its surface shows now.
-pub fn paint(surface: &Surface, feeds: &Feeds) -> Scene {
+pub fn paint(surface: &Surface, feeds: &Feeds, beside: bool) -> Scene {
     match feed_of(surface) {
-        Some(feed) => scene(surface, &feeds.page(&surface.id, feed)),
+        Some(feed) => scene(surface, &feeds.page(&surface.id, feed), beside),
         None => Chat.paint(surface),
     }
 }
 
 const HEAD: Style = Style::body(17.0, 600);
 const NUMBER: Style = Style::body(32.0, 700);
+/// The word over a row's number, where things beside the chat have numbers too.
+const ROW: Style = Style::body(19.0, 700);
 const SENDER: Style = Style::body(16.0, 640);
 const TIME: Style = Style::body(14.0, 520);
 const TEXT: Style = Style::body(17.0, 420);
@@ -126,7 +130,10 @@ const BOUNDS: Rect = Rect::new(0.0, 0.0, WIDE, HEAD_HIGH + BODY_HIGH);
 /// One still page: the header line and up to six rows. Each row is a node of the feed thing whose `part` is the id of
 /// its message, so that a click means that row. A row's number is written in the row, where it is always visible, and
 /// it is the row's place on the page: the fading numbers of things are not used.
-pub fn scene(surface: &Surface, page: &Page) -> Scene {
+///
+/// `beside` says that another surface is in view with it, whose things have numbers from 1 as well. Then every row has
+/// the word "row" over its number, so that it is seen and said as "row 2" and a bare "2" stays a thing over there.
+pub fn scene(surface: &Surface, page: &Page, beside: bool) -> Scene {
     let Some(feed) = surface.things.iter().find(|thing| thing.kind == FEED) else {
         return Scene { bounds: BOUNDS, dots: false, nodes: Vec::new(), space: None };
     };
@@ -144,7 +151,7 @@ pub fn scene(surface: &Surface, page: &Page) -> Scene {
         page.rows
             .iter()
             .filter(|row| (1..=ROWS as u32).contains(&row.n))
-            .map(|row| paint_row(&feed.id, row, page.open)),
+            .map(|row| paint_row(&feed.id, row, page.open, beside)),
     );
     Scene { bounds: BOUNDS, dots: false, nodes, space: None }
 }
@@ -180,7 +187,7 @@ fn header(thing: &str, page: &Page) -> Node {
     }
 }
 
-fn paint_row(thing: &str, row: &Row, open: bool) -> Node {
+fn paint_row(thing: &str, row: &Row, open: bool, beside: bool) -> Node {
     // An open row stands alone and takes the whole page. A row among others is as high as any other, whatever it says,
     // so that a number is always at the same place.
     let (top, high) = match open {
@@ -198,8 +205,14 @@ fn paint_row(thing: &str, row: &Row, open: bool) -> Node {
         lift: false,
     }];
     let number = row.n.to_string();
-    let middle = if open { ROW_PAD } else { (high - NUMBER.size * LEADING) / 2.0 };
-    let at = [(LEFT - text::width(&number, NUMBER)) / 2.0, middle];
+    // The word and the number stand in the middle together, in the room the number has alone.
+    let word = if beside { ROW.size * LEADING - 4.0 } else { 0.0 };
+    let middle = if open { ROW_PAD } else { (high - word - NUMBER.size * LEADING) / 2.0 };
+    if beside {
+        let at = [(LEFT - text::width("row", ROW)) / 2.0, middle];
+        shapes.push(Shape::text(at, vec!["row".to_owned()], ROW, LEADING, strong));
+    }
+    let at = [(LEFT - text::width(&number, NUMBER)) / 2.0, middle + word];
     shapes.push(Shape::text(at, vec![number], NUMBER, LEADING, strong));
     // Where the message begins, and how much room it has.
     let (mut at, mut room) = ([LEFT + WHO + 14.0, ROW_PAD], ROOM);
@@ -354,7 +367,7 @@ mod tests {
     /// The scene of a page with these rows, numbered from 1.
     fn painted(page: Page) -> Scene {
         let stage = chat();
-        scene(stage.current().unwrap(), &Page { source: "team".into(), connected: true, ..page })
+        scene(stage.current().unwrap(), &Page { source: "team".into(), connected: true, ..page }, false)
     }
 
     fn row(n: u32, kind: RowKind, text: &str) -> Row {
@@ -363,12 +376,48 @@ mod tests {
     }
 
     #[test]
+    fn beside_things_with_numbers_every_row_says_that_it_is_a_row() {
+        let stage = chat();
+        let surface = stage.current().unwrap();
+        let feeds = filled("team", &["Form", "Confirm"]);
+        let (alone, beside) = (paint(surface, &feeds, false), paint(surface, &feeds, true));
+        assert_eq!(words(&alone.nodes[1]), ["1", "Sam", "Tue 09:00", "Form"]);
+        assert_eq!(words(&beside.nodes[1]), ["row", "1", "Sam", "Tue 09:00", "Form"]);
+        assert_eq!(words(&beside.nodes[2])[..2], ["row", "2"]);
+        // The word stands over the number, large, and both in the room that the number has alone.
+        let left = |node: &Node| {
+            let texts = node.shapes.iter().filter_map(|shape| match shape {
+                Shape::Text { at, lines, size, .. } => Some((lines[0].clone(), *at, *size)),
+                _ => None,
+            });
+            texts.take_while(|(line, ..)| line != "Sam").collect::<Vec<_>>()
+        };
+        let (word, number) = (left(&beside.nodes[1])[0].clone(), left(&beside.nodes[1])[1].clone());
+        assert!(word.2 >= 18.0 && word.1[1] + word.2 <= number.1[1] + 4.0);
+        assert!(number.1[1] + number.2 * LEADING <= beside.nodes[1].area.h);
+        for (line, at, size) in [word, number] {
+            let wide = text::width(&line, Style::body(size, 700));
+            assert!(at[0] >= 0.0 && at[0] + wide <= LEFT, "{line}");
+        }
+        // Nothing else is different: the same rows at the same places, named the same, and the header as it was.
+        assert_eq!(words(&beside.nodes[0]), words(&alone.nodes[0]));
+        for (one, other) in alone.nodes.iter().zip(&beside.nodes) {
+            assert_eq!((&one.key, one.at, one.area, &one.part), (&other.key, other.at, other.area, &other.part));
+        }
+        // An open row says it too, and the assistant is told what the word means.
+        let rows = vec![row(2, RowKind::Message, "Form")];
+        let open = Page { source: "team".into(), connected: true, open: true, rows, ..Page::default() };
+        assert_eq!(words(&scene(surface, &open, true).nodes[1])[..2], ["row", "2"]);
+        assert!(Chat.guide().contains("\"row N\" then means a row of the chat"));
+    }
+
+    #[test]
     fn the_example_in_the_guide_applies_and_paints() {
         let stage = chat();
         let surface = stage.current().unwrap();
         assert_eq!((surface.module.as_str(), feed_of(surface)), (NAME, Some("team")));
         let feeds = filled("team", &["Budget by Friday"]);
-        assert!(paint(surface, &feeds).nodes.iter().any(|node| node.thing.as_deref() == Some("feed")));
+        assert!(paint(surface, &feeds, false).nodes.iter().any(|node| node.thing.as_deref() == Some("feed")));
     }
 
     #[test]
@@ -376,7 +425,7 @@ mod tests {
         let stage = chat();
         let surface = stage.current().unwrap();
         let feeds = filled("team", &["Form", "Confirm", "Budget", "Plan", "Draft", "Review", "Send", "Rest"]);
-        let scene = paint(surface, &feeds);
+        let scene = paint(surface, &feeds, false);
         assert_eq!(words(&scene.nodes[0]), ["since Tue 09:00, 8 kept"]);
         let rows = &scene.nodes[1..];
         assert_eq!(rows.len(), ROWS);
@@ -397,7 +446,7 @@ mod tests {
         assert!(rows[5].at[1] + rows[5].area.h <= scene.bounds.bottom() + 0.01);
         // The header says how many came since, and nothing else changes.
         feeds.take("team", crate::feeds::parse(r#"{"id":"m9","from":"Sam","text":"Later"}"#).unwrap());
-        let later = paint(surface, &feeds);
+        let later = paint(surface, &feeds, false);
         assert_eq!(words(&later.nodes[0]), ["since Tue 09:00, 9 kept", "1 newer"]);
         assert_eq!(later.nodes[1..], scene.nodes[1..]);
     }
@@ -447,19 +496,22 @@ mod tests {
     fn where_no_feed_was_started_a_chat_says_that_it_is_not_connected() {
         let stage = chat();
         let surface = stage.current().unwrap();
-        for scene in
-            [Chat.paint(surface), paint(surface, &Feeds::default()), paint(surface, &filled("other", &["Form"]))]
-        {
+        for scene in [
+            Chat.paint(surface),
+            paint(surface, &Feeds::default(), false),
+            paint(surface, &filled("other", &["Form"]), false),
+        ] {
             assert_eq!(scene.nodes.len(), 1);
             assert_eq!(words(&scene.nodes[0]), ["not connected"]);
             assert_eq!(scene.nodes[0].thing.as_deref(), Some("feed"));
         }
         // A feed whose program has ended keeps what it said, and says that no more comes.
-        let ended = scene(surface, &Page { kept: 1, rows: vec![row(1, RowKind::Message, "Form")], ..Page::default() });
+        let page = Page { kept: 1, rows: vec![row(1, RowKind::Message, "Form")], ..Page::default() };
+        let ended = scene(surface, &page, false);
         assert_eq!(words(&ended.nodes[0]), ["not connected, 1 kept"]);
         assert_eq!(ended.nodes.len(), 2);
         // One that runs and has said nothing yet is not a blank page.
-        let quiet = paint(surface, &filled("team", &[]));
+        let quiet = paint(surface, &filled("team", &[]), false);
         assert_eq!(words(&quiet.nodes[0]), ["0 kept", "No messages yet."]);
     }
 

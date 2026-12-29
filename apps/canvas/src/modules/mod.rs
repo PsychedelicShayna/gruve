@@ -122,9 +122,10 @@ pub fn find(name: &str) -> Option<&'static dyn Module> {
 }
 
 /// Paints a surface for a viewport.
-// chats (module): a feed's page is not part of its surface, so a chat is painted with the store in hand.
-pub fn paint(surface: &Surface, feeds: &crate::feeds::Feeds) -> Scene {
-    if surface.module == chat::NAME { chat::paint(surface, feeds) } else { surface.module().paint(surface) }
+// chats (module): a feed's page is not part of its surface, so a chat is painted with the store in hand. `beside`
+// says that another surface is in view with it: see `chat::scene`.
+pub fn paint(surface: &Surface, feeds: &crate::feeds::Feeds, beside: bool) -> Scene {
+    if surface.module == chat::NAME { chat::paint(surface, feeds, beside) } else { surface.module().paint(surface) }
 }
 
 /// How to write edits, for the assistant. It is generated from what the modules declare.
