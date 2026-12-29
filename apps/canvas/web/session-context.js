@@ -43,6 +43,52 @@ export function status({ saves, saved, problem }) {
   return saves ? 'Saved. The assistant hears of it with your next words.' : 'Kept for this run only. The assistant hears of it with your next words.';
 }
 
+const lines = text => (text ? text.split('\n') : []);
+
+/**
+ * What was typed, with what happened to the saved text since the typing began: lines that were added there are added
+ * here, and lines that were removed there are left out. So a line that was just remembered or forgotten by voice
+ * stays so when the typing is saved.
+ */
+export function merged(base, mine, theirs) {
+  if (theirs === base) return mine;
+  const had = new Set(lines(base)), now = new Set(lines(theirs));
+  const kept = lines(mine).filter(line => !line.trim() || !had.has(line) || now.has(line));
+  const have = new Set(kept);
+  return [...kept, ...lines(theirs).filter(line => line.trim() && !had.has(line) && !have.has(line))].join('\n').trim();
+}
+
+/**
+ * The typing in the area against the saved text. What was typed and is not saved is never written over, whatever
+ * has the focus: not by news of the saved text, and not when a save was refused.
+ */
+export function drafting() {
+  // The saved text the area's own began from, the saved text now, and the text a save was asked for.
+  let base = '', latest = '', pending = null;
+  return {
+    /** News of the saved text. Returns what the area shows from now on, or `null` if it keeps what it has. */
+    news(text, value) {
+      latest = text;
+      if (pending !== null || value.trim() !== base) return null;
+      base = text;
+      return text;
+    },
+    /** The text to save for what the area has, or `null` if there is nothing new to save. */
+    commit(value) {
+      const mine = value.trim();
+      if (mine === (pending ?? base)) return null;
+      // A correction of what is being saved is taken as it is. The news since may be that very save.
+      pending = pending === null ? merged(base, mine, latest) : mine;
+      return pending;
+    },
+    /** The last save that was asked for was answered. */
+    settled(saved) {
+      if (saved && pending !== null) base = pending;
+      pending = null;
+    },
+  };
+}
+
 controls.section({
   id: 'session',
   title: 'What the assistant knows',
@@ -64,27 +110,30 @@ controls.section({
     });
     body.append(block, ...rows.map(([, row]) => row));
 
-    let state = null, session = null, shown = '', saved = false, problem = '', fetched = 0, turn = 0;
+    let state = null, session = null, saved = false, problem = '', fetched = 0, turn = 0;
+    const draft = drafting();
     const tell = () => {
       told.textContent = status({ saves: state?.capabilities.saves ?? false, saved, problem });
       told.classList.toggle('controls-error', Boolean(problem));
       told.classList.toggle('controls-note', !problem);
     };
     const commit = () => {
-      const text = area.value.trim();
-      if (text === shown && !problem) return;
+      const text = draft.commit(area.value);
+      if (text === null) return;
+      if (text !== area.value.trim()) area.value = text;
       const mine = ++turn;
-      configure({ instructions: text }).then(() => {
-        if (mine === turn) [saved, problem] = [true, ''];
+      const settle = (kept, why) => {
+        if (mine !== turn) return;
+        draft.settled(kept);
+        [saved, problem] = [kept, why];
         tell();
-      }, refused => {
-        if (mine === turn) [saved, problem] = [false, refused.text];
-        tell();
-      });
+      };
+      configure({ instructions: text }).then(() => settle(true, ''), refused => settle(false, refused.text));
     };
     // Enter is a new line here. What is typed is kept when the focus leaves, which Escape and a click elsewhere make
     // it do, and with Ctrl and Enter.
     area.addEventListener('blur', commit);
+    area.addEventListener('input', () => { saved = false; tell(); });
     area.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); commit(); } });
     const describeAll = () => {
       for (const [key, row] of rows) {
@@ -98,10 +147,10 @@ controls.section({
     return given => {
       state = given;
       for (const [, row] of rows) row.show(given);
-      const text = given.values.instructions ?? '';
-      // What is being typed stays, whatever news comes. A line that was added by voice shows at once otherwise.
-      if (document.activeElement !== area || area.value.trim() === shown) area.value = text;
-      shown = text;
+      // What was typed and is not saved stays, whatever news comes. A line that was added by voice shows at once
+      // otherwise.
+      const text = draft.news(given.values.instructions ?? '', area.value);
+      if (text !== null) area.value = text;
       tell();
       describeAll();
       if (performance.now() - fetched < 3000 && fetched) return;
