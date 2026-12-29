@@ -172,6 +172,7 @@ fn scaled(shape: Shape, k: f32) -> Option<Shape> {
         Shape::Text { at: [x, y], lines, size, leading, weight, font, fill, align, halo } => {
             Shape::Text { at: [x * k, y * k], lines, size: size * k, leading, weight, font, fill, align, halo }
         }
+        Shape::Image { asset, rect, r, fit } => Shape::Image { asset, rect: times(rect, k), r: r * k, fit },
         _ => return None,
     })
 }

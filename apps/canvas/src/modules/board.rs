@@ -3,10 +3,10 @@
 //! The assistant says what belongs together and the board finds the room. Once placed, a thing stays where it is until
 //! someone moves it or asks for a tidy-up, because people remember where they left things.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::layered::{self, Flow};
-use super::{Gesture, Module};
+use super::{Gesture, Module, picture};
 use crate::embed;
 use crate::scene::{Align, Enter, Node, Rect, Scene, Shape};
 use crate::schema::{Field, Kind, Place, Type};
@@ -47,6 +47,11 @@ const KINDS: &[Kind] = &[
         name: "heading",
         about: "large text without a box",
         fields: &[Field::new("text", Type::Text).required(), COLOR, AT],
+    },
+    Kind {
+        name: picture::NAME,
+        about: picture::ABOUT,
+        fields: &[picture::IMAGE, picture::TITLE, picture::SIZE, picture::FIT, AT],
     },
     Kind {
         name: "link",
@@ -106,6 +111,10 @@ impl Module for Board {
          {\"kind\":\"link\",\"id\":\"form-mail\",\"from\":\"form\",\"to\":\"mail\",\"label\":\"sends\"}]"
     }
 
+    fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>, before: Option<&Thing>) {
+        picture::edited(surface, id, given, before);
+    }
+
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
         for thing in &surface.things {
             for (field, id) in [("from", thing.text("from")), ("to", thing.text("to"))] {
@@ -120,11 +129,12 @@ impl Module for Board {
             }
             if let Some(id) = thing.list("of").find(|id| surface.thing(id).is_some_and(|t| !is_box(t))) {
                 return Err(format!(
-                    "group `{}` cannot hold `{id}`; groups hold cards, notes, headings and embeds",
+                    "group `{}` cannot hold `{id}`; groups hold cards, notes, headings, images and embeds",
                     thing.id
                 ));
             }
         }
+        picture::settle(surface);
         // A replaced thing keeps its place, which means nothing to a link or a group.
         surface.things.iter_mut().filter(|t| !is_box(t)).for_each(|t| t.pos = None);
         settle_asked(surface);
@@ -250,7 +260,7 @@ fn is_link(thing: &Thing) -> bool {
 
 /// Whether a thing takes up room of its own.
 fn is_box(thing: &Thing) -> bool {
-    matches!(thing.kind.as_str(), "card" | "note" | "heading" | "embed")
+    matches!(thing.kind.as_str(), "card" | "note" | "heading" | picture::NAME | "embed")
 }
 
 /// Titles and texts broken into lines, and the size they need.
@@ -268,6 +278,7 @@ fn measure(thing: &Thing) -> (Vec<String>, Vec<String>, [f32; 2]) {
             let h = height(&title, TITLE) + between + height(&body, TEXT);
             (title, body, [(w + 2.0 * PAD).ceil(), (h + 2.0 * PAD - 4.0).ceil()])
         }
+        picture::NAME => (vec![], vec![], picture::layout(thing, LABEL, LEADING).size),
         "heading" => {
             let title = text::wrap(thing.text("text"), HEADING, 640.0);
             let size = [widest(&title, HEADING).ceil(), (title.len() as f32 * HEADING.size * 1.15).ceil()];
@@ -774,6 +785,7 @@ fn boxed(thing: &Thing, area: Rect) -> Node {
             }
             shapes
         }
+        picture::NAME => picture::shapes(thing, LABEL, LEADING, Some("panel"), "ink/76"),
         "heading" => vec![Shape::text([r.x, r.y], title, HEADING, 1.15, heading_color(thing))],
         // Only the frame. What it shows is on another surface, which `embed::scene` composes into it.
         "embed" => vec![

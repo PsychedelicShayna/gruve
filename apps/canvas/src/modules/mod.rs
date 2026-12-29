@@ -7,6 +7,7 @@ mod board;
 mod chart;
 mod kanban;
 mod layered;
+pub mod picture;
 mod sketch;
 mod space;
 

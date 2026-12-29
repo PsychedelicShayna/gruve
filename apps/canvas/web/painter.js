@@ -1,6 +1,7 @@
 // Draws scenes and animates from one to the next. It knows shapes, never what they mean, so every module looks and
 // moves alike without any code here.
 import { color, css } from './palette.js';
+import { picture } from './images.js';
 
 const FONTS = { body: 'Figtree, system-ui, sans-serif', hand: '"Patrick Hand", cursive' };
 const MOVE = 520, ENTER = 480, LEAVE = 240, STAGGER = 55, GLOW = 2600, RISE = 160;
@@ -35,6 +36,7 @@ function between(a, b, t) {
     return { ...b, center: lerpAll(a.center, b.center, t), size: lerpAll(a.size, b.size, t), detail: lerp(a.detail, b.detail, t), fill: paint('fill') };
   }
   if (b.shape === 'tube') return a.closed === b.closed ? { ...b, points: course(a.points, b.points, t), thick: lerp(a.thick, b.thick, t), fill: paint('fill') } : null;
+  if (b.shape === 'image') return a.asset === b.asset && a.fit === b.fit ? { ...b, rect: lerpAll(a.rect, b.rect, t), r: lerp(a.r, b.r, t) } : null;
   if (b.shape === 'text') {
     if (a.lines.join('\n') !== b.lines.join('\n') || a.weight !== b.weight || a.align !== b.align) return null;
     return { ...b, at: lerpAll(a.at, b.at, t), size: lerp(a.size, b.size, t), fill: paint('fill') };
@@ -471,6 +473,38 @@ export const DRAW = {
     ctx.lineWidth = sweep < 6.28 ? Math.min(4, outer / 40) : 0.01;
     ctx.lineJoin = 'round';
     ctx.stroke();
+  },
+
+  /** A picture in its rectangle. Until it has come, and if it never does, a quiet place keeps its room. */
+  image(ctx, { asset, rect: [x, y, w, h], r, fit }) {
+    const image = picture(asset);
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, Math.max(0, Math.min(r, w / 2, h / 2)));
+    if (image) {
+      ctx.clip();
+      const [wide, high] = [image.naturalWidth || w, image.naturalHeight || h];
+      const scale = (fit === 'cover' ? Math.max : Math.min)(w / wide, h / high);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(image, x + (w - wide * scale) / 2, y + (h - high * scale) / 2, wide * scale, high * scale);
+    } else {
+      ctx.fillStyle = css(color('ink/6'));
+      ctx.fill();
+      if (image === false) {
+        // It is gone for good: a frame with a stroke through it says that something is missing here.
+        ctx.strokeStyle = css(color('ink/28'));
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 6]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        const d = Math.min(w, h, 56) / 4;
+        ctx.moveTo(x + w / 2 - d, y + h / 2 + d);
+        ctx.lineTo(x + w / 2 + d, y + h / 2 - d);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   },
 
   text(ctx, { at: [x, y], lines, size, leading, weight, font, fill, align, halo }) {

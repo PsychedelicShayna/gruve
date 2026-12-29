@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{Gesture, Module};
+use super::{Gesture, Module, picture};
 use crate::path::{self, Stroke, line, towards};
 use crate::scene::{Enter, Node, Rect, Scene, Shape};
 use crate::schema::{Field, Kind, Place, Type};
@@ -25,6 +25,8 @@ const LARGEST: f32 = 4000.0;
 const SIZES: [f32; 8] = [25.0, 22.0, 19.0, 16.0, 14.0, 12.0, 10.5, 9.0];
 /// The distance between the lines of a scribbled fill.
 const HATCH: f32 = 9.0;
+/// What is written under a picture.
+const CAPTION: Style = Style { font: Font::Hand, size: 22.0, weight: 400 };
 
 const AT: Field = Field::new("at", Type::Place).about("its centre, [x, y]; or right of, left of, above, below a thing");
 const COLOR: Field = Field::new("color", Type::Color);
@@ -62,6 +64,11 @@ const KINDS: &[Kind] = &[
             COLOR,
             ON,
         ],
+    },
+    Kind {
+        name: picture::NAME,
+        about: picture::ABOUT,
+        fields: &[picture::IMAGE, picture::TITLE, picture::SIZE, picture::FIT, AT, ON],
     },
     Kind {
         name: "arrow",
@@ -103,6 +110,7 @@ impl Module for Sketch {
 
     /// A path is where its data says. Drawn anew, it goes there, wherever else the things around it go.
     fn edited(&self, surface: &mut Surface, id: &str, given: &Map<String, Value>, before: Option<&Thing>) {
+        picture::edited(surface, id, given, before);
         if (given.contains_key("d") || given.contains_key("at"))
             // `null` clears where it was, which is just what drawing it anew does.
             && given.get("at").is_none_or(Value::is_null)
@@ -118,6 +126,7 @@ impl Module for Sketch {
     }
 
     fn settle(&self, surface: &mut Surface) -> Result<(), String> {
+        picture::settle(surface);
         for thing in &surface.things {
             // An edit cannot bring one, but a saved canvas can.
             if thing.kind == "path" && path::parse(thing.text("d")).is_none() {
@@ -291,6 +300,7 @@ fn extent(thing: &Thing) -> ([f32; 2], Option<[f32; 2]>) {
             ([around.w, around.h], Some(around.center()))
         }
         "text" => (written(thing).1, None),
+        picture::NAME => (picture::layout(thing, CAPTION, LEADING).size, None),
         _ => match thing.props.get("size").and_then(Value::as_array).map(Vec::as_slice) {
             Some([w, h]) => ([w, h].map(|v| v.as_f64().unwrap_or_default() as f32), None),
             _ => {
@@ -377,6 +387,11 @@ fn drawn(thing: &Thing) -> Option<Node> {
     let center = thing.pos?;
     let (size, own) = extent(thing);
     let area = Rect::centered([0.0, 0.0], size);
+    if picture::is(thing) {
+        // Nothing lies under it: where a picture is transparent, the drawing behind it shows.
+        let shapes = picture::shapes(thing, CAPTION, LEADING, None, "ink");
+        return Some(node(thing, center, area, true, Enter::Fade, shapes));
+    }
     let strokes = match thing.kind.as_str() {
         "path" => {
             let [x, y] = own?;
@@ -440,7 +455,7 @@ fn node(thing: &Thing, at: [f32; 2], area: Rect, drag: bool, enter: Enter, shape
         n: Some(thing.n),
         at,
         area,
-        traced: thing.kind != "text",
+        traced: thing.kind != "text" && !picture::is(thing),
         drag,
         enter,
         shapes,
