@@ -174,6 +174,19 @@ test('the dock has the one button that opens the sheet, and more can join it', (
   muted = true;
   mute.refresh();
   expect([ran, button.getAttribute('aria-label'), button.classList.contains('on')]).toEqual([1, 'Unmute', true]);
+  // A plain button has neither a state nor a word.
+  expect([button.getAttribute('data-state'), button.getAttribute('data-says')]).toEqual([null, null]);
+});
+
+test('a button of the dock can say which of several states it is in, and a word beside its glyph', () => {
+  let now = { is: 'ringing', says: 'Connecting' };
+  const call = controls.action({ id: 'state-test', label: 'Talk', glyph: '', run() {}, state: () => now });
+  const button = dock.children.find(b => b.getAttribute('data-action') === 'state-test');
+  expect([button.getAttribute('data-state'), button.getAttribute('data-says')]).toEqual(['ringing', 'Connecting']);
+  // A state without a word takes the word away, so that the button is round again.
+  now = { is: 'off', says: '' };
+  call.refresh();
+  expect([button.getAttribute('data-state'), button.getAttribute('data-says')]).toEqual(['off', null]);
 });
 
 test('the key opens the sheet with the focus in it, and Escape gives it back to the words', () => {
