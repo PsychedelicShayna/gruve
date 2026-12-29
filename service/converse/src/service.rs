@@ -148,7 +148,13 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
 
 /// Keep the ordinary assistant unchanged unless the operator switch is explicit.
 pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result<()> {
-    let choices = load(&folders.settings()?)?;
+    let settings = folders.settings()?;
+    let choices = load(&settings)?;
+    // A named operator can carry its own NeoPi project beside its TOML file.
+    // Keep normal sign-ins and the existing session, never borrow the shell's cwd.
+    let profile = settings.with_extension("");
+    let role_config = profile.join(".omp/config.yml");
+    let use_profile = operator && role_config.is_file();
     let repairer = choices.repair_model.map(prepare_repairs).transpose()?;
     let voice = choices.voice_model.map(prepare_voice).transpose()?;
     folders.create()?;
@@ -164,19 +170,41 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
         complain("tidying the journal", why);
     }
     let session = Session::in_folder(start.disk.join("session"))?;
+    let use_scout_role = use_profile && choices.scout_model.is_none();
     let scouts = launch_scouts(Setup {
         program: PROGRAM.into(),
-        model: Some(
-            choices
-                .scout_model
-                .unwrap_or_else(|| choices.model.name.clone()),
-        ),
-        thinking: choices.model.thinking.clone(),
+        model: if use_scout_role {
+            Some("@scout".to_owned())
+        } else {
+            Some(
+                choices
+                    .scout_model
+                    .unwrap_or_else(|| choices.model.name.clone()),
+            )
+        },
+        thinking: if use_scout_role {
+            "auto".to_owned()
+        } else {
+            choices.model.thinking.clone()
+        },
+        role_config: use_scout_role.then_some(role_config),
         model_at_home: choices.scout_model_at,
     });
     let mut launch = describe_launch(choices.model, session, folders);
     let launcher: Launcher = if operator {
         launch.instructions.push_str(include_str!("../operator.md"));
+        if use_profile {
+            folders.connect_profile(&profile)?;
+            launch.working_folder = profile;
+            let guide = launch.working_folder.join("task-tool.md");
+            if guide.try_exists()? {
+                launch.instructions.push_str("\n\n");
+                launch.instructions.push_str(
+                    &fs::read_to_string(&guide)
+                        .with_context(|| format!("reading {}", guide.display()))?,
+                );
+            }
+        }
         Box::new(move |cause| {
             let launch = launch.clone();
             Box::pin(async move {

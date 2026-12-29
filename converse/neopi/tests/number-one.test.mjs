@@ -1,12 +1,63 @@
 // Run with node --test tests/number-one.test.mjs. No shell or model is started.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { mkdtemp, mkdir, realpath, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import numberOne from "../src/number-one.js";
 
 const prompt = "[gruve order 3]\nbegan: wake\nwords: your choice\nwindow step: fullscreen 31 42\nwindow then: \"first\"";
 const step = { reason: "prompt", prompt };
 process.env.GRUVE_CONVERSE = "/example/with a space/gruve-converse";
 delete process.env.GRUVE_OPERATOR;
+delete process.env.GRUVE_TASK_GUIDE;
+delete process.env.GRUVE_VOICE_SESSIONS;
+
+test("a bounded nested delegation gets the shared guide once, ordinary calls stay unchanged", async t => {
+    const root = await mkdtemp(join(tmpdir(), "voice-project-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const guide = join(root, "task-tool.md");
+    const folder = join(root, "session");
+    await mkdir(folder);
+    await writeFile(guide, "## Task tool usage\n| selector | [level] | cost |");
+    const handlers = {};
+    const rules = { min() {return this;}, max() {return this;}, int() {return this;},
+        optional() {return this;}, positive() {return this;} };
+    try {
+        process.env.GRUVE_OPERATOR = "1";
+        process.env.GRUVE_TASK_GUIDE = guide;
+        process.env.GRUVE_VOICE_SESSIONS = folder;
+        numberOne({
+            zod: new Proxy({}, { get: () => () => rules }),
+            on(name, handler) { handlers[name] = handler; },
+            registerTool() {},
+        });
+    } finally {
+        delete process.env.GRUVE_OPERATOR;
+        delete process.env.GRUVE_TASK_GUIDE;
+        delete process.env.GRUVE_VOICE_SESSIONS;
+    }
+    const tasks = [{agent: "sample/local:low", task: "One authorized child."}];
+    const marker = "[GRUVE_TASK_GUIDE]";
+    const insert = context => handlers.tool_call({toolName:"task", input:{context, tasks}});
+    assert.equal(await insert("ordinary context"), undefined);
+    assert.equal(await insert("quoted " + marker), undefined);
+    const expanded = await insert(["One level only.", marker, marker].join("\n"));
+    assert.deepEqual(expanded.input.tasks, tasks);
+    assert.equal(expanded.input.context.trim(), "One level only.\n" + await readFile(guide, "utf8"));
+    assert.equal(await handlers.tool_call({toolName:"read", input:{context:marker}}), undefined);
+    for (const [event, name] of [["session_start","first"],["session_switch","second"]]) {
+        const sessionManager = {getSessionFile: () => join(folder, name+".jsonl")};
+        await handlers[event]({}, {sessionManager});
+        await handlers[event]({}, {sessionManager});
+        assert.equal(await realpath(join(folder, name, "chronicler")), join(root, "chronicler", name));
+    }
+    const prior = join(folder, "prior", "chronicler");
+    await mkdir(prior, { recursive: true });
+    await writeFile(join(prior, "keep"), "intact");
+    await handlers.session_start({}, {sessionManager:{getSessionFile: () => join(folder, "prior.jsonl")}});
+    assert.equal(await readFile(join(prior, "keep"), "utf8"), "intact");
+});
 
 test("only operator mode adds the two desktop tools and keeps the full tool set", async () => {
     const rules = { min() {return this;}, max() {return this;}, int() {return this;},

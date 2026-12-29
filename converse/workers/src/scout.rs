@@ -53,6 +53,8 @@ pub struct Setup {
     /// NeoPi's own default if absent.
     pub model: Option<String>,
     pub thinking: String,
+    /// Voice role configuration only. Keep the scout in its own empty folder.
+    pub role_config: Option<PathBuf>,
     /// Where the model is, if it runs on this PC or at home. A page can then send the scout there
     /// too.
     pub model_at_home: Option<Target>,
@@ -131,6 +133,9 @@ fn command(setup: &Setup, folder: &TempDir) -> Command {
     let mut command = Command::new(find_program(&setup.program));
     command.arg(format!("--tools={}", TOOLS.join(",")));
     command.args(["--approval-mode", "yolo", "--no-session"]);
+    if let Some(config) = &setup.role_config {
+        command.arg("--config").arg(config);
+    }
     if let Some(model) = &setup.model {
         command.args(["--model", model]);
     }

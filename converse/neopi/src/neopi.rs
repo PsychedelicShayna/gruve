@@ -61,8 +61,25 @@ impl NeoPi {
         fs::write(&extension, include_str!("number-one.js"))?;
         let mut command = launch.command(operator)?;
         command.env_remove("GRUVE_OPERATOR");
+        command.env_remove("GRUVE_TASK_GUIDE");
+        command.env_remove("GRUVE_VOICE_SESSIONS");
         if operator {
             command.env("GRUVE_OPERATOR", "1");
+            if let Some((_, guide)) = launch.instructions.split_once("\n## Task tool usage\n") {
+                // Use the very same revision as this session's instructions.
+                let file = folder.path().join("task-tool.md");
+                fs::write(&file, format!("## Task tool usage\n{guide}"))?;
+                command.env("GRUVE_TASK_GUIDE", file);
+            }
+            let voice_config = launch.working_folder.join(".omp/config.yml");
+            if voice_config.is_file() {
+                // A resumed session may restore its old cwd and reload project
+                // settings. CLI overlays remain in effect across that change.
+                command.arg("--config").arg(voice_config);
+                if let Some(session) = &launch.conversation {
+                    command.env("GRUVE_VOICE_SESSIONS", session.folder());
+                }
+            }
         }
         command.arg("-e").arg(extension);
         let settings = if operator {

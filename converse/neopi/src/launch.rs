@@ -34,7 +34,7 @@ pub struct Launch {
     pub thinking: String,
     /// The system prompt. NeoPi takes a single line for the name of a file if there is one.
     pub instructions: String,
-    /// Should be empty, or the settings of a project in it would apply.
+    /// Either the empty working folder or the operator's dedicated NeoPi project.
     pub working_folder: PathBuf,
     /// Where the conversation is kept. If absent, it is forgotten when the process ends.
     pub conversation: Option<Conversation>,

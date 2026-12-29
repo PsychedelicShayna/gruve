@@ -8,6 +8,32 @@ export default function numberOne(pi) {
         });
     } else {
         operatorTools(pi);
+        const guide = process.env.GRUVE_TASK_GUIDE;
+        if (guide) {
+            pi.on("tool_call", async event => {
+                if (event.toolName !== "task" || typeof event.input?.context !== "string") return;
+                const marker = "[GRUVE_TASK_GUIDE]";
+                if (!event.input.context.split("\n").some(line => line.trim() === marker)) return;
+                const { readFile } = await import("node:fs/promises");
+                const reference = await readFile(guide, "utf8");
+                // A marker is only a request for the shared reference. It never
+                // grants permission to start more jobs or changes the selectors.
+                let added = false;
+                const context = event.input.context.split("\n").map(line => {
+                    if (line.trim() !== marker) return line;
+                    if (added) return "";
+                    added = true;
+                    return reference;
+                }).join("\n");
+                return { input: { ...event.input, context } };
+            });
+        }
+        const sessions = process.env.GRUVE_VOICE_SESSIONS;
+        if (sessions) {
+            const prepare = (_, ctx) => separateChronicle(sessions, ctx.sessionManager.getSessionFile());
+            pi.on("session_start", prepare);
+            pi.on("session_switch", prepare);
+        }
     }
 
     // This header is written only by the order renderer. No title, quoted
@@ -32,6 +58,33 @@ export default function numberOne(pi) {
             content: "[gruve window result " + order + "] " + result,
         }};
     });
+}
+
+// NeoPi addresses a session's chronicler store by this fixed relative name.
+// Start new stores outside the transcript tree. Never relocate an open store.
+async function separateChronicle(sessions, file) {
+    if (!file) return;
+    const { dirname, basename, join, resolve } = await import("node:path");
+    const { lstat, mkdir, realpath, symlink } = await import("node:fs/promises");
+    if (dirname(file) !== sessions || !file.endsWith(".jsonl") || resolve(sessions) !== sessions) return;
+    const stem = basename(file, ".jsonl");
+    if (!stem || stem.startsWith(".") || await realpath(sessions) !== sessions) return;
+    const artifacts = join(sessions, stem);
+    const storage = join(dirname(sessions), "chronicler");
+    const target = join(storage, stem);
+    for (const dir of [artifacts, storage, target]) {
+        await mkdir(dir, { mode: 0o700, recursive: true });
+        if (await realpath(dir) !== dir) throw new Error("Unexpected link in the voice session directory.");
+    }
+    const link = join(artifacts, "chronicler");
+    try {
+        await symlink(target, link, "dir");
+    } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        if ((await lstat(link)).isSymbolicLink() && await realpath(link) !== target) {
+            throw new Error("A different store is linked to the voice session.");
+        }
+    }
 }
 
 function operatorTools(pi) {
