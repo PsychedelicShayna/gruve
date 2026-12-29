@@ -58,7 +58,8 @@ pub fn read() -> ToolSpec {
     ToolSpec {
         name: READ,
         description: "Read another of the person's canvases without opening it: every surface and thing on it, in \
-                      words. Nothing is opened or changed.",
+                      words. Nothing is opened or changed. To have something of it on the open canvas, call \
+                      `canvas_transfer` and do not paint it again by hand: only that brings it as it is.",
         parameters: json!({
             "type": "object",
             "properties": {"canvas": {"type": "string", "description": "The name of the canvas, from `canvas_list`"}},
@@ -74,10 +75,13 @@ pub fn read() -> ToolSpec {
 pub fn transfer() -> ToolSpec {
     ToolSpec {
         name: TRANSFER,
-        description: "Copy or move a surface, or some things of it, between the open canvas and another one. Give \
-                      `from` to bring something here, or `to` to send something there, never both. It arrives as a \
-                      new surface. A move takes nothing away that was not named: if a link or a task would go with \
-                      what is moved, the call is refused and says what to name as well.",
+        description: "Copy or move a surface, or some things of it, between the open canvas and another one, with \
+                      neither canvas opened in place of the other. This is the way to do it whenever the person \
+                      asks for something from another canvas here, or for something of this canvas there: do not \
+                      paint it again by hand, and do not call `canvas_open` for it. Give `from` to bring something \
+                      here, or `to` to send something there, never both. It arrives as a new surface. A move takes \
+                      nothing away that was not named: if a link or a task would go with what is moved, the call is \
+                      refused and says what to name as well.",
         parameters: json!({
             "type": "object",
             "properties": {
