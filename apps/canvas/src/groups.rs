@@ -246,7 +246,22 @@ impl<'a> Groups<'a> {
     pub fn list(&self) -> Result<Vec<Group>, Problem> {
         let Some(file) = &self.file else { return Ok(vec![]) };
         // No lock for this: a change replaces the file in one step, so what is read is whole, before or after it.
-        Ok(self.listed(read(file)?.groups))
+        let mut groups = read(file)?.groups;
+        self.rename(&mut groups, true);
+        Ok(self.listed(groups))
+    }
+
+    /// The main canvas is `main` to every canvas that runs, and two that were started on different files share one
+    /// folder and one file of groups. So the file says which main it means, as `main:` and the name of its file,
+    /// which is nothing a canvas can be called. `read` turns what was read into the ids of this canvas, and the main
+    /// of another canvas stays as it is written: no canvas here, and kept. Without `read` it is turned back.
+    fn rename(&self, groups: &mut [Group], read: bool) {
+        let file = self.hub.library().path(crate::library::MAIN);
+        let Some(name) = file.as_deref().and_then(Path::file_name).and_then(|name| name.to_str()) else { return };
+        let (here, kept) = (crate::library::MAIN.to_owned(), format!("{}:{name}", crate::library::MAIN));
+        let (from, to) = if read { (kept, here) } else { (here, kept) };
+        let canvases = groups.iter_mut().flat_map(|group| &mut group.canvases);
+        canvases.filter(|canvas| **canvas == from).for_each(|canvas| canvas.clone_from(&to));
     }
 
     /// The groups without the canvases that are gone.
@@ -283,6 +298,7 @@ impl<'a> Groups<'a> {
         let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _lock = hub::lock(file).map_err(|error| Problem::Unkept(format!("{error:#}")))?;
         let mut kept = read(file)?;
+        self.rename(&mut kept.groups, true);
         let groups = &mut kept.groups;
         // Which group it was about, whether anything is different now, and the id of a group that was made.
         let (about, changed, made) = match change {
@@ -336,7 +352,9 @@ impl<'a> Groups<'a> {
             }
         };
         if changed {
+            self.rename(&mut kept.groups, false);
             write(file, &kept).map_err(|error| Problem::Unkept(format!("writing {}: {error}", file.display())))?;
+            self.rename(&mut kept.groups, true);
             let mut message = json!({"type": "groups", "changed": true});
             if let Some(made) = made {
                 message["made"] = json!(made);
@@ -677,12 +695,36 @@ mod tests {
         let done_ = groups.change(Change::Rename { group: group.id.clone(), name: "Plans".into() }).unwrap();
         assert_eq!(done_.group.unwrap().canvases, ["main"]);
         let file: Value = serde_json::from_str(&std::fs::read_to_string(kept(&main)).unwrap()).unwrap();
-        assert_eq!(file["groups"][0]["canvases"], json!([other, "main"]));
+        assert_eq!(file["groups"][0]["canvases"], json!([other, "main:canvas.json"]));
         assert_eq!(file["version"], json!(VERSION));
         // What is gone can still be taken out.
         groups.change(Change::Remove { group: group.id, canvas: other }).unwrap();
         let file: Value = serde_json::from_str(&std::fs::read_to_string(kept(&main)).unwrap()).unwrap();
-        assert_eq!(file["groups"][0]["canvases"], json!(["main"]));
+        assert_eq!(file["groups"][0]["canvases"], json!(["main:canvas.json"]));
+        done(&main);
+    }
+
+    #[test]
+    fn the_main_canvas_of_one_file_is_not_that_of_another_file_beside_it() {
+        let main = scratch("mains");
+        let hub = start(&main);
+        let group = create(&hub, "Budget");
+        let add = |hub: &Hub| {
+            let change = Change::Add { group: group.id.clone(), canvas: "main".into() };
+            Groups::at(hub).unwrap().change(change).unwrap();
+        };
+        add(&hub);
+        assert_eq!(shown(&hub), [("Budget".into(), vec!["main".to_owned()])]);
+        // A canvas started on another file in the same folder shares the groups, and its main is in none of them.
+        let other = start(&main.with_file_name("work.json"));
+        assert_eq!(shown(&other), [("Budget".into(), vec![])]);
+        add(&other);
+        assert_eq!(shown(&other), [("Budget".into(), vec!["main".to_owned()])]);
+        // Taking it out there leaves the first one in.
+        let remove = Change::Remove { group: group.id.clone(), canvas: "main".into() };
+        Groups::at(&other).unwrap().change(remove).unwrap();
+        assert_eq!(shown(&other), [("Budget".into(), vec![])]);
+        assert_eq!(shown(&hub), [("Budget".into(), vec!["main".to_owned()])]);
         done(&main);
     }
 
