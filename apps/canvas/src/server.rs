@@ -120,6 +120,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "palette.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
     "space.js" "text/javascript; charset=utf-8"
+    "surface-title.js" "text/javascript; charset=utf-8"
     "talk.js" "text/javascript; charset=utf-8"
     "voice.js" "text/javascript; charset=utf-8"
     "fonts/Figtree.ttf" "font/ttf"
@@ -435,5 +436,6 @@ mod tests {
         for name in page.split('"').filter(|part| part.starts_with('/') && part.contains('.')) {
             assert!(FILES.iter().any(|(served, ..)| *served == &name[1..]), "{name} is not served");
         }
+    }
     }
 }
