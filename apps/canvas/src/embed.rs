@@ -68,6 +68,10 @@ pub fn check(stage: &Stage) -> Result<(), String> {
                         host.id
                     ));
                 }
+                // chats: a page of a feed is painted for its own surface only, and an embed would show none of it.
+                Some(found) if found.module == crate::modules::chat::NAME => {
+                    return Err(format!("{name} cannot show `{source}`: a chat is shown as a surface of its own"));
+                }
                 Some(_) => {}
             }
         }
@@ -281,6 +285,15 @@ mod tests {
         assert!(missing.ends_with("Nothing was changed."), "{missing}");
         let itself = problem(&stage, json!([{"kind": "embed", "id": "f", "source": "plan"}]));
         assert!(itself.contains("which is a board itself"), "{itself}");
+        // A chat is painted from a feed that only its own surface is given, so an embed would show a page without rows.
+        let chat = [
+            json!({"op": "open", "surface": "team", "module": "chat"}),
+            json!({"kind": "feed", "id": "feed", "source": "team"}),
+            json!({"op": "open", "surface": "plan"}),
+            json!({"kind": "embed", "id": "f", "source": "team"}),
+        ];
+        let refused = stage.apply(&chat).unwrap_err();
+        assert!(refused.contains("a chat is shown as a surface of its own"), "{refused}");
         let nameless = problem(&stage, json!([{"kind": "embed", "id": "f"}]));
         assert!(nameless.contains("source"), "{nameless}");
         // The source may be opened after the embed that shows it.
