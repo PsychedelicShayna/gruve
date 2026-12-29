@@ -67,11 +67,14 @@ pub enum Operation {
     ReadFile,
     WriteFile,
     Message,
+    /// Keeping a line in the person's standing instructions, which every later conversation begins with. No level
+    /// allows it: the person is asked about every line, and the resource is that line.
+    Instruct,
 }
 
 impl Operation {
     #[allow(dead_code, reason = "for whoever lists them, such as the menu")]
-    pub const ALL: [Operation; 9] = [
+    pub const ALL: [Operation; 10] = [
         Operation::Look,
         Operation::Paint,
         Operation::ReadCanvas,
@@ -81,12 +84,13 @@ impl Operation {
         Operation::ReadFile,
         Operation::WriteFile,
         Operation::Message,
+        Operation::Instruct,
     ];
 
     /// The grant it takes. `None` is always allowed.
     pub fn kind(self) -> Option<Kind> {
         Some(match self {
-            Operation::Look => return None,
+            Operation::Look | Operation::Instruct => return None,
             Operation::Paint => Kind::Paint,
             Operation::ReadCanvas | Operation::OpenCanvas => Kind::Canvases,
             Operation::Fetch => Kind::External,
@@ -108,6 +112,7 @@ impl Operation {
             Operation::ReadFile => ("read a file", "read the file"),
             Operation::WriteFile => ("write a file", "write the file"),
             Operation::Message => ("send a message to another session", "send a message to"),
+            Operation::Instruct => ("keep a standing instruction", "always keep in mind"),
         };
         let resource = shown(resource);
         if resource.is_empty() {
@@ -225,6 +230,11 @@ impl Policy {
     /// Denying always wins: over what was remembered when the kind is off, and over the level when this very resource
     /// was refused for good.
     fn authorize(&self, operation: Operation, resource: &str) -> Decision {
+        if operation == Operation::Instruct {
+            // A yes that was kept is for that line as it was added then, and not for adding it again unasked.
+            let refused = self.remembered(operation, resource) == Some(false);
+            return if refused || resource.chars().count() > LONGEST { Decision::Deny } else { Decision::Ask };
+        }
         let Some(kind) = operation.kind() else { return Decision::Allow };
         match (self.level(kind), self.remembered(operation, resource)) {
             (Decision::Deny, _) | (_, Some(false)) => Decision::Deny,
@@ -759,6 +769,8 @@ mod tests {
         for operation in Operation::ALL {
             let expected = match operation {
                 Operation::Look | Operation::Paint => Decision::Allow,
+                // Never allowed and never switched off: the person is asked about every line.
+                Operation::Instruct => Decision::Ask,
                 _ => Decision::Deny,
             };
             for resource in ["", "budget", "https://example.com/", "rm -rf /"] {
@@ -810,13 +822,37 @@ mod tests {
     }
 
     #[test]
+    fn a_standing_instruction_is_asked_about_every_time_and_no_grant_allows_it() {
+        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), Decision::Allow)).collect();
+        let mut policy = Policy { grants, ..Policy::default() };
+        let line = "Use blue for risks.";
+        assert_eq!(policy.authorize(Operation::Instruct, line), Decision::Ask);
+        // A yes that was kept does not let the same line in again unasked, and a no that was kept refuses it.
+        let kept = |allow| Remembered { operation: Operation::Instruct, resource: line.into(), allow };
+        policy.remembered.push(kept(true));
+        assert_eq!(policy.authorize(Operation::Instruct, line), Decision::Ask);
+        policy.remembered.push(kept(false));
+        assert_eq!(policy.authorize(Operation::Instruct, line), Decision::Deny);
+        assert_eq!(policy.authorize(Operation::Instruct, "Use green for wins."), Decision::Ask);
+        // What cannot be read whole in the question is not asked about.
+        assert_eq!(policy.authorize(Operation::Instruct, &"x".repeat(LONGEST + 1)), Decision::Deny);
+        assert_eq!(
+            Operation::Instruct.question(line),
+            "May the assistant always keep in mind \u{201c}Use blue for risks.\u{201d}?"
+        );
+    }
+
+    #[test]
     fn a_file_that_is_wrong_grants_nothing() {
         // A level that is not known is a no, a kind that is missing is a no, and a kind that is not known means nothing.
         let policy: Policy =
             serde_json::from_str(r#"{"version":1,"grants":{"canvases":"yes","everything":"allow"}}"#).unwrap();
-        for operation in Operation::ALL.into_iter().filter(|operation| *operation != Operation::Look) {
+        let granted = |operation: &Operation| !matches!(operation, Operation::Look | Operation::Instruct);
+        for operation in Operation::ALL.into_iter().filter(granted) {
             assert_eq!(policy.authorize(operation, "x"), Decision::Deny, "{operation:?}");
         }
+        // Asking is not granting.
+        assert_eq!(policy.authorize(Operation::Instruct, "x"), Decision::Ask);
         let files = [
             ("broken", "{"),
             ("newer", r#"{"version":2,"grants":{"shell":"allow"}}"#),
