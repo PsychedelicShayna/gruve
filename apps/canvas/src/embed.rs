@@ -17,6 +17,8 @@ const HOST: &str = "board";
 const DEFAULT: [f32; 2] = [640.0, 360.0];
 /// Never smaller, so that the frame stays an easy target.
 const LEAST: [f32; 2] = [200.0, 140.0];
+/// The longest side a pointer can give it.
+const MOST: f32 = 4000.0;
 const CAPTION: Style = Style::body(15.0, 650);
 /// Room between the frame and what it shows: at the sides and the bottom, and at the top, where the caption is.
 const PAD: f32 = 20.0;
@@ -38,6 +40,11 @@ pub fn size(thing: &Thing) -> [f32; 2] {
     let given = thing.props.get("size").and_then(Value::as_array).filter(|sides| sides.len() == 2);
     let side = |i: usize| given.and_then(|sides| sides[i].as_f64()).map_or(DEFAULT[i], |s| (s as f32).max(LEAST[i]));
     [side(0), side(1)]
+}
+
+/// The size a pointer asks for, kept between the least an embed can be and what a board has room for.
+pub fn size_within(size: [f32; 2]) -> [f32; 2] {
+    [0, 1].map(|i| size[i].clamp(LEAST[i], MOST))
 }
 
 /// The embeds on a surface, each with the id of the surface it shows.
@@ -67,6 +74,10 @@ pub fn check(stage: &Stage) -> Result<(), String> {
                         "{name} cannot show `{source}`, which is a {HOST} itself; put its things on `{}` instead",
                         host.id
                     ));
+                }
+                // chats: a page of a feed is painted for its own surface only, and an embed would show none of it.
+                Some(found) if found.module == crate::modules::chat::NAME => {
+                    return Err(format!("{name} cannot show `{source}`: a chat is shown as a surface of its own"));
                 }
                 Some(_) => {}
             }
@@ -281,6 +292,15 @@ mod tests {
         assert!(missing.ends_with("Nothing was changed."), "{missing}");
         let itself = problem(&stage, json!([{"kind": "embed", "id": "f", "source": "plan"}]));
         assert!(itself.contains("which is a board itself"), "{itself}");
+        // A chat is painted from a feed that only its own surface is given, so an embed would show a page without rows.
+        let chat = [
+            json!({"op": "open", "surface": "team", "module": "chat"}),
+            json!({"kind": "feed", "id": "feed", "source": "team"}),
+            json!({"op": "open", "surface": "plan"}),
+            json!({"kind": "embed", "id": "f", "source": "team"}),
+        ];
+        let refused = stage.apply(&chat).unwrap_err();
+        assert!(refused.contains("a chat is shown as a surface of its own"), "{refused}");
         let nameless = problem(&stage, json!([{"kind": "embed", "id": "f"}]));
         assert!(nameless.contains("source"), "{nameless}");
         // The source may be opened after the embed that shows it.

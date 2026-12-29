@@ -72,25 +72,25 @@ pub type Finished = (u64, Result<Reply, String>);
 /// answers with an error, so that the assistant never waits for nothing.
 pub struct Finish {
     call: Option<u64>,
-    /// The opening of the document, from `Hub::turn`, that the words were said to which this call answers.
-    turn: u64,
     finished: mpsc::UnboundedSender<Finished>,
     cancelled: Arc<AtomicBool>,
+    turn: Option<u64>,
 }
 
 impl Finish {
-    pub(super) fn new(
-        call: u64,
-        turn: u64,
-        finished: mpsc::UnboundedSender<Finished>,
-        cancelled: Arc<AtomicBool>,
-    ) -> Self {
-        Self { call: Some(call), turn, finished, cancelled }
+    pub(super) fn new(call: u64, finished: mpsc::UnboundedSender<Finished>, cancelled: Arc<AtomicBool>) -> Self {
+        Self { call: Some(call), finished, cancelled, turn: None }
     }
 
-    /// Which opening of a document the call is about. A tool that reads the open canvas compares it with `Hub::turn`,
-    /// so that a call that was allowed late does not answer about a canvas that was opened since.
-    pub fn turn(&self) -> u64 {
+    /// Says which opening of a document the words that this call answers were said to.
+    pub(super) fn said_to(mut self, turn: u64) -> Self {
+        self.turn = Some(turn);
+        self
+    }
+
+    /// The opening of a document, from `Hub::turn`, that the words were said to. A tool that acts on the open canvas
+    /// must refuse when another one was opened since, because the call is about the one the person spoke of.
+    pub fn turn(&self) -> Option<u64> {
         self.turn
     }
 
@@ -119,7 +119,7 @@ impl Drop for Finish {
 
 /// Every tool there is. Which of them the assistant is offered depends on what the person has granted.
 pub fn all() -> Vec<ToolSpec> {
-    vec![paint(), look(), super::eyes::measure_tool(), super::eyes::picture_tool()]
+    vec![paint(), look(), super::eyes::measure_tool(), super::eyes::picture_tool(), super::export::tool()]
 }
 
 fn paint() -> ToolSpec {

@@ -196,7 +196,7 @@ pub const PUT_AWAY: &str = "The person opened another canvas since you asked, so
 /// The stage a call reads, with its opening, if that is the opening the call was made for. Both are read at once, so
 /// that a canvas opened in between is never read in place of the one that was meant.
 fn open_for(hub: &Hub, finish: &Finish) -> Result<(u64, Stage), String> {
-    Some(hub.stage_at()).filter(|(turn, _)| *turn == finish.turn()).ok_or_else(|| PUT_AWAY.to_owned())
+    Some(hub.stage_at()).filter(|(turn, _)| Some(*turn) == finish.turn()).ok_or_else(|| PUT_AWAY.to_owned())
 }
 
 /// The bytes that strict base64 stands for: the usual letters, padded to fours, nothing after the padding.

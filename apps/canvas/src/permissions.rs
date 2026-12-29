@@ -3,7 +3,7 @@
 //!
 //! Out of the box the assistant paints on this canvas and nothing else.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::fs::{File, Permissions};
 use std::io::Write;
@@ -33,16 +33,18 @@ pub enum Kind {
     External,
     /// Commands and files. Nothing confines a command once it runs, so this amounts to everything.
     Shell,
-    /// Messages to other agent sessions.
+    /// Messages to other agent sessions, and what others wrote in a chat that is shown beside the canvas.
     Messages,
     /// Pictures of this canvas for the assistant. A picture shows whatever is on the canvas, photographs included, to
     /// the service behind the assistant, which the words about the canvas do not.
     Pictures,
+    /// Pictures of this canvas for the person: a file in their downloads, or their clipboard.
+    Export,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] =
-        [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages, Kind::Pictures];
+    pub const ALL: [Kind; 7] =
+        [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages, Kind::Pictures, Kind::Export];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -52,16 +54,39 @@ impl Kind {
             Kind::Shell => "shell",
             Kind::Messages => "messages",
             Kind::Pictures => "pictures",
+            Kind::Export => "export",
         }
     }
 
-    /// What holds for it before the person has set anything.
-    pub fn out_of_the_box(self) -> Decision {
+    /// The level out of the box. Only painting is allowed without a word, and only pictures are asked about: one for
+    /// the person changes nothing on the canvas, and nothing reaches their clipboard or downloads without a yes; one
+    /// for the assistant shows more than the words about the canvas do.
+    pub fn unset(self) -> Decision {
         match self {
             Kind::Paint => Decision::Allow,
-            Kind::Pictures => Decision::Ask,
+            Kind::Pictures | Kind::Export => Decision::Ask,
             _ => Decision::Deny,
         }
+    }
+
+    /// What it is for, as the menu names it.
+    fn title(self) -> &'static str {
+        match self {
+            Kind::Paint => "Paint on this canvas",
+            Kind::Canvases => "Read and open other canvases",
+            Kind::External => "Fetch from outside and the web",
+            Kind::Shell => "Run commands and use files",
+            Kind::Messages => "Message other sessions",
+            Kind::Pictures => "Take pictures of this canvas for itself",
+            Kind::Export => "Save or copy pictures of this canvas",
+        }
+    }
+
+    /// The levels the menu offers for it, when it is at `now`. Nothing confines a command, so all of `shell` is not
+    /// allowed with one touch in a menu: `--grant` can do that, and then the menu shows what holds.
+    fn choices(self, now: Decision) -> Vec<Decision> {
+        let offered = |level: &Decision| self != Kind::Shell || *level != Decision::Allow || now == Decision::Allow;
+        [Decision::Ask, Decision::Allow, Decision::Deny].into_iter().filter(offered).collect()
     }
 }
 
@@ -83,11 +108,15 @@ pub enum Operation {
     Message,
     /// A picture of this canvas, rendered for the assistant.
     Picture,
+    /// chats: making rows of a chat page into things of this canvas, where the assistant reads them from then on.
+    CopyMessages,
+    /// Putting a picture of this canvas into the person's downloads or onto their clipboard.
+    Export,
 }
 
 impl Operation {
     #[allow(dead_code, reason = "for whoever lists them, such as the menu")]
-    pub const ALL: [Operation; 10] = [
+    pub const ALL: [Operation; 12] = [
         Operation::Look,
         Operation::Paint,
         Operation::ReadCanvas,
@@ -98,6 +127,8 @@ impl Operation {
         Operation::WriteFile,
         Operation::Message,
         Operation::Picture,
+        Operation::CopyMessages,
+        Operation::Export,
     ];
 
     /// The grant it takes. `None` is always allowed.
@@ -108,14 +139,20 @@ impl Operation {
             Operation::ReadCanvas | Operation::OpenCanvas => Kind::Canvases,
             Operation::Fetch => Kind::External,
             Operation::Run | Operation::ReadFile | Operation::WriteFile => Kind::Shell,
-            Operation::Message => Kind::Messages,
+            Operation::Message | Operation::CopyMessages => Kind::Messages,
             Operation::Picture => Kind::Pictures,
+            Operation::Export => Kind::Export,
         })
     }
 
     /// The question for the person. Only these words and the resource are in it, never anything the assistant wrote
     /// about why.
     fn question(self, resource: &str) -> String {
+        format!("May the assistant {}?", self.phrase(resource))
+    }
+
+    /// What it does to `resource`, in the words that follow "the assistant may".
+    fn phrase(self, resource: &str) -> String {
         let (all, one) = match self {
             Operation::Look => ("look at the canvas", "look at"),
             Operation::Paint => ("paint on the canvas", "paint on"),
@@ -127,13 +164,11 @@ impl Operation {
             Operation::WriteFile => ("write a file", "write the file"),
             Operation::Message => ("send a message to another session", "send a message to"),
             Operation::Picture => ("take a picture of the canvas", "take a picture of"),
+            Operation::CopyMessages => ("copy messages of a chat to the canvas", "copy messages of the chat"),
+            Operation::Export => ("export a picture of the canvas", "put a picture of the canvas into"),
         };
         let resource = shown(resource);
-        if resource.is_empty() {
-            format!("May the assistant {all}?")
-        } else {
-            format!("May the assistant {one} \u{201c}{resource}\u{201d}?")
-        }
+        if resource.is_empty() { all.to_owned() } else { format!("{one} \u{201c}{resource}\u{201d}") }
     }
 }
 
@@ -191,7 +226,9 @@ struct Remembered {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Policy {
     version: u32,
-    /// By the name of the kind. One that is missing is denied, and one that is not known means nothing.
+    /// By the name of the kind. One that is missing is at its level out of the box, as in a file written before the
+    /// kind existed, except that nothing is allowed without a word by not being there: that is a no. One that is not
+    /// known means nothing.
     #[serde(deserialize_with = "once_each")]
     grants: BTreeMap<String, Decision>,
     #[serde(default)]
@@ -223,7 +260,7 @@ fn once_each<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Deci
 
 impl Default for Policy {
     fn default() -> Self {
-        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), kind.out_of_the_box())).collect();
+        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), kind.unset())).collect();
         Self { version: 1, grants, remembered: vec![] }
     }
 }
@@ -232,8 +269,11 @@ impl Policy {
     /// A kind that the file does not name is never allowed. One that asks out of the box still asks: a file from before
     /// that kind existed must not switch it off, and the person is the one who answers.
     fn level(&self, kind: Kind) -> Decision {
-        let missing = if kind.out_of_the_box() == Decision::Ask { Decision::Ask } else { Decision::Deny };
-        self.grants.get(kind.name()).copied().unwrap_or(missing)
+        let missing = || match kind.unset() {
+            Decision::Allow => Decision::Deny,
+            unset => unset,
+        };
+        self.grants.get(kind.name()).copied().unwrap_or_else(missing)
     }
 
     /// If there is a yes and a no for the same thing, it is a no, in whichever order they are.
@@ -260,11 +300,6 @@ impl Policy {
         let before = self.remembered.len();
         self.remembered.retain(|r| r.operation != operation || r.resource != resource);
         self.remembered.len() < before
-    }
-
-    fn message(&self) -> Arc<str> {
-        let grants: BTreeMap<_, _> = Kind::ALL.into_iter().map(|kind| (kind.name(), self.level(kind))).collect();
-        json!({"type": "permissions", "grants": grants, "remembered": self.remembered}).to_string().into()
     }
 }
 
@@ -383,8 +418,39 @@ struct State {
     stops: u64,
     /// Why the file could not be used. Every page that comes is told.
     problem: Option<String>,
-    /// The file could not be read. It is somebody's, so nothing is written over it until the person resets.
-    damaged: bool,
+    /// Why the file could not be read, if it could not. It is somebody's, so nothing is written over it until the
+    /// person resets.
+    damaged: Option<String>,
+    /// The kinds that a tool of the assistant needs. Only those are worth a line in the menu.
+    serves: BTreeSet<Kind>,
+}
+
+impl State {
+    /// Everything a page shows: the level of every kind, a line for each kind that a tool needs with the levels it can
+    /// be set to, the answers that are kept with the words for them, and what is wrong with the file. A page keeps no
+    /// list of its own.
+    fn message(&self) -> Arc<str> {
+        let level = |kind| self.policy.level(kind);
+        let grants: BTreeMap<_, _> = Kind::ALL.into_iter().map(|kind| (kind.name(), level(kind))).collect();
+        let line = |kind: &Kind| {
+            let (now, title) = (level(*kind), kind.title());
+            json!({"kind": kind, "title": title, "level": now, "levels": kind.choices(now)})
+        };
+        let kinds: Vec<Value> = self.serves.iter().map(line).collect();
+        let kept = |r: &Remembered| {
+            let text = r.operation.phrase(&r.resource);
+            json!({"operation": r.operation, "resource": r.resource, "allow": r.allow, "text": text})
+        };
+        let remembered: Vec<Value> = self.policy.remembered.iter().map(kept).collect();
+        let message = json!({
+            "type": "permissions",
+            "grants": grants,
+            "kinds": kinds,
+            "remembered": remembered,
+            "damaged": self.damaged,
+        });
+        message.to_string().into()
+    }
 }
 
 /// The policy, and the questions that are open because of it.
@@ -419,24 +485,32 @@ impl Authority {
     }
 
     fn patient(file: Option<PathBuf>, hub: Arc<Hub>, patience: Duration, settled: Duration) -> Arc<Self> {
-        let (policy, problem) = match file.as_deref().map(read) {
+        let (policy, damaged) = match file.as_deref().map(read) {
             None | Some(Ok(None)) => (Policy::default(), None),
             Some(Ok(Some(policy))) => (policy, None),
-            Some(Err(error)) => {
-                let problem = format!(
-                    "The permissions could not be read, so only painting is allowed and nothing is saved. Say \u{201c}reset permissions\u{201d} to start afresh. ({error:#})"
-                );
-                (Policy::default(), Some(problem))
-            }
+            Some(Err(error)) => (Policy::default(), Some(format!("{error:#}"))),
         };
-        let damaged = problem.is_some();
-        let state = Mutex::new(State { policy, questions: VecDeque::new(), asked: 0, stops: 0, problem, damaged });
+        let problem = damaged.as_ref().map(|error| {
+            format!(
+                "The permissions could not be read, so only painting is allowed and nothing is saved. Say \u{201c}reset permissions\u{201d} to start afresh. ({error})"
+            )
+        });
+        let (questions, serves) = (VecDeque::new(), BTreeSet::new());
+        let state = Mutex::new(State { policy, questions, asked: 0, stops: 0, problem, damaged, serves });
         let changes = watch::channel(0).0;
         Arc::new_cyclic(|own| Self { hub, file, state, changes, patience, settled, own: own.clone() })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Says which kinds the assistant has a tool for. Without a tool a grant would be for nothing that exists, so the
+    /// menu has no line for it.
+    pub fn serves(&self, kinds: impl IntoIterator<Item = Kind>) {
+        let mut state = self.state();
+        state.serves = kinds.into_iter().collect();
+        self.hub.tell(serde_json::from_str(&state.message()).expect("it was written as JSON"));
     }
 
     /// The one decision. `resource` is what the operation is done to, exactly as a remembered answer names it.
@@ -540,12 +614,15 @@ impl Authority {
     }
 
     /// What these words came to. `speaking` is whether the canvas is saying something, which a microphone may hear.
-    pub fn hears(&self, text: &str, speaking: bool) -> Heard {
-        self.hears_at(text, speaking, Instant::now())
+    /// `question` is the question that was shown when the words began, as whoever sends them says. Words answer that
+    /// one and no other: those that began before the question appeared, or under an earlier one, are about something
+    /// else, however late they arrive.
+    pub fn hears(&self, text: &str, speaking: bool, question: Option<u64>) -> Heard {
+        self.hears_at(text, speaking, question, Instant::now())
     }
 
-    fn hears_at(&self, text: &str, speaking: bool, now: Instant) -> Heard {
-        if self.state().damaged && is_reset(text) {
+    fn hears_at(&self, text: &str, speaking: bool, question: Option<u64>, now: Instant) -> Heard {
+        if self.state().damaged.is_some() && is_reset(text) {
             if speaking {
                 // It writes over a file, so the canvas's own voice must not be what says it.
                 return self.unsure();
@@ -557,6 +634,9 @@ impl Authority {
         let shown =
             |first: &Question| first.since.filter(|since| now.duration_since(*since) >= self.settled).map(|_| first.id);
         let Some(id) = self.state().questions.front().and_then(shown) else { return Heard::Other };
+        if question != Some(id) {
+            return Heard::Other;
+        }
         if speaking && answer.allows() {
             return self.unsure();
         }
@@ -599,7 +679,7 @@ impl Authority {
     /// Back to what is allowed out of the box, and that is written over whatever the file held.
     pub fn reset(&self) {
         let mut state = self.state();
-        (state.policy, state.damaged, state.problem) = (Policy::default(), false, None);
+        (state.policy, state.damaged, state.problem) = (Policy::default(), None, None);
         self.changed(&mut state);
         self.advance(&mut state);
     }
@@ -638,7 +718,7 @@ impl Authority {
     /// and what is wrong with the file.
     pub fn greeting(&self) -> Vec<Arc<str>> {
         let state = self.state();
-        let mut messages = vec![state.policy.message(), json!({"type": "ask", "done": true}).to_string().into()];
+        let mut messages = vec![state.message(), json!({"type": "ask", "done": true}).to_string().into()];
         let shown = state.questions.front().filter(|first| first.since.is_some());
         messages.extend(shown.map(|first| first.message().to_string().into()));
         messages.extend(state.problem.iter().map(|text| json!({"type": "problem", "text": text}).to_string().into()));
@@ -653,8 +733,8 @@ impl Authority {
     /// Tells everyone, and saves. Not over a file that could not be read. What goes wrong is also kept for the pages
     /// that come later, because at the start there is none yet.
     fn changed(&self, state: &mut State) {
-        self.hub.tell(serde_json::from_str(&state.policy.message()).expect("it was written as JSON"));
-        if let Some(file) = self.file.as_ref().filter(|_| !state.damaged) {
+        self.hub.tell(serde_json::from_str(&state.message()).expect("it was written as JSON"));
+        if let Some(file) = self.file.as_ref().filter(|_| state.damaged.is_none()) {
             state.problem = save(file, &state.policy).err().map(|error| {
                 format!("The permissions could not be saved, so they last only until the canvas ends: {error:#}")
             });
@@ -765,8 +845,13 @@ mod tests {
         folder.join("canvas-permissions.json")
     }
 
+    /// The question that is open, which is what a page names with words that began under it.
+    fn open(authority: &Authority) -> Option<u64> {
+        authority.state().questions.front().map(|first| first.id)
+    }
+
     fn yes(text: &str, authority: &Authority, now: Instant) -> bool {
-        authority.hears_at(text, false, now) == Heard::Taken
+        authority.hears_at(text, false, open(authority), now) == Heard::Taken
     }
 
     /// As if the question had been there for a while.
@@ -782,6 +867,8 @@ mod tests {
                 Operation::Look | Operation::Paint => Decision::Allow,
                 // A picture shows more than the words do, so the person is asked.
                 Operation::Picture => Decision::Ask,
+                // A picture for the person is asked about, and never made without a yes.
+                Operation::Export => Decision::Ask,
                 _ => Decision::Deny,
             };
             for resource in ["", "budget", "https://example.com/", "rm -rf /"] {
@@ -833,13 +920,45 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_that_a_file_from_before_it_existed_does_not_mention_is_at_its_level_out_of_the_box() {
+        let file = scratch("before-export");
+        let old = r#"{"version":1,"grants":{"paint":"allow","canvases":"ask","external":"deny","shell":"deny","messages":"deny"}}"#;
+        std::fs::write(&file, old).unwrap();
+        let (authority, _viewport) = authority_with(Some(file.clone()), PATIENCE);
+        // The file is read as it is, with nothing wrong with it, and what it says holds.
+        let greeting: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
+        assert_eq!(greeting["damaged"], Value::Null);
+        assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
+        assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Deny);
+        // The new kind is asked about, not denied: its tool is offered, and the page shows that level.
+        assert_eq!(authority.authorize(Operation::Export, "the clipboard"), Decision::Ask);
+        assert!(authority.offers(Operation::Export));
+        assert_eq!(greeting["grants"]["export"], "ask");
+        // So is a picture for the assistant, which the file does not name either.
+        assert_eq!(authority.authorize(Operation::Picture, ""), Decision::Ask);
+        assert!(authority.offers(Operation::Picture));
+        assert_eq!(greeting["grants"]["pictures"], "ask");
+        authority.serves([Kind::Export]);
+        let line: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
+        assert_eq!(line["kinds"][0]["kind"], "export");
+        assert_eq!(line["kinds"][0]["level"], "ask");
+        // Setting it is kept beside what the file already said.
+        authority.set(Kind::Export, Decision::Deny);
+        assert_eq!(authority.authorize(Operation::Export, "the clipboard"), Decision::Deny);
+        let kept: Policy = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((kept.level(Kind::Export), kept.level(Kind::Canvases)), (Decision::Deny, Decision::Ask));
+    }
+
+    #[test]
     fn a_file_that_is_wrong_grants_nothing() {
-        // A level that is not known is a no, a kind that is missing is a no, and a kind that is not known means nothing.
+        // A level that is not known is a no, a kind that is missing is a no or at most a question, and a kind that is
+        // not known means nothing.
         let policy: Policy =
             serde_json::from_str(r#"{"version":1,"grants":{"canvases":"yes","everything":"allow"}}"#).unwrap();
         for operation in Operation::ALL.into_iter().filter(|operation| *operation != Operation::Look) {
             // What asks out of the box still asks when the file does not name it, and is never allowed by that.
-            let expected = if operation == Operation::Picture { Decision::Ask } else { Decision::Deny };
+            let asks = [Operation::Picture, Operation::Export].contains(&operation);
+            let expected = if asks { Decision::Ask } else { Decision::Deny };
             assert_eq!(policy.authorize(operation, "x"), expected, "{operation:?}");
         }
         let files = [
@@ -873,20 +992,20 @@ mod tests {
             // It is somebody's file. Whatever is changed now holds, but is not written over it.
             authority.set(Kind::Canvases, Decision::Ask);
             assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
-            assert_eq!(authority.hears("yes", false), Heard::Other);
-            assert_eq!(authority.hears("please reset my permissions", false), Heard::Other);
+            assert_eq!(authority.hears("yes", false, None), Heard::Other);
+            assert_eq!(authority.hears("please reset my permissions", false, None), Heard::Other);
             // Not from the canvas's own voice: nothing is written over, and what was set stays.
-            assert_eq!(authority.hears("reset permissions", true), Heard::Unsure);
+            assert_eq!(authority.hears("reset permissions", true, None), Heard::Unsure);
             assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
             assert_eq!(std::fs::read_to_string(&file).unwrap(), broken, "{name}");
             // Until the person resets: then it is the default again, and that is kept.
-            assert_eq!(authority.hears("Reset permissions.", false), Heard::Taken);
+            assert_eq!(authority.hears("Reset permissions.", false, None), Heard::Taken);
             assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Deny);
             assert_eq!(problems(&authority), 0);
             let kept: Policy = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
             assert_eq!(kept, Policy::default());
             // Only then do these words belong to the assistant again.
-            assert_eq!(authority.hears("reset permissions", false), Heard::Other);
+            assert_eq!(authority.hears("reset permissions", false, None), Heard::Other);
         }
     }
 
@@ -955,6 +1074,24 @@ mod tests {
         for text in ["yes and make it red", "no more cards", "I said yes", "always use blue", "", "please", "yeah no"] {
             assert_eq!(Answer::said(text), None, "{text}");
         }
+        // The words that act at once without the assistant are theirs, also under a question: none of them answers it.
+        for text in [
+            "home",
+            "laser",
+            "laser off",
+            "numbers",
+            "no numbers",
+            "hide the numbers",
+            "use sol",
+            "switch to opus",
+            "think harder",
+            "fast mode",
+            "fast mode off",
+            "which model",
+            "settings",
+        ] {
+            assert_eq!(Answer::said(text), None, "{text}");
+        }
         // A page that sends anything but the four words has said no.
         for word in ["yes", "allow", "", "Once", "always "] {
             assert_eq!(Answer::sent(word), Answer::No, "{word}");
@@ -1016,8 +1153,41 @@ mod tests {
         assert_eq!(permissions["grants"]["canvases"], "ask");
         assert_eq!(
             permissions["remembered"],
-            json!([{"operation": "open_canvas", "resource": "diary", "allow": false}])
+            json!([{"operation": "open_canvas", "resource": "diary", "allow": false, "text": "open the canvas \u{201c}diary\u{201d}"}])
         );
+    }
+
+    #[test]
+    fn a_page_is_told_a_line_for_each_kind_that_a_tool_needs_and_for_no_other() {
+        let file = scratch("menu");
+        std::fs::write(&file, "{").unwrap();
+        let (authority, mut viewport) = authority_with(Some(file), PATIENCE);
+        let menu = |authority: &Authority| serde_json::from_str::<Value>(&authority.greeting()[0]).unwrap();
+        // Before the assistant has said what it can do, there is nothing to grant.
+        assert_eq!(menu(&authority)["kinds"], json!([]));
+        authority.serves([Kind::Shell, Kind::Paint, Kind::Paint]);
+        let all = ["ask", "allow", "deny"];
+        let lines = json!([
+            {"kind": "paint", "title": "Paint on this canvas", "level": "allow", "levels": all},
+            // All of the shell is not offered. Whoever granted it at the start sees that it holds.
+            {"kind": "shell", "title": "Run commands and use files", "level": "deny", "levels": ["ask", "deny"]},
+        ]);
+        assert_eq!(told(&mut viewport).pop().unwrap()["kinds"], lines);
+        authority.set(Kind::Shell, Decision::Allow);
+        assert_eq!(menu(&authority)["kinds"][1]["levels"], json!(all));
+        assert_eq!(menu(&authority)["grants"]["messages"], "deny");
+        // Why the file could not be used, until it is reset.
+        assert!(menu(&authority)["damaged"].as_str().unwrap().contains("EOF"));
+        authority.request(Request::Reset);
+        assert_eq!(menu(&authority)["damaged"], Value::Null);
+        assert_eq!(menu(&authority)["kinds"][1]["level"], "deny");
+
+        // An answer that is kept comes with the words for it.
+        authority.set(Kind::Paint, Decision::Ask);
+        let mut policy = authority.state();
+        policy.policy.remembered.push(Remembered { operation: Operation::Paint, resource: String::new(), allow: true });
+        let menu: Value = serde_json::from_str(&policy.message()).unwrap();
+        assert_eq!(menu["remembered"][0]["text"], "paint on the canvas");
     }
 
     #[tokio::test]
@@ -1168,7 +1338,7 @@ mod tests {
         authority.set(Kind::Paint, Decision::Ask);
         let mut answered = authority.ask(Operation::Paint, "");
         // Words that were on their way when it appeared may be about something else.
-        assert_eq!(authority.hears("yes", false), Heard::Other);
+        assert_eq!(authority.hears("yes", false, Some(1)), Heard::Other);
         assert!(!yes("yes", &authority, Instant::now() + SETTLED - Duration::from_millis(1)));
         assert!(!yes("yes, and make it red", &authority, later()));
         assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
@@ -1183,6 +1353,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn words_answer_only_the_question_that_was_shown_when_they_began() {
+        let (authority, _viewport) = fresh();
+        authority.set(Kind::Canvases, Decision::Ask);
+        let mut first = authority.ask(Operation::ReadCanvas, "budget");
+        let mut second = authority.ask(Operation::OpenCanvas, "plan");
+        let heard = |text: &str, question| authority.hears_at(text, false, question, later());
+        // Words that began with no question on the screen, or that do not say which, are for the assistant.
+        assert_eq!(heard("yes", None), Heard::Other);
+        // So are words for a question that is not there yet, or that waits behind the one that is shown.
+        assert_eq!(heard("always", Some(2)), Heard::Other);
+        assert_eq!(heard("never", Some(7)), Heard::Other);
+        assert_eq!(first.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(heard("yes", Some(1)), Heard::Taken);
+        assert_eq!(first.await, Ok(Verdict::Yes));
+        // The next question is another one. A yes that began under the first is not a yes to it, and neither is a no.
+        assert_eq!(heard("always", Some(1)), Heard::Other);
+        assert_eq!(heard("no", Some(1)), Heard::Other);
+        assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(authority.authorize(Operation::OpenCanvas, "plan"), Decision::Ask);
+        assert_eq!(heard("no", Some(2)), Heard::Taken);
+        assert_eq!(second.await, Ok(Verdict::No));
+    }
+
+    #[tokio::test]
     async fn while_the_canvas_speaks_a_no_counts_and_a_yes_does_not() {
         let (authority, mut viewport) = fresh();
         authority.set(Kind::Paint, Decision::Ask);
@@ -1190,14 +1384,14 @@ mod tests {
         told(&mut viewport);
         // It may be the canvas's own voice. The words are kept from the assistant, and the person is told.
         for words in ["yes", "always"] {
-            assert_eq!(authority.hears_at(words, true, later()), Heard::Unsure);
+            assert_eq!(authority.hears_at(words, true, Some(1), later()), Heard::Unsure);
             assert_eq!(told(&mut viewport)[0]["type"], "problem");
         }
         assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
         // Other words are for the assistant, as ever.
-        assert_eq!(authority.hears_at("make it red", true, later()), Heard::Other);
+        assert_eq!(authority.hears_at("make it red", true, Some(1), later()), Heard::Other);
         // A no is safe whoever says it, but then "never" is not kept.
-        assert_eq!(authority.hears_at("never", true, later()), Heard::Taken);
+        assert_eq!(authority.hears_at("never", true, Some(1), later()), Heard::Taken);
         assert_eq!(answered.await, Ok(Verdict::No));
         assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Ask);
     }
