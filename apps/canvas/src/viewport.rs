@@ -85,11 +85,12 @@ struct Seen {
 }
 
 impl Seen {
-    /// The reports of the page that last spoke or typed. Before anyone did, or after that page went, of the one that
-    /// reported last.
+    /// The reports of the page that last spoke or typed, which are none before it has said what it shows. Before anyone
+    /// spoke, or after that page went, those of the page that reported last.
     fn reports(&self) -> &[Report] {
-        let spoke = self.speaker.as_ref().and_then(|page| self.pages.iter().find(|(other, _)| other.is(page)));
-        spoke.or(self.pages.last()).map_or(&[], |(_, reports)| reports)
+        let of = |page: &Page| self.pages.iter().find(|(other, _)| other.is(page));
+        let from = self.speaker.as_ref().map_or(self.pages.last(), of);
+        from.map_or(&[], |(_, reports)| reports)
     }
 
     /// What there is to say about each of these surfaces, and whether it matters.
@@ -316,6 +317,10 @@ mod tests {
         assert!(sight.look(&stage, &view()).contains("zoomed far in"));
         drop(own);
         assert_eq!(sight.look(&stage, &view()), "\nOn `s` the person sees everything.");
+        // A page that speaks before it has said what it shows is not described by what another one shows.
+        let (new, _news) = Page::new();
+        sight.speaks(&new);
+        assert_eq!(sight.look(&stage, &view()), "");
     }
 
     #[test]
