@@ -461,6 +461,8 @@ impl Hub {
                  unless the person asks again."
             ));
         }
+        // What it still writes for another canvas is no draft here, as in `draft`.
+        let rest: Vec<_> = rest.into_iter().filter(|rest| rest.turn == state.turn).collect();
         let result = state.imagine(&state.stage, written.call, &written.edits);
         state.names.end(|call| call != written.call);
         match result {
@@ -1365,6 +1367,15 @@ mod tests {
         assert_ne!(hub.picture(), hub.stage());
         hub.paint(&meant, vec![]).unwrap();
         assert_eq!(hub.stage().current().unwrap().things.len(), 1);
+        // What it still writes for the canvas that was put away does not come back as a draft behind that.
+        let more = Written { call: 2, ..said_to(hub.turn(), &[note("o", "e")]) };
+        hub.paint(&more, vec![said_to(before, &[open("s"), note("s", "b")])]).unwrap();
+        assert_eq!(hub.picture(), hub.stage());
+        let wrong = Written { call: 3, ..said_to(hub.turn(), &[json!({"op": "nonsense"})]) };
+        hub.draft(vec![Written { call: 3, ..said_to(hub.turn(), &[note("o", "f")]) }]);
+        assert_ne!(hub.picture(), hub.stage());
+        hub.paint(&wrong, vec![said_to(before, &[open("s")])]).unwrap_err();
+        assert_eq!(hub.picture(), hub.stage());
         // The first canvas again is another opening of it: what was said to it before is still not for now.
         hub.switch(Opened { id: "main".into(), ..another("Main") }).unwrap();
         hub.paint(&said_to(before, &[note("o", "d")]), vec![]).unwrap_err();
