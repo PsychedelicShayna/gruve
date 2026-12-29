@@ -48,14 +48,16 @@ const lines = text => (text ? text.split('\n') : []);
 /**
  * What was typed, with what happened to the saved text since the typing began: lines that were added there are added
  * here, and lines that were removed there are left out. So a line that was just remembered or forgotten by voice
- * stays so when the typing is saved.
+ * stays so when the typing is saved. `asked` are the texts of saves that are not answered yet: what they added or
+ * removed was the typing's own doing and is not news.
  */
-export function merged(base, mine, theirs) {
+export function merged(base, mine, theirs, asked = []) {
   if (theirs === base) return mine;
-  const had = new Set(lines(base)), now = new Set(lines(theirs));
-  const kept = lines(mine).filter(line => !line.trim() || !had.has(line) || now.has(line));
+  const had = new Set(lines(base)), now = new Set(lines(theirs)), sent = asked.map(text => new Set(lines(text)));
+  const kept = lines(mine).filter(line => !line.trim() || !had.has(line) || now.has(line) || sent.some(text => !text.has(line)));
   const have = new Set(kept);
-  return [...kept, ...lines(theirs).filter(line => line.trim() && !had.has(line) && !have.has(line))].join('\n').trim();
+  const added = lines(theirs).filter(line => line.trim() && !had.has(line) && !have.has(line) && !sent.some(text => text.has(line)));
+  return [...kept, ...added].join('\n').trim();
 }
 
 /**
@@ -63,28 +65,47 @@ export function merged(base, mine, theirs) {
  * has the focus: not by news of the saved text, and not when a save was refused.
  */
 export function drafting() {
-  // The saved text the area's own began from, the saved text now, and the text a save was asked for.
-  let base = '', latest = '', pending = null;
+  // The saved text the area's own began from, the saved text now, and the saves that are not answered yet, the
+  // oldest first: their text, and how much news there had been when they were asked for.
+  let base = '', latest = '', seen = 0;
+  const asked = [];
+  const show = value => {
+    if (asked.length || value.trim() !== base) return null;
+    base = latest;
+    // A new line that was just begun is typing too.
+    const shown = latest + value.slice(value.trimEnd().length);
+    return shown === value ? null : shown;
+  };
   return {
     /** News of the saved text. Returns what the area shows from now on, or `null` if it keeps what it has. */
     news(text, value) {
       latest = text;
-      if (pending !== null || value.trim() !== base) return null;
-      base = text;
-      return text;
+      seen += 1;
+      return show(value);
     },
     /** The text to save for what the area has, or `null` if there is nothing new to save. */
     commit(value) {
       const mine = value.trim();
-      if (mine === (pending ?? base)) return null;
-      // A correction of what is being saved is taken as it is. The news since may be that very save.
-      pending = pending === null ? merged(base, mine, latest) : mine;
-      return pending;
+      if (mine === (asked.at(-1)?.text ?? base)) return null;
+      const text = merged(base, mine, latest, asked.map(save => save.text));
+      asked.push({ text, seen });
+      return text;
     },
-    /** The last save that was asked for was answered. */
-    settled(saved) {
-      if (saved && pending !== null) base = pending;
-      pending = null;
+    /**
+     * The save of `text` was answered. One that worked is what later typing began from, also when a later save is
+     * refused. Returns what the area shows from now on, or `null`.
+     */
+    settled(text, saved, value) {
+      const at = asked.findIndex(save => save.text === text);
+      if (at < 0) return null;
+      if (saved) {
+        base = text;
+        // Without news since, this is the saved text as far as anyone here knows.
+        if (asked[at].seen === seen) latest = text;
+      }
+      // An older one that is still open was overtaken by this one.
+      asked.splice(saved ? 0 : at, saved ? at + 1 : 1);
+      return show(value);
     },
   };
 }
@@ -123,9 +144,12 @@ controls.section({
       if (text !== area.value.trim()) area.value = text;
       const mine = ++turn;
       const settle = (kept, why) => {
+        // An older save counts for what is saved, but only the last one says how the typing fares.
+        const shown = draft.settled(text, kept, area.value);
+        if (shown !== null) area.value = shown;
         if (mine !== turn) return;
-        draft.settled(kept);
-        [saved, problem] = [kept, why];
+        // Not "Saved" for what was typed since.
+        [saved, problem] = [kept && area.value.trim() === (shown ?? text).trim(), why];
         tell();
       };
       configure({ instructions: text }).then(() => settle(true, ''), refused => settle(false, refused.text));

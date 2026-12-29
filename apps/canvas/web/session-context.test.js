@@ -53,14 +53,15 @@ test('what was typed stays when its save is refused, whatever news comes after',
   const draft = drafting();
   draft.news('Use blue.', '');
   expect(draft.commit('Far too long.')).toBe('Far too long.');
-  draft.settled(false);
+  expect(draft.settled('Far too long.', false, 'Far too long.')).toBe(null);
   // The area has lost the focus by then, and the sheet may be opened anew.
   expect(draft.news('Use blue.', 'Far too long.')).toBe(null);
   expect(draft.news('Use blue.', 'Far too long.')).toBe(null);
   // Leaving it again tries once more, and a save that worked is the new ground.
   expect(draft.commit('Shorter.')).toBe('Shorter.');
-  draft.settled(true);
-  expect(draft.news('Shorter.', 'Shorter.')).toBe('Shorter.');
+  draft.settled('Shorter.', true, 'Shorter.');
+  expect(draft.news('Shorter\nVoice.', 'Shorter.')).toBe('Shorter\nVoice.');
+  expect(draft.news('Shorter.', 'Shorter\nVoice.')).toBe('Shorter.');
   expect(draft.commit('Shorter.')).toBe(null);
 });
 
@@ -85,6 +86,51 @@ test('a correction while a save is on its way is saved too, also back to what wa
   expect(draft.commit('B')).toBe(null);
   expect(draft.news('B', 'A')).toBe(null);
   expect(draft.commit('A')).toBe('A');
-  draft.settled(true);
-  expect(draft.news('A', 'A')).toBe('A');
+  draft.settled('B', true, 'A');
+  draft.settled('A', true, 'A');
+  expect(draft.news('A\nvoice', 'A')).toBe('A\nvoice');
+});
+
+test('a correction while a save is on its way keeps what was remembered or forgotten meanwhile', () => {
+  const draft = drafting();
+  draft.news('A', '');
+  expect(draft.commit('A\nB')).toBe('A\nB');
+  // Before any news of that save, a correction loses nothing of its own.
+  expect(draft.commit('A\nB\nC')).toBe('A\nB\nC');
+  draft.settled('A\nB', true, 'A\nB\nC');
+  draft.settled('A\nB\nC', true, 'A\nB\nC');
+  expect(draft.commit('B')).toBe('B');
+  // The save has arrived and a line was remembered after it. The correction drops its own line and keeps that one.
+  expect(draft.news('B\nvoice', 'B')).toBe(null);
+  expect(draft.commit('C')).toBe('C\nvoice');
+  // A line that was forgotten meanwhile stays forgotten, and one the earlier save removed can be typed again.
+  const other = drafting();
+  other.news('x\ny', '');
+  expect(other.commit('y\nz')).toBe('y\nz');
+  expect(other.news('z', 'y\nz')).toBe(null);
+  expect(other.commit('x\ny\nq')).toBe('x\nq');
+});
+
+test('a save that worked is the ground for later typing, also when a correction of it is refused', () => {
+  const draft = drafting();
+  draft.news('A', '');
+  expect(draft.commit('B')).toBe('B');
+  expect(draft.commit('Far too long.')).toBe('Far too long.');
+  expect(draft.news('B', 'Far too long.')).toBe(null);
+  expect(draft.settled('B', true, 'Far too long.')).toBe(null);
+  expect(draft.settled('Far too long.', false, 'Far too long.')).toBe(null);
+  expect(draft.commit('D')).toBe('D');
+  // And back to what is saved asks nothing.
+  draft.settled('D', false, 'D');
+  expect(draft.commit('B')).toBe(null);
+});
+
+test('a line that was just begun is not taken away by news, and what is saved meanwhile shows after the answer', () => {
+  const draft = drafting();
+  draft.news('A', '');
+  expect(draft.news('A', 'A\n')).toBe(null);
+  expect(draft.news('A\nvoice', 'A\n')).toBe('A\nvoice\n');
+  expect(draft.commit('A\nvoice\nmine')).toBe('A\nvoice\nmine');
+  expect(draft.news('A\nvoice\nmine\nmore', 'A\nvoice\nmine')).toBe(null);
+  expect(draft.settled('A\nvoice\nmine', true, 'A\nvoice\nmine')).toBe('A\nvoice\nmine\nmore');
 });
