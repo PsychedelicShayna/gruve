@@ -53,16 +53,22 @@ async fn serve(browser: Arc<Browser>, socket: WebSocket) {
     viewer.send(Out::Text(browser.told()));
     let send = async {
         loop {
+            // How the pages are goes first: a lease or a live picture is told after the state that allows it, and
+            // must not arrive before it.
             let out = tokio::select! {
-                Some(out) = own.recv() => out,
+                biased;
                 change = changes.recv() => match change {
                     Ok(Change::State(state)) => Out::Text(state),
                     Ok(Change::Frame(frame)) => Out::Frame(frame),
-                    // It missed something, perhaps a cover. The state as it is now says everything, and a picture
-                    // that was missed is not needed.
-                    Err(RecvError::Lagged(_)) => Out::Text(browser.told()),
+                    // It missed something, perhaps a cover. What is still waiting is older than the state as it is
+                    // now, so it is dropped: an older state after a newer one would uncover what was covered since.
+                    Err(RecvError::Lagged(_)) => {
+                        changes = changes.resubscribe();
+                        Out::Text(browser.told())
+                    }
                     Err(RecvError::Closed) => return,
                 },
+                Some(out) = own.recv() => out,
             };
             let message = match out {
                 Out::Text(text) => Message::Text(text.to_string().into()),
@@ -101,9 +107,11 @@ fn heard(browser: &Arc<Browser>, viewer: &Viewer, said: &str) {
     let done = match what.as_str() {
         "reveal" => {
             let (browser, viewer, page) = (browser.clone(), viewer.clone(), page.unwrap_or_default().to_owned());
+            // Noted here, in the order of the socket: a cover that is heard after this is not undone by it.
+            let since = browser.see(&page, |p| p.cover.generation).ok();
             // Showing a page can take as long as starting a browser.
             tokio::spawn(async move {
-                if let Err(refusal) = browser.reveal(Who::Viewer(&viewer), &page).await {
+                if let Err(refusal) = browser.reveal(Who::Viewer(&viewer), &page, since).await {
                     refuse(&viewer, "reveal", Some(&page), refusal);
                 }
             });
@@ -171,5 +179,26 @@ mod tests {
                 json!({"type": "refused", "what": "cover", "page": "elsewhere", "why": "There is no page called elsewhere."})
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn what_was_asked_before_a_cover_or_by_a_window_that_left_shows_nothing() {
+        let (browser, mut peer) = on();
+        let (viewer, mut own) = window(&browser);
+        // Both are heard before the reveal has begun, as two messages that came close together are.
+        heard(&browser, &viewer, &json!({"type": "reveal", "page": "docs"}).to_string());
+        heard(&browser, &viewer, &json!({"type": "hands", "page": "docs", "room": [1920, 1000]}).to_string());
+        heard(&browser, &viewer, &json!({"type": "cover"}).to_string());
+        let nothing = tokio::time::timeout(Duration::from_millis(60), peer.next()).await;
+        assert!(nothing.is_err(), "the browser was asked {nothing:?}");
+        assert_eq!(browser.see("docs", |p| p.cover.covered), Ok(true));
+        assert_eq!(browser.hands.out(), None);
+        let refused: Vec<_> = said(&mut own).into_iter().filter(|message| message["type"] == "refused").collect();
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        assert!(refused.iter().all(|message| message["why"] == "The page is covered."), "{refused:?}");
+        // A window that has gone uncovers nothing either, whatever it asked before it went.
+        browser.leave(&viewer);
+        assert_eq!(browser.uncover(Who::Viewer(&viewer), "docs", None), Err(Refusal::NotEnrolled));
+        assert_eq!(browser.see("docs", |p| p.cover.covered), Ok(true));
     }
 }

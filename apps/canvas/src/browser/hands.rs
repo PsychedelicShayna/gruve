@@ -72,6 +72,9 @@ pub enum Travel {
 #[derive(Default)]
 pub struct Hands {
     state: Mutex<State>,
+    /// One lease at a time does something to a tab: the next one waits until the last has left its page as it found
+    /// it, so that what ends one stream never ends the next.
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -122,7 +125,13 @@ fn held<'a>(state: &'a State, viewer: &Viewer, lease: Option<u64>) -> Result<(&'
 
 /// What the act of taking the hands does, after it was allowed: reveals the page, gives `viewer` the lease and starts
 /// the live pictures. `room` is the size of the window in its own points, which the page is laid out for.
-pub async fn take(browser: &Browser, viewer: &Viewer, page: &str, room: [f32; 2]) -> Result<Lease, Refusal> {
+pub async fn take(
+    browser: &Browser,
+    viewer: &Viewer,
+    page: &str,
+    room: [f32; 2],
+    since: Option<u64>,
+) -> Result<Lease, Refusal> {
     browser.see(page, |_| ())?;
     let lease = loop {
         let mut state = browser.hands.state();
@@ -142,11 +151,13 @@ pub async fn take(browser: &Browser, viewer: &Viewer, page: &str, room: [f32; 2]
             }
         }
     };
-    match open(browser, viewer, &lease, room).await {
+    match open(browser, viewer, &lease, room, since).await {
         Ok(()) => Ok(lease),
         Err(refusal) => {
             end(browser, None, Some(lease.id), None);
             if let Refusal::Browser(why) = &refusal {
+                // A tab that does not answer is not asked again: the next time a new one is opened.
+                browser.retire(page);
                 let _ = browser.change(page, |p| p.stage = Stage::Stopped(why.clone()));
             }
             Err(refusal)
@@ -167,20 +178,27 @@ fn metrics([wide, high]: [u32; 2]) -> Value {
 }
 
 /// Opens the page for a lease that is reserved. If the lease is taken away meanwhile, nothing of it stays.
-async fn open(browser: &Browser, viewer: &Viewer, lease: &Lease, room: [f32; 2]) -> Result<(), Refusal> {
+async fn open(
+    browser: &Browser,
+    viewer: &Viewer,
+    lease: &Lease,
+    room: [f32; 2],
+    since: Option<u64>,
+) -> Result<(), Refusal> {
     let page = lease.page.as_str();
-    let generation = browser.change(page, |p| {
-        p.cover.covered = false;
-        p.cover.generation
-    })?;
+    let generation = browser.uncover(Who::Viewer(viewer), page, since)?;
     let gone = || match browser.see(page, |p| p.cover.covered) {
         Ok(true) => Refusal::Covered,
         _ => Refusal::NoLease,
     };
     let tab = browser.tab(page).await?;
+    // Waits for the lease before this one to have let go in the page and stopped its stream.
+    let turn = browser.hands.turn.clone().lock_owned().await;
     if !browser.hands.holds(lease.id) {
         return Err(gone());
     }
+    // The pages are tabs of one window, and a tab behind another draws no pictures.
+    tab.call("Page.bringToFront", json!({})).await?;
     let size = laid(room);
     let window = fitted(&tab, size).await;
     tab.call("Emulation.setDeviceMetricsOverride", metrics(size)).await?;
@@ -209,7 +227,7 @@ async fn open(browser: &Browser, viewer: &Viewer, lease: &Lease, room: [f32; 2])
         return Err(gone());
     }
     viewer.tell(&json!({"type": "lease", "page": page, "lease": lease.id, "size": size}));
-    tokio::spawn(carry(browser.handle(), tab.clone(), lease.clone(), queue, window));
+    tokio::spawn(carry(browser.handle(), tab.clone(), lease.clone(), queue, window, turn));
     tokio::spawn(stream_to(browser.handle(), tab, lease.clone(), viewer.clone(), generation, size, events, acked));
     Ok(())
 }
@@ -313,10 +331,12 @@ pub fn heard(browser: &Browser, viewer: &Viewer, message: &Value) -> Result<(), 
             if browser.hands.out().is_some_and(|out| out.viewer != viewer.id()) {
                 return Err(Refusal::NoLease);
             }
+            // Noted here, in the order of the socket: a cover that is heard after this is not undone by it.
+            let since = browser.see(&page, |p| p.cover.generation).ok();
             let (browser, viewer) = (browser.handle(), viewer.clone());
             // Opening a page can take as long as starting a browser.
             tokio::spawn(async move {
-                if let Err(refusal) = browser.hands(Who::Viewer(&viewer), &page, room).await {
+                if let Err(refusal) = browser.hands(Who::Viewer(&viewer), &page, room, since).await {
                     refused(&viewer, "hands", &page, refusal);
                 }
             });
@@ -424,9 +444,12 @@ impl Input {
             kind @ ("down" | "up") => Input::Button {
                 down: kind == "down",
                 at: at()?,
-                button: message["button"].as_u64().filter(|button| *button <= 2)?,
+                // The middle button opens a link in a tab of its own, and so does a click with Control, Meta or Shift
+                // held: a tab that nothing keeps on its way. So the middle button is not passed on, and a press of the
+                // others goes without these keys.
+                button: message["button"].as_u64().filter(|button| matches!(button, 0 | 2))?,
                 count: message["count"].as_u64().unwrap_or(1).clamp(1, 3),
-                mods,
+                mods: mods & 1,
             },
             "wheel" => Input::Wheel { at: at()?, by: pair(&message["by"])?.map(|by| by.clamp(-WHEEL, WHEEL)), mods },
             "key" => Input::Key {
@@ -534,6 +557,8 @@ async fn carry(
     lease: Lease,
     mut queue: mpsc::UnboundedReceiver<Input>,
     window: Option<Value>,
+    // Held until the page is as it was found.
+    _turn: tokio::sync::OwnedMutexGuard<()>,
 ) {
     let (mut down, mut ahead) = (Down::default(), None);
     loop {
@@ -541,8 +566,12 @@ async fn carry(
             Some(input) => Some(input),
             None => queue.recv().await,
         };
-        // The queue closes when the lease is over, and what came before that is still carried out.
+        // The queue closes when the lease is over. Of what still waits then, only what lets go is carried out: nothing
+        // new begins in a page that was let go or covered.
         let Some(input) = next else { break };
+        if !input.lets_go() && !browser.hands.holds(lease.id) {
+            continue;
+        }
         if matches!(input, Input::Move { .. }) {
             // Of a row of movements only the last one matters.
             ahead = queue.try_recv().ok();
@@ -595,7 +624,8 @@ async fn stream_to(
     };
     // The picture that is on its way: its number here, the browser's number for it, and since when.
     let mut flight: Option<(u64, Value, Instant)> = None;
-    let mut newest: Option<Arc<Event>> = None;
+    // The newest picture that waits, with the document the page showed when it came.
+    let mut newest: Option<(Arc<Event>, u64)> = None;
     let died = loop {
         let patience = flight.as_ref().map(|(_, _, since)| *since + STALL);
         let stalled = async {
@@ -607,7 +637,8 @@ async fn stream_to(
         tokio::select! {
             event = events.recv() => match event {
                 Ok(event) if tab.has(&event) && event.method == "Page.screencastFrame" => {
-                    if let Some(older) = newest.replace(event) {
+                    let document = browser.see(&lease.page, |p| p.document).unwrap_or_default();
+                    if let Some((older, _)) = newest.replace((event, document)) {
                         confirm(older.params["sessionId"].clone()).await;
                     }
                 }
@@ -631,10 +662,10 @@ async fn stream_to(
             () = tab.session().closed() => break true,
         }
         if flight.is_none()
-            && let Some(event) = newest.take()
+            && let Some((event, document)) = newest.take()
         {
             let number = event.params["sessionId"].clone();
-            match picture(&browser, &lease, generation, size, &event)
+            match picture(&browser, &lease, generation, document, size, &event)
                 .filter(|frame| viewer.send(Out::Frame(frame.clone())))
             {
                 Some(frame) => flight = Some((frame.n, number, Instant::now())),
@@ -648,7 +679,14 @@ async fn stream_to(
 }
 
 /// One picture of the stream as a frame that may be shown, or `None`: covered since, the lease over, or no picture.
-fn picture(browser: &Browser, lease: &Lease, generation: u64, size: [u32; 2], event: &Event) -> Option<Arc<Frame>> {
+fn picture(
+    browser: &Browser,
+    lease: &Lease,
+    generation: u64,
+    document: u64,
+    size: [u32; 2],
+    event: &Event,
+) -> Option<Arc<Frame>> {
     let bytes = event.params["data"].as_str().and_then(unbase64)?;
     let told = &event.params["metadata"];
     let told = [told["deviceWidth"].as_f64(), told["deviceHeight"].as_f64()].map(|side| side.filter(|v| *v >= 1.0));
@@ -656,7 +694,6 @@ fn picture(browser: &Browser, lease: &Lease, generation: u64, size: [u32; 2], ev
         [Some(wide), Some(high)] => [wide.round() as u32, high.round() as u32],
         _ => size,
     };
-    let document = browser.see(&lease.page, |p| p.document).ok()?;
     let page = lease.page.clone();
     let frame =
         browser.show(Frame { page, generation, document, n: 0, size, live: true, kind: "image/jpeg", bytes })?;
@@ -725,7 +762,7 @@ mod tests {
     async fn in_hands() -> (Arc<Browser>, Viewer, mpsc::Receiver<Out>, Peer, Lease) {
         let (browser, mut peer) = on();
         let (viewer, own) = window(&browser);
-        let (lease, asked) = tokio::join!(browser.hands(Who::Viewer(&viewer), "docs", ROOM), opens(&mut peer));
+        let (lease, asked) = tokio::join!(browser.hands(Who::Viewer(&viewer), "docs", ROOM, None), opens(&mut peer));
         assert_eq!(methods(&asked), ["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
         assert_eq!(asked[0].1, json!({"width": 960, "height": 500, "deviceScaleFactor": 2.0, "mobile": false}));
         (browser, viewer, own, peer, lease.unwrap())
@@ -802,7 +839,7 @@ mod tests {
         assert_eq!(browser.see("docs", |p| (p.hands, p.cover.covered)), Ok((Some(viewer.id()), false)));
         assert_eq!(told(&mut own), [json!({"type": "lease", "page": "docs", "lease": 1, "size": [960, 500]})]);
         let (other, mut others) = window(&browser);
-        assert_eq!(browser.hands(Who::Viewer(&other), "docs", ROOM).await, Err(Refusal::NoLease));
+        assert_eq!(browser.hands(Who::Viewer(&other), "docs", ROOM, None).await, Err(Refusal::NoLease));
         let asks = json!({"type": "hands", "page": "docs", "room": ROOM});
         assert_eq!(heard(&browser, &other, &asks), Err(Refusal::NoLease));
         // Knowing the number is not having the lease: it is bound to the window it was given to.
@@ -812,8 +849,8 @@ mod tests {
         assert_eq!(browser.hands.out(), Some(lease.clone()));
         assert!(told(&mut others).is_empty(), "the other window heard of a lease");
         // Asking again changes nothing for the window that has them.
-        assert_eq!(browser.hands(Who::Viewer(&viewer), "docs", ROOM).await, Ok(lease));
-        assert_eq!(browser.hands(Who::Anyone, "docs", ROOM).await, Err(Refusal::NotEnrolled));
+        assert_eq!(browser.hands(Who::Viewer(&viewer), "docs", ROOM, None).await, Ok(lease));
+        assert_eq!(browser.hands(Who::Anyone, "docs", ROOM, None).await, Err(Refusal::NotEnrolled));
     }
 
     #[tokio::test]
@@ -974,9 +1011,16 @@ mod tests {
         lets_go(&mut peer).await;
         assert_eq!(methods(&answers(&mut peer, 1).await), ["Page.captureScreenshot"]);
         // The other window may have the hands now.
-        let (taken, asked) = tokio::join!(browser.hands(Who::Viewer(&other), "docs", ROOM), answers(&mut peer, 3));
+        let (taken, asked) =
+            tokio::join!(browser.hands(Who::Viewer(&other), "docs", ROOM, None), answers(&mut peer, 4));
         assert_eq!(taken.map(|lease| (lease.id, lease.viewer)), Ok((2, other.id())));
-        let expected = ["Browser.getWindowForTarget", "Emulation.setDeviceMetricsOverride", "Page.startScreencast"];
+        // The tab comes to the front first: behind the tab of another page it would draw nothing.
+        let expected = [
+            "Page.bringToFront",
+            "Browser.getWindowForTarget",
+            "Emulation.setDeviceMetricsOverride",
+            "Page.startScreencast",
+        ];
         assert_eq!(methods(&asked), expected);
     }
 
@@ -1026,7 +1070,7 @@ mod tests {
             answers_until(&mut peer, "Page.navigate").await;
             peer.event(Some("tab"), "Page.loadEventFired", json!({})).await;
         };
-        let (taken, ()) = tokio::join!(browser.hands(Who::Viewer(&viewer), "docs", ROOM), covers_meanwhile);
+        let (taken, ()) = tokio::join!(browser.hands(Who::Viewer(&viewer), "docs", ROOM, None), covers_meanwhile);
         assert_eq!(taken, Err(Refusal::Covered));
         assert_eq!(
             (browser.hands.out(), browser.see("docs", |p| (p.hands, p.cover.covered))),
@@ -1044,6 +1088,8 @@ mod tests {
         let plays = async {
             answers_until(&mut peer, "Page.navigate").await;
             peer.event(Some("tab"), "Page.loadEventFired", json!({})).await;
+            let (id, _) = peer.expect("Page.bringToFront").await;
+            peer.reply(id, json!({})).await;
             let (id, _) = peer.expect("Browser.getWindowForTarget").await;
             peer.reply(id, json!({"windowId": 5, "bounds": {"left": 10, "top": 10, "width": 960, "height": 600}}))
                 .await;
@@ -1053,7 +1099,7 @@ mod tests {
             peer.reply(id, json!({"cssLayoutViewport": {"clientWidth": 945, "clientHeight": 457}})).await;
             answers(&mut peer, 3).await
         };
-        let (lease, asked) = tokio::join!(browser.hands(Who::Viewer(&viewer), "docs", ROOM), plays);
+        let (lease, asked) = tokio::join!(browser.hands(Who::Viewer(&viewer), "docs", ROOM, None), plays);
         assert_eq!(
             methods(&asked),
             ["Browser.setWindowBounds", "Emulation.setDeviceMetricsOverride", "Page.startScreencast"]
@@ -1112,6 +1158,8 @@ mod tests {
         let long = "a".repeat(40);
         for none in [
             json!({"kind": "down", "at": [1.0, 2.0], "button": 7}),
+            // The middle button would open a link in a tab of its own.
+            json!({"kind": "down", "at": [1.0, 2.0], "button": 1}),
             json!({"kind": "down", "at": [1.0], "button": 0}),
             json!({"kind": "move", "at": ["1", "2"]}),
             json!({"kind": "key", "down": true, "key": long, "code": "KeyA"}),
@@ -1121,6 +1169,9 @@ mod tests {
         ] {
             assert_eq!(read(none.clone()), None, "{none}");
         }
+        // So would a click with Control, Meta or Shift, which goes without them. Alt stays.
+        let held = read(json!({"kind": "down", "at": [1.0, 2.0], "button": 0, "mods": 15}));
+        assert_eq!(held, Some(Input::Button { down: true, at: [1.0, 2.0], button: 0, count: 1, mods: 1 }));
         let said = read(json!({"kind": "text", "text": "Budget for May"})).unwrap();
         assert_eq!(Down::default().hear(&said), ("Input.insertText", json!({"text": "Budget for May"})));
         assert_eq!(read(json!({"kind": "text", "text": ""})), None);
@@ -1138,5 +1189,23 @@ mod tests {
             panic!("{let_go:?}")
         };
         assert_eq!((code.as_str(), *at), ("Tab", [7.0, 8.0]));
+    }
+
+    #[tokio::test]
+    async fn the_next_hands_wait_until_the_last_have_left_the_page_as_it_was() {
+        let (browser, viewer, _own, mut peer, lease) = in_hands().await;
+        heard(&browser, &viewer, &json!({"type": "release", "lease": lease.id})).unwrap();
+        // The page is slow to stop its stream, and the person takes the hands again meanwhile.
+        let (stops, _) = peer.expect("Page.stopScreencast").await;
+        let again = tokio::spawn({
+            let (browser, viewer) = (browser.handle(), viewer.clone());
+            async move { browser.hands(Who::Viewer(&viewer), "docs", ROOM, None).await }
+        });
+        assert!(quiet(&mut peer).await, "the new hands touched the page before the old ones had left it");
+        peer.reply(stops, json!({})).await;
+        let asked = answers_until(&mut peer, "Page.startScreencast").await;
+        // The old lease's still comes before anything of the new one.
+        assert_eq!(methods(&asked)[..2], ["Emulation.setDeviceMetricsOverride", "Page.captureScreenshot"]);
+        assert!(again.await.unwrap().is_ok());
     }
 }

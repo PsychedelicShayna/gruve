@@ -209,8 +209,13 @@ impl Watch {
                 () = session.closed() => return,
             };
             match event {
+                Ok(event) if self.tab.has(&event) && event.method == "Inspector.targetCrashed" => {
+                    return self.give_up("it stopped working");
+                }
                 Ok(event) => self.hear(&event),
-                Err(RecvError::Lagged(_)) => self.recover().await,
+                // Something the browser told was lost, perhaps a request that waits for an answer or the news of
+                // where the top went. Nothing here can say any more where the page is or that it stays on its way.
+                Err(RecvError::Lagged(_)) => return self.give_up("it could not be kept on its way"),
                 Err(RecvError::Closed) => return,
             }
         }
@@ -296,38 +301,32 @@ impl Watch {
     }
 
     /// A new tab that a page opened is closed again. Without the tab's own name every opened tab is this one's to
-    /// close.
+    /// close. A tab that names no opener is closed as well, unless the canvas is making one of its own right now:
+    /// a link can be opened in a tab of its own without the page asking for it.
     fn opened(&mut self, info: &Value) {
-        let (Some(opener), Some(opened)) = (info["openerId"].as_str(), info["targetId"].as_str()) else { return };
-        if info["type"] != "page" || self.target.as_deref().is_some_and(|target| target != opener) {
+        let Some(opened) = info["targetId"].as_str() else { return };
+        if info["type"] != "page" {
             return;
         }
-        self.note(Some("a new window was closed".to_owned()));
+        match info["openerId"].as_str() {
+            Some(opener) if self.target.as_deref().is_some_and(|target| target != opener) => return,
+            Some(_) => self.note(Some("a new window was closed".to_owned())),
+            None if self.browser.making() || self.target.as_deref() == Some(opened) => return,
+            None => {}
+        }
         let (session, closes) = (self.tab.session().clone(), json!({"targetId": opened}));
         tokio::spawn(async move { drop(session.call("Target.closeTarget", closes).await) });
     }
 
-    /// Something the browser told was lost, perhaps a request that now waits for ever. Letting go of the rule lets
-    /// every waiting request through, so the rule is installed again at once and the page is looked at where it is. If
-    /// the rule cannot be installed again, the page stops.
-    async fn recover(&mut self) {
-        let _ = self.tab.call("Fetch.disable", json!({})).await;
-        match self.tab.call("Fetch.enable", rule()).await {
-            Ok(_) => {}
-            Err(Problem::Closed) => return,
-            Err(problem) => {
-                let why = format!("it could not be kept on its way ({problem})");
-                let _ = self.browser.change(&self.site.name, |page| page.stage = Stage::Stopped(why));
-                self.ask("Page.navigate", json!({"url": "about:blank"}));
-                return;
-            }
-        }
-        let Ok(history) = self.tab.call("Page.getNavigationHistory", json!({})).await else { return };
-        let current = history["currentIndex"].as_u64().unwrap_or(0) as usize;
-        let url = history["entries"][current]["url"].as_str().unwrap_or_default();
-        if !url.starts_with("about:") && !listed(&self.site, url) {
-            self.note(Some(self.stayed(url)));
-            self.ask("Page.navigate", json!({"url": self.site.url}));
+    /// The tab cannot go on: it is closed with the hands taken away, the page stops and says why, and the next reveal
+    /// opens a new tab behind a new rule. The rule is never let go of to get a tab going again, because that would
+    /// let every waiting request through.
+    fn give_up(&self, why: &str) {
+        // Only if the tab is still the page's own: one that was given up already is not given up again.
+        let ours = self.browser.see(&self.site.name, |page| page.has(&self.tab)).unwrap_or(false);
+        if ours {
+            self.browser.retire(&self.site.name);
+            let _ = self.browser.change(&self.site.name, |page| page.stage = Stage::Stopped(why.to_owned()));
         }
     }
 }
@@ -513,11 +512,21 @@ mod tests {
             }
             json!({"targetInfo": info})
         };
-        // A tab the canvas made has no opener, and a popup of another page is for that page's watcher.
-        peer.event(None, "Target.targetCreated", created("second", None)).await;
+        // A popup of another page is for that page's watcher.
         peer.event(None, "Target.targetCreated", created("theirs", Some("second"))).await;
         heard(&mut peer).await;
         assert_eq!(note(&browser), None);
+        // A tab that names no opener, as a link opened in a tab of its own, is closed too. The canvas's own tabs have
+        // none either, and are left alone while one is being made.
+        peer.event(None, "Target.targetCreated", created("beside", None)).await;
+        let (id, asked) = peer.expect("Target.closeTarget").await;
+        assert_eq!(asked, json!({"targetId": "beside"}));
+        peer.reply(id, json!({"success": true})).await;
+        {
+            let _making = browser.opening.lock().await;
+            peer.event(None, "Target.targetCreated", created("second", None)).await;
+            heard(&mut peer).await;
+        }
         peer.event(None, "Target.targetCreated", created("popup", Some("top"))).await;
         let (id, asked) = peer.expect("Target.closeTarget").await;
         assert_eq!(asked, json!({"targetId": "popup"}));
@@ -699,5 +708,22 @@ mod tests {
         assert!(flags.iter().all(|flag| arguments.contains(flag)));
         assert!(arguments.contains(&"--mute-audio".to_owned()));
         assert_eq!(arguments.last().map(String::as_str), Some("about:blank"));
+    }
+
+    #[tokio::test]
+    async fn a_tab_that_stopped_working_is_closed_and_the_page_says_so() {
+        let (browser, _) = on();
+        let (session, mut peer) = played();
+        let (tab, site) = (session.tab("tab"), browser.see("docs", |page| page.site.clone()).unwrap());
+        let (installed, ()) = tokio::join!(install(&browser, &tab, &site), installs(&mut peer));
+        assert_eq!(installed, Ok(()));
+        browser.change("docs", |page| (page.tab, page.target) = (Some(tab.clone()), Some("top".into()))).unwrap();
+        peer.event(Some("tab"), "Inspector.targetCrashed", json!({})).await;
+        let (id, asked) = peer.expect("Target.closeTarget").await;
+        assert_eq!(asked, json!({"targetId": "top"}));
+        peer.reply(id, json!({"success": true})).await;
+        // The next reveal finds no tab and opens a new one.
+        let seen = browser.see("docs", |page| (page.stage.clone(), page.has(&tab))).unwrap();
+        assert_eq!(seen, (Stage::Stopped("it stopped working".into()), false));
     }
 }

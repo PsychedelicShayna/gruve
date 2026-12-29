@@ -280,6 +280,15 @@ pub struct Page {
     /// The window that has the hands, by [`Viewer::id`].
     pub hands: Option<u64>,
     tab: Option<Tab>,
+    /// The browser's own name for that tab, by which it is closed.
+    target: Option<String>,
+}
+
+impl Page {
+    /// Whether `tab` is the tab this page is shown in.
+    pub(crate) fn has(&self, tab: &Tab) -> bool {
+        self.tab.as_ref().is_some_and(|own| own.id() == tab.id())
+    }
 }
 
 #[derive(Default)]
@@ -335,6 +344,7 @@ impl Browser {
             document: 0,
             hands: None,
             tab: None,
+            target: None,
         });
         self.state().pages = pages.collect();
         ensure!(self.setup.set(setup).is_ok() && self.code.set(code).is_ok(), "the pages were started twice");
@@ -362,6 +372,11 @@ impl Browser {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether the canvas is making a tab of its own right now.
+    pub(crate) fn making(&self) -> bool {
+        self.opening.try_lock().is_err()
     }
 
     /// Looks at one page.
@@ -441,24 +456,69 @@ impl Browser {
 
     /// The act of revealing: takes the cover off a page and shows a still of it, loading the page if this is the first
     /// time. A page that cannot be shown stops and says why.
-    pub async fn reveal(&self, who: Who<'_>, page: &str) -> Result<(), Refusal> {
+    ///
+    /// `since` is the cover generation the page was in when a window asked: a cover that came after the request is not
+    /// undone by it, however late the request is carried out.
+    pub async fn reveal(&self, who: Who<'_>, page: &str, since: Option<u64>) -> Result<(), Refusal> {
         self.may(Act::Reveal, who)?;
-        self.change(page, |p| p.cover.covered = false)?;
-        let shown = self.still(page).await;
+        let generation = self.uncover(who, page, since)?;
+        // The pages are tabs of one window, and the browser takes no picture of a tab behind another.
+        let shown = self.shoot(page, generation, true).await;
         if let Err(refusal) = &shown
             && !matches!(refusal, Refusal::Covered)
         {
             let why = refusal.to_string();
+            if matches!(refusal, Refusal::Browser(_)) {
+                // A tab that does not answer is not asked again: the next reveal opens a new one.
+                self.retire(page);
+            }
             self.change(page, |p| p.stage = Stage::Stopped(why))?;
         }
         shown
     }
 
+    /// Takes the cover off a page and returns its generation. A window has to be in still, and if the request names
+    /// the generation it was made in, the page has to be in it still: what was covered since stays covered.
+    pub(crate) fn uncover(&self, who: Who<'_>, page: &str, since: Option<u64>) -> Result<u64, Refusal> {
+        let mut state = self.state();
+        if let Who::Viewer(viewer) = who
+            && !state.viewers.iter().any(|other| other.id == viewer.id)
+        {
+            return Err(Refusal::NotEnrolled);
+        }
+        let off = || if self.on() { Refusal::NoPage(page.to_owned()) } else { Refusal::Off };
+        let found = state.pages.iter_mut().find(|p| p.site.name == page).ok_or_else(off)?;
+        if since.is_some_and(|since| since != found.cover.generation) {
+            return Err(Refusal::Covered);
+        }
+        found.cover.covered = false;
+        let generation = found.cover.generation;
+        let _ = self.changes.send(Change::State(told(&state)));
+        Ok(generation)
+    }
+
+    /// Gives up the tab of a page that cannot be trusted or does not answer any more: the hands are taken away, the
+    /// tab is closed, and the next reveal opens a new one behind a new rule.
+    pub(crate) fn retire(&self, page: &str) {
+        let Ok((tab, target)) = self.change(page, |p| (p.tab.take(), p.target.take())) else { return };
+        hands::release(self, Some(page));
+        if let (Some(tab), Some(target)) = (tab, target) {
+            close(tab.session().clone(), json!(target));
+        }
+    }
+
     /// The act of taking the hands: from then on this window's pointer and keys go to the page, until it lets go.
-    pub async fn hands(&self, who: Who<'_>, page: &str, room: [f32; 2]) -> Result<hands::Lease, Refusal> {
+    /// `since` is as for [`Browser::reveal`].
+    pub async fn hands(
+        &self,
+        who: Who<'_>,
+        page: &str,
+        room: [f32; 2],
+        since: Option<u64>,
+    ) -> Result<hands::Lease, Refusal> {
         self.may(Act::Hands, who)?;
         let Who::Viewer(viewer) = who else { return Err(Refusal::NotEnrolled) };
-        hands::take(self, viewer, page, room).await
+        hands::take(self, viewer, page, room, since).await
     }
 
     /// The act of sending a page somewhere in its own history. It takes the hands.
@@ -477,8 +537,15 @@ impl Browser {
     /// Takes a still of a page that is not covered, and shows it to the windows.
     pub async fn still(&self, page: &str) -> Result<(), Refusal> {
         let generation = self.see(page, |p| (!p.cover.covered).then_some(p.cover.generation))?;
-        let generation = generation.ok_or(Refusal::Covered)?;
+        self.shoot(page, generation.ok_or(Refusal::Covered)?, false).await
+    }
+
+    /// Takes a still for the cover generation `generation`, with the page's tab brought to the `front` first or not.
+    async fn shoot(&self, page: &str, generation: u64, front: bool) -> Result<(), Refusal> {
         let tab = self.tab(page).await?;
+        if front {
+            tab.call("Page.bringToFront", json!({})).await?;
+        }
         let shot = tab.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 82})).await?;
         let bytes = shot["data"].as_str().and_then(unbase64).ok_or(Refusal::Browser("it sent no picture".into()))?;
         let document = self.see(page, |p| p.document)?;
@@ -526,13 +593,24 @@ impl Browser {
         self.change(page, |p| (p.stage, p.tab) = (Stage::Loading, None))?;
         let session = self.life.session(self, setup).await.map_err(Refusal::Browser)?;
         let target = session.call("Target.createTarget", json!({"url": "about:blank"})).await?;
-        let attach = json!({"targetId": target["targetId"], "flatten": true});
+        let target = target["targetId"].clone();
+        let loaded = self.load(page, &site, &session, &target).await;
+        if loaded.is_err() {
+            // What could not be loaded is not left behind as a tab nobody knows of.
+            close(session, target);
+        }
+        loaded
+    }
+
+    /// Makes the new tab `target` the page's own: sized, kept on its way, and loaded.
+    async fn load(&self, page: &str, site: &Site, session: &cdp::Session, target: &Value) -> Result<Tab, Refusal> {
+        let attach = json!({"targetId": target, "flatten": true});
         let attached = session.call("Target.attachToTarget", attach).await?;
         let tab = session.tab(attached["sessionId"].as_str().ok_or(Refusal::Browser("it gave no tab".into()))?);
         let metrics = json!({"width": SIZE[0], "height": SIZE[1], "deviceScaleFactor": DENSITY, "mobile": false});
         tab.call("Emulation.setDeviceMetricsOverride", metrics).await?;
         // Part keep: the page goes nowhere before this has said where it may go.
-        keep::install(self, &tab, &site).await?;
+        keep::install(self, &tab, site).await?;
         tab.call("Page.enable", json!({})).await?;
         let mut events = session.events();
         let went = tab.call("Page.navigate", json!({"url": site.url})).await?;
@@ -543,7 +621,10 @@ impl Browser {
         let _ = cdp::until(&mut events, LOAD, |event| tab.has(event) && event.method == "Page.loadEventFired").await;
         // The count is above what any earlier tab of this page had, whatever the browser told of its documents. Part
         // keep counts on from here, one for every new document of the page.
-        self.change(page, |p| (p.stage, p.tab, p.document) = (Stage::Open, Some(tab.clone()), p.document + 1))?;
+        let target = target.as_str().map(str::to_owned);
+        self.change(page, |p| {
+            (p.stage, p.tab, p.target, p.document) = (Stage::Open, Some(tab.clone()), target, p.document + 1);
+        })?;
         Ok(tab)
     }
 
@@ -551,10 +632,17 @@ impl Browser {
     pub async fn end(&self) {
         self.change_all(|page| {
             page.cover.cover();
-            (page.still, page.tab, page.stage, page.hands) = (None, None, Stage::Asleep, None);
+            (page.still, page.tab, page.target, page.stage, page.hands) = (None, None, None, Stage::Asleep, None);
         });
         self.life.end().await;
     }
+}
+
+/// Closes a tab without waiting for it.
+fn close(session: cdp::Session, target: Value) {
+    tokio::spawn(async move {
+        drop(session.call_within("Target.closeTarget", json!({"targetId": target}), Duration::from_secs(3)).await);
+    });
 }
 
 /// The state of all pages in one message.
@@ -661,6 +749,8 @@ pub mod tests {
     }
 
     pub async fn shoots(peer: &mut Peer, picture: &str) {
+        let (id, _) = peer.expect("Page.bringToFront").await;
+        peer.reply(id, json!({})).await;
         let (id, _) = peer.expect("Page.captureScreenshot").await;
         peer.reply(id, json!({"data": picture})).await;
     }
@@ -719,12 +809,15 @@ pub mod tests {
         let (browser, _peer) = on();
         assert!(browser.enrol("").is_none() && browser.enrol("0000").is_none());
         assert!(browser.enrol(&"0".repeat(32)).is_none());
-        assert_eq!(browser.reveal(Who::Anyone, "docs").await, Err(Refusal::NotEnrolled));
-        assert_eq!(browser.hands(Who::Anyone, "docs", [0.0, 0.0]).await.err(), Some(Refusal::NotEnrolled));
+        assert_eq!(browser.reveal(Who::Anyone, "docs", None).await, Err(Refusal::NotEnrolled));
+        assert_eq!(browser.hands(Who::Anyone, "docs", [0.0, 0.0], None).await.err(), Some(Refusal::NotEnrolled));
         // Covering takes nothing but a wish.
         assert_eq!(browser.cover(Who::Anyone, None), Ok(()));
         let (viewer, _own) = window(&browser);
-        assert_eq!(browser.reveal(Who::Viewer(&viewer), "elsewhere").await, Err(Refusal::NoPage("elsewhere".into())));
+        assert_eq!(
+            browser.reveal(Who::Viewer(&viewer), "elsewhere", None).await,
+            Err(Refusal::NoPage("elsewhere".into()))
+        );
     }
 
     #[tokio::test]
@@ -734,7 +827,8 @@ pub mod tests {
         let mut changes = browser.changes();
         assert_eq!(browser.see("docs", |p| (p.cover.covered, p.stage.clone())), Ok((true, Stage::Asleep)));
         // "cGFnZQ" is "page".
-        let (revealed, ()) = tokio::join!(browser.reveal(Who::Viewer(&viewer), "docs"), opens(&mut peer, "cGFnZQ=="));
+        let (revealed, ()) =
+            tokio::join!(browser.reveal(Who::Viewer(&viewer), "docs", None), opens(&mut peer, "cGFnZQ=="));
         assert_eq!(revealed, Ok(()));
         let mut stills = Vec::new();
         while let Ok(change) = changes.try_recv() {
@@ -751,7 +845,8 @@ pub mod tests {
         );
         assert!(told[0]["at"].is_u64());
         // The second reveal finds the tab open and only takes a new picture.
-        let (again, ()) = tokio::join!(browser.reveal(Who::Viewer(&viewer), "docs"), shoots(&mut peer, "cGFnZTI="));
+        let (again, ()) =
+            tokio::join!(browser.reveal(Who::Viewer(&viewer), "docs", None), shoots(&mut peer, "cGFnZTI="));
         assert_eq!(again, Ok(()));
     }
 
@@ -777,7 +872,7 @@ pub mod tests {
             peer.event(Some("tab"), "Page.loadEventFired", json!({})).await;
             shoots(&mut peer, "cGFnZQ==").await;
         };
-        let (revealed, ()) = tokio::join!(browser.reveal(Who::Viewer(&viewer), "docs"), covers_meanwhile);
+        let (revealed, ()) = tokio::join!(browser.reveal(Who::Viewer(&viewer), "docs", None), covers_meanwhile);
         assert_eq!(revealed, Err(Refusal::Covered));
         while let Ok(change) = changes.try_recv() {
             assert!(matches!(change, Change::State(_)), "a picture got out");
