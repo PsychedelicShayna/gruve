@@ -6,6 +6,7 @@ mod embed;
 mod geometry;
 mod hub;
 mod library;
+mod measure;
 mod modules;
 mod names;
 mod news;
