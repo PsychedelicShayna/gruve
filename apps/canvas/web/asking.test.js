@@ -19,7 +19,7 @@ function element(tag) {
 const talk = element('div'), words = element('input');
 talk.append(element('p'));
 Object.assign(globalThis, {
-  document: { getElementById: id => ({ talk, words })[id], createElement: element },
+  document: { getElementById: id => ({ talk, words })[id], createElement: element, activeElement: words },
   addEventListener: (name, act, capture) => { if (name === 'keydown' && capture) pressed = act; },
   requestAnimationFrame: act => act(),
 });
@@ -42,6 +42,7 @@ beforeEach(() => {
   asking.hear({ type: 'ask', done: true }, send);
   sent = [];
   words.value = '';
+  document.activeElement = words;
   time += 10_000;
 });
 
@@ -54,6 +55,8 @@ test('nothing is there until the server asks, and then one line with three answe
   expect(answers.children.map(button => button.textContent)).toEqual(['Yes · enter', 'Always · shift enter', 'No · esc']);
   expect(answers.children.every(button => button.tabIndex === -1)).toBe(true);
   expect(question().classList.contains('on')).toBe(true);
+  // It is the topmost thing that Escape can close.
+  expect(question().attributes['data-layer']).toBe(40);
 });
 
 test('one key answers: Enter for once, Shift and Enter for always, Escape for no', () => {
@@ -73,8 +76,14 @@ test('a click on a word answers as well, and keeps the focus where it is', () =>
   let kept = false;
   yes.tell('mousedown', { preventDefault() { kept = true; } });
   expect(kept).toBe(true);
-  [yes, always, no].forEach(button => button.tell('click'));
-  expect(sent.map(message => message.answer)).toEqual(['once', 'always', 'no']);
+  // The second click of two on the question before, which this one has just replaced, is no yes to this one.
+  time += 599;
+  [yes, always].forEach(button => button.tell('click'));
+  expect(sent).toEqual([]);
+  no.tell('click');
+  time += 1;
+  [yes, always].forEach(button => button.tell('click'));
+  expect(sent.map(message => message.answer)).toEqual(['no', 'once', 'always']);
 });
 
 test('Enter does not answer while it can mean something else', () => {
@@ -89,6 +98,13 @@ test('Enter does not answer while it can mean something else', () => {
   words.value = 'make it red';
   expect([press('Enter'), press('Enter', { shiftKey: true })]).toEqual([true, true]);
   words.value = '';
+  // The focus is in a field of something else that is open: Enter belongs to that.
+  document.activeElement = element('input');
+  expect([press('Enter'), press('Enter', { shiftKey: true })]).toEqual([true, true]);
+  // Escape still says no from there: the question is on top of everything.
+  expect(press('Escape')).toBe(false);
+  expect(sent.splice(0)).toEqual([{ type: 'permit', do: 'answer', id: 7, answer: 'no' }]);
+  document.activeElement = words;
   // A key that is held down, or that belongs to an input method.
   expect([press('Enter', { repeat: true }), press('Enter', { isComposing: true }), press('y'), press(' ')]).toEqual([true, true, true, true]);
   expect(sent).toEqual([]);

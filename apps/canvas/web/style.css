@@ -20,7 +20,7 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #talk { position: fixed; left: 0; right: 0; bottom: 0; padding: 70px 24px 18px; display: grid; justify-items: center; gap: 6px; text-align: center; pointer-events: none; background: linear-gradient(color-mix(in srgb, var(--canvas) 0%, transparent), var(--canvas) 58%); }
 #talk p { max-width: 860px; text-wrap: balance; transition: opacity .5s; opacity: 0; }
 #talk p.on { opacity: 1; }
-#ask { display: grid; justify-items: center; gap: 2px; margin-bottom: 12px; font-size: 18px; color: var(--ink); opacity: 0; transition: opacity .5s; }
+#ask { display: grid; justify-items: center; gap: 2px; margin-bottom: 12px; max-width: 860px; overflow-wrap: anywhere; font-size: 18px; color: var(--ink); opacity: 0; transition: opacity .5s; }
 #ask.on { opacity: 1; }
 #ask button { min-width: 88px; min-height: 44px; margin: 0 6px; padding: 0 12px; border: 0; background: none; color: var(--soft); font: 500 15px Figtree, sans-serif; cursor: pointer; pointer-events: auto; }
 #ask button:hover { color: var(--ink); }

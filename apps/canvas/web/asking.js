@@ -5,8 +5,10 @@
 // or with one key: Enter for yes, Shift and Enter for always, Escape for no.
 
 const ANSWERS = [['once', 'Yes', 'enter'], ['always', 'Always', 'shift enter'], ['no', 'No', 'esc']];
-/** A key that was on its way when the question appeared was not meant for it. */
+/** A key or a click that was on its way when the question appeared was not meant for it. */
 const SETTLED = 600;
+/** Above the sheet, Home and the tools: Escape answers this first. */
+const LAYER = 40;
 
 let current = null, box = null;
 let send = () => false;
@@ -22,18 +24,28 @@ export const asking = {
     if (message.done) { if (message.id === undefined || message.id === current?.id) clear(); } else show(message);
   },
 
-  /** The answer this key gives, if any. Enter only answers when it cannot mean "send these words". */
-  key(event, composer = document.getElementById('words')?.value ?? '') {
+  /**
+   * The answer this key gives, if any. Enter only answers from the empty composer, where it cannot mean "send these
+   * words" or belong to a field of something else that is open.
+   */
+  key(event, composer = document.getElementById('words')) {
     if (!current || event.isComposing || event.repeat) return null;
     if (event.key === 'Escape') return 'no';
-    if (event.key !== 'Enter' || composer !== '' || performance.now() - current.since < SETTLED) return null;
+    const empty = composer && document.activeElement === composer && composer.value === '';
+    if (event.key !== 'Enter' || !empty || !settled()) return null;
     return event.shiftKey ? 'always' : 'once';
   },
 
+  /** A yes counts only for a question that has been there long enough to be read. A no always counts. */
   answer(word) {
-    if (current) send({ type: 'permit', do: 'answer', id: current.id, answer: word });
+    if (!current || (word !== 'no' && word !== 'never' && !settled())) return;
+    send({ type: 'permit', do: 'answer', id: current.id, answer: word });
   },
 };
+
+function settled() {
+  return performance.now() - current.since >= SETTLED;
+}
 
 function show({ id, text }) {
   clear();
@@ -41,6 +53,7 @@ function show({ id, text }) {
   const shown = box = document.createElement('div');
   box.id = 'ask';
   box.setAttribute('role', 'alert');
+  box.setAttribute('data-layer', LAYER);
   const question = document.createElement('div');
   // Never as markup: the name of a canvas or an address is whatever someone made it.
   question.textContent = text;
