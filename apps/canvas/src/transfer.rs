@@ -280,12 +280,14 @@ pub fn removal(carried: &Carried, whole: bool) -> Vec<Value> {
 /// that is missing at the source is a refusal.
 pub fn bring_pictures(from: &Path, to: &Path, pictures: &[String]) -> Result<(), String> {
     let (from, to) = (assets::folder_of(from), assets::folder_of(to));
+    // A name becomes the name of a file, so nothing that is no name of a picture gets as far as a path.
+    if let Some(wrong) = pictures.iter().find(|hash| !assets::is_hash(hash)) {
+        return Err(format!("`{wrong}` is no picture"));
+    }
     // All of them or none, as far as that can be known before the first is written.
     let wanted: Vec<&String> = pictures.iter().filter(|hash| !to.join(hash.as_str()).is_file()).collect();
-    for hash in &wanted {
-        if !assets::is_hash(hash) || !from.join(hash.as_str()).is_file() {
-            return Err(format!("the picture `{hash}` is not with the canvas it is taken from"));
-        }
+    if let Some(gone) = wanted.iter().find(|hash| !from.join(hash.as_str()).is_file()) {
+        return Err(format!("the picture `{gone}` is not with the canvas it is taken from"));
     }
     let copy = |hash: &str| -> std::io::Result<()> {
         // Pictures are as private as the drawing they belong to, and are there completely or not at all.
@@ -546,8 +548,10 @@ mod tests {
         // What is there already is left alone, also when it is gone where it came from.
         std::fs::remove_dir_all(assets::folder_of(&one)).unwrap();
         bring_pictures(&one, &other, slice::from_ref(&hash)).unwrap();
-        // A name that is no picture is no path either.
-        assert!(bring_pictures(&other, &one, &named(&["../canvas.json"])).is_err());
+        // A name that is no picture is no path either, also where a file of that name is.
+        std::fs::write(&one, "{}").unwrap();
+        let wrong = bring_pictures(&other, &one, &named(&["../canvas.json"])).unwrap_err();
+        assert_eq!(wrong, "`../canvas.json` is no picture");
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
