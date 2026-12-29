@@ -38,8 +38,8 @@ impl Cover {
     }
 }
 
-/// What the act of covering does: to one page, or to all. The still is dropped, the hands are taken away, and every
-/// window hears it. Covering what is covered already still counts, so whatever is on its way is too old afterwards.
+/// What the act of covering does: to one page, or to all. The still is dropped with what the caption said about the
+/// page, the hands are taken away, and every window hears it. Covering what is covered already still counts, so whatever is on its way is too old afterwards.
 pub fn cover(browser: &Browser, page: Option<&str>) -> Result<(), Refusal> {
     if let Some(page) = page {
         browser.see(page, |_| ())?;
@@ -49,7 +49,8 @@ pub fn cover(browser: &Browser, page: Option<&str>) -> Result<(), Refusal> {
     browser.change_all(|p| {
         if page.is_none_or(|name| name == p.site.name) {
             p.cover.cover();
-            (p.still, p.at, p.changed) = (None, None, false);
+            // What the caption said beside the state was about what was shown, so it goes with it.
+            (p.still, p.at, p.changed, p.note) = (None, None, false, None);
             // A page that had stopped may be tried again at the next reveal.
             if matches!(p.stage, Stage::Stopped(_)) {
                 p.stage = Stage::Asleep;

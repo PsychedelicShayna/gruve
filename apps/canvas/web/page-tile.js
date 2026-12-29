@@ -39,8 +39,10 @@ export function unpack(buffer) {
 export function caption(page, me, time = at => new Date(at).toTimeString().slice(0, 5)) {
   if (!page) return 'not connected';
   const also = page.note ? ` · ${page.note}` : '';
-  if (page.covered) return 'covered';
-  if (page.stage === 'stopped') return `stopped · ${page.why}`;
+  // A page that cannot go on says why, covered or not: that is about the browser and not about what a page shows.
+  if (page.stage === 'stopped') return `stopped · ${page.why}${also}`;
+  // A covered tile says nothing of where its page is or tried to go, only what became of a page that is not open.
+  if (page.covered) return 'covered' + (page.stage === 'asleep' ? also : '');
   if (page.hands != null) return (page.hands === me ? 'your hands' : 'in use') + also;
   if (page.at == null) return 'opening…';
   return time(page.at) + (page.changed ? ' · changed' : '') + also;

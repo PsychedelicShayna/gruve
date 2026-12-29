@@ -81,6 +81,12 @@ test('the caption says how the page is in a word or two', () => {
   expect(caption({ ...page, hands: 4 }, 4)).toBe('your hands');
   expect(caption({ ...page, hands: 5 }, 4)).toBe('in use');
   expect(caption({ ...page, stage: 'stopped', why: 'The browser is gone.' }, 4)).toBe('stopped · The browser is gone.');
+  // What kept a page from being shown is said beside why it stopped, and a covered tile says what happened to it since.
+  const stayed = { ...page, stage: 'stopped', why: 'The page could not be shown.', note: 'stayed: https://elsewhere.example is not listed' };
+  expect(caption(stayed, 4)).toBe('stopped · The page could not be shown. · stayed: https://elsewhere.example is not listed');
+  expect(caption({ ...page, covered: true, stage: 'asleep', note: 'the browser stopped' }, 4)).toBe('covered · the browser stopped');
+  expect(caption({ ...page, covered: true, note: 'stayed: https://elsewhere.example is not listed' }, 4)).toBe('covered');
+  expect(caption({ ...page, covered: true, stage: 'stopped', why: 'It stays stopped.' }, 4)).toBe('stopped · It stays stopped.');
 });
 
 /** A board with one tile of 640 by 439 around the origin, zoomed and panned. */
