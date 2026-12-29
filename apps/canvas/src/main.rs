@@ -10,6 +10,7 @@ mod hub;
 mod interact;
 mod laser;
 mod library;
+mod measure;
 mod modules;
 mod names;
 mod navigation;
@@ -33,6 +34,7 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
+use assistant::early::{Eager, Early};
 use assistant::{Assistant, Launch};
 use permissions::{Authority, Decision, Kind};
 use settings::{Settings, Values};
@@ -51,16 +53,20 @@ usage: gruve-canvas [options]
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
-  --grant KIND=LEVEL   what the assistant may do: allow, ask or deny for paint, canvases, external, shell and messages
-                       (default: it paints on this canvas and nothing else). Kept in
+  --grant KIND=LEVEL   what the assistant may do: allow, ask or deny for paint, canvases, external, shell, messages
+                       and pictures (default: it paints on this canvas and asks before it takes a picture of it). Kept in
                        $XDG_CONFIG_HOME/gruve/canvas-permissions.json, and nowhere with --no-file
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments, or `off`
+  --eager MODE         an experiment: `measure` counts how dictated words come and how long answers take (see
+                       /early), `ready` also prepares the answer while they wait to be sent (default off). With
+                       `ready`, dictated words go to the assistant a moment after they stop coming, also if they are
+                       changed or erased before they are sent, and an answer that is dropped still uses quota
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
   --feed NAME=PROGRAM  an experiment: show the messages that PROGRAM prints as the feed NAME (feeds/README.md)
   --groups             an experiment: named groups of canvases in Home and the switcher, and tools for the assistant
                        to read other canvases and carry things between them (needs the grant for canvases)
 
-The page's settings show all of these. What is changed there for the next start is kept in
+The page's settings show these, except --eager. What is changed there for the next start is kept in
 $XDG_CONFIG_HOME/gruve/canvas-settings.json, and an option given here comes before it for this run.
 With --no-file that file is neither read nor written.
 ";
@@ -77,6 +83,16 @@ fn grants(args: &mut Vec<String>) -> anyhow::Result<Vec<(Kind, Decision)>> {
         args.drain(i..i + 2);
     }
     Ok(grants)
+}
+
+/// Takes `--eager MODE` out of the command line. An experiment is no setting: it holds for this run and is not kept.
+fn eager(args: &mut Vec<String>) -> anyhow::Result<Eager> {
+    let mut eager = Eager::Off;
+    while let Some(i) = args.iter().position(|arg| arg == "--eager") {
+        eager = args.get(i + 1).context("--eager needs a value")?.parse()?;
+        args.drain(i..i + 2);
+    }
+    Ok(eager)
 }
 
 /// What the command line sets, by the names the settings have. `None` when help was asked for.
@@ -152,6 +168,7 @@ async fn main() -> anyhow::Result<()> {
     let (sources, mut args) = feeds::arguments(std::env::args().skip(1))?;
     let grants = grants(&mut args)?;
     let grouped = groups::flag(&mut args); // groups (store): the switch of the experiment
+    let eager = eager(&mut args)?;
     let Some(mut given) = options(args.into_iter())? else {
         print!("{USAGE}");
         return Ok(());
@@ -167,6 +184,7 @@ async fn main() -> anyhow::Result<()> {
     let kept = file.as_ref().and_then(|_| settings::default_path());
     // Before the canvas is opened, so that a canvas file that is in the way of the policy is not even read.
     let permissions = permissions::place(file.as_deref(), config_dir())?;
+    let canvas = file.clone();
     let library = Arc::new(library::Library::beside(file)?.named(named).grouped(grouped));
     // The file that was named, or else the canvas that was changed last. Home offers the others.
     let opened = library.resume()?;
@@ -199,13 +217,18 @@ async fn main() -> anyhow::Result<()> {
         model: settings.get("model").as_str().map(str::to_owned),
         thinking: settings.get("thinking").as_str().unwrap_or("low").to_owned(),
         instructions,
+        sessions: assistant::session_context::folder(&settings, canvas.as_deref()),
     });
     let voice = voice_command(&settings, &given)?.map(|command| Arc::new(Voice::start(hub.clone(), command)));
-    let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), authority.clone(), launch));
+    let early = Arc::new(Early::new(eager));
+    let start = |launch| {
+        Assistant::start(hub.clone(), voice.clone(), authority.clone(), settings.clone(), launch, early.clone())
+    };
+    let assistant = launch.map(start);
     assistant::models::start(hub.clone(), settings.clone(), assistant.clone());
     let web = path(settings.get("web"));
     let pages = server::Pages::default();
-    let app = Arc::new(server::App { hub, assistant, voice, authority, web, settings, pages });
+    let app = Arc::new(server::App { hub, assistant, voice, authority, web, settings, pages, early });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);
     // chats: ending by a signal goes the same way as ctrl-c, so that the programs of the feeds end with the canvas.
     let stop = async {
@@ -281,5 +304,15 @@ mod tests {
         assert_eq!(args, ["--port", "9100"]);
         assert!(super::grants(&mut vec!["--grant".to_owned()]).is_err());
         assert!(super::grants(&mut vec!["--grant".to_owned(), "paint=perhaps".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn the_experiment_is_taken_out_of_the_command_line_and_is_off_without_it() {
+        let mut args = ["--eager", "measure", "--port", "9100", "--eager", "ready"].map(str::to_owned).to_vec();
+        assert_eq!(eager(&mut args).unwrap(), Eager::Ready);
+        assert_eq!(args, ["--port", "9100"]);
+        assert_eq!(eager(&mut vec![]).unwrap(), Eager::Off);
+        assert!(eager(&mut vec!["--eager".to_owned()]).is_err());
+        assert!(eager(&mut vec!["--eager".to_owned(), "always".to_owned()]).is_err());
     }
 }

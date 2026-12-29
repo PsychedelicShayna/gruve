@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::neopi::Refusal;
+use super::session_context::Usage;
 
 const STATE: &str = "get_state";
 const LEVELS: &str = "get_available_thinking_levels";
@@ -60,6 +61,12 @@ pub struct Session {
     pub commands: BTreeMap<String, bool>,
     /// The optional features it announced.
     pub capabilities: Vec<String>,
+    /// The name NeoPi gives this session.
+    pub id: Option<String>,
+    /// Where NeoPi writes its transcript, if it writes one.
+    pub file: Option<String>,
+    /// How full its context was when it last told.
+    pub usage: Option<Usage>,
 }
 
 impl Session {
@@ -98,6 +105,9 @@ impl Session {
             STATE => {
                 self.model = Model::read(&data["model"]);
                 self.thinking = data["thinkingLevel"].as_str().map(str::to_owned);
+                let text = |field: &str| data[field].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+                (self.id, self.file) = (text("sessionId"), text("sessionFile"));
+                self.usage = Usage::read(&data["contextUsage"]);
                 self.fast = data["fastModeActive"] == true;
             }
             LEVELS => {
@@ -170,6 +180,19 @@ mod tests {
             session.summary(),
             "The assistant answers with p/m-1, thinking low of [off low high], and offers 2 models."
         );
+    }
+
+    #[test]
+    fn the_state_tells_which_session_this_is_and_how_full_it_is() {
+        let mut session = Session::default();
+        let usage = json!({"tokens": 82000, "contextWindow": 200000, "percent": 41.0});
+        let state = json!({"sessionId": "01a0c2d4", "sessionFile": "/sessions/a.jsonl", "contextUsage": usage});
+        session.learn(STATE, &Ok(state));
+        assert_eq!((session.id.as_deref(), session.file.as_deref()), (Some("01a0c2d4"), Some("/sessions/a.jsonl")));
+        assert_eq!(session.usage, Some(Usage { tokens: Some(82000), window: 200_000, percent: Some(41.0) }));
+        // A session that is not kept has no file, and the state says what holds now.
+        session.learn(STATE, &Ok(json!({"sessionId": "01a0c2d4"})));
+        assert_eq!((session.id.as_deref(), &session.file, &session.usage), (Some("01a0c2d4"), &None, &None));
     }
 
     #[test]
