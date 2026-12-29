@@ -62,7 +62,7 @@ function connect() {
   socket.onclose = () => {
     voice.lost();
     live.lost();
-    asking.hear({ type: 'ask', done: true });
+    asking.lost();
     permissions.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);

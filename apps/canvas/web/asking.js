@@ -44,11 +44,17 @@ export const asking = {
   hear(message, by) {
     if (message.type !== 'ask') return;
     if (by) send = by;
-    // Without a number, whatever is shown goes: the connection is lost, and it tells again what is open when it is back.
+    // Without a number, whatever is shown goes: a page that is new or has fallen behind is told again what is open.
     if (message.done) { if (message.id === undefined || message.id === current?.id) clear(); } else show(message);
-    // A server that starts again counts its questions from the beginning, so the number that words began under may
-    // then be another question's. The words stay, and answer nothing.
-    if (message.done && message.id === undefined && begun !== undefined) begun = null;
+  },
+
+  /**
+   * The connection is lost. A server that starts again counts its questions from the beginning, so the number that
+   * words began under may then be another question's. The words stay, and answer nothing.
+   */
+  lost() {
+    clear();
+    if (begun !== undefined) begun = null;
   },
 
   /**

@@ -132,7 +132,7 @@ test('the next question takes the place of the last, and a lost connection takes
   ask(8, 'May the assistant paint on the canvas?');
   expect(talk.children.filter(child => child.id === 'ask').length).toBe(1);
   expect(question().children[0].textContent).toBe('May the assistant paint on the canvas?');
-  asking.hear({ type: 'ask', done: true });
+  asking.lost();
   expect(question()).toBeUndefined();
 });
 
@@ -176,10 +176,17 @@ test('words that came back, words from before a lost connection and spaces answe
   ask(1);
   asking.words('yes');
   expect(asking.question).toBe(1);
-  asking.hear({ type: 'ask', done: true });
+  asking.lost();
+  expect(question()).toBeUndefined();
   ask(1);
   asking.words('yes please');
   expect(asking.question).toBeUndefined();
+  asking.words('');
+  // A page that fell behind is told the same question again by the same server. The words still answer it.
+  asking.words('yes');
+  asking.hear({ type: 'ask', done: true });
+  ask(1);
+  expect(asking.question).toBe(1);
   asking.words('');
   // Spaces that were there before the question are no words, and sending them empties the composer without a word.
   asking.hear({ type: 'ask', id: 1, done: true }, send);
