@@ -11,6 +11,7 @@ import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
 import { connectTool } from './connect-tool.js';
 import { heading } from './surface-title.js';
+import { sourceAt } from './embed.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -105,12 +106,12 @@ function update(message) {
   surfaces = message.surfaces;
   const drop = id => { views.get(id)?.close(); views.delete(id); };
   for (const id of views.keys()) if (!shown.includes(id)) drop(id);
-  for (const { id, scene, names, module } of message.shown) {
+  for (const { id, scene, names, module, embeds } of message.shown) {
     // The same name can come back as something else.
     const Kind = scene.space ? SpaceView : View;
     if (views.get(id)?.constructor !== Kind) { drop(id); views.set(id, new Kind(id)); }
     views.get(id).update(scene, now, message.live);
-    Object.assign(views.get(id), { names, module });
+    Object.assign(views.get(id), { names, module, embeds });
   }
   listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(surface => heading(surface)));
@@ -251,7 +252,10 @@ canvas.addEventListener('wheel', event => {
 }, { passive: false });
 
 canvas.addEventListener('dblclick', event => {
-  viewAt(event.clientX, event.clientY)?.fit();
+  const view = viewAt(event.clientX, event.clientY), source = sourceAt(view, event.clientX, event.clientY);
+  // On an embed it opens what the embed shows, like Tab would. Anywhere else it brings everything into view.
+  if (source) { if (send({ type: 'show', surfaces: [source] })) edited(''); }
+  else view?.fit();
   wake();
 });
 

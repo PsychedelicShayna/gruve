@@ -465,9 +465,10 @@ export const DRAW = {
     ctx.closePath();
     ctx.fillStyle = css(rgba(fill));
     ctx.fill();
-    // A seam in the colour of the canvas keeps neighbours apart.
+    // A seam in the colour of the canvas keeps neighbours apart. It is thinner on a small ring, such as one in an
+    // embed, where a thin slice would vanish under it.
     ctx.strokeStyle = css(color('canvas'));
-    ctx.lineWidth = sweep < 6.28 ? 4 : 0.01;
+    ctx.lineWidth = sweep < 6.28 ? Math.min(4, outer / 40) : 0.01;
     ctx.lineJoin = 'round';
     ctx.stroke();
   },
