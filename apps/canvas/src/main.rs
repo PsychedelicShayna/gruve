@@ -1,6 +1,7 @@
 //! GRUVE Canvas: a viewport a voice assistant can paint on while you talk to it.
 
 mod assistant;
+mod browser;
 mod embed;
 mod geometry;
 mod hub;
@@ -39,6 +40,8 @@ usage: gruve-canvas [options]
   --thinking LEVEL     how long it may think before it answers (default low)
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
+  --browser PROGRAM    an experiment: a private browser for pages on a board; needs --page, and --file or --no-file
+  --page NAME=URL      a page for that browser, at most two; more origins it may go to follow after commas
 ";
 
 struct Options {
@@ -50,6 +53,9 @@ struct Options {
     thinking: String,
     /// The speech engine's command line.
     voice: Option<Vec<String>>,
+    /// Browser lane: the switch for pages on a board. Off without `--browser`.
+    browser: Option<PathBuf>,
+    pages: Vec<browser::Site>,
 }
 
 /// `None` when help was asked for.
@@ -62,6 +68,8 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
         model: None,
         thinking: "low".into(),
         voice: None,
+        browser: None,
+        pages: Vec::new(),
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -75,6 +83,8 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
             "--thinking" => options.thinking = value()?,
             "--voice" => options.voice = Some(voice::command(&value()?)?),
             "--web" => options.web = Some(value()?.into()),
+            "--browser" => options.browser = Some(value()?.into()),
+            "--page" => options.pages.push(browser::site(&value()?)?),
             "-h" | "--help" => return Ok(None),
             _ => bail!("unknown option {arg}\n\n{USAGE}"),
         }
@@ -98,7 +108,13 @@ async fn main() -> anyhow::Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
+    // Browser lane: checked before anything is opened, turned on before the guide is written.
+    let pages = browser::setup(options.browser, options.pages, options.file == default_file())?;
     let hub = Arc::new(hub::Hub::open(options.file)?);
+    let browser = hub.browser.clone();
+    if let Some(setup) = pages {
+        browser.start(setup)?;
+    }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
     let listener =
         tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
@@ -112,13 +128,20 @@ async fn main() -> anyhow::Result<()> {
     let voice = options.voice.map(|command| Arc::new(Voice::start(hub.clone(), command)));
     let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), launch));
     let app = Arc::new(server::App { hub, assistant, voice, web: options.web, pages: server::Pages::default() });
-    println!("GRUVE Canvas: http://{}", listener.local_addr()?);
+    println!("GRUVE Canvas: http://{}{}", listener.local_addr()?, browser.mark());
     let stop = async {
-        let _ = tokio::signal::ctrl_c().await;
+        // Part keep (browser lane): with pages, being asked to end is also a reason to stop and clean up.
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            () = crate::browser::life::asked_to_end(&browser) => {},
+        }
     };
     // Open viewports keep their connection forever, so stop without waiting for them.
-    tokio::select! {
+    let ended = tokio::select! {
         result = axum::serve(listener, server::router(app)) => result.context("the server stopped"),
         () = stop => Ok(()),
-    }
+    };
+    // Part keep (browser lane): the shutdown phase. No browser process and no profile folder stay behind.
+    browser.end().await;
+    ended
 }

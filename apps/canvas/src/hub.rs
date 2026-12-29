@@ -28,6 +28,8 @@ pub struct Hub {
     _lock: Option<File>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// Browser lane: the pages and their private browser. Off unless the canvas was started with them.
+    pub browser: Arc<crate::browser::Browser>,
 }
 
 #[derive(Default)]
@@ -137,8 +139,13 @@ impl State {
                 names.insert(thing.id.clone(), stage.surface(source).map_or("", embed::title).into());
                 embeds.insert(thing.id.clone(), source.into());
             }
+            // Browser lane: which things are page tiles. What a page shows is never in here.
+            let pages = crate::browser::tile::among(s, &mut names);
             let scene = embed::scene(stage, s);
-            json!({"id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds})
+            json!({
+                "id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds,
+                "pages": pages,
+            })
         });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
@@ -222,7 +229,8 @@ impl Hub {
             _ => Stage::default(),
         };
         let state = Mutex::new(State { names: Names::of(&stage), stage, mood: "away", ..State::default() });
-        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock, sight: Default::default() })
+        let (viewports, browser) = (broadcast::channel(64).0, crate::browser::Browser::new());
+        Ok(Self { state, viewports, file, _lock: lock, sight: Default::default(), browser })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

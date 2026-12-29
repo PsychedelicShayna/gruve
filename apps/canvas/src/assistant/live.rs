@@ -260,7 +260,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                         self.end_call();
                     }
                     // They are talking already.
-                    Some(Action::Call | Action::Viewport("aloud")) | None => {}
+                    Some(Action::Call | Action::Viewport("aloud")) => {}
+                    // Part cover (browser lane): page words said in the live conversation of this window.
+                    None => drop(done && crate::browser::words::heard(&self.hub, text, Some(&caller.page))),
                     Some(_) => drop(at_once(&self.hub, text, &[])),
                 }
             }
@@ -289,7 +291,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         self.spoken = true;
         let mut words = text.split("\n\n").peekable();
-        if idle && words.peek().is_some() && words.all(|said| instant::find(said).is_some()) {
+        // Part cover (browser lane): page words that were carried out are done as well.
+        let done = |said: &str| instant::find(said).is_some() || crate::browser::words::acted(&self.hub, said);
+        if idle && words.peek().is_some() && words.all(done) {
             // That has been done already, and there is nothing to say about it.
             self.stopped = self.open;
             if let Some(neopi) = &mut self.neopi {

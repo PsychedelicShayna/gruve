@@ -1,4 +1,7 @@
 //! Words that act at once, without asking the assistant. They only count when they are all a person says.
+//!
+//! Part cover (browser lane): words about pages are not in this list, because some of them ("done", "go back") are
+//! ordinary words that only count while a page is being used. They are in `browser/words.rs`, and are asked first.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {

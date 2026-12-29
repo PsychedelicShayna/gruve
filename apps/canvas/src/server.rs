@@ -66,6 +66,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/look", get(look))
         .route("/say", post(say))
         .route("/guide", get(async || modules::guide()))
+        // Browser lane: the one socket on which pages are seen and used. It lets in only who has the code.
+        .route("/pages", get(crate::browser::door::open))
         .fallback(get(file))
         .layer(middleware::from_fn(only_local))
         .with_state(app)
@@ -120,6 +122,9 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
     "move-tool.js" "text/javascript; charset=utf-8"
+    "page-cover.js" "text/javascript; charset=utf-8"
+    "page-hands.js" "text/javascript; charset=utf-8"
+    "page-tile.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
@@ -156,6 +161,8 @@ async fn look(State(app): State<Arc<App>>) -> String {
 async fn say(State(app): State<Arc<App>>, Json(utterance): Json<Utterance>) -> Response {
     let pages = app.pages.meant(&utterance.text);
     match &app.assistant {
+        // Part cover (browser lane): page words from elsewhere. They can only hide.
+        _ if crate::browser::words::heard(&app.hub, &utterance.text, None) => StatusCode::ACCEPTED.into_response(),
         _ if assistant::at_once(&app.hub, &utterance.text, &pages) => StatusCode::ACCEPTED.into_response(),
         Some(assistant) => {
             assistant.say(utterance);
@@ -333,6 +340,10 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
     // The viewport has gone quiet for whatever was asked. This was nothing that ends what is being said.
     let goes_on = || app.voice.iter().for_each(|voice| voice.answer(ear, true));
     match message {
+        // Part cover (browser lane): page words said in this window.
+        FromViewport::Say(utterance) if crate::browser::words::heard(&app.hub, &utterance.text, Some(back)) => {
+            goes_on()
+        }
         FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text, slice::from_ref(back)) => {
             goes_on()
         }

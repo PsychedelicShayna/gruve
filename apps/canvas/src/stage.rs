@@ -534,6 +534,8 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
         (None, None) => return Err("`put` needs a `kind`".into()),
     };
     let kind = surface.kind(&kind)?;
+    // Browser lane: a page tile can only be made by a canvas that was started with pages.
+    crate::browser::tile::admit(kind, existing.is_some())?;
     let known = id.as_ref().and_then(|id| names.number(&surface.id, id));
     let next = surface.next_n.max(names.past.next(&surface.id)).max(names.new.next(&surface.id));
     // Not a name that something else had.
