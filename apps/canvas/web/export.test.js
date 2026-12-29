@@ -1,0 +1,198 @@
+// Run with `bun test web`.
+import { expect, test } from 'bun:test';
+
+// What the modules use of a browser.
+globalThis.matchMedia = () => ({ matches: true });
+globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
+const { setTheme } = await import('./palette.js');
+const { SIZES, extent, layout, render } = await import('./export.js');
+setTheme('dark');
+
+const words = (text, more = {}) => ({ shape: 'text', at: [-60, -10], lines: [text], size: 16, leading: 1.3, weight: 500, font: 'body', fill: 'ink', align: 'left', ...more });
+const card = (id, x, y, title = id) => ({
+  key: id, thing: id, at: [x, y], area: [-80, -30, 160, 60], drag: true, enter: 'pop',
+  shapes: [{ shape: 'rect', rect: [-80, -30, 160, 60], r: 12, fill: 'panel', width: 0, lift: true }, words(title)],
+});
+const link = { key: 'a>b', thing: 'a>b', at: [300, 100], area: [-10, -10, 20, 20], enter: 'draw', shapes: [{ shape: 'curve', points: [[-120, 0], [-40, -80], [40, -80], [120, 0]], stroke: 'ink/60', width: 2, dashed: true, heads: [false, true] }] };
+const board = { bounds: [100, 50, 400, 100], dots: true, nodes: [card('a', 180, 100, 'Form'), link, card('b', 420, 100, 'Confirm')] };
+const plain = { fonts: false };
+const svg = async (scene, options) => (await render(scene, { format: 'svg', ...plain, ...options })).text();
+
+/** A canvas that remembers what was asked of it. */
+function fake() {
+  const calls = [];
+  const ctx = new Proxy({}, { get: (_, name) => (name === 'measureText' ? () => ({ width: 0 }) : (...at) => { calls.push([name, ...at]); }), set: () => true });
+  const made = [];
+  const canvas = (width, height) => { made.push([width, height]); return { getContext: () => ctx, toBlob: (done, kind) => done(new Blob(['picture'], { type: kind })) }; };
+  return { calls, canvas, made };
+}
+
+test('the names of the sizes are pixels', () => {
+  expect(SIZES).toEqual({ '1080p': [1920, 1080], '2k': [2560, 1440], '4k': [3840, 2160] });
+});
+
+test('what is shown sits in the middle, with the same margin on both sides', () => {
+  // One drawing is wider than the picture and one is taller, so each margin is the one that is left over once.
+  const tall = { ...board, bounds: [0, 0, 1, 1], nodes: [card('a', 180, 100), card('b', 180, 900)] };
+  for (const [scene, [width, height]] of Object.values(SIZES).flatMap(size => [[board, size], [tall, size]])) {
+    const { crop: [x, y, w, h], scale, origin, padding } = layout(scene, { width, height });
+    const [left, top] = [origin[0] + x * scale, origin[1] + y * scale];
+    const [right, bottom] = [width - left - w * scale, height - top - h * scale];
+    expect(left).toBeCloseTo(right, 6);
+    expect(top).toBeCloseTo(bottom, 6);
+    expect(Math.min(left, top)).toBeGreaterThanOrEqual(padding - 1e-6);
+    // It is as large as the margins allow: one pair of them is exactly the padding.
+    expect(Math.min(left, top)).toBeCloseTo(padding, 6);
+  }
+});
+
+test('a picture is of the surface, wherever the drawing lies on it', async () => {
+  const moved = { ...board, bounds: [9100, -4950, 400, 100], nodes: board.nodes.map(node => ({ ...node, at: [node.at[0] + 9000, node.at[1] - 5000] })) };
+  const [here, there] = [layout(board, { width: 800, height: 600 }), layout(moved, { width: 800, height: 600 })];
+  expect(there.scale).toBeCloseTo(here.scale, 6);
+  expect(there.origin[0] + 9000 * there.scale).toBeCloseTo(here.origin[0], 4);
+  expect(there.origin[1] - 5000 * there.scale).toBeCloseTo(here.origin[1], 4);
+});
+
+test('a link counts with all that is drawn of it, not with the area that reacts', () => {
+  const [left, top, right, bottom] = extent(link);
+  expect(left).toBeLessThan(180);
+  expect(right).toBeGreaterThan(420);
+  expect(top).toBeLessThanOrEqual(20);
+  expect(bottom).toBeGreaterThanOrEqual(100);
+  expect(extent({ at: [0, 0], shapes: [] })).toBeNull();
+});
+
+test('a drawing without a size is as large as it is, and the margin is around it', async () => {
+  const text = await svg(board, { padding: 10 });
+  const [, width, height] = /<svg[^>]* width="([\d.]+)" height="([\d.]+)"/.exec(text);
+  const plan = layout(board, { padding: 10 });
+  expect(plan.scale).toBe(1);
+  expect([+width, +height]).toEqual([plan.width, plan.height]);
+  expect(plan.width).toBeGreaterThanOrEqual(400 + 20);
+});
+
+test('only the things that are asked for are in the picture, and it is as large as they are', async () => {
+  const text = await svg(board, { keys: ['b'] });
+  expect(text).toContain('>Confirm</text>');
+  expect(text).not.toContain('>Form</text>');
+  expect(text).not.toContain('stroke-dasharray');
+  const { crop } = layout(board, { keys: new Set(['b']) });
+  expect(crop).toEqual([340, 70, 160, 60]);
+});
+
+test('a crop is the whole picture and nothing outside of it shows', async () => {
+  const text = await svg(board, { crop: [100, 50, 200, 100], width: 400 });
+  expect(text).toMatch(/<svg[^>]* width="400" height="200"/);
+  expect(text).toContain('<clipPath id="crop"><rect x="0" y="0" width="400" height="200"/></clipPath>');
+  expect(text).toContain('<g clip-path="url(#crop)">');
+});
+
+test('a small picture for a preview has exactly the size that is asked for', async () => {
+  const text = await svg(board, { width: 160, height: 100 });
+  expect(text).toMatch(/<svg[^>]* width="160" height="100" viewBox="0 0 160 100"/);
+  const { scale, padding } = layout(board, { width: 160, height: 100 });
+  expect(scale).toBeLessThan(0.4);
+  expect(padding).toBeLessThan(10);
+});
+
+test('a picture of pixels is painted on a canvas of its own, in the size that is asked for', async () => {
+  const { calls, canvas, made } = fake();
+  const blob = await render(board, { width: 1920, height: 1080, canvas });
+  expect(blob.type).toBe('image/png');
+  expect(made).toEqual([[1920, 1080]]);
+  expect(calls.find(([name]) => name === 'fillRect')).toEqual(['fillRect', 0, 0, 1920, 1080]);
+  const { origin, scale } = layout(board, { width: 1920, height: 1080 });
+  expect(calls.filter(([name]) => name === 'translate').slice(0, 2)).toEqual([['translate', ...origin], ['translate', 180, 100]]);
+  expect(calls.find(([name]) => name === 'scale')).toEqual(['scale', scale, scale]);
+  // Every card, the link with its head, and both titles.
+  expect(calls.filter(([name]) => name === 'roundRect')).toHaveLength(2);
+  expect(calls.filter(([name]) => name === 'fillText').map(([, text]) => text)).toEqual(['Form', 'Confirm']);
+  expect(calls.filter(([name]) => name === 'bezierCurveTo')).toHaveLength(1);
+});
+
+test('without a background nothing is painted behind the drawing', async () => {
+  const { calls, canvas } = fake();
+  await render(board, { width: 320, height: 200, background: null, canvas });
+  expect(calls.some(([name]) => name === 'fillRect')).toBe(false);
+  expect(await svg(board, { background: null })).not.toContain('width="100%"');
+  expect(await svg(board, { background: '#102030' })).toContain('<rect width="100%" height="100%" fill="#102030"/>');
+});
+
+/** Whether every element that opens is closed, in the right order. */
+function balanced(text) {
+  const open = [];
+  for (const [, slash, name, self] of text.matchAll(/<(\/?)([a-zA-Z][\w:-]*)(?:\s[^<>]*?)?(\/?)>/g)) {
+    if (self || name === 'meta' || name === 'link') continue;
+    if (!slash) open.push(name);
+    else if (open.pop() !== name) return false;
+  }
+  return open.length === 0;
+}
+
+test('every shape of a flat drawing becomes a shape of the SVG', async () => {
+  const chart = {
+    bounds: [0, 0, 300, 200], dots: false,
+    nodes: [{
+      key: 'all', at: [150, 100], area: [-100, -100, 200, 200], enter: 'fade',
+      shapes: [
+        { shape: 'arc', inner: 40, outer: 90, from: 0, sweep: Math.PI, fill: 'rose' },
+        { shape: 'arc', inner: 40, outer: 90, from: 0, sweep: 2 * Math.PI, fill: 'sky/50' },
+        { shape: 'area', points: [[-90, 0], [-30, -60], [30, -60], [90, 0]], base: 80, fill: 'teal' },
+        { shape: 'blob', outlines: [[[0, 0], [10, 0], [10, 10], [0, 10]]], fill: 'amber' },
+        { shape: 'rect', rect: [-20, -20, 40, 40], r: 0, stroke: 'ink', width: 3, lift: false },
+        words('5 < 6 & "so on"', { align: 'center', halo: 'canvas', font: 'hand' }),
+      ],
+    }, link],
+  };
+  const text = await svg(chart, { title: 'Budget' });
+  expect(balanced(text)).toBe(true);
+  expect(text.startsWith('<svg xmlns="http://www.w3.org/2000/svg"')).toBe(true);
+  // A half ring is two quarters outside and two inside, a whole one is four and four.
+  expect(text.match(/<path d="M[^"]*"/g).filter(d => d.includes('A90 90')).map(d => d.match(/A/g).length)).toEqual([4, 4, 8, 8]);
+  expect(text).toContain('<linearGradient id="fade');
+  expect(text).toContain('fill-rule="evenodd"');
+  expect(text).toContain('fill="#79bcff" fill-opacity="0.5"');
+  expect(text).toContain('stroke-dasharray="6 6.4"');
+  expect(text).toContain('5 &lt; 6 &amp; &quot;so on&quot;</text>');
+  expect(text).toContain('text-anchor="middle"');
+  expect(text).toContain('font-family="&quot;Patrick Hand&quot;, cursive"');
+  // The halo is the same words with a wide line, under the words themselves.
+  expect(text.match(/so on&quot;<\/text>/g)).toHaveLength(2);
+  expect(text).toContain('>Budget</text>');
+  expect(text).not.toContain('NaN');
+  expect(text).not.toContain('undefined');
+});
+
+test('a card that is lifted keeps its shadow, and all cards share one', async () => {
+  const text = await svg(board);
+  expect(text.match(/<filter /g)).toHaveLength(1);
+  expect(text).toContain('<feDropShadow dx="0" dy="9" stdDeviation="13" flood-color="#080410" flood-opacity="0.28"/>');
+  expect(text.match(/filter="url\(#lift1\)"/g)).toHaveLength(2);
+  expect(text).toContain('<pattern id="dots"');
+});
+
+test('a page is the drawing and its fonts and nothing that runs', async () => {
+  const fonts = { Figtree: 'data:font/ttf;base64,RklH', Newsreader: 'data:font/ttf;base64,TkVXUw==', 'Patrick Hand': 'data:font/ttf;base64,SEFORA==' };
+  const blob = await render(board, { format: 'html', title: 'Sign-up <now>', fonts });
+  expect(blob.type).toStartWith('text/html');
+  const text = await blob.text();
+  expect(text.startsWith('<!doctype html>')).toBe(true);
+  expect(balanced(text.slice(text.indexOf('<html')))).toBe(true);
+  expect(text).toContain('<title>Sign-up &lt;now&gt;</title>');
+  expect(text).toContain('<h1>Sign-up &lt;now&gt;</h1>');
+  expect(text).toContain('@font-face{font-family:"Figtree";src:url("data:font/ttf;base64,RklH")');
+  expect(text).toContain('@font-face{font-family:"Newsreader";src:url("data:font/ttf;base64,TkVXUw==")');
+  // Only the fonts that are used are carried along.
+  expect(text).not.toContain('Patrick Hand');
+  expect(text).toContain('>Form</text>');
+  expect(text).toContain('>Confirm</text>');
+  for (const none of ['<script', 'javascript:', 'ws://', 'stylesheet', 'src="http', 'href="http', 'url("http', 'src="/', 'href="/', 'url("/', ' on']) {
+    if (none === ' on') expect(text).not.toMatch(/\son[a-z]+=/);
+    else expect(text).not.toContain(none);
+  }
+});
+
+test('a format that does not exist is refused', async () => {
+  await expect(render(board, { format: 'pdf' })).rejects.toThrow('There is no export as pdf.');
+});
