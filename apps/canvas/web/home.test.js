@@ -329,6 +329,17 @@ test('a new group is named in the words, and the chosen canvas goes into it when
   groups.hear({ type: 'groups', changed: true, made: 'g-5' });
   await settle();
   expect(asked.filter(([method]) => method === 'POST').length).toBe(1);
+  // A group that is made while the sentence still stands in the words is not the one being named: it waits on.
+  made.chips().at(-1).click();
+  made.words.value = 'new canvas group ';
+  groups.hear({ type: 'groups', changed: true, made: 'g-6' });
+  await settle();
+  expect(asked.filter(([method]) => method === 'POST').length).toBe(1);
+  // Once the words are sent, the next one is.
+  made.words.value = '';
+  groups.hear({ type: 'groups', changed: true, made: 'g-7' });
+  await settle();
+  expect(asked.filter(([method]) => method === 'POST').at(-1)).toEqual(['POST', '/groups', JSON.stringify({ do: 'add', group: 'g-7', canvas: 'a' })]);
   home.hide();
 });
 

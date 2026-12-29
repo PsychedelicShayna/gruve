@@ -161,9 +161,9 @@ function mark() {
 /** Chooses the tile at a place of `walk`, by a click or an arrow. Only with canvas groups. */
 function pick(place) {
   const row = walk[place];
-  picked = row && { id: row.id, section: row.key };
   // Another tile was chosen, so the group that is being named is no longer for the one before.
-  pending = undefined;
+  if (place !== at()) pending = undefined;
+  picked = row && { id: row.id, section: row.key };
   mark();
   shown[place]?.button.scrollIntoView?.({ block: 'nearest' });
 }
@@ -226,9 +226,15 @@ function render() {
 /** How many tiles stand beside each other, which is what up and down go by. */
 const columns = () => (typeof getComputedStyle === 'undefined' ? 1 : getComputedStyle(tiles).gridTemplateColumns.split(' ').filter(Boolean).length || 1);
 
-/** The groups were changed, here or elsewhere. A group that was just made for a tile gets that tile's canvas. */
+/** Whether the words still hold the sentence that "New group" began: then the group it names is not made yet. */
+const naming = () => /^\s*new canvas group\b/i.test(document.getElementById('words')?.value || '');
+
+/**
+ * The groups were changed, here or elsewhere. A group that was just made for a tile gets that tile's canvas. One that
+ * is made while the sentence still stands in the words is somebody else's, or the one for the tile before.
+ */
 async function changed(message) {
-  if (message.made && pending) {
+  if (message.made && pending && !naming()) {
     const canvas = pending;
     pending = undefined;
     // This tells of another change, which comes by here again.
