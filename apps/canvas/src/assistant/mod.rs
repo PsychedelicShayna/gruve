@@ -10,6 +10,7 @@ mod session;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -177,7 +178,11 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             let all = if what == "silent" && hub.talking() { "hang-up" } else { what };
             // Every window gets its own copy, and those of one browser keep some choices in one place: `at` tells them
             // that it is the same word, so that a copy that comes late does not count a second time.
-            let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+            // Two words can come within one millisecond, and each has to get a time of its own.
+            static LAST: AtomicU64 = AtomicU64::new(0);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+            let earlier = LAST.try_update(Relaxed, Relaxed, |last| Some(now.max(last + 1))).unwrap_or(now);
+            let at = now.max(earlier + 1);
             hub.tell(json!({"type": "do", "what": all, "at": at}));
             if what == "silent" {
                 // It also closes a microphone, and that has to come after a call that is still on its way.

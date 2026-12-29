@@ -663,7 +663,19 @@ fn instant_words_need_no_assistant() {
     let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
     assert!(at_once(&hub, "show the numbers", &[]));
     assert_eq!(next()["type"], "heard");
-    assert_eq!(next()["what"], "numbers");
+    let first = next();
+    assert_eq!(first["what"], "numbers");
+    // Words that follow each other within a millisecond are still told apart by their time.
+    for _ in 0..50 {
+        assert!(at_once(&hub, "no numbers", &[]) && at_once(&hub, "numbers", &[]));
+    }
+    let mut last = first["at"].as_u64().unwrap();
+    for _ in 0..100 {
+        assert_eq!(next()["type"], "heard");
+        let at = next()["at"].as_u64().unwrap();
+        assert!(at > last, "{at} follows {last}");
+        last = at;
+    }
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
     assert!(at_once(&hub, "Undo that.", &[]));
     assert!(hub.stage().surfaces.is_empty());
