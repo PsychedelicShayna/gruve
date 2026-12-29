@@ -88,6 +88,10 @@ pub enum Event {
         tool: String,
         arguments: Value,
     },
+    /// The assistant takes back a call that still waits for its answer. No answer to it counts any more.
+    Cancelled {
+        id: String,
+    },
     /// Words of the person have reached the assistant. If it was busy, that takes until its next message.
     Heard,
     /// The assistant finished with a prompt, or with words from a live conversation. Those have no number.
@@ -398,8 +402,9 @@ fn understand(frame: &Value) -> Option<Event> {
             let [id, call, tool] = ["id", "toolCallId", "toolName"].map(|field| text(&frame[field]));
             Some(Event::Call { id, call, tool, arguments })
         }
-        // Part gate: `host_tool_cancel` names a call by `targetId` that the assistant takes back. A held call that is
-        // taken back must never be carried out.
+        // Only a call that is held back for an early turn can still be waiting. One that is taken back is never carried
+        // out.
+        "host_tool_cancel" => Some(Event::Cancelled { id: text(&frame["targetId"]) }),
         _ => None,
     }
 }

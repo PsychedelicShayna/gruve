@@ -309,7 +309,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.wake().await;
         loop {
             tokio::select! {
-                ask = asks.recv() => match ask {
+                // Part gate: a live conversation that begins, or a viewport that goes, takes an early turn with it.
+                ask = asks.recv() => match ask.inspect(|ask| self.notice(ask)) {
                     Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
                     Some(Ask::Stop(ear)) => self.stop(ear),
                     Some(Ask::Ring(caller)) => self.ring(caller),
@@ -320,8 +321,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(Ask::Early(report, page, ear)) => self.early_report(report, page, ear).await,
                     None => return,
                 },
-                // Part gate: an early turn does not wait for ever for its final words.
-                () = self.gate.expired() => self.drop_early(Why::Expired),
+                // Part gate: words have stood long enough to begin on them, or an early turn waited too long for its
+                // final words.
+                () = self.gate.due() => self.early_due(),
                 event = next_event(&mut self.neopi) => match event {
                     Some(Event::Live(event)) => self.live(event).await,
                     Some(event) => self.hear(event),
@@ -361,6 +363,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     fn lost(&mut self, problem: &str) {
         self.neopi = None;
+        // Part gate: an early turn goes with the assistant, and nothing is said about it.
+        self.lose_early();
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
         (self.spoken, self.untold) = (false, None);
@@ -437,6 +441,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hush();
         self.phone.quiet();
         self.answer(ear);
+        // Part gate: an early turn is stopped as well. Nothing of it was to be seen or heard.
+        self.drop_early(Why::Stopped);
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
         {
@@ -533,6 +539,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Stopped => self.stopped = 0,
             Event::Spoken { text, begins } => self.spoken(&text, begins),
             Event::Live(_) => {}                   // `run` deals with it.
+            Event::Cancelled { .. } => {}          // The gate deals with it: only a call it holds can be taken back.
             Event::Heard if self.stopped > 0 => {} // Words from before the stop are not the ones that are waited for.
             Event::Heard => {
                 self.unheard.drain(..1.min(self.unheard.len()));

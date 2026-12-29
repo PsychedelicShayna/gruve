@@ -1192,3 +1192,668 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
     assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
 }
+
+/// A canvas that may prepare early, one of its viewports, and an assistant that is ready.
+struct Prepared {
+    hub: Arc<Hub>,
+    assistant: Assistant,
+    actor: Actor,
+    viewport: Receiver<Arc<str>>,
+    /// The viewport that dictates: the way back to it, and its ear.
+    page: Page,
+    ear: Arc<Ear>,
+}
+
+/// `patience` is how long an early turn waits for its final words. The assistant begins on reported words at once.
+async fn prepare(mode: early::Eager, patience: Duration) -> Prepared {
+    prepare_with(mode, patience, Duration::ZERO, |_, _| None).await
+}
+
+/// `settle` is how long reported words have to stand before the assistant begins on them.
+async fn prepare_with(
+    mode: early::Eager,
+    patience: Duration,
+    settle: Duration,
+    voice: impl FnOnce(&Arc<Hub>, &Arc<Ear>) -> Option<Arc<Voice>>,
+) -> Prepared {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let (neopi, mut actor) = connection();
+    let connection = Mutex::new(Some(neopi));
+    let mut viewport = hub.watch().1;
+    let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let ear = Arc::new(Ear::default());
+    let (asks, heard) = mpsc::unbounded_channel();
+    let mut conversation = Conversation::new(hub.clone(), voice(&hub, &ear), Arc::new(Early::new(mode)), connect);
+    (conversation.gate.patience, conversation.gate.settle) = (patience, settle);
+    tokio::spawn(conversation.run(heard));
+    let assistant = Assistant { hub: hub.clone(), asks };
+    actor.greet().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    Prepared { hub, assistant, actor, viewport, page: Page::new().0, ear }
+}
+
+/// A voice that says every sentence without a sound, heard by this ear.
+fn silent_voice(hub: &Arc<Hub>, ear: &Arc<Ear>) -> Option<Arc<Voice>> {
+    let silent = r"echo READY; while read -r line; do printf '\000\000\000\000'; done";
+    let voice = Voice::start(hub.clone(), ["sh", "-c", silent].map(String::from).into());
+    voice.stand_by(ear);
+    Some(Arc::new(voice))
+}
+
+impl Prepared {
+    /// The viewport reports that these words wait to be sent, and what the person points at.
+    fn arm_at(&self, revision: u64, text: &str, pointed: &[Pointed]) {
+        let armed = json!({"is": "armed", "request": 1, "revision": revision, "text": text, "pointed": pointed, "view": self.hub.view()});
+        self.assistant.early(serde_json::from_value(armed).unwrap(), self.page.clone(), self.ear.clone());
+    }
+
+    fn arm(&self, revision: u64, text: &str) {
+        self.arm_at(revision, text, &[]);
+    }
+
+    /// Something stopped the fuse of these words.
+    fn withdraw(&self, revision: u64) {
+        let withdrawn = json!({"is": "withdrawn", "request": 1, "revision": revision, "by": "edit"});
+        self.assistant.early(serde_json::from_value(withdrawn).unwrap(), self.page.clone(), self.ear.clone());
+    }
+
+    /// The viewport sends the words it reported.
+    fn send_at(&self, revision: u64, text: &str, pointed: &[Pointed]) {
+        let early = Some(early::Stamp { request: 1, revision });
+        let utterance = Utterance { text: text.into(), pointed: pointed.to_vec(), view: Some(self.hub.view()), early };
+        self.assistant.say_from(utterance, Some(self.ear.clone()));
+    }
+
+    fn send(&self, revision: u64, text: &str) {
+        self.send_at(revision, text, &[]);
+    }
+
+    /// The kinds of everything the viewports were sent since this was last asked.
+    fn seen(&mut self) -> Vec<String> {
+        let mut kinds = vec![];
+        while let Ok(message) = self.viewport.try_recv() {
+            kinds.push(serde_json::from_str::<Value>(&message).unwrap()["type"].as_str().unwrap().to_owned());
+        }
+        kinds
+    }
+
+    /// The assistant hears that an early turn is dropped: these calls of it are refused, and then it is told to stop.
+    /// It says that it did, and how the turn ended.
+    async fn dropped(&mut self, early: &Value, calls: &[&str]) {
+        for call in calls {
+            let refusal = self.actor.receive().await;
+            assert_eq!((&refusal["id"], &refusal["isError"]), (&json!(call), &json!(true)), "{refusal}");
+        }
+        let stop = self.actor.receive().await;
+        assert_eq!(stop["type"], "abort_and_restore_queue", "{stop}");
+        self.actor.send(json!({"type": "response", "id": stop["id"], "success": true, "data": {}})).await;
+        self.actor.send(json!({"type": "prompt_result", "id": early["id"], "status": "aborted"})).await;
+    }
+
+    /// These words reach the assistant the ordinary way, and nothing that was prepared before came to be seen. It
+    /// answers them in a few words, and then nothing else arrives: they were delivered once. Returns the message.
+    async fn delivered_once(&mut self, text: &str) -> String {
+        let prompt = self.actor.receive().await;
+        let message = prompt["message"].as_str().unwrap_or_default().to_owned();
+        assert!(prompt["type"] == "prompt" && message.ends_with(&format!("The person says: {text}")), "{prompt}");
+        let seen = self.seen();
+        assert!(!seen.iter().any(|kind| kind == "say"), "{seen:?}");
+        self.actor.send(heard()).await;
+        self.actor.update(9, json!({"type": "text_end", "content": "Gladly."})).await;
+        assert_eq!(see(&mut self.viewport, "say").await["text"], "Gladly.");
+        self.actor.finish(&prompt).await;
+        while see(&mut self.viewport, "mood").await["mood"] != "idle" {}
+        self.actor.hears_nothing().await;
+        message
+    }
+}
+
+impl Actor {
+    /// Reads the canvas. For an early turn that holds no call yet this is answered at once, and in the order things
+    /// were sent. So everything sent before it has been taken by now, and nothing else was answered.
+    async fn look(&mut self) -> String {
+        self.send(json!({"type": "host_tool_call", "id": "look", "toolName": LOOK, "arguments": {}})).await;
+        let answer = self.receive().await;
+        assert_eq!((&answer["type"], &answer["id"]), (&json!("host_tool_result"), &json!("look")), "{answer}");
+        answer["result"]["content"][0]["text"].as_str().unwrap().into()
+    }
+
+    /// The canvas has nothing more to say to the assistant.
+    async fn hears_nothing(&mut self) {
+        let more = tokio::time::timeout(Duration::from_millis(100), self.input.next_line()).await;
+        assert!(more.is_err(), "{more:?}");
+    }
+
+    /// The result of a call: its id, whether it was refused, and what it says.
+    async fn result(&mut self) -> (String, bool, String) {
+        let answer = self.receive().await;
+        assert_eq!(answer["type"], "host_tool_result", "{answer}");
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        (text(&answer["id"]), answer["isError"] == true, text(&answer["result"]["content"][0]["text"]))
+    }
+}
+
+/// Lets the conversation take everything that was sent to it so far. No clock is involved: the test and the conversation
+/// take turns on one thread, and the conversation only gives its turn back when there is nothing left for it to do.
+async fn settle() {
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn heard() -> Value {
+    json!({"type": "message_start", "message": {"role": "user"}})
+}
+
+/// A complete paint call with these arguments.
+fn paint(id: &str, arguments: &str) -> Value {
+    let arguments: Value = serde_json::from_str(arguments).unwrap();
+    json!({"type": "host_tool_call", "id": id, "toolCallId": id, "toolName": PAINT, "arguments": arguments})
+}
+
+const READY: early::Eager = early::Eager::Ready;
+const RED: &str = r#"{"surface":"s","edits":[{"op":"set","id":"a","color":"rose"}]}"#;
+
+#[tokio::test]
+async fn nothing_of_an_early_turn_is_answered_drafted_shown_or_said_before_the_final_words() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    assert_eq!(early["message"], "[canvas]\nThe canvas is empty.\n[/canvas]\nThe person says: Put hello on a board");
+    canvas.actor.send(heard()).await;
+    canvas.actor.update(0, json!({"type": "text_delta", "delta": "Here "})).await;
+    canvas.actor.update(0, json!({"type": "text_delta", "delta": "it is."})).await;
+    canvas.actor.update(0, json!({"type": "text_end", "content": "Here it is."})).await;
+    canvas.actor.update(1, json!({"type": "toolcall_start", "block": {"id": "one", "name": PAINT}})).await;
+    canvas.actor.update(1, json!({"type": "toolcall_delta", "delta": &EDITS[..30]})).await;
+    canvas.actor.update(1, json!({"type": "toolcall_delta", "delta": &EDITS[30..]})).await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    settle().await;
+    // Not even the line at the bottom has moved.
+    assert_eq!(canvas.seen(), Vec::<String>::new());
+    assert!(canvas.hub.picture().surfaces.is_empty());
+
+    canvas.send(1, "Put hello on a board");
+    // Now all of it, in the order it was written.
+    assert_eq!(see(&mut canvas.viewport, "heard").await["text"], "Put hello on a board");
+    assert_eq!(see(&mut canvas.viewport, "mood").await["mood"], "thinking");
+    let said = see(&mut canvas.viewport, "say").await;
+    assert_eq!((&said["text"], &said["done"]), (&json!("Here it is."), &json!(false)));
+    assert_eq!(see(&mut canvas.viewport, "say").await["done"], true);
+    assert_eq!(see(&mut canvas.viewport, "stage").await["shown"][0]["scene"]["nodes"][0]["thing"], "a");
+    assert_eq!(canvas.actor.result().await, ("one".into(), false, "Done. New: #1 a.".into()));
+    assert_eq!(canvas.hub.stage().current().unwrap().things.len(), 1);
+    canvas.actor.finish(&early).await;
+    while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+    // The final words were answered by what was prepared, so they are not sent as well.
+    canvas.actor.hears_nothing().await;
+}
+
+#[tokio::test]
+async fn two_calls_of_an_early_turn_are_both_held_and_each_is_one_step() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    let more = r#"{"surface":"s","edits":[{"kind":"note","id":"b","text":"More"}]}"#;
+    canvas.actor.send(paint("one", EDITS)).await;
+    canvas.actor.send(paint("two", more)).await;
+    settle().await;
+    assert!(canvas.seen().is_empty() && canvas.hub.picture().surfaces.is_empty());
+
+    canvas.send(1, "Put hello on a board");
+    assert_eq!(canvas.actor.result().await, ("one".into(), false, "Done. New: #1 a.".into()));
+    let (call, refused, _) = canvas.actor.result().await;
+    assert_eq!((call.as_str(), refused), ("two", false));
+    canvas.actor.finish(&early).await;
+    canvas.actor.hears_nothing().await;
+    // One step back for each call, as after any other answer.
+    let things = || canvas.hub.stage().current().map(|surface| surface.things.len());
+    assert_eq!(things(), Some(2));
+    assert!(canvas.hub.step(true));
+    assert_eq!(things(), Some(1));
+    assert!(canvas.hub.step(true) && things().is_none() && !canvas.hub.step(true));
+}
+
+#[tokio::test]
+async fn final_words_that_come_before_the_first_call_are_answered_by_the_early_turn() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.send(1, " Put hello on a board ");
+    assert_eq!(see(&mut canvas.viewport, "mood").await["mood"], "thinking");
+    // From here on it is an answer like any other.
+    canvas.actor.send(heard()).await;
+    canvas.actor.update(0, json!({"type": "text_delta", "delta": "Here"})).await;
+    assert_eq!(see(&mut canvas.viewport, "say").await["text"], "Here");
+    canvas.actor.update(1, json!({"type": "toolcall_start", "block": {"id": "one", "name": PAINT}})).await;
+    canvas.actor.update(1, json!({"type": "toolcall_delta", "delta": &EDITS[..EDITS.len() - 2]})).await;
+    assert_eq!(see(&mut canvas.viewport, "stage").await["shown"][0]["scene"]["nodes"][0]["thing"], "a");
+    canvas.actor.send(paint("one", EDITS)).await;
+    assert_eq!(canvas.actor.result().await, ("one".into(), false, "Done. New: #1 a.".into()));
+    canvas.actor.finish(&early).await;
+    while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+    canvas.actor.hears_nothing().await;
+}
+
+#[tokio::test]
+async fn an_early_turn_reads_the_canvas_at_once_until_it_holds_a_call() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    canvas.seen();
+    canvas.arm(1, "Make it red");
+    let early = canvas.actor.receive().await;
+    assert!(canvas.actor.look().await.contains("Hello"));
+    let missing = json!({"type": "host_tool_call", "id": "x", "toolName": LOOK, "arguments": {"surface": "x"}});
+    canvas.actor.send(missing).await;
+    assert_eq!(canvas.actor.result().await, ("x".into(), true, "there is no surface `x`".into()));
+    // After a call that is held, it would read what that call has not changed yet. So it waits with it.
+    canvas.actor.send(paint("one", RED)).await;
+    canvas.actor.send(json!({"type": "host_tool_call", "id": "after", "toolName": LOOK, "arguments": {}})).await;
+    settle().await;
+    canvas.actor.hears_nothing().await;
+    assert!(canvas.seen().is_empty());
+    canvas.send(1, "Make it red");
+    // What it read before is not answered again.
+    assert_eq!(canvas.actor.result().await.0, "one");
+    let (call, refused, text) = canvas.actor.result().await;
+    assert!(call == "after" && !refused && text.contains("rose"), "{text}");
+    canvas.actor.finish(&early).await;
+    canvas.actor.hears_nothing().await;
+}
+
+#[tokio::test]
+async fn an_early_answer_of_words_alone_is_shown_and_said_only_after_the_final_words() {
+    let mut canvas = prepare_with(READY, early::PATIENCE, Duration::ZERO, silent_voice).await;
+    canvas.arm(1, "How are you");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(heard()).await;
+    canvas.actor.update(0, json!({"type": "text_delta", "delta": "Very well. And"})).await;
+    canvas.actor.update(0, json!({"type": "text_end", "content": "Very well. And you?"})).await;
+    // It is done before the person is.
+    canvas.actor.finish(&early).await;
+    canvas.actor.look().await;
+    assert!(canvas.seen().is_empty());
+    assert!(tokio::time::timeout(Duration::from_millis(100), canvas.ear.next()).await.is_err());
+
+    canvas.send(1, "How are you");
+    // The voice falls silent for the words as for any others, and then says the answer.
+    assert!(hear(&canvas.ear).await.is_empty());
+    assert_eq!(canvas.ear.next().await, Sound::Answer { goes_on: false });
+    let said = see(&mut canvas.viewport, "say").await;
+    assert_eq!((&said["text"], &said["aloud"]), (&json!("Very well. And"), &json!(true)));
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), canvas.ear.next()).await.expect("nothing was heard") {
+            Sound::Begins(sentence) => {
+                assert_eq!(sentence.text, "Very well.");
+                break;
+            }
+            other => assert_ne!(other, Sound::Hush),
+        }
+    }
+    while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+    canvas.actor.hears_nothing().await;
+}
+
+#[tokio::test]
+async fn an_early_answer_that_is_complete_is_dropped_without_a_stop() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "How are you");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(heard()).await;
+    canvas.actor.update(0, json!({"type": "text_end", "content": "Very well."})).await;
+    canvas.actor.finish(&early).await;
+    canvas.actor.look().await;
+    canvas.send(1, "How are you today");
+    // There is nothing left to stop, so the next thing the assistant hears are the final words.
+    canvas.delivered_once("How are you today").await;
+    assert!(canvas.hub.said().iter().all(|said| !said.contains("Very well.")));
+}
+
+#[tokio::test]
+async fn other_final_words_drop_what_was_prepared_and_are_answered_alone() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Draw a pie chart");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(heard()).await;
+    canvas.actor.update(0, json!({"type": "text_end", "content": "A pie chart."})).await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    settle().await;
+    canvas.send(1, "Draw a pie chart. No, a bar chart.");
+    canvas.dropped(&early, &["one"]).await;
+    // The assistant is told about the canvas once more, because what it was told early is withdrawn with those words.
+    let message = canvas.delivered_once("Draw a pie chart. No, a bar chart.").await;
+    assert!(message.starts_with("[canvas]\nThe canvas is empty.\n[/canvas]\n"), "{message}");
+    assert!(canvas.hub.stage().surfaces.is_empty());
+}
+
+#[tokio::test]
+async fn pointing_at_something_else_drops_what_was_prepared() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    canvas.arm(1, "Make this red");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", RED)).await;
+    settle().await;
+    let at_a = [Pointed { surface: "s".into(), id: "a".into(), part: None }];
+    canvas.send_at(1, "Make this red", &at_a);
+    canvas.dropped(&early, &["one"]).await;
+    let message = canvas.delivered_once("Make this red").await;
+    assert!(message.contains("The person points at #1 `a` on `s`."), "{message}");
+    assert!(!canvas.hub.stage().current().unwrap().things[0].props.contains_key("color"));
+}
+
+#[tokio::test]
+async fn turning_to_another_surface_drops_what_was_prepared() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    for surface in ["b", "a"] {
+        let open = json!({"op": "open", "surface": surface, "module": "board"});
+        canvas.hub.edit(&[open, json!({"kind": "note", "id": "n", "text": surface})]).unwrap();
+    }
+    canvas.arm(1, "Remove number one");
+    let early = canvas.actor.receive().await;
+    assert!(early["message"].as_str().unwrap().contains("The person sees `a`."), "{early}");
+    canvas.actor.send(paint("one", r##"{"surface":"a","edits":[{"op":"remove","id":"#1"}]}"##)).await;
+    settle().await;
+    canvas.hub.show(&["b".into()]).unwrap();
+    canvas.send(1, "Remove number one");
+    canvas.dropped(&early, &["one"]).await;
+    let message = canvas.delivered_once("Remove number one").await;
+    assert!(message.contains("The person sees `b`."), "{message}");
+    let left = |surface: &str| canvas.hub.stage().surface(surface).unwrap().things.len();
+    assert_eq!((left("a"), left("b")), (1, 1));
+}
+
+#[tokio::test]
+async fn a_drag_in_between_drops_what_was_prepared() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    canvas.arm(1, "Make it red");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", RED)).await;
+    settle().await;
+    canvas.hub.gesture(&crate::hub::Hand::default(), "s", "a", modules::Gesture::Move([300.0, 0.0]), false).unwrap();
+    canvas.send(1, "Make it red");
+    canvas.dropped(&early, &["one"]).await;
+    // The assistant learns where the note is now, together with the words.
+    let message = canvas.delivered_once("Make it red").await;
+    assert!(message.contains("300"), "{message}");
+    let note = canvas.hub.stage().current().unwrap().things[0].clone();
+    assert_eq!((note.pos, note.props.contains_key("color")), (Some([300.0, 0.0]), false));
+}
+
+#[tokio::test]
+async fn a_call_that_the_assistant_takes_back_is_never_carried_out() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    canvas.actor.send(json!({"type": "host_tool_cancel", "id": "x", "targetId": "one"})).await;
+    canvas.actor.look().await;
+    canvas.send(1, "Put hello on a board");
+    // It does not wait for an answer any more, and gets none.
+    canvas.dropped(&early, &[]).await;
+    canvas.delivered_once("Put hello on a board").await;
+    assert!(canvas.hub.stage().surfaces.is_empty());
+}
+
+#[tokio::test]
+async fn an_early_turn_does_not_wait_for_ever_for_its_final_words() {
+    let mut canvas = prepare(READY, Duration::from_millis(500)).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    canvas.dropped(&early, &["one"]).await;
+    assert!(canvas.seen().is_empty() && canvas.hub.stage().surfaces.is_empty());
+    // They can still come, and then they are words like any others.
+    canvas.send(1, "Put hello on a board");
+    canvas.delivered_once("Put hello on a board").await;
+}
+
+#[tokio::test]
+async fn words_whose_fuse_was_stopped_are_dropped_and_the_next_ones_prepared() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello");
+    let first = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    // Another revision is not what is held.
+    canvas.withdraw(7);
+    settle().await;
+    canvas.actor.hears_nothing().await;
+    canvas.withdraw(1);
+    assert_eq!(canvas.actor.result().await.0, "one");
+    let stop = canvas.actor.receive().await;
+    assert_eq!(stop["type"], "abort_and_restore_queue");
+    // The person goes on talking, and the assistant begins anew before it has said that it stopped.
+    canvas.arm(2, "Put hello on a board");
+    let second = canvas.actor.receive().await;
+    assert_eq!(second["message"], "[canvas]\nThe canvas is empty.\n[/canvas]\nThe person says: Put hello on a board");
+    // What still comes from the first turn is too late.
+    canvas.actor.send(paint("late", EDITS)).await;
+    let (call, refused, _) = canvas.actor.result().await;
+    assert_eq!((call.as_str(), refused), ("late", true));
+    canvas.actor.send(json!({"type": "response", "id": stop["id"], "success": true, "data": {}})).await;
+    canvas.actor.send(json!({"type": "prompt_result", "id": first["id"], "status": "aborted"})).await;
+    canvas.actor.send(heard()).await;
+    canvas.actor.send(paint("two", EDITS)).await;
+    settle().await;
+    assert!(canvas.seen().is_empty() && canvas.hub.stage().surfaces.is_empty());
+    canvas.send(2, "Put hello on a board");
+    assert_eq!(canvas.actor.result().await, ("two".into(), false, "Done. New: #1 a.".into()));
+    canvas.actor.finish(&second).await;
+    while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+    canvas.actor.hears_nothing().await;
+}
+
+#[tokio::test]
+async fn words_have_to_stand_for_a_moment_before_the_assistant_begins_on_them() {
+    let (settle, longer) = (Duration::from_millis(100), Duration::from_millis(300));
+    let mut canvas = prepare_with(READY, early::PATIENCE, settle, |_, _| None).await;
+    // A program types word by word: the end of every word lights the fuse, and the next letter stops it.
+    for (revision, words) in [(1, "Put"), (2, "Put hello"), (3, "Put hello on")] {
+        canvas.arm(revision, words);
+        canvas.withdraw(revision);
+    }
+    tokio::time::sleep(longer).await;
+    canvas.actor.hears_nothing().await;
+    // Words that are sent before they have stood long enough are words like any others, and are not begun on as well.
+    canvas.arm(4, "Put hello on a board");
+    canvas.send(4, "Put hello on a board");
+    let prompt = canvas.actor.receive().await;
+    tokio::time::sleep(longer).await;
+    canvas.actor.hears_nothing().await;
+    canvas.actor.finish(&prompt).await;
+    while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+    // A pause: now it begins, and nothing shows it.
+    canvas.arm(5, "And a note beside it");
+    let early = canvas.actor.receive().await;
+    assert!(early["message"].as_str().unwrap().ends_with("The person says: And a note beside it"), "{early}");
+    assert!(canvas.seen().is_empty());
+}
+
+#[tokio::test]
+async fn an_early_turn_that_fails_says_nothing_and_the_final_words_come_back_whole() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    let failure = |prompt: &Value| json!({"type": "prompt_result", "id": prompt["id"], "status": "error", "error": {"message": "No credit"}});
+    canvas.actor.send(paint("one", EDITS)).await;
+    canvas.actor.send(failure(&early)).await;
+    // The call it left behind is refused, and that is all. The person has not asked for anything yet, so there is
+    // nothing to tell them and nothing to give back.
+    let (call, refused, _) = canvas.actor.result().await;
+    assert_eq!((call.as_str(), refused), ("one", true));
+    assert!(canvas.seen().is_empty());
+    canvas.send(1, "Put hello on a board");
+    let prompt = canvas.actor.receive().await;
+    assert!(prompt["message"].as_str().unwrap().ends_with("The person says: Put hello on a board"), "{prompt}");
+    canvas.actor.send(failure(&prompt)).await;
+    assert_eq!(see(&mut canvas.viewport, "problem").await["text"], "No credit");
+    assert_eq!(see(&mut canvas.viewport, "unsaid").await["text"], "Put hello on a board");
+    canvas.actor.hears_nothing().await;
+    assert!(!canvas.seen().iter().any(|kind| kind == "unsaid") && canvas.hub.stage().surfaces.is_empty());
+}
+
+#[tokio::test]
+async fn an_early_turn_that_fails_while_the_one_before_is_still_being_stopped_says_nothing() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello");
+    let first = canvas.actor.receive().await;
+    canvas.withdraw(1);
+    let stop = canvas.actor.receive().await;
+    assert_eq!(stop["type"], "abort_and_restore_queue");
+    canvas.arm(2, "Put hello on a board");
+    let second = canvas.actor.receive().await;
+    // The assistant has not said yet that it stopped, and the next turn already ends badly.
+    let failure = json!({"type": "prompt_result", "id": second["id"], "status": "error", "error": {"message": "No"}});
+    canvas.actor.send(failure).await;
+    settle().await;
+    assert!(canvas.seen().is_empty());
+    canvas.actor.send(json!({"type": "response", "id": stop["id"], "success": true, "data": {}})).await;
+    canvas.actor.send(json!({"type": "prompt_result", "id": first["id"], "status": "aborted"})).await;
+    canvas.send(2, "Put hello on a board");
+    canvas.delivered_once("Put hello on a board").await;
+}
+
+#[tokio::test]
+async fn confirmed_words_come_back_if_the_assistant_is_lost_before_it_heard_them() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    let at_a = [Pointed { surface: "s".into(), id: "a".into(), part: None }];
+    canvas.arm_at(1, "Make this red", &at_a);
+    canvas.actor.receive().await;
+    canvas.send_at(1, "Make this red", &at_a);
+    while see(&mut canvas.viewport, "mood").await["mood"] != "thinking" {}
+    drop(canvas.actor);
+    // Once, and with what they were about.
+    let back = see(&mut canvas.viewport, "unsaid").await;
+    assert_eq!((&back["text"], &back["pointed"][0]["id"]), (&json!("Make this red"), &json!("a")));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    while let Ok(message) = canvas.viewport.try_recv() {
+        assert!(!message.contains("unsaid"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn stopping_drops_an_early_turn_and_stops_a_confirmed_one_as_any_other() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    settle().await;
+    // Escape, while nothing is to be seen of it.
+    canvas.assistant.stop(Some(canvas.ear.clone()));
+    assert_eq!(canvas.actor.result().await.2, "The person said stop. Nothing was changed.");
+    canvas.dropped(&early, &[]).await;
+    assert!(canvas.seen().is_empty() && canvas.hub.stage().surfaces.is_empty());
+
+    canvas.arm(2, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.update(0, json!({"type": "toolcall_start", "block": {"name": PAINT}})).await;
+    canvas.actor.update(0, json!({"type": "toolcall_delta", "delta": &EDITS[..EDITS.len() - 2]})).await;
+    canvas.actor.look().await;
+    assert!(canvas.seen().is_empty());
+    canvas.send(2, "Put hello on a board");
+    assert_eq!(see(&mut canvas.viewport, "stage").await["shown"].as_array().unwrap().len(), 1);
+    // "Stop", once: it ends the answer and takes back the draft, as it does for words that were not prepared.
+    canvas.assistant.say(say("Stop!"));
+    assert_eq!(canvas.actor.receive().await["type"], "abort_and_restore_queue");
+    assert!(see(&mut canvas.viewport, "stage").await["shown"].as_array().unwrap().is_empty());
+    canvas.actor.send(paint("late", EDITS)).await;
+    assert_eq!(canvas.actor.result().await, ("late".into(), true, "The person said stop. Nothing was changed.".into()));
+    assert!(canvas.hub.stage().surfaces.is_empty());
+    canvas.actor.finish(&early).await;
+    while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+    canvas.actor.hears_nothing().await;
+}
+
+#[tokio::test]
+async fn words_from_elsewhere_drop_what_was_prepared_and_both_are_delivered_once() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    settle().await;
+    // Another window, or a program.
+    canvas.assistant.say(say("What time is it"));
+    canvas.dropped(&early, &["one"]).await;
+    canvas.delivered_once("What time is it").await;
+    canvas.send(1, "Put hello on a board");
+    canvas.delivered_once("Put hello on a board").await;
+    assert!(canvas.hub.stage().surfaces.is_empty());
+}
+
+#[tokio::test]
+async fn an_early_turn_goes_with_its_viewport_and_with_a_live_conversation() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    // Another viewport that goes away takes nothing with it.
+    canvas.assistant.hang_up(Page::new().0, None);
+    settle().await;
+    canvas.actor.hears_nothing().await;
+    canvas.assistant.hang_up(canvas.page.clone(), None);
+    canvas.dropped(&early, &["one"]).await;
+
+    canvas.arm(2, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("two", EDITS)).await;
+    let (page, mut own) = Page::new();
+    ring(&canvas.assistant, &page, &mut own, 7).await;
+    canvas.assistant.call("the offer".into(), vec![], Caller { page, call: 7 });
+    canvas.dropped(&early, &["two"]).await;
+    assert_eq!(canvas.actor.receive().await["type"], "live_connect");
+    // While a microphone is open, nothing is prepared.
+    canvas.arm(3, "Put hello on a board");
+    canvas.actor.hears_nothing().await;
+    assert!(canvas.seen().is_empty() && canvas.hub.stage().surfaces.is_empty());
+}
+
+#[tokio::test]
+async fn words_from_a_live_conversation_drop_what_was_prepared() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    // They can still come when the call is over, and then they are in the same answer as the early words.
+    canvas.actor.delegate("Put hello on a board").await;
+    canvas.dropped(&early, &["one"]).await;
+    assert!(canvas.hub.stage().surfaces.is_empty());
+}
+
+#[tokio::test]
+async fn nothing_is_prepared_while_the_assistant_is_busy_or_for_words_that_need_none() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Undo that.");
+    canvas.arm(2, "  ");
+    canvas.actor.hears_nothing().await;
+    canvas.assistant.say(say("hello"));
+    let prompt = canvas.actor.receive().await;
+    canvas.arm(3, "and more");
+    canvas.actor.hears_nothing().await;
+    // Their final words are words like any others.
+    canvas.send(3, "and more");
+    assert!(canvas.actor.receive().await["message"].as_str().unwrap().ends_with("The person says: and more"));
+    canvas.actor.finish(&prompt).await;
+}
+
+#[tokio::test]
+async fn without_the_switch_a_report_about_unsent_words_starts_nothing() {
+    for mode in [early::Eager::Off, early::Eager::Measure] {
+        let mut canvas = prepare(mode, early::PATIENCE).await;
+        canvas.arm(1, "Put hello on a board");
+        canvas.actor.hears_nothing().await;
+        canvas.send(1, "Put hello on a board");
+        let prompt = canvas.actor.receive().await;
+        assert_eq!(
+            prompt["message"],
+            "[canvas]\nThe canvas is empty.\n[/canvas]\nThe person says: Put hello on a board"
+        );
+        // A call that is taken back was answered long ago, as ever.
+        canvas.actor.send(paint("one", EDITS)).await;
+        assert!(!canvas.actor.result().await.1);
+        canvas.actor.send(json!({"type": "host_tool_cancel", "id": "x", "targetId": "one"})).await;
+        canvas.actor.finish(&prompt).await;
+        while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+        assert_eq!(canvas.hub.stage().current().unwrap().things.len(), 1);
+    }
+}
