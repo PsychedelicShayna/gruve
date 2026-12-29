@@ -19,6 +19,7 @@ from ...core.process import detach, refuse_in_test, testing
 BIN = Path.home() / ".local/bin"
 REGULAR = BIN / "gruve-converse"
 TRIAL = BIN / "number-one-codex"
+MODEL = BIN / "number-one-model"
 SOUNDS = "gruve-sound-follow.service"
 
 
@@ -165,8 +166,17 @@ class Assistant(Page):
         self.send.setEnabled(False)
         self.body.addLayout(line((self.typed, 1), self.send))
         self.typed.returnPressed.connect(self.submit)
-        self.body.addWidget(Button("Refresh status", self.refresh, "link"))
+        self.model = Button("Model and reasoning…", self.choose_model)
+        self.model.setToolTip("Change the running Number One trial or its next start")
+        self.body.addLayout(line(Button("Refresh status", self.refresh, "link"), None, self.model))
+        self.model.setVisible(os.access(MODEL, os.X_OK))
         self.refresh()
+
+    def choose_model(self):
+        try:
+            detach([str(MODEL)])
+        except (OSError, RuntimeError) as exc:
+            self.shell.warn(str(exc))
 
     def refresh(self):
         if not self.working and not self.refreshing:

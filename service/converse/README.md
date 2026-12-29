@@ -1,5 +1,45 @@
 # Number One
 
+## Voice controls
+
+The Codex trial uses the configured NeoPi harness for desktop work. It can execute commands as you
+and use your configured tools, extensions and MCP connections. Use it only in a trusted room.
+The wake names do not identify a speaker. The regular assistant keeps its original tool selection.
+For the original trial tool selection, run `number-one-codex basic` after ending the trial.
+
+Open **Number One → Model and reasoning**, or **GRUVE · Number One Model** in the application
+launcher. The window shows the running session separately from the choice you are editing.
+Pick a model and effort and choose **Apply**. Leave **Remember for the next start** checked to
+save those two values to the trial profile. An active order or helper delays a switch.
+**Refresh** rereads the session and its agents. Select a live agent to steer it or cancel it.
+**Restart session** starts a fresh conversation and leaves the voice service running.
+
+**Connect T3** uses the local T3 Code MCP URL and NeoPi’s authorization flow. Approve only the
+permissions you intend to grant in the browser. Refresh to check whether T3 tools appeared.
+Credentials stay with NeoPi. Only the URL goes into the voice workspace.
+The operator can also read a project’s thread list or recent messages through the local
+`t3` command with `voice_threads`. The `voice_window` tool can move or toggle fullscreen on the
+original i3 window and type a literal line without pressing Enter. A change of focus
+blocks typing. For native helpers use `task` and `irc`. The original `delegate` tool
+still addresses only the scout and desktop workers.
+
+You can also run `number-one-model --status`, `number-one-model --list` or
+`number-one-model --agents`. Use `number-one-model --set PROVIDER/MODEL --effort low`
+to switch models from a terminal. Add `--live-only` to keep the saved profile unchanged.
+
+When an order is already running, put a routing word immediately after the wake name.
+
+| Spoken order | Delivery |
+|---|---|
+| “Computer, queue the next summary” | Follow up after the turn. The recognizer can also write Q or cue. |
+| “Computer, steer, use the second window” | Correct the current turn at the next opportunity. |
+| “Computer, interrupt, read the error” | Abort the foreground turn and send the new order immediately. |
+
+An ordinary result allows short follow-ups such as “explain” for ten seconds. Use the wake name
+for a different order. When Number One asks a specific question, the next answer can be free-form.
+The overlay distinguishes these states. Stop or pause other playback if wake detection is paused.
+
+
 Speak or type an order. GRUVE’s [decision logic](../../converse/machine) chooses when to send the order to NeoPi and which sounds to play as it runs.
 
 ## Which settings does Number One use?
@@ -118,7 +158,7 @@ Say “Number One, compact yourself” between turns. The service asks that same
 
 ## Computer control
 
-The main assistant uses NeoPi’s Bash and read tools. **Commands run with your account’s access to files, programs and the desktop, without per-command approval.** Only enable this on a computer where you want to grant that access. The prompt asks it to clarify an ambiguous destructive instruction. This is guidance to a model and cannot guarantee how it will act.
+Both modes use NeoPi’s Bash and read tools. **Commands run with your account’s access to files, programs and the desktop, without per-command approval.** Only enable this on a computer where you want to grant that access. The prompt asks it to clarify an ambiguous destructive instruction. This is guidance to a model and cannot guarantee how it will act.
 
 For precise timing it can also request a series of keys, text, clicks, scrolls, waits and pictures. These go to the window that was in front when the order began, while it stays in front. The series stops if you take over the keyboard or mouse, change windows, or say or run `stop`. This applies to the timed runner. Arbitrary shell commands may have lasting effects.
 

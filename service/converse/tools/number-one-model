@@ -1,0 +1,573 @@
+#!/usr/bin/python3 -I
+"""Switch the Number One trial's model without touching other NeoPi sessions."""
+import argparse
+import fcntl
+import json
+import os
+import shutil
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import tomllib
+from urllib.parse import urlsplit
+
+HOME = Path.home()
+PROFILE = Path(os.getenv("XDG_CONFIG_HOME") or HOME / ".config") / "gruve/converse/codex.toml"
+STARTS = Path(os.getenv("XDG_STATE_HOME") or HOME / ".local/state") / "gruve/converse/profiles/codex/starts"
+NEOPI = HOME / ".local/bin/npi-nightly"
+TRIAL = HOME / ".local/bin/number-one-codex"
+PICKS = {
+    "Sol 6.2 · Ultrafast": "openai-codex/gpt-6.2-sol-ultra",
+    "Astra 6.3": "openai-codex/gpt-6.3-astra",
+    "Luna · Fast": "openai-codex/gpt-6-luna-fast",
+}
+LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def request(*args):
+    done = subprocess.run([NEOPI, *args, "--json"], stdin=subprocess.DEVNULL, capture_output=True, timeout=25)
+    if done.returncode:
+        raise RuntimeError("NeoPi could not answer. Check the trial and try again.")
+    return json.loads(done.stdout)
+
+
+def catalogue():
+    # The model catalogue lists positive levels. The RPC also supports off.
+    return {m["selector"]: tuple(dict.fromkeys(("off", *(m.get("thinking") or [])))) for m in request("models", "--no-extensions")["models"]
+            if m.get("kind") == "chat" and m.get("selector")}
+
+
+def prepare_t3():
+    """Store only T3's public local MCP address in the voice workspace."""
+    t3 = shutil.which("t3") or str(HOME / ".local/bin/t3")
+    s = subprocess.run([t3, "mcp", "url", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                       check=True, timeout=8)
+    url = json.loads(s.stdout)["url"]
+    parts = urlsplit(url)
+    if (parts.scheme not in ("http", "https") or parts.hostname not in ("localhost", "127.0.0.1", "::1")
+            or parts.path != "/mcp" or parts.username is not None or parts.query or parts.fragment):
+        raise ValueError("Expected the local T3 Code MCP URL.")
+    base = Path(os.environ["XDG_RUNTIME_DIR"]) / "gruve/profiles/codex/converse-empty"
+    config = base / ".omp/mcp.json"
+    if config.resolve() != config or (config.exists() and not config.is_file()):
+        raise RuntimeError("Unexpected voice workspace link.")
+    config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    old = json.loads(config.read_bytes()) if config.exists() else {}
+    servers = old.setdefault("mcpServers", {})
+    if "t3-voice" in servers and set(servers["t3-voice"]) != {"type", "url"}:
+        raise RuntimeError("A custom t3-voice entry already exists. Check its settings.")
+    servers["t3-voice"] = dict(type="http", url=url)
+    with tempfile.TemporaryDirectory(dir=config.parent) as tmp:
+        staged = Path(tmp) / "urls"
+        staged.write_text(json.dumps(old, indent=2) + "\n")
+        staged.chmod(0o600)
+        staged.replace(config)
+    return base
+
+
+def connect_t3():
+    # Use the live owner's builtin command dispatcher, never a print-mode
+    # model prompt. NeoPi owns OAuth, including the browser and refresh.
+    live = current()
+    if not live or live["busy"]:
+        raise RuntimeError("Start the trial and let it finish its current order before connecting.")
+    commands = rpc(live, "get_available_commands")["commands"]
+    if not any(c.get("name") == "mcp" and c.get("availability") == "headless" for c in commands):
+        raise RuntimeError("The running NeoPi does not offer headless MCP authorization.")
+    prepare_t3()
+    answer = rpc(same_session(live), "prompt", message="/mcp reauth t3-voice")
+    if answer.get("agentInvoked") is not False:
+        raise RuntimeError("NeoPi did not confirm local dispatch. Check the session before retrying.")
+    return "Authorization requested. Approve it in your browser, then refresh to check T3."
+
+
+def has_t3(live):
+    if not live:
+        return False
+    state = rpc(live, "get_state", includeDump=True)
+    return any(t.get("name", "").endswith("t3_thread_list") for t in state.get("dumpTools", []))
+
+
+def current():
+    """Use only the running profile's own RPC session, never a matching window title."""
+    found = []
+    for row in request("ctl", "list")["sessions"]:
+        meta, state = row["meta"], row["snapshot"]
+        if meta.get("role") != "rpc" or not meta.get("sessionFile") or not state.get("ready"):
+            continue
+        path = Path(meta["sessionFile"])
+        if path.parent.name != "session" or path.parent.parent.parent != STARTS:
+            continue
+        if path.is_symlink() or (path.exists() and not path.is_file()) or path.resolve().parents[2] != STARTS.resolve():
+            continue
+        session = state["session"]
+        if (meta["pid"] != state.get("pid") or meta["instanceId"] != state.get("instanceId")
+                or session["sessionId"] != meta["sessionId"] or session["sessionFile"] != str(path)):
+            raise RuntimeError("The trial changed sessions. Refresh before applying.")
+        model = session["model"]
+        found.append(dict(id=meta["instanceId"], session=meta["sessionId"],
+                          model=model["provider"] + "/" + model["id"], effort=session["thinkingLevel"],
+                          busy=not state["busy"]["settled"] or session.get("hasPendingAsyncWork", False)))
+    if len(found) > 1:
+        raise RuntimeError("More than one Number One trial is running. No model was changed.")
+    return found[0] if found else None
+
+
+def status():
+    conf = tomllib.loads(PROFILE.read_text())["converse"]
+    return dict(live=current(), model=conf["model"], effort=conf["thinking"])
+
+
+def rpc(live, command, **params):
+    reply = request("ctl", live["id"], "rpc", command, json.dumps(params))
+    if not reply.get("success"):
+        raise RuntimeError(f"NeoPi declined {command}. Refresh and check that the session is still running.")
+    return reply.get("data", {})
+
+
+def agents(live):
+    if not live:
+        return []
+    active = rpc(live, "get_subagents")["subagents"]
+    by_id = {a["id"]: a for a in active}
+    try:
+        history = rpc(live, "get_subagent_history")["subagents"]
+    except RuntimeError:
+        history = []
+    for agent in history:
+        by_id.setdefault(agent["id"], agent)
+    return [{"id": a["id"], "status": a.get("status", "unknown"),
+             "name": a.get("displayName") or a.get("agent") or a["id"],
+             "model": a.get("resolvedModel") or "", "live": a in active}
+            for a in by_id.values()]
+
+
+def same_session(expected):
+    live = current()
+    if not live or not expected or (live["id"], live["session"]) != (expected["id"], expected["session"]):
+        raise RuntimeError("The voice session changed. Refresh before continuing.")
+    return live
+
+
+def worker_command(expected, identifier, message=None):
+    live = same_session(expected)
+    if not any(a["live"] and a["id"] == identifier for a in agents(live)):
+        raise RuntimeError("That agent is no longer live. Refresh the list.")
+    if message is not None:
+        if not message.strip():
+            raise ValueError("Enter a message to steer this agent.")
+        rpc(live, "steer_subagent", subagentId=identifier, message=message)
+        return "Steering message sent to " + identifier
+    if not rpc(live, "cancel_subagent", subagentId=identifier).get("cancelled"):
+        raise RuntimeError("The agent ended before it could be cancelled.")
+    return "Cancelled " + identifier
+
+
+def restart(expected):
+    if same_session(expected)["busy"]:
+        raise RuntimeError("An order or a worker is running. Finish or cancel it first.")
+    # The host also clears its outstanding question and keeps its journal in sync.
+    result = subprocess.run([TRIAL, "fresh"], stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
+    if result.returncode:
+        raise RuntimeError("Number One could not start a new conversation.")
+    return "Fresh conversation requested. The microphone stays on."
+
+
+def updated(text, model, level):
+    settings = tomllib.loads(text)
+    expected = settings["converse"] | dict(model=model, thinking=level)
+    for key, value in (("model", model), ("thinking", level)):
+        rule = rf'''(?m)^([ \t]*{key}[ \t]*=[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*')([ \t]*(?:#[^\r\n]*)?\r?)$'''
+        text, n = re.subn(rule, lambda m: m[1] + json.dumps(value) + m[2], text)
+        if n != 1:
+            raise ValueError("Expected a single model and thinking line in the profile.")
+    if tomllib.loads(text) != settings | {"converse": expected}:
+        raise ValueError("Could not preserve the other settings.")
+    return text
+
+
+def switch(live, model, effort):
+    payload = json.dumps(dict(selector=model, thinkingLevel=effort))
+    answer = request("ctl", live["id"], "rpc", "switch_model", payload)
+    if not answer.get("success"):
+        raise RuntimeError("NeoPi rejected this model or effort.")
+    fresh = current()
+    if not fresh or fresh["session"] != live["session"] or (fresh["model"], fresh["effort"]) != (model, effort):
+        raise RuntimeError("Could not confirm the new setting in the same session. Refresh to check.")
+
+
+def apply(model, level, remember=True, expected=None):
+    if level not in LEVELS or not re.fullmatch(r"[\w.-]+/[\w./:+-]+", model):
+        raise ValueError("Use provider/model and a valid effort.")
+    if level not in catalogue().get(model, ()):
+        raise ValueError("Choose an available model and effort.")
+    if PROFILE.is_symlink():
+        raise RuntimeError("The profile is linked. Edit the original settings instead.")
+    with PROFILE.open("rb") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        original = f.read()
+        text = updated(original.decode(), model, level) if remember else None
+        state = status()
+        if expected is not None and state != expected:
+            raise RuntimeError("The assistant or its settings changed. Refresh before applying.")
+        live = state["live"]
+        if live and live["busy"]:
+            raise RuntimeError("Let the current order and its workers finish, then refresh.")
+        if not live and not remember:
+            raise RuntimeError("No live trial. Choose Remember to change the next start.")
+        change = live and (model, level) != (live["model"], live["effort"])
+        if change:
+            switch(live, model, level)
+        try:
+            if text is not None and text.encode() != original:
+                with tempfile.TemporaryDirectory(dir=PROFILE.parent, prefix=".voice-model-") as d:
+                    new = Path(d) / "profile"
+                    with new.open("xb") as stream:
+                        os.fchmod(stream.fileno(), 0o600)
+                        stream.write(text.encode())
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    if not os.path.samestat(os.fstat(f.fileno()), PROFILE.lstat()) or PROFILE.read_bytes() != original:
+                        raise RuntimeError("Settings changed in another window. Refresh before applying.")
+                    new.replace(PROFILE)
+        except BaseException:
+            if change:
+                switch(live, live["model"], live["effort"])
+            raise
+    return ("Now using " if live else "Next start · ") + model + " · " + level
+
+
+def gui():
+    from concurrent.futures import ThreadPoolExecutor
+    from PySide6.QtCore import QThread, Qt, QTimer
+    from PySide6.QtNetwork import QLocalSocket
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+                                   QPushButton, QVBoxLayout, QWidget, QMessageBox, QInputDialog)
+
+    class Job(QThread):
+        def __init__(self, callback, parent):
+            super().__init__(parent)
+            self.callback, self.error = callback, None
+
+        def run(self):
+            try:
+                self.result = self.callback()
+            except (ValueError, RuntimeError) as error:
+                self.error = str(error)
+            except Exception:
+                self.error = "Could not read the trial. Refresh to retry."
+
+    class Window(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("GRUVE · Number One")
+            self.resize(674, 548)
+            self.setStyleSheet("""
+                QWidget {background:#141820;color:#edf1f8;font:15px sans-serif;}
+                QLabel#heading {font-size:24px;font-weight:600;}
+                QLabel#copy {color:#adbed2;font-size:14px;}
+                QFrame#card {background:#1b2431;border:1px solid #36465e;border-radius:12px;}
+                QLabel#active {background:transparent;color:#8be6c5;font-weight:600;}
+                QComboBox,QPushButton {border:1px solid #384659;border-radius:7px;padding:7px 10px;background:#1e2735;}
+                QComboBox:focus,QPushButton:hover,QPushButton:focus {border-color:#88bdf7;}
+                QComboBox:disabled,QPushButton:disabled {color:#7b899e;}
+                QComboBox QAbstractItemView {selection-background-color:#294452;padding:4px;}
+                QPushButton#apply:enabled {background:#82e6c1;color:#102821;font-weight:600;}
+                QCheckBox {spacing:8px;} QLineEdit {background:transparent;}
+            """)
+            layout = QVBoxLayout(self)
+            layout.setContentsMargins(23, 21, 23, 19)
+            layout.setSpacing(12)
+            self.state, self.models, self.job = None, {}, None
+
+            def label(text, style="copy"):
+                x = QLabel(text)
+                x.setTextFormat(Qt.PlainText)
+                x.setWordWrap(True)
+                x.setObjectName(style)
+                return x
+
+            layout.addWidget(label("GRUVE    /    NUMBER ONE"))
+            layout.addWidget(label("Voice assistant", "heading"))
+            card = QFrame()
+            card.setObjectName("card")
+            inside = QVBoxLayout(card)
+            inside.setContentsMargins(14, 12, 14, 12)
+            self.active = label("Checking the running assistant…", "active")
+            inside.addWidget(self.active)
+            self.listening = label("Checking wake names…")
+            self.listening.setStyleSheet("background:transparent;")
+            inside.addWidget(self.listening)
+            # The service already exposes a read-only status command. Use it
+            # directly so a wake state change doesn't reload the model catalogue.
+            self.channel = QLocalSocket(self)
+            self.channel.setReadBufferSize(1_048_576)
+            self.channel.connected.connect(lambda: self.channel.write(b'{"status":true}\n'))
+            self.channel.readyRead.connect(self.heard_status)
+            self.channel.errorOccurred.connect(self.unavailable)
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.check_listening)
+            self.timer.start(1500)
+            self.check_listening()
+            layout.addWidget(card)
+            self.model = QComboBox()
+            self.model.setEditable(True)
+            self.model.setInsertPolicy(QComboBox.NoInsert)
+            self.model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            self.model.setAccessibleName("NeoPi model")
+            self.model.completer().setFilterMode(Qt.MatchContains)
+            self.effort = QComboBox()
+            self.effort.setAccessibleName("Reasoning")
+            self.model.currentTextChanged.connect(self.options)
+            row = QHBoxLayout()
+            row.addWidget(self.model, 1)
+            row.addWidget(self.effort)
+            layout.addWidget(label("MODEL   /   REASONING"))
+            layout.addLayout(row)
+            quick = QHBoxLayout()
+            for title, model in PICKS.items():
+                item = QPushButton(title)
+                item.clicked.connect(lambda checked=False, m=model: self.model.setCurrentText(m))
+                quick.addWidget(item)
+            layout.addLayout(quick)
+            self.keep = QCheckBox("Remember for the next start")
+            self.keep.setChecked(True)
+            layout.addWidget(self.keep)
+            self.workers = QComboBox()
+            self.workers.setAccessibleName("Agent and status")
+            self.workers.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            self.workers.currentIndexChanged.connect(self.choose_agent)
+            self.steer = QPushButton("Steer…")
+            self.steer.clicked.connect(self.message)
+            self.cancel = QPushButton("Cancel agent")
+            self.cancel.clicked.connect(self.stop_agent)
+            self.fresh = QPushButton("Restart session")
+            self.fresh.clicked.connect(self.new_session)
+            layout.addWidget(label("NEOPI AGENTS"))
+            agents_row = QHBoxLayout()
+            agents_row.addWidget(self.workers, 1)
+            agents_row.addWidget(self.steer)
+            agents_row.addWidget(self.cancel)
+            layout.addLayout(agents_row)
+            self.note = label("This changes the assistant. Your dictation and post-processor stay the same.")
+            layout.addWidget(self.note)
+            layout.addStretch(1)
+            actions = QHBoxLayout()
+            refresh = QPushButton("Refresh")
+            refresh.clicked.connect(self.reload)
+            actions.addWidget(refresh)
+            actions.addWidget(self.fresh)
+            self.connect = QPushButton("Connect T3…")
+            self.connect.clicked.connect(self.authorize)
+            actions.addWidget(self.connect)
+            actions.addStretch(1)
+            close = QPushButton("Close")
+            close.clicked.connect(self.close)
+            actions.addWidget(close)
+            self.commit = QPushButton("Apply")
+            self.commit.setObjectName("apply")
+            self.commit.clicked.connect(self.save)
+            actions.addWidget(self.commit)
+            layout.addLayout(actions)
+            self.reload()
+
+        def check_listening(self):
+            if self.isMinimized():
+                return
+            if self.channel.state() != QLocalSocket.UnconnectedState:
+                self.channel.abort()
+                self.unavailable()
+            runtime = os.getenv("XDG_RUNTIME_DIR")
+            if not runtime:
+                return self.unavailable()
+            self.channel.connectToServer(str(Path(runtime) / "gruve/profiles/codex/converse.sock"))
+
+        def unavailable(self, *_):
+            self.listening.setText("No listening status from the Number One trial.")
+
+        def heard_status(self):
+            if not self.channel.canReadLine():
+                return
+            line = self.channel.readLine()
+            self.channel.abort()
+            try:
+                data = json.loads(bytes(line))["status"]
+                ear = data["snapshot"]["ear"]
+                text = data.get("listening") or "Use typed orders. Wake names are off."
+                if data.get("listener_ready") and not data.get("wake_paused") and "paused" not in text.lower():
+                    if ear == "open_long":
+                        text = "Listening for your answer. No wake name needed."
+                    elif ear == "open_short":
+                        text = "Short follow-ups only. Say Computer for a new order."
+                self.listening.setText(text)
+            except (TypeError, ValueError, KeyError):
+                self.unavailable()
+
+        def work(self, callback):
+            if self.job:
+                return
+            self.setEnabled(False)
+            self.job = Job(callback, self)
+            self.job.finished.connect(self.finished)
+            self.job.start()
+
+        def finished(self):
+            job, self.job = self.job, None
+            job.deleteLater()
+            self.setEnabled(True)
+            if job.error:
+                self.note.setText(job.error)
+            else:
+                self.state, self.models, notice, roster, connected = job.result
+                self.connect.setText("T3 connected" if connected else "Connect T3…")
+                self.connect.setEnabled(not connected and bool(self.state["live"]))
+                current = self.state["live"] or self.state
+                title = "Running" if self.state["live"] else "Next start"
+                self.active.setText(f"{title}   ·   {current['model']}   ·   {current['effort'].capitalize()}")
+                self.model.clear()
+                self.model.addItems(sorted(self.models))
+                self.model.setCurrentText(current["model"])
+                self.effort.setCurrentText(current["effort"])
+                self.workers.clear()
+                for agent in roster:
+                    title = " · ".join(v for v in [agent["status"], agent["id"], agent["model"]] if v)
+                    self.workers.addItem(title, agent)
+                if not roster:
+                    self.workers.addItem("No agents in this session")
+                self.fresh.setEnabled(bool(self.state["live"]))
+                self.choose_agent()
+                self.note.setText(notice)
+            self.commit.setEnabled(bool(self.state))
+            if not self.state:
+                self.fresh.setEnabled(False)
+                self.choose_agent()
+
+        def choose_agent(self):
+            active = bool((self.workers.currentData() or {}).get("live"))
+            self.steer.setEnabled(active)
+            self.cancel.setEnabled(active)
+
+        def update_session(self, operation):
+            def perform():
+                notice = operation()
+                state = status()
+                return state, self.models, notice, agents(state["live"]), has_t3(state["live"])
+            self.work(perform)
+
+        def message(self):
+            live = self.state["live"]
+            name = self.workers.currentData()["id"]
+            text, ok = QInputDialog.getMultiLineText(self, "Steer " + name, "Message to this agent")
+            if ok:
+                self.update_session(lambda: worker_command(live, name, text))
+
+        def stop_agent(self):
+            live = self.state["live"]
+            name = self.workers.currentData()["id"]
+            if QMessageBox.question(self, "Cancel agent", "Stop " + name + " in this session?") == QMessageBox.Yes:
+                self.update_session(lambda: worker_command(live, name))
+
+        def new_session(self):
+            live = self.state["live"]
+            if QMessageBox.question(self, "Restart session", "Start a fresh conversation? Previous orders stay in the journal.") == QMessageBox.Yes:
+                self.update_session(lambda: restart(live))
+
+        def authorize(self):
+            self.note.setText("Authorize NeoPi in the browser. Only Number One’s workspace gets this connection.")
+            self.update_session(connect_t3)
+
+        def options(self, name):
+            previous = self.effort.currentText()
+            self.effort.clear()
+            self.effort.addItems(self.models.get(name, ()))
+            self.effort.setCurrentText(previous or "low")
+
+        def reload(self):
+            def load():
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    models = None if self.models else pool.submit(catalogue)
+                    s = status()
+                    connection = pool.submit(has_t3, s["live"])
+                    roster = agents(s["live"])
+                    return (s, models.result() if models else self.models,
+                            "These controls apply only to Number One.", roster, connection.result())
+            self.work(load)
+
+        def save(self):
+            model, effort = self.model.currentText().strip(), self.effort.currentText()
+            keep, snapshot, models = self.keep.isChecked(), self.state, self.models
+            self.note.setText("Checking the running session…")
+
+            def change():
+                result = apply(model, effort, keep, snapshot)
+                s = status()
+                return s, models, result, agents(s["live"]), has_t3(s["live"])
+
+            self.work(change)
+
+        def closeEvent(self, event):
+            if self.job:
+                self.note.setText("Finishing the current request…")
+                event.ignore()
+            else:
+                event.accept()
+
+    app = QApplication(sys.argv)
+    window = Window()
+    window.show()
+    return app.exec()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--status", action="store_true")
+    action.add_argument("--list", action="store_true")
+    action.add_argument("--agents", action="store_true")
+    action.add_argument("--cancel", metavar="AGENT_ID")
+    action.add_argument("--fresh", action="store_true")
+    action.add_argument("--prepare-t3", action="store_true", help=argparse.SUPPRESS)
+    action.add_argument("--connect-t3", action="store_true", help="Open NeoPi's T3 authorization flow")
+    action.add_argument("--set", metavar="PROVIDER/MODEL")
+    parser.add_argument("--effort", choices=LEVELS)
+    parser.add_argument("--live-only", action="store_true")
+    args = parser.parse_args()
+    if args.status:
+        s = status()
+        if s["live"]:
+            print("Now", s["live"]["model"], s["live"]["effort"])
+        else:
+            print("No live session")
+        print("Next start", s["model"], s["effort"])
+    elif args.prepare_t3:
+        prepare_t3()
+    elif args.connect_t3:
+        print(connect_t3())
+    elif args.agents:
+        roster = agents(current())
+        if not roster:
+            print("No agents in the live trial.")
+        for item in roster:
+            print(item["status"], item["id"], item["model"])
+    elif args.cancel:
+        print(worker_command(current(), args.cancel))
+    elif args.fresh:
+        print(restart(current()))
+    elif args.list:
+        for name, levels in sorted(catalogue().items()):
+            print(name, *levels)
+    elif args.set:
+        print(apply(args.set, args.effort or "low", not args.live_only))
+    else:
+        return gui()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"Number One · {error}", file=sys.stderr)
+        sys.exit(1)
