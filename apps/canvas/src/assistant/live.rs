@@ -332,13 +332,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.spoken = true;
         self.put_off();
         // A bare number that the window of this call was handed is done, too. Each one said is handed on once, so
-        // only the oldest of that number is meant, and the others stay for the words that follow.
+        // only the oldest of that number is meant, and the others stay for the words that follow. Numbers said
+        // before it were left out by the live voice, which hands words on in the order they were said.
         let done: Vec<bool> = text
             .split("\n\n")
             .map(|said| {
                 let number = crate::windows::bare_open(said);
                 let at = number.and_then(|n| self.handed.iter().position(|(said, _)| *said == n));
-                at.is_some_and(|at| self.handed.remove(at).1) || instant::find(said).is_some()
+                at.is_some_and(|at| self.handed.drain(..=at).next_back().is_some_and(|(_, done)| done))
+                    || instant::find(said).is_some()
             })
             .collect();
         if idle && done.iter().all(|done| *done) {

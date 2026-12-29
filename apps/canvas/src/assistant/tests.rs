@@ -1176,6 +1176,23 @@ async fn live_commands_are_carried_out_once() {
     actor.delegate("Open one.").await;
     while see(&mut viewport, "mood").await["mood"] != "thinking" {}
     actor.end().await;
+
+    // The live voice leaves a number out. Once it hands on a later one, the earlier one is not awaited any more, and
+    // the same number said again without a list is for the assistant.
+    let shown = json!({"type": "listed", "list": "home", "canvases": [[1, "main"]]});
+    crate::windows::listed(&caller, shown).unwrap();
+    for (turn, words) in [(9, "Open four."), (10, "Open five.")] {
+        actor.transcript("user", turn, words, true).await;
+        while told(&mut own).await["type"] != "do" {}
+    }
+    crate::windows::listed(&caller, json!({"type": "listed", "list": null})).unwrap();
+    actor.delegate("Open five.").await;
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    actor.end().await;
+    actor.transcript("user", 11, "Open four.", true).await;
+    actor.delegate("Open four.").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    actor.end().await;
 }
 
 #[tokio::test]
