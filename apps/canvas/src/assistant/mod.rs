@@ -347,8 +347,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 },
                 // Words that already wait here go first: they push that moment back.
                 () = neopi::until(self.models), if self.open == 0 && !self.spoken && asks.is_empty() => {
-                    self.models = None;
-                    self.command(Session::models_question(), Waiter::Start);
+                    // The guard was read before the wait, so words may have arrived since. They are handled next.
+                    if asks.is_empty() {
+                        self.models = None;
+                        self.command(Session::models_question(), Waiter::Start);
+                    }
                 }
             }
         }
