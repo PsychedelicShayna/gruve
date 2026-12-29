@@ -334,4 +334,18 @@ mod tests {
         let problem = Stage::load(&serde_json::to_string(&broken).unwrap()).unwrap_err();
         assert!(problem.contains("which is not there"), "{problem}");
     }
+
+    #[test]
+    fn the_assistant_reads_what_an_embed_shows_together_with_the_board() {
+        let other = json!({"op": "open", "surface": "todo", "module": "kanban", "title": "To do"});
+        let stage = plan().apply(&[other, json!({"op": "show", "surfaces": ["plan"]})]).unwrap().stage;
+        let text = stage.describe();
+        let inside = "\n\nInside `plan` as #2: Surface `spend`: chart \"Spending\", 1 things\n#1 costs series";
+        assert!(text.contains(inside), "{text}");
+        assert!(text.contains("#2 e embed source:\"spend\""), "{text}");
+        assert!(text.ends_with("Not in view: `todo` (kanban \"To do\")"), "{text}");
+        // In view by itself, it is described once.
+        let both = stage.apply(&[json!({"op": "show", "surfaces": ["plan", "spend"]})]).unwrap().stage;
+        assert!(!both.describe().contains("Inside"));
+    }
 }

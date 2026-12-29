@@ -264,13 +264,24 @@ impl Stage {
         self.shown.iter().filter_map(|id| self.surface(id))
     }
 
-    /// The surfaces in view, and the names of the others.
+    /// The surfaces in view with what they show of others, and the names of the rest.
     pub fn describe(&self) -> String {
         if self.surfaces.is_empty() {
             return "The canvas is empty.".into();
         }
-        let mut parts: Vec<String> = self.in_view().map(Surface::describe).collect();
-        let hidden = self.surfaces.iter().filter(|s| !self.shown.contains(&s.id));
+        let mut parts: Vec<String> = Vec::new();
+        // What a surface in view shows of another one is in view as well, so it is described and not only named.
+        let mut inside: Vec<&str> = Vec::new();
+        for surface in self.in_view() {
+            parts.push(surface.describe());
+            for (thing, source) in embed::sources(surface) {
+                let seen = |s: &&Surface| self.shown.contains(&s.id) || inside.contains(&s.id.as_str());
+                let Some(source) = self.surface(source).filter(|s| !seen(s)) else { continue };
+                inside.push(&source.id);
+                parts.push(format!("Inside `{}` as #{}: {}", surface.id, thing.n, source.describe()));
+            }
+        }
+        let hidden = self.surfaces.iter().filter(|s| !self.shown.contains(&s.id) && !inside.contains(&s.id.as_str()));
         let hidden: Vec<_> = hidden.map(|s| format!("`{}` ({} \"{}\")", s.id, s.module, s.title)).collect();
         if !hidden.is_empty() {
             parts.push(format!("Not in view: {}", hidden.join(", ")));
