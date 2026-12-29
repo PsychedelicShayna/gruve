@@ -51,7 +51,17 @@ test('the rows offer what the account has, and the filled ones are what runs', (
   expect(rows(message({ now: choice('luna', 'Luna', 'standard', 'low') })).servings).toEqual([]);
   expect(rows(message({ now: choice('astra', 'Astra', '900k', 'xhigh'), efforts: ['xhigh'] })).efforts).toEqual([{ value: 'xhigh', label: 'Extra high' }]);
   // Without a running model, what the next start uses is what is filled.
-  expect(rows(message({ now: null, next: choice('sonnet', 'Sonnet 5.6', 'standard', 'medium', 'claude') })).chosen.entry).toBe('sonnet');
+  const saved = { now: null, next: choice('sonnet', 'Sonnet 5.6', 'standard', 'medium', 'claude') };
+  expect(rows(message({ ...saved, away: true })).chosen.entry).toBe('sonnet');
+  expect(summary(message({ ...saved, away: true }))).toBe('Sonnet 5.6, medium');
+  expect(told(message({ ...saved, away: true }), settings()).now).toBe('No assistant is running');
+  // While the assistant is still asked, what is saved is not what runs, and nothing can be chosen yet.
+  const asking = rows(message({ ...saved, known: false }));
+  expect([asking.openai, asking.claude, asking.efforts, asking.missing, asking.chosen.entry]).toEqual([[], [], [], '', null]);
+  expect(summary(message({ ...saved, known: false }))).toBe('');
+  // It runs something that it could not tell: the list is there, and nothing is filled.
+  const untold = rows(message(saved));
+  expect([untold.openai.length, untold.efforts, untold.chosen.entry]).toEqual([3, [], null]);
   expect(rows(null)).toEqual({ openai: [], claude: [], missing: '', servings: [], efforts: [], chosen: { entry: null, serving: null, effort: null } });
 });
 

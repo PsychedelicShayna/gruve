@@ -25,15 +25,20 @@ const EFFORTS = [
 ];
 const named = (all, values) => values.map(value => all.find(one => one.value === value) || { value, label: String(value) });
 
-let state = null, link = null, asked = 0, refresh = () => {};
+let state = null, link = null, desk = null, asked = 0, refresh = () => {};
 const pending = new Map(), followers = new Set();
 
+/** No assistant can be asked: none is to run, or the one that is has gone. A choice is then for its next start. */
+const away = message => Boolean(message?.away) || (desk?.settings ? desk.settings.values.assistant === null : false);
+
 /**
- * What the section shows for a `models` message: the choices of each row, and which of them is filled. Without a
- * running model the filled ones are what the next start uses.
+ * What the section shows for a `models` message: the choices of each row, and which of them is filled. Without an
+ * assistant the filled ones are what the next start uses. While one is still asked, nothing is offered or filled:
+ * what the account has and what runs is not known yet.
  */
 export function rows(message) {
-  const entries = message?.entries || [], chosen = message?.now || message?.next || null;
+  const later = away(message), open = Boolean(message?.known) || later;
+  const entries = open ? message?.entries || [] : [], chosen = message?.now || (later ? message?.next : null) || null;
   const family = name => entries.filter(entry => entry.family === name && entry.offered).map(entry => ({ value: entry.key, label: entry.name }));
   const missing = entries.filter(entry => !entry.offered).map(entry => entry.name);
   const servings = entries.find(entry => entry.key === chosen?.entry)?.servings || [];
@@ -43,7 +48,7 @@ export function rows(message) {
     missing: missing.length ? `Not offered by this account: ${missing.join(', ')}.` : '',
     // A row with nothing to choose is left out.
     servings: servings.some(serving => serving !== 'standard') ? named(SERVINGS, servings) : [],
-    efforts: named(EFFORTS, message?.efforts || []),
+    efforts: named(EFFORTS, (message?.now || later) && message?.efforts || []),
     chosen: { entry: chosen?.entry ?? null, serving: chosen?.serving ?? null, effort: chosen?.effort ?? null },
   };
 }
@@ -51,8 +56,8 @@ export function rows(message) {
 /** The first row in words, and the line under it. `settings` is what the controls know, or null. */
 export function told(message, settings) {
   const now = message?.now, next = message?.next;
-  const assistant = settings ? settings.values.assistant !== null : true, saves = settings?.capabilities.saves ?? true;
-  const option = settings?.capabilities.options.model;
+  const assistant = (settings ? settings.values.assistant !== null : true) && !message?.away, saves = settings?.capabilities.saves ?? true;
+  const option = settings?.capabilities.options.model, level = settings?.capabilities.options.thinking;
   if (!now) {
     const lines = [];
     if (!assistant) lines.push(saves ? 'A choice applies at the next start.' : 'Nothing is saved in this run, so there is nothing to choose.');
@@ -62,6 +67,7 @@ export function told(message, settings) {
   const lines = [];
   if (now.entry === null) lines.push(`${now.name} is not on the list. Choosing one of these leaves it.`);
   if (option?.from === 'command-line') lines.push(`Started with ${option.command}. A choice here holds for this run; the next start uses the command line again.`);
+  if (level?.from === 'command-line') lines.push(`Started with ${level.command}, which the next start uses again.`);
   if (!saves) lines.push('Not saved: this run keeps no settings.');
   else if (now.family === 'claude' && now.serving === 'fast') lines.push('Fast lasts for this run.');
   return { now: now.label, note: lines.join(' ') };
@@ -69,7 +75,7 @@ export function told(message, settings) {
 
 /** One short line for when the sheet shows the section folded: "Sol, low". */
 export function summary(message = state) {
-  const chosen = message?.now || message?.next;
+  const chosen = message?.now || (away(message) ? message?.next : null);
   if (!chosen) return '';
   return [[chosen.name, chosen.serving === 'standard' ? '' : named(SERVINGS, [chosen.serving])[0].label.toLowerCase()].filter(Boolean).join(' '), chosen.effort].filter(Boolean).join(', ');
 }
@@ -83,6 +89,7 @@ export const models = {
    */
   start({ sheet = controls, ...given }) {
     link = given;
+    desk = sheet;
     sheet.section({ id: 'models', title: 'Model', order: 200, summary: () => summary(), mount });
   },
 
