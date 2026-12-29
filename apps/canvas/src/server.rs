@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance};
+use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance, models};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
 use crate::settings::{Settings, Values};
@@ -218,6 +218,13 @@ enum FromViewport {
         id: Option<u64>,
         patch: Values,
     },
+    /// It wishes for another model, another serving of it or another level of thinking: whatever of these it names.
+    Model {
+        id: Option<u64>,
+        entry: Option<String>,
+        serving: Option<String>,
+        effort: Option<String>,
+    },
 }
 
 async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
@@ -257,6 +264,7 @@ async fn talk(
     let send = async {
         let (mut next, mut changes) = app.hub.watch();
         next.push(app.settings.message().to_string().into());
+        next.push(models::message(&app.hub, &app.settings).to_string().into());
         if let Some(voice) = &app.voice {
             voice.stand_by(ear);
             next.push(json!({"type": "voice", "is": "there"}).to_string().into());
@@ -290,6 +298,7 @@ async fn talk(
                         (next, changes) = app.hub.watch();
                         // The settings may have been among what was skipped.
                         next.push(app.settings.message().to_string().into());
+                        next.push(models::message(&app.hub, &app.settings).to_string().into());
                     }
                     Err(RecvError::Closed) => return,
                 },
@@ -406,6 +415,10 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             }
             (Err((_, text)), None) => return Err(text),
         },
+        FromViewport::Model { id, entry, serving, effort } => {
+            let wish = models::Wish::read(entry.as_deref(), serving.as_deref(), effort.as_deref())?;
+            app.hub.models.ask(wish, id.map(|id| (back.clone(), id)));
+        }
     }
     Ok(())
 }
