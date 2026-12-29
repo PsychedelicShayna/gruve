@@ -13,7 +13,7 @@
 export function told({ works = '', phase = 'off', there = true, later = false } = {}) {
   const open = phase === 'ringing' || phase === 'live';
   if (later) return { line: works ? `Works at the next start: ${works}.` : '', detail: works || 'Choose it for the next start', note: '' };
-  if (!there) return { line: '', detail: 'Choose it', note: '' };
+  if (!there) return { line: '', detail: 'Open Model', note: '' };
   const speaks = open ? 'Speaks: the live voice.' : 'Speaks in a conversation: the live voice.';
   return {
     line: `${works ? `Works: ${works}.` : 'Works: the assistant\u2019s model, which it has not named yet.'} ${speaks}`,

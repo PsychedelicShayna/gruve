@@ -35,7 +35,7 @@ test('it says in plain words that the live voice cannot be changed, and where th
   expect([told({ works: 'Sol · low thinking', there: false, later: true }), told({ works: 'Sol · low thinking', phase: 'live', later: true })]).toEqual([next, next]);
   expect(told({ there: false, later: true }).line).toBe('');
   // A page that has lost the server claims nothing from what it last heard.
-  expect(told({ works: 'Luna · low thinking', there: false })).toEqual({ line: '', detail: 'Choose it', note: '' });
+  expect(told({ works: 'Luna · low thinking', there: false })).toEqual({ line: '', detail: 'Open Model', note: '' });
 });
 
 test('the Voice part shows the line and one row that opens the Model part, and follows a change of the model', () => {
