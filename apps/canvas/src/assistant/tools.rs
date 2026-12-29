@@ -66,20 +66,20 @@ impl From<&str> for Reply {
     }
 }
 
-/// What a call came to, by the number the assistant waits for.
-pub type Finished = (String, Result<Reply, String>);
+/// What a call came to, by its number among all the calls that tools carried out.
+pub type Finished = (u64, Result<Reply, String>);
 
 /// The way to answer one call. It can be moved into a task, or kept until a page replies. Dropped without an answer, it
 /// answers with an error, so that the assistant never waits for nothing.
 pub struct Finish {
-    call: Option<String>,
+    call: Option<u64>,
     finished: mpsc::UnboundedSender<Finished>,
     cancelled: Arc<AtomicBool>,
 }
 
 #[allow(dead_code, reason = "the first tool that answers this way comes with another lane")]
 impl Finish {
-    pub(super) fn new(call: String, finished: mpsc::UnboundedSender<Finished>, cancelled: Arc<AtomicBool>) -> Self {
+    pub(super) fn new(call: u64, finished: mpsc::UnboundedSender<Finished>, cancelled: Arc<AtomicBool>) -> Self {
         Self { call: Some(call), finished, cancelled }
     }
 
@@ -89,8 +89,9 @@ impl Finish {
         }
     }
 
-    /// Nobody waits for the answer any more: the person stopped, or the assistant gave up or is gone. Work that goes
-    /// on after this is wasted, and whatever it answers is thrown away.
+    /// Nobody waits for the answer any more: the person stopped, the assistant gave up or is gone, or it took too long.
+    /// Work that goes on after this is wasted, and whatever it answers is thrown away. A tool that takes its time
+    /// must look here before it does anything that cannot be taken back.
     pub fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }

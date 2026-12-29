@@ -43,6 +43,12 @@ impl Launch {
             // OMP does not have these. It still ends when its input closes.
             command.args(["--no-mcp", "--exit-with-parent"]);
         }
+        // Settings of the person's own can switch on tools that `--no-tools` leaves in: learning and memory. These are
+        // laid over them. `greet` does not rely on it.
+        let overlay = std::env::temp_dir().join(format!("gruve-canvas-assistant-{}.yml", std::process::id()));
+        if std::fs::write(&overlay, OVERLAY).is_ok() {
+            command.arg("--config").arg(overlay);
+        }
         command.args(["--thinking", &self.thinking, "--system-prompt", &self.instructions]);
         if let Some(model) = &self.model {
             command.args(["--model", model]);
@@ -53,6 +59,8 @@ impl Launch {
         command
     }
 }
+
+const OVERLAY: &str = "autolearn:\n  enabled: false\nmemory:\n  backend: \"off\"\n";
 
 /// What the assistant does. A block is one piece of text or one call within its answer.
 #[derive(Debug, PartialEq)]
@@ -176,12 +184,28 @@ impl NeoPi {
         }
     }
 
-    /// Waits until the assistant is ready, then hands it the tools.
-    pub async fn greet(&mut self, tools: &[&ToolSpec]) -> anyhow::Result<()> {
+    /// Waits until the assistant is ready, then hands it the tools. `known` are the names of all tools the canvas has.
+    ///
+    /// It must have no tool besides those: a call to any other would be carried out by the assistant itself, where
+    /// nothing asks whether it may. Its settings can switch such tools on whatever it was started with, so it is asked
+    /// what it has, and an answer that does not say counts as a no.
+    pub async fn greet(&mut self, tools: &[&ToolSpec], known: &[&str]) -> anyhow::Result<()> {
         while self.read().await?["type"] != "ready" {}
         self.request(host_tools(tools)).await?;
+        let state = self.request(json!({"id": "state", "type": "get_state", "includeDump": true})).await?;
+        let Some(has) = state["dumpTools"].as_array() else {
+            bail!("it does not say which tools it has, so it cannot be trusted with the canvas");
+        };
+        let own = has.iter().filter_map(|tool| tool["name"].as_str()).filter(|name| !known.contains(name));
+        let own: Vec<_> = own.collect();
+        if !own.is_empty() {
+            bail!(
+                "it has tools of its own that the canvas cannot refuse ({}). Switch them off in its settings",
+                own.join(", ")
+            );
+        }
         let events = json!({"id": "events", "type": "set_event_filter", "events": ["message_start", "message_update", "turn_end", "agent_end"], "messageUpdates": "delta"});
-        self.request(events).await
+        self.request(events).await.map(drop)
     }
 
     /// Replaces the tools it has, from its next request on. Calls to one that is gone are cancelled.
@@ -189,14 +213,14 @@ impl NeoPi {
         self.write(&host_tools(tools))
     }
 
-    /// Sends a command and waits for its response. Only for the time before the first prompt.
-    async fn request(&mut self, command: Value) -> anyhow::Result<()> {
+    /// Sends a command and waits for its response. Returns what that holds. Only for the time before the first prompt.
+    async fn request(&mut self, command: Value) -> anyhow::Result<Value> {
         self.write(&command)?;
         loop {
-            let frame = self.read().await?;
+            let mut frame = self.read().await?;
             if frame["type"] == "response" && frame["id"] == command["id"] {
                 if frame["success"] == true {
-                    return Ok(());
+                    return Ok(frame["data"].take());
                 }
                 bail!("{} was refused: {}", command["type"], frame["error"]);
             }

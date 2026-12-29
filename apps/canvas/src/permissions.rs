@@ -4,6 +4,7 @@
 //! Out of the box the assistant paints on this canvas and nothing else.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::fs::{File, Permissions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -12,7 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -50,7 +52,8 @@ impl Kind {
 }
 
 /// Something the assistant wants to do. A tool says which one a call is.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 #[allow(dead_code, reason = "the tools for most of these come later, each with the lane that owns it")]
 pub enum Operation {
     /// Reading this canvas: its words, its geometry, a picture of it. That is in every prompt anyway, so no switch
@@ -115,17 +118,19 @@ impl Operation {
     }
 }
 
-/// A resource as a person can read it in one line.
+/// A resource as a person reads it: all of it, with a mark for every character that would not show. A yes is for what
+/// the question says, so nothing may be left out of it.
 fn shown(resource: &str) -> String {
-    let clean: String = resource.chars().filter(|c| !c.is_control()).collect();
-    let clean = clean.trim();
-    if clean.chars().count() <= LONGEST {
-        return clean.to_owned();
-    }
-    clean.chars().take(LONGEST - 1).chain(['\u{2026}']).collect()
+    let visible = |c: char| match c {
+        '\n' => '\u{23ce}',
+        c if c.is_control() => '\u{fffd}',
+        c => c,
+    };
+    resource.chars().map(visible).collect()
 }
 
-const LONGEST: usize = 60;
+/// A resource longer than this cannot be read in a question, so it is never asked about: `Ask` is a no for it.
+const LONGEST: usize = 240;
 
 /// A level of the policy, and what `authorize` says. A word that is not known reads as `Deny`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -137,10 +142,11 @@ pub enum Decision {
     Deny,
 }
 
-/// An answer that the person wanted kept, for exactly this resource.
+/// An answer that the person wanted kept, for exactly this operation on exactly this resource. An operation that is
+/// not known makes the whole file one that cannot be read.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Remembered {
-    kind: String,
+    operation: Operation,
     resource: String,
     allow: bool,
 }
@@ -149,9 +155,33 @@ struct Remembered {
 struct Policy {
     version: u32,
     /// By the name of the kind. One that is missing is denied, and one that is not known means nothing.
+    #[serde(deserialize_with = "once_each")]
     grants: BTreeMap<String, Decision>,
     #[serde(default)]
     remembered: Vec<Remembered>,
+}
+
+/// A kind that is there twice has no level anyone could name, so such a file is not read at all.
+fn once_each<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Decision>, D::Error> {
+    struct Grants;
+    impl<'de> Visitor<'de> for Grants {
+        type Value = BTreeMap<String, Decision>;
+
+        fn expecting(&self, to: &mut fmt::Formatter) -> fmt::Result {
+            to.write_str("a level for each kind")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut grants = BTreeMap::new();
+            while let Some((kind, level)) = map.next_entry::<String, Decision>()? {
+                if grants.insert(kind.clone(), level).is_some() {
+                    return Err(A::Error::custom(format!("`{kind}` is there twice")));
+                }
+            }
+            Ok(grants)
+        }
+    }
+    from.deserialize_map(Grants)
 }
 
 impl Default for Policy {
@@ -167,25 +197,29 @@ impl Policy {
         self.grants.get(kind.name()).copied().unwrap_or(Decision::Deny)
     }
 
-    fn remembered(&self, kind: Kind, resource: &str) -> Option<bool> {
-        let about = |r: &&Remembered| r.kind == kind.name() && r.resource == resource;
-        self.remembered.iter().find(about).map(|r| r.allow)
+    /// If there is a yes and a no for the same thing, it is a no, in whichever order they are.
+    fn remembered(&self, operation: Operation, resource: &str) -> Option<bool> {
+        let mut answers = self.remembered.iter().filter(|r| r.operation == operation && r.resource == resource);
+        let first = answers.next()?.allow;
+        Some(first && answers.all(|r| r.allow))
     }
 
     /// Denying always wins: over what was remembered when the kind is off, and over the level when this very resource
     /// was refused for good.
     fn authorize(&self, operation: Operation, resource: &str) -> Decision {
         let Some(kind) = operation.kind() else { return Decision::Allow };
-        match (self.level(kind), self.remembered(kind, resource)) {
+        match (self.level(kind), self.remembered(operation, resource)) {
             (Decision::Deny, _) | (_, Some(false)) => Decision::Deny,
             (Decision::Allow, _) | (_, Some(true)) => Decision::Allow,
+            // What cannot be shown whole cannot be asked about.
+            (Decision::Ask, None) if resource.chars().count() > LONGEST => Decision::Deny,
             (Decision::Ask, None) => Decision::Ask,
         }
     }
 
-    fn forget(&mut self, kind: Kind, resource: &str) -> bool {
+    fn forget(&mut self, operation: Operation, resource: &str) -> bool {
         let before = self.remembered.len();
-        self.remembered.retain(|r| r.kind != kind.name() || r.resource != resource);
+        self.remembered.retain(|r| r.operation != operation || r.resource != resource);
         self.remembered.len() < before
     }
 
@@ -254,26 +288,52 @@ pub enum Request {
         level: Decision,
     },
     Forget {
-        kind: Kind,
+        operation: Operation,
         resource: String,
     },
+    /// Starts afresh with what is allowed out of the box. The way out when the file could not be read.
+    Reset,
 }
 
+/// What became of a question.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Verdict {
+    /// The person said yes to exactly this call.
+    Yes,
+    No,
+    /// Nobody answered: the policy has changed, or never asked for an answer. `authorize` says what holds now.
+    Policy,
+    /// The person said stop.
+    Stopped,
+}
+
+/// One call that waits for the person. A yes is for this one and no other, however alike they are.
 struct Question {
     id: u64,
-    kind: Kind,
     operation: Operation,
     resource: String,
     /// Since when a person can see it. Only the first one is shown.
     since: Option<Instant>,
-    waiting: Vec<oneshot::Sender<bool>>,
+    waiting: oneshot::Sender<Verdict>,
 }
 
 impl Question {
     fn message(&self) -> Value {
         let text = self.operation.question(&self.resource);
-        json!({"type": "ask", "id": self.id, "kind": self.kind, "text": text})
+        json!({"type": "ask", "id": self.id, "kind": self.operation.kind(), "text": text})
     }
+}
+
+/// What words came to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Heard {
+    /// They answered the question, or reset the permissions. They are not for the assistant.
+    Taken,
+    /// They would have been a yes, but the canvas was speaking, and its own voice must not answer for the person.
+    /// They are not for the assistant either, and the person has been told to say them again.
+    Unsure,
+    /// They are for the assistant.
+    Other,
 }
 
 struct State {
@@ -282,6 +342,8 @@ struct State {
     asked: u64,
     /// Why the file could not be used. Every page that comes is told.
     problem: Option<String>,
+    /// The file could not be read. It is somebody's, so nothing is written over it until the person resets.
+    damaged: bool,
 }
 
 /// The policy, and the questions that are open because of it.
@@ -304,7 +366,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 impl Authority {
     /// Without a file nothing is kept. A file that cannot be understood grants nothing more than the default, and stays
-    /// as it is until the person changes something.
+    /// as it is until the person resets the permissions.
     pub fn open(file: Option<PathBuf>, hub: Arc<Hub>) -> Arc<Self> {
         Self::patient(file, hub, PATIENCE, SETTLED)
     }
@@ -320,11 +382,14 @@ impl Authority {
             None | Some(Ok(None)) => (Policy::default(), None),
             Some(Ok(Some(policy))) => (policy, None),
             Some(Err(error)) => {
-                let problem = format!("The permissions could not be read, so only painting is allowed: {error:#}");
+                let problem = format!(
+                    "The permissions could not be read, so only painting is allowed and nothing is saved. Say \u{201c}reset permissions\u{201d} to start afresh. ({error:#})"
+                );
                 (Policy::default(), Some(problem))
             }
         };
-        let state = Mutex::new(State { policy, questions: VecDeque::new(), asked: 0, problem });
+        let damaged = problem.is_some();
+        let state = Mutex::new(State { policy, questions: VecDeque::new(), asked: 0, problem, damaged });
         let changes = watch::channel(0).0;
         Arc::new_cyclic(|own| Self { hub, file, state, changes, patience, settled, own: own.clone() })
     }
@@ -343,42 +408,30 @@ impl Authority {
         operation.kind().is_none_or(|kind| self.state().policy.level(kind) != Decision::Deny)
     }
 
-    /// Puts the question to the person, unless the policy already has the answer. Resolves to whether it may be done
-    /// this once. No answer in time is a no.
-    pub fn ask(&self, operation: Operation, resource: &str) -> oneshot::Receiver<bool> {
-        let (answer, answered) = oneshot::channel();
+    /// Puts the question to the person, for this one call. Without a question to put, the verdict is `Policy` at once.
+    /// No answer in time is a no.
+    pub fn ask(&self, operation: Operation, resource: &str) -> oneshot::Receiver<Verdict> {
+        let (waiting, answered) = oneshot::channel();
         let mut state = self.state();
-        let decision = state.policy.authorize(operation, resource);
-        let Some(kind) = operation.kind().filter(|_| decision == Decision::Ask) else {
-            let _ = answer.send(decision == Decision::Allow);
+        if state.policy.authorize(operation, resource) != Decision::Ask {
+            let _ = waiting.send(Verdict::Policy);
             return answered;
-        };
-        match state.questions.iter_mut().find(|q| q.kind == kind && q.resource == resource) {
-            Some(same) => same.waiting.push(answer),
-            None => {
-                state.asked += 1;
-                let (id, resource) = (state.asked, resource.to_owned());
-                state.questions.push_back(Question {
-                    id,
-                    kind,
-                    operation,
-                    resource,
-                    since: None,
-                    waiting: vec![answer],
-                });
-                self.advance(&mut state);
-            }
         }
+        state.asked += 1;
+        let (id, resource) = (state.asked, resource.to_owned());
+        state.questions.push_back(Question { id, operation, resource, since: None, waiting });
+        self.advance(&mut state);
         answered
     }
 
-    /// Shows the first question that still is one, and answers those before it that the policy has decided meanwhile.
+    /// Shows the first question that still is one. Those before it that nobody waits for, or that the policy has
+    /// decided meanwhile, leave.
     fn advance(&self, state: &mut State) {
         while let Some(first) = state.questions.front_mut() {
-            let decision = state.policy.authorize(first.operation, &first.resource);
-            if decision != Decision::Ask {
+            let open = state.policy.authorize(first.operation, &first.resource) == Decision::Ask;
+            if !open || first.waiting.is_closed() {
                 let question = state.questions.pop_front().expect("it is there");
-                self.resolve(question, decision == Decision::Allow);
+                self.resolve(question, Verdict::Policy);
                 continue;
             }
             if first.since.is_none() {
@@ -396,59 +449,83 @@ impl Authority {
         }
     }
 
-    fn resolve(&self, question: Question, allow: bool) {
+    fn resolve(&self, question: Question, verdict: Verdict) {
         if question.since.is_some() {
             self.hub.tell(json!({"type": "ask", "id": question.id, "done": true}));
         }
-        for waiting in question.waiting {
-            let _ = waiting.send(allow);
-        }
+        let _ = question.waiting.send(verdict);
     }
 
-    /// Answers the question that is shown, if it is this one. Returns whether it was.
+    /// Answers the question that is shown, if it is this one and somebody still waits for the answer. Returns whether
+    /// it did. An answer that comes after the asker has let go is not remembered either.
     fn answer(&self, id: u64, answer: Answer) -> bool {
         let mut state = self.state();
         if state.questions.front().is_none_or(|first| first.id != id || first.since.is_none()) {
             return false;
         }
         let question = state.questions.pop_front().expect("it is there");
-        if answer.is_kept() {
-            state.policy.forget(question.kind, &question.resource);
+        let waited_for = !question.waiting.is_closed();
+        if waited_for && answer.is_kept() {
+            state.policy.forget(question.operation, &question.resource);
             let kept = Remembered {
-                kind: question.kind.name().into(),
+                operation: question.operation,
                 resource: question.resource.clone(),
                 allow: answer.allows(),
             };
             state.policy.remembered.push(kept);
-            self.changed(&state);
+            self.changed(&mut state);
         }
-        self.resolve(question, answer.allows());
+        self.resolve(question, if answer.allows() { Verdict::Yes } else { Verdict::No });
         self.advance(&mut state);
-        true
+        waited_for
     }
 
-    /// Whether these words answered the question that is shown. Then they are not for the assistant.
-    pub fn hears(&self, text: &str) -> bool {
-        self.hears_at(text, Instant::now())
+    /// What these words came to. `speaking` is whether the canvas is saying something, which a microphone may hear.
+    pub fn hears(&self, text: &str, speaking: bool) -> Heard {
+        self.hears_at(text, speaking, Instant::now())
     }
 
-    fn hears_at(&self, text: &str, now: Instant) -> bool {
-        let Some(answer) = Answer::said(text) else { return false };
+    fn hears_at(&self, text: &str, speaking: bool, now: Instant) -> Heard {
+        if self.state().damaged && is_reset(text) {
+            self.reset();
+            return Heard::Taken;
+        }
+        let Some(answer) = Answer::said(text) else { return Heard::Other };
         let shown =
             |first: &Question| first.since.filter(|since| now.duration_since(*since) >= self.settled).map(|_| first.id);
-        let id = self.state().questions.front().and_then(shown);
-        id.is_some_and(|id| self.answer(id, answer))
+        let Some(id) = self.state().questions.front().and_then(shown) else { return Heard::Other };
+        if speaking && answer.allows() {
+            let text = "That was not counted while the canvas was speaking. Say it again, or press a key.";
+            self.hub.tell(json!({"type": "problem", "text": text}));
+            return Heard::Unsure;
+        }
+        // A no is safe from whoever it comes, but what the canvas said itself is not kept as the person's wish.
+        let answer = if speaking { Answer::No } else { answer };
+        if self.answer(id, answer) { Heard::Taken } else { Heard::Other }
     }
 
     /// Takes back the questions that nobody waits for any more: whoever asked has dropped what `ask` gave it, because
-    /// the person said stop or the assistant is gone. Nothing is remembered.
+    /// the assistant gave up or is gone. Nothing is remembered.
     pub fn withdraw(&self) {
         let mut state = self.state();
-        let waited_for = |question: &Question| question.waiting.iter().any(|waiting| !waiting.is_closed());
         let (open, gone): (VecDeque<_>, VecDeque<_>) =
-            std::mem::take(&mut state.questions).into_iter().partition(waited_for);
+            std::mem::take(&mut state.questions).into_iter().partition(|question| !question.waiting.is_closed());
         state.questions = open;
-        gone.into_iter().for_each(|question| self.resolve(question, false));
+        gone.into_iter().for_each(|question| self.resolve(question, Verdict::Policy));
+        self.advance(&mut state);
+    }
+
+    /// The person said stop. Every question is over at once, before an answer that is on its way can count.
+    pub fn stop(&self) {
+        let questions = std::mem::take(&mut self.state().questions);
+        questions.into_iter().for_each(|question| self.resolve(question, Verdict::Stopped));
+    }
+
+    /// Back to what is allowed out of the box, and that is written over whatever the file held.
+    pub fn reset(&self) {
+        let mut state = self.state();
+        (state.policy, state.damaged, state.problem) = (Policy::default(), false, None);
+        self.changed(&mut state);
         self.advance(&mut state);
     }
 
@@ -457,16 +534,16 @@ impl Authority {
         let mut state = self.state();
         if state.policy.level(kind) != level {
             state.policy.grants.insert(kind.name().into(), level);
-            self.changed(&state);
+            self.changed(&mut state);
             self.advance(&mut state);
         }
     }
 
     /// Takes back an answer that was kept.
-    pub fn forget(&self, kind: Kind, resource: &str) {
+    pub fn forget(&self, operation: Operation, resource: &str) {
         let mut state = self.state();
-        if state.policy.forget(kind, resource) {
-            self.changed(&state);
+        if state.policy.forget(operation, resource) {
+            self.changed(&mut state);
         }
     }
 
@@ -477,14 +554,16 @@ impl Authority {
                 self.answer(id, Answer::sent(&answer));
             }
             Request::Grant { kind, level } => self.set(kind, level),
-            Request::Forget { kind, resource } => self.forget(kind, &resource),
+            Request::Forget { operation, resource } => self.forget(operation, &resource),
+            Request::Reset => self.reset(),
         }
     }
 
-    /// For a page that has just come: the policy, the question that is shown, and what is wrong with the file.
+    /// For a page that has just come, or that has fallen behind: the policy, the question that is shown and no other,
+    /// and what is wrong with the file.
     pub fn greeting(&self) -> Vec<Arc<str>> {
         let state = self.state();
-        let mut messages = vec![state.policy.message()];
+        let mut messages = vec![state.policy.message(), json!({"type": "ask", "done": true}).to_string().into()];
         let shown = state.questions.front().filter(|first| first.since.is_some());
         messages.extend(shown.map(|first| first.message().to_string().into()));
         messages.extend(state.problem.iter().map(|text| json!({"type": "problem", "text": text}).to_string().into()));
@@ -496,15 +575,44 @@ impl Authority {
         self.changes.subscribe()
     }
 
-    fn changed(&self, state: &State) {
+    /// Tells everyone, and saves. Not over a file that could not be read. What goes wrong is also kept for the pages
+    /// that come later, because at the start there is none yet.
+    fn changed(&self, state: &mut State) {
         self.hub.tell(serde_json::from_str(&state.policy.message()).expect("it was written as JSON"));
-        if let Some(file) = &self.file
-            && let Err(error) = save(file, &state.policy)
-        {
-            self.hub.tell(json!({"type": "problem", "text": format!("The permissions could not be saved: {error:#}")}));
+        if let Some(file) = self.file.as_ref().filter(|_| !state.damaged) {
+            state.problem = save(file, &state.policy).err().map(|error| {
+                format!("The permissions could not be saved, so they last only until the canvas ends: {error:#}")
+            });
+            if let Some(text) = &state.problem {
+                self.hub.tell(json!({"type": "problem", "text": text}));
+            }
         }
         self.changes.send_modify(|count| *count += 1);
     }
+}
+
+/// The only words that reset, and only as all that is said.
+fn is_reset(text: &str) -> bool {
+    let words: Vec<String> =
+        text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    words == ["reset", "permissions"]
+}
+
+/// Where the policy is kept for a canvas that is kept at `canvas`: with the person's settings, never beside a drawing.
+/// Nowhere if the canvas saves nothing. `config` is where programs keep settings for this person.
+pub fn place(canvas: Option<&Path>, config: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+    let (Some(canvas), Some(config)) = (canvas, config) else { return Ok(None) };
+    let file = config.join("gruve/canvas-permissions.json");
+    let whole = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let with_partial = |path: &Path| {
+        let mut partial = whole(path).into_os_string();
+        partial.push(".partial");
+        [whole(path), partial.into()]
+    };
+    if with_partial(canvas).iter().any(|path| with_partial(&file).contains(path)) {
+        bail!("{} is where the permissions are kept, so the canvas cannot be kept there", canvas.display());
+    }
+    Ok(Some(file))
 }
 
 /// `KIND=LEVEL`, as `--grant` takes it. Here a wrong word is a mistake to point out, not something to read as a no.
@@ -581,6 +689,10 @@ mod tests {
         folder.join("canvas-permissions.json")
     }
 
+    fn yes(text: &str, authority: &Authority, now: Instant) -> bool {
+        authority.hears_at(text, false, now) == Heard::Taken
+    }
+
     /// As if the question had been there for a while.
     fn later() -> Instant {
         Instant::now() + SETTLED
@@ -604,8 +716,9 @@ mod tests {
     fn denying_wins_over_everything_that_was_remembered() {
         let mut policy = Policy::default();
         let read = |policy: &Policy, resource| policy.authorize(Operation::ReadCanvas, resource);
-        policy.remembered.push(Remembered { kind: "canvases".into(), resource: "budget".into(), allow: true });
-        policy.remembered.push(Remembered { kind: "canvases".into(), resource: "diary".into(), allow: false });
+        let kept =
+            |resource: &str, allow| Remembered { operation: Operation::ReadCanvas, resource: resource.into(), allow };
+        policy.remembered.extend([kept("budget", true), kept("diary", false)]);
         // The kind is off: a yes from before does not count.
         assert_eq!(read(&policy, "budget"), Decision::Deny);
         policy.grants.insert("canvases".into(), Decision::Ask);
@@ -615,9 +728,22 @@ mod tests {
         for other in ["Budget", "budget ", "budget/2", ""] {
             assert_eq!(read(&policy, other), Decision::Ask, "{other}");
         }
-        // And only for its own kind.
+        // And only for its own kind, and for the very operation: reading is not opening.
         policy.grants.insert("external".into(), Decision::Ask);
         assert_eq!(policy.authorize(Operation::Fetch, "budget"), Decision::Ask);
+        assert_eq!(policy.authorize(Operation::OpenCanvas, "budget"), Decision::Ask);
+        assert_eq!(policy.authorize(Operation::OpenCanvas, "diary"), Decision::Ask);
+        // A yes and a no for the same thing are a no, in either order.
+        for answers in [[true, false], [false, true]] {
+            let mut twice = Policy::default();
+            twice.grants.insert("canvases".into(), Decision::Ask);
+            twice.remembered.extend(answers.map(|allow| kept("plan", allow)));
+            assert_eq!(read(&twice, "plan"), Decision::Deny, "{answers:?}");
+        }
+        // What is too long to be shown whole is never asked about.
+        let long = "x".repeat(LONGEST + 1);
+        assert_eq!(read(&policy, &long[1..]), Decision::Ask);
+        assert_eq!(read(&policy, &long), Decision::Deny);
         // The kind is on: a no for one resource still stands.
         policy.grants.insert("canvases".into(), Decision::Allow);
         assert_eq!(read(&policy, "diary"), Decision::Deny);
@@ -636,17 +762,78 @@ mod tests {
         for operation in Operation::ALL.into_iter().filter(|operation| *operation != Operation::Look) {
             assert_eq!(policy.authorize(operation, "x"), Decision::Deny, "{operation:?}");
         }
-        for (name, broken) in [("broken", "{"), ("newer", r#"{"version":2,"grants":{"shell":"allow"}}"#)] {
+        let files = [
+            ("broken", "{"),
+            ("newer", r#"{"version":2,"grants":{"shell":"allow"}}"#),
+            // A kind that is there twice, in either order, and an answer for something that is not known.
+            ("twice", r#"{"version":1,"grants":{"shell":"deny","shell":"allow"}}"#),
+            ("again", r#"{"version":1,"grants":{"shell":"allow","shell":"deny"}}"#),
+            (
+                "unknown",
+                r#"{"version":1,"grants":{"shell":"ask"},"remembered":[{"operation":"all","resource":"ls","allow":true}]}"#,
+            ),
+            (
+                "older",
+                r#"{"version":1,"grants":{"shell":"ask"},"remembered":[{"kind":"shell","resource":"ls","allow":true}]}"#,
+            ),
+        ];
+        for (name, broken) in files {
             let file = scratch(name);
             std::fs::write(&file, broken).unwrap();
             let (authority, _viewport) = authority_with(Some(file.clone()), PATIENCE);
-            assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Deny);
+            assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Deny, "{name}");
             assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Allow);
-            let greeting: Vec<Value> = authority.greeting().iter().map(|m| serde_json::from_str(m).unwrap()).collect();
-            assert!(greeting.iter().any(|message| message["type"] == "problem"), "{greeting:?}");
-            // It is somebody's file, and stays as it is until they change something.
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+            let problems = |authority: &Authority| {
+                let greeting = authority.greeting();
+                greeting.iter().filter(|m| serde_json::from_str::<Value>(m).unwrap()["type"] == "problem").count()
+            };
+            assert_eq!(problems(&authority), 1, "{name}");
+            // It is somebody's file. Whatever is changed now holds, but is not written over it.
+            authority.set(Kind::Canvases, Decision::Ask);
+            assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
+            assert_eq!(authority.hears("yes", false), Heard::Other);
+            assert_eq!(authority.hears("please reset my permissions", false), Heard::Other);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), broken, "{name}");
+            // Until the person resets: then it is the default again, and that is kept.
+            assert_eq!(authority.hears("Reset permissions.", false), Heard::Taken);
+            assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Deny);
+            assert_eq!(problems(&authority), 0);
+            let kept: Policy = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            assert_eq!(kept, Policy::default());
+            // Only then do these words belong to the assistant again.
+            assert_eq!(authority.hears("reset permissions", false), Heard::Other);
         }
+    }
+
+    #[test]
+    fn a_page_can_reset_and_a_policy_that_cannot_be_saved_is_told_to_every_page() {
+        // Something is in the way of what is written first and then renamed.
+        let file = scratch("unsaved");
+        std::fs::create_dir(file.with_file_name("canvas-permissions.json.partial")).unwrap();
+        let (authority, _viewport) = authority_with(Some(file), PATIENCE);
+        authority.set(Kind::Paint, Decision::Deny);
+        assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Deny);
+        let greeting =
+            authority.greeting().iter().map(|m| serde_json::from_str::<Value>(m).unwrap()).collect::<Vec<_>>();
+        let problem = greeting.iter().find(|message| message["type"] == "problem").expect("nobody would know");
+        assert!(problem["text"].as_str().unwrap().contains("could not be saved"), "{problem}");
+        authority.request(Request::Reset);
+        assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Allow);
+    }
+
+    #[test]
+    fn the_policy_is_kept_with_the_settings_and_never_where_the_canvas_is() {
+        let config = || Some(PathBuf::from("/settings"));
+        let file = PathBuf::from("/settings/gruve/canvas-permissions.json");
+        assert_eq!(place(Some(Path::new("/drawings/canvas.json")), config()).unwrap(), Some(file.clone()));
+        // A canvas that saves nothing keeps no policy either.
+        assert_eq!(place(None, config()).unwrap(), None);
+        assert_eq!(place(Some(Path::new("/drawings/canvas.json")), None).unwrap(), None);
+        // Each of the two is written beside itself first, and none of the four names may be the same.
+        for canvas in ["canvas-permissions.json", "canvas-permissions.json.partial"] {
+            assert!(place(Some(&Path::new("/settings/gruve").join(canvas)), config()).is_err(), "{canvas}");
+        }
+        assert!(place(Some(&file), config()).is_err());
     }
 
     #[test]
@@ -703,10 +890,10 @@ mod tests {
         assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
 
         authority.request(Request::Answer { id: 1, answer: "once".into() });
-        assert_eq!(answered.await, Ok(true));
+        assert_eq!(answered.await, Ok(Verdict::Yes));
         assert_eq!(told(&mut viewport), [json!({"type": "ask", "id": 1, "done": true})]);
         assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
-        assert_eq!(authority.greeting().len(), 1);
+        assert_eq!(authority.greeting().len(), 2);
     }
 
     #[tokio::test]
@@ -718,25 +905,33 @@ mod tests {
         authority.request(Request::Answer { id: 1, answer: "always".into() });
         let no = authority.ask(Operation::OpenCanvas, "diary");
         authority.request(Request::Answer { id: 2, answer: "never".into() });
-        assert_eq!((yes.await, no.await), (Ok(true), Ok(false)));
+        assert_eq!((yes.await, no.await), (Ok(Verdict::Yes), Ok(Verdict::No)));
         assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Allow);
-        assert_eq!(authority.authorize(Operation::ReadCanvas, "diary"), Decision::Deny);
-        // Asking again needs no question.
+        assert_eq!(authority.authorize(Operation::OpenCanvas, "diary"), Decision::Deny);
+        // The answer was for that operation and no other: a yes to reading is none to opening.
+        assert_eq!(authority.authorize(Operation::OpenCanvas, "budget"), Decision::Ask);
+        assert_eq!(authority.authorize(Operation::ReadCanvas, "diary"), Decision::Ask);
+        // Asking again needs no question: the policy says it.
         told(&mut viewport);
-        assert_eq!(authority.ask(Operation::ReadCanvas, "budget").await, Ok(true));
-        assert_eq!(authority.ask(Operation::ReadCanvas, "diary").await, Ok(false));
+        assert_eq!(authority.ask(Operation::ReadCanvas, "budget").await, Ok(Verdict::Policy));
+        assert_eq!(authority.ask(Operation::OpenCanvas, "diary").await, Ok(Verdict::Policy));
         assert!(told(&mut viewport).is_empty());
 
         let (again, _viewport) = authority_with(Some(file), PATIENCE);
         assert_eq!(again.authorize(Operation::ReadCanvas, "budget"), Decision::Allow);
-        assert_eq!(again.authorize(Operation::ReadCanvas, "diary"), Decision::Deny);
+        assert_eq!(again.authorize(Operation::OpenCanvas, "diary"), Decision::Deny);
 
-        authority.request(Request::Forget { kind: Kind::Canvases, resource: "budget".into() });
+        authority.request(Request::Forget { operation: Operation::OpenCanvas, resource: "budget".into() });
+        assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Allow);
+        authority.request(Request::Forget { operation: Operation::ReadCanvas, resource: "budget".into() });
         assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
         let permissions = told(&mut viewport).pop().unwrap();
         assert_eq!(permissions["type"], "permissions");
         assert_eq!(permissions["grants"]["canvases"], "ask");
-        assert_eq!(permissions["remembered"], json!([{"kind": "canvases", "resource": "diary", "allow": false}]));
+        assert_eq!(
+            permissions["remembered"],
+            json!([{"operation": "open_canvas", "resource": "diary", "allow": false}])
+        );
     }
 
     #[tokio::test]
@@ -749,7 +944,7 @@ mod tests {
         authority.request(Request::Answer { id: 0, answer: "always".into() });
         assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Ask);
         authority.request(Request::Answer { id: 1, answer: "yes".into() });
-        assert_eq!(answered.await, Ok(false));
+        assert_eq!(answered.await, Ok(Verdict::No));
         assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Ask);
         // It is answered, and a second answer does nothing.
         authority.request(Request::Answer { id: 1, answer: "always".into() });
@@ -762,47 +957,74 @@ mod tests {
         authority.set(Kind::External, Decision::Ask);
         told(&mut viewport);
         let answered = authority.ask(Operation::Fetch, "https://example.com/");
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), answered).await.unwrap(), Ok(false));
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), answered).await.unwrap(), Ok(Verdict::No));
         assert_eq!(told(&mut viewport).last().unwrap(), &json!({"type": "ask", "id": 1, "done": true}));
         assert_eq!(authority.authorize(Operation::Fetch, "https://example.com/"), Decision::Ask);
     }
 
     #[tokio::test]
-    async fn one_question_at_a_time_and_one_for_the_same_thing() {
+    async fn one_question_at_a_time_and_each_yes_is_for_one_call() {
         let (authority, mut viewport) = fresh();
-        authority.set(Kind::Canvases, Decision::Ask);
+        authority.set(Kind::Shell, Decision::Ask);
         told(&mut viewport);
-        let first = authority.ask(Operation::ReadCanvas, "budget");
-        let same = authority.ask(Operation::ReadCanvas, "budget");
-        let mut other = authority.ask(Operation::ReadCanvas, "plan");
-        assert_eq!(told(&mut viewport).len(), 1);
-        // The one that waits cannot be answered before a person has seen it.
+        // The same file, read and written, and read once more: three calls, three questions.
+        let mut read = authority.ask(Operation::ReadFile, "notes");
+        let mut write = authority.ask(Operation::WriteFile, "notes");
+        let mut again = authority.ask(Operation::ReadFile, "notes");
+        let first = told(&mut viewport);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0]["text"], "May the assistant read the file “notes”?");
+        // The ones that wait cannot be answered before a person has seen them.
         authority.request(Request::Answer { id: 2, answer: "always".into() });
-        assert_eq!(other.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(write.try_recv(), Err(TryRecvError::Empty));
 
         authority.request(Request::Answer { id: 1, answer: "once".into() });
-        assert_eq!((first.await, same.await), (Ok(true), Ok(true)));
+        assert_eq!(read.try_recv(), Ok(Verdict::Yes));
+        assert_eq!((write.try_recv(), again.try_recv()), (Err(TryRecvError::Empty), Err(TryRecvError::Empty)));
         let next = told(&mut viewport);
         assert_eq!(next[0], json!({"type": "ask", "id": 1, "done": true}));
         assert_eq!(
             (&next[1]["id"], &next[1]["text"]),
-            (&json!(2), &json!("May the assistant read the canvas “plan”?"))
+            (&json!(2), &json!("May the assistant write the file “notes”?"))
         );
 
+        // "Always" for writing is not kept for reading, so the third call still has its question.
+        authority.request(Request::Answer { id: 2, answer: "always".into() });
+        assert_eq!(write.try_recv(), Ok(Verdict::Yes));
+        assert_eq!(again.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(authority.authorize(Operation::ReadFile, "notes"), Decision::Ask);
+        assert_eq!(told(&mut viewport).last().unwrap()["id"], 3);
+
         // A question stays as long as somebody waits for its answer, and leaves when nobody does.
-        let unseen = authority.ask(Operation::ReadCanvas, "notes");
+        let unseen = authority.ask(Operation::Run, "ls");
         authority.withdraw();
         assert!(told(&mut viewport).is_empty());
-        drop(other);
+        drop(again);
         authority.withdraw();
         let next = told(&mut viewport);
-        assert_eq!(next[0], json!({"type": "ask", "id": 2, "done": true}));
-        assert_eq!(next[1]["id"], 3);
+        assert_eq!(next[0], json!({"type": "ask", "id": 3, "done": true}));
+        assert_eq!(next[1]["id"], 4);
+        // An answer that comes when the asker has let go, but before anyone took the question back, counts for nothing.
         drop(unseen);
-        authority.withdraw();
-        assert_eq!(told(&mut viewport), [json!({"type": "ask", "id": 3, "done": true})]);
-        assert_eq!(authority.authorize(Operation::ReadCanvas, "plan"), Decision::Ask);
-        assert_eq!(authority.greeting().len(), 1);
+        authority.request(Request::Answer { id: 4, answer: "always".into() });
+        assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Ask);
+        assert_eq!(told(&mut viewport), [json!({"type": "ask", "id": 4, "done": true})]);
+        assert_eq!(authority.greeting().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn stop_ends_every_question_and_a_later_answer_does_nothing() {
+        let (authority, mut viewport) = fresh();
+        authority.set(Kind::Shell, Decision::Ask);
+        let (mut one, mut other) = (authority.ask(Operation::Run, "ls"), authority.ask(Operation::Run, "pwd"));
+        told(&mut viewport);
+        authority.stop();
+        assert_eq!((one.try_recv(), other.try_recv()), (Ok(Verdict::Stopped), Ok(Verdict::Stopped)));
+        assert_eq!(told(&mut viewport), [json!({"type": "ask", "id": 1, "done": true})]);
+        authority.request(Request::Answer { id: 1, answer: "always".into() });
+        authority.request(Request::Answer { id: 2, answer: "always".into() });
+        assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Ask);
+        assert_eq!(authority.authorize(Operation::Run, "pwd"), Decision::Ask);
     }
 
     #[tokio::test]
@@ -811,42 +1033,67 @@ mod tests {
         authority.set(Kind::Canvases, Decision::Ask);
         let answered = authority.ask(Operation::ReadCanvas, "budget");
         authority.request(Request::Grant { kind: Kind::Canvases, level: Decision::Deny });
-        assert_eq!(answered.await, Ok(false));
+        // Not with a yes or a no: whoever asked has to go by what the policy says now.
+        assert_eq!(answered.await, Ok(Verdict::Policy));
+        assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Deny);
         // And what is denied is never asked.
-        assert_eq!(authority.ask(Operation::ReadCanvas, "budget").await, Ok(false));
-        assert_eq!(authority.ask(Operation::Run, "ls").await, Ok(false));
-        assert_eq!(authority.greeting().len(), 1);
+        assert_eq!(authority.ask(Operation::ReadCanvas, "budget").await, Ok(Verdict::Policy));
+        assert_eq!(authority.ask(Operation::Run, "ls").await, Ok(Verdict::Policy));
+        assert_eq!(authority.greeting().len(), 2);
     }
 
     #[tokio::test]
     async fn words_answer_only_a_question_that_has_been_there_for_a_moment() {
         let (authority, _viewport) = fresh();
         // Without a question, "yes" is for the assistant.
-        assert!(!authority.hears_at("yes", later()));
+        assert!(!yes("yes", &authority, later()));
         authority.set(Kind::Paint, Decision::Ask);
         let mut answered = authority.ask(Operation::Paint, "");
         // Words that were on their way when it appeared may be about something else.
-        assert!(!authority.hears("yes"));
-        assert!(!authority.hears_at("yes", Instant::now() + SETTLED - Duration::from_millis(1)));
-        assert!(!authority.hears_at("yes, and make it red", later()));
+        assert_eq!(authority.hears("yes", false), Heard::Other);
+        assert!(!yes("yes", &authority, Instant::now() + SETTLED - Duration::from_millis(1)));
+        assert!(!yes("yes, and make it red", &authority, later()));
         assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
-        assert!(authority.hears_at("Yes.", later()));
-        assert_eq!(answered.await, Ok(true));
+        assert!(yes("Yes.", &authority, later()));
+        assert_eq!(answered.await, Ok(Verdict::Yes));
         assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Ask);
 
         let answered = authority.ask(Operation::Paint, "");
-        assert!(authority.hears_at("never", later()));
-        assert_eq!(answered.await, Ok(false));
+        assert!(yes("never", &authority, later()));
+        assert_eq!(answered.await, Ok(Verdict::No));
         assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Deny);
     }
 
+    #[tokio::test]
+    async fn while_the_canvas_speaks_a_no_counts_and_a_yes_does_not() {
+        let (authority, mut viewport) = fresh();
+        authority.set(Kind::Paint, Decision::Ask);
+        let mut answered = authority.ask(Operation::Paint, "");
+        told(&mut viewport);
+        // It may be the canvas's own voice. The words are kept from the assistant, and the person is told.
+        for words in ["yes", "always"] {
+            assert_eq!(authority.hears_at(words, true, later()), Heard::Unsure);
+            assert_eq!(told(&mut viewport)[0]["type"], "problem");
+        }
+        assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
+        // Other words are for the assistant, as ever.
+        assert_eq!(authority.hears_at("make it red", true, later()), Heard::Other);
+        // A no is safe whoever says it, but then "never" is not kept.
+        assert_eq!(authority.hears_at("never", true, later()), Heard::Taken);
+        assert_eq!(answered.await, Ok(Verdict::No));
+        assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Ask);
+    }
+
     #[test]
-    fn a_question_holds_one_short_clean_line() {
+    fn a_question_shows_all_of_what_it_is_about() {
         assert_eq!(Operation::Paint.question(""), "May the assistant paint on the canvas?");
-        assert_eq!(Operation::Run.question("ls\n\u{1b}[2J -la\t"), "May the assistant run “ls[2J -la”?");
-        let long = Operation::Fetch.question(&"x".repeat(500));
-        assert_eq!(long.chars().count(), "May the assistant fetch “”?".chars().count() + LONGEST);
-        assert!(long.ends_with("x…”?"));
+        // Nothing is left out: what would not show has a mark in its place.
+        assert_eq!(
+            Operation::Run.question("ls\nrm x\u{1b}[2J\t"),
+            "May the assistant run “ls⏎rm x\u{fffd}[2J\u{fffd}”?"
+        );
+        let long = format!("git status {}; rm -rf x", " ".repeat(LONGEST - 22));
+        assert!(Operation::Run.question(&long).ends_with("; rm -rf x”?"));
     }
 
     #[test]

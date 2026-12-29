@@ -37,7 +37,8 @@ usage: gruve-canvas [options]
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
   --grant KIND=LEVEL   what the assistant may do: allow, ask or deny for paint, canvases, external, shell and messages
-                       (default: it paints on this canvas and nothing else). Kept beside the canvas file
+                       (default: it paints on this canvas and nothing else). Kept in
+                       $XDG_CONFIG_HOME/gruve/canvas-permissions.json, and nowhere with --no-file
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
 ";
@@ -96,13 +97,20 @@ fn data_dir() -> Option<PathBuf> {
     set("XDG_DATA_HOME").or_else(|| Some(set("HOME")?.join(".local/share")))
 }
 
+/// Where programs keep this person's settings.
+fn config_dir() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("XDG_CONFIG_HOME").or_else(|| Some(set("HOME")?.join(".config")))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let Some(options) = options(std::env::args().skip(1))? else {
         print!("{USAGE}");
         return Ok(());
     };
-    let permissions = options.file.as_ref().map(|file| file.with_file_name("canvas-permissions.json"));
+    // Before the canvas is opened, so that a canvas file that is in the way of the policy is not even read.
+    let permissions = permissions::place(options.file.as_deref(), config_dir())?;
     let hub = Arc::new(hub::Hub::open(options.file)?);
     let authority = Authority::open(permissions, hub.clone());
     options.grants.into_iter().for_each(|(kind, level)| authority.set(kind, level));

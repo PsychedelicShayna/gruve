@@ -29,10 +29,11 @@ impl Actor {
     /// Gets ready the way NeoPi does.
     async fn greet(&mut self) {
         self.send(json!({"type": "ready"})).await;
-        for expected in ["set_host_tools", "set_event_filter"] {
+        for expected in ["set_host_tools", "get_state", "set_event_filter"] {
             let command = self.receive().await;
             assert_eq!(command["type"], expected);
-            self.send(json!({"type": "response", "id": command["id"], "success": true})).await;
+            self.send(json!({"type": "response", "id": command["id"], "success": true, "data": {"dumpTools": []}}))
+                .await;
         }
     }
 
@@ -235,11 +236,10 @@ async fn an_assistant_that_cannot_be_written_to_is_lost_at_once() {
     let assistant = Assistant::with(hub, None, connect);
     let mut hears = BufReader::new(hears).lines();
     says.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
-    for id in ["tools", "events"] {
+    for id in ["tools", "state", "events"] {
         hears.next_line().await.unwrap();
-        says.write_all(format!("{{\"type\":\"response\",\"id\":\"{id}\",\"success\":true}}\n").as_bytes())
-            .await
-            .unwrap();
+        let response = json!({"type": "response", "id": id, "success": true, "data": {"dumpTools": []}});
+        says.write_all(format!("{response}\n").as_bytes()).await.unwrap();
     }
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
     // It still could say something, but nothing reaches it any more.
@@ -1272,6 +1272,11 @@ impl Actor {
         self.send(json!({"type": "ready"})).await;
         let tools = self.receive().await;
         self.send(json!({"type": "response", "id": tools["id"], "success": true})).await;
+        let state = self.receive().await;
+        assert_eq!((&state["type"], &state["includeDump"]), (&json!("get_state"), &json!(true)));
+        // As NeoPi answers it: the tools of the canvas are among those it has.
+        let has: Vec<_> = names(&tools).into_iter().map(|name| json!({"name": name})).collect();
+        self.send(json!({"type": "response", "id": state["id"], "success": true, "data": {"dumpTools": has}})).await;
         let events = self.receive().await;
         assert_eq!(events["type"], "set_event_filter");
         self.send(json!({"type": "response", "id": events["id"], "success": true})).await;
@@ -1288,6 +1293,17 @@ impl Actor {
         assert_eq!(answer["type"], "host_tool_result", "{answer}");
         let text = |value: &Value| value.as_str().unwrap().to_owned();
         (text(&answer["id"]), text(&answer["result"]["content"][0]["text"]), answer["isError"] == true)
+    }
+
+    /// The answer to a call, past the tools it is offered anew when the policy changes.
+    async fn answer_after_offers(&mut self) -> (String, String, bool) {
+        loop {
+            let frame = self.receive().await;
+            if frame["type"] != "set_host_tools" {
+                let text = |value: &Value| value.as_str().unwrap().to_owned();
+                return (text(&frame["id"]), text(&frame["result"]["content"][0]["text"]), frame["isError"] == true);
+            }
+        }
     }
 
     /// Nothing more was sent. Whatever the canvas does about what came before has been done when it answers this.
@@ -1435,7 +1451,7 @@ async fn words_that_answer_the_question_do_not_reach_the_assistant() {
 }
 
 #[tokio::test]
-async fn words_do_not_answer_while_the_canvas_is_speaking() {
+async fn while_the_canvas_speaks_a_yes_is_not_counted_and_a_no_is() {
     let hub = Arc::new(Hub::open(None).unwrap());
     let authority = Authority::quick(hub.clone());
     authority.set(Kind::Paint, Decision::Ask);
@@ -1454,10 +1470,92 @@ async fn words_do_not_answer_while_the_canvas_is_speaking() {
     actor.call("one", "canvas_paint", paint("one")).await;
     see(&mut viewport, "ask").await;
     assert!(voice.busy());
-    // A microphone could have heard the canvas say it.
+    // A microphone could have heard the canvas say it. The person is told, and the assistant is not bothered.
     assistant.say(say("yes"));
-    assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: yes"));
+    assert!(see(&mut viewport, "problem").await["text"].as_str().unwrap().contains("not counted"));
+    actor.nothing_but_a_look().await;
     assert_eq!(notes(&hub), 0);
+    // A no is safe, whoever said it.
+    assistant.say(say("no"));
+    let (id, text, is_error) = actor.answer().await;
+    assert_eq!((id.as_str(), text.as_str(), is_error), ("one", DECLINED, true));
+    assert_eq!(notes(&hub), 0);
+}
+
+#[tokio::test]
+async fn a_yes_is_for_one_call_and_does_not_outlive_a_no_set_since() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[(Kind::Paint, Decision::Ask)]).await;
+    assistant.say(say("draw"));
+    actor.receive().await;
+    let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
+
+    // Two calls that are alike in everything the policy knows: each has its own question.
+    actor.call("one", "canvas_paint", paint("one")).await;
+    actor.call("two", "canvas_paint", paint("two")).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 1);
+    actor.nothing_but_a_look().await;
+    answer(1, "once");
+    assert_eq!(actor.answer().await.0, "one");
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+    assert_eq!(see(&mut viewport, "ask").await["id"], 2);
+    actor.nothing_but_a_look().await;
+    assert_eq!(notes(&hub), 1);
+
+    // Yes, and painting is switched off before the conversation gets to it: the no is the later word.
+    answer(2, "once");
+    authority.set(Kind::Paint, Decision::Deny);
+    let (id, text, is_error) = actor.answer_after_offers().await;
+    assert!(id == "two" && is_error && text.starts_with("Not allowed: the person has not granted paint."), "{text}");
+    assert_eq!(notes(&hub), 1);
+
+    // Allowed for a blink and denied again while a call waits: nobody said yes, so it is not painted.
+    authority.set(Kind::Paint, Decision::Ask);
+    actor.call("three", "canvas_paint", paint("three")).await;
+    while see(&mut viewport, "ask").await["id"] != 3 {}
+    authority.set(Kind::Paint, Decision::Allow);
+    authority.set(Kind::Paint, Decision::Deny);
+    let (id, text, is_error) = actor.answer_after_offers().await;
+    assert!(id == "three" && is_error && text.starts_with("Not allowed"), "{text}");
+    assert_eq!(notes(&hub), 1);
+}
+
+#[tokio::test]
+async fn a_draft_leaves_when_painting_is_no_longer_simply_allowed() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[]).await;
+    assistant.say(say("draw"));
+    actor.receive().await;
+    actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
+    actor.update(0, json!({"type": "toolcall_delta", "delta": &EDITS[..EDITS.len() - 30]})).await;
+    while see(&mut viewport, "stage").await["shown"].as_array().unwrap().is_empty() {}
+    authority.set(Kind::Paint, Decision::Ask);
+    while !see(&mut viewport, "stage").await["shown"].as_array().unwrap().is_empty() {}
+    // What it goes on writing does not show either.
+    actor.update(0, json!({"type": "toolcall_delta", "delta": &EDITS[EDITS.len() - 30..EDITS.len() - 2]})).await;
+    actor.nothing_but_a_look().await;
+    while let Ok(message) = viewport.try_recv() {
+        let message: Value = serde_json::from_str(&message).unwrap();
+        assert!(message["type"] != "stage" || message["shown"].as_array().unwrap().is_empty(), "{message}");
+    }
+    assert!(hub.stage().surfaces.is_empty());
+}
+
+#[tokio::test]
+async fn an_assistant_with_tools_of_its_own_is_not_talked_to() {
+    for has in [json!({"dumpTools": [{"name": "canvas_paint"}, {"name": "bash"}]}), json!({})] {
+        let (hub, assistant, mut actor, mut viewport) = start();
+        actor.send(json!({"type": "ready"})).await;
+        let tools = actor.receive().await;
+        actor.send(json!({"type": "response", "id": tools["id"], "success": true})).await;
+        let state = actor.receive().await;
+        actor.send(json!({"type": "response", "id": state["id"], "success": true, "data": has})).await;
+        let problem = see(&mut viewport, "problem").await["text"].as_str().unwrap().to_owned();
+        assert!(problem.contains("could not start"), "{problem}");
+        assert_eq!(problem.contains("(bash)"), has["dumpTools"].is_array(), "{problem}");
+        // Words are given back and never reach it.
+        assistant.say(say("hello"));
+        assert_eq!(see(&mut viewport, "unsaid").await["text"], "hello");
+        assert!(hub.stage().surfaces.is_empty());
+    }
 }
 
 #[tokio::test]

@@ -268,7 +268,11 @@ async fn talk(
                 change = changes.recv() => match change {
                     Ok(message) => next.push(message),
                     // Every picture is a whole one, so a slow viewport can skip to the present.
-                    Err(RecvError::Lagged(_)) => (next, changes) = app.hub.watch(),
+                    // A question is not a picture: it is told again as it is now, so that none is missed or left over.
+                    Err(RecvError::Lagged(_)) => {
+                        (next, changes) = app.hub.watch();
+                        next.extend(app.authority.greeting());
+                    }
                     Err(RecvError::Closed) => return,
                 },
                 Some(message) = own.recv() => next.push(message),
@@ -399,7 +403,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_answers_the_question_and_changes_the_policy_only_in_the_words_the_server_knows() {
-        use crate::permissions::{Decision, Kind, Operation};
+        use crate::permissions::{Decision, Kind, Operation, Verdict};
         let (app, (page, _own)) = (app(), Page::new());
         let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
         let read = || app.authority.authorize(Operation::ReadCanvas, "budget");
@@ -411,14 +415,22 @@ mod tests {
         for (id, answer, allowed) in [(1, "yes", false), (2, "ALWAYS", false), (3, "once", true)] {
             let answered = app.authority.ask(Operation::ReadCanvas, "budget");
             send(json!({"type": "permit", "do": "answer", "id": id, "answer": answer})).unwrap();
-            assert_eq!(answered.await, Ok(allowed), "{answer}");
+            let verdict = if allowed { Verdict::Yes } else { Verdict::No };
+            assert_eq!(answered.await, Ok(verdict), "{answer}");
             assert_eq!(read(), Decision::Ask, "{answer}");
         }
         let answered = app.authority.ask(Operation::ReadCanvas, "budget");
         send(json!({"type": "permit", "do": "answer", "id": 4, "answer": "always"})).unwrap();
-        assert_eq!((answered.await, read()), (Ok(true), Decision::Allow));
-        send(json!({"type": "permit", "do": "forget", "kind": "canvases", "resource": "budget"})).unwrap();
+        assert_eq!((answered.await, read()), (Ok(Verdict::Yes), Decision::Allow));
+        send(json!({"type": "permit", "do": "forget", "operation": "open_canvas", "resource": "budget"})).unwrap();
+        assert_eq!(read(), Decision::Allow);
+        send(json!({"type": "permit", "do": "forget", "operation": "read_canvas", "resource": "budget"})).unwrap();
         assert_eq!(read(), Decision::Ask);
+        send(json!({"type": "permit", "do": "forget", "operation": "everything", "resource": "budget"})).unwrap_err();
+        send(json!({"type": "permit", "do": "grant", "kind": "shell", "level": "allow"})).unwrap();
+        send(json!({"type": "permit", "do": "reset"})).unwrap();
+        assert_eq!(app.authority.authorize(Operation::Run, "ls"), Decision::Deny);
+        send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "ask"})).unwrap();
 
         // A level that is not known is a no, and a kind that is not known changes nothing.
         send(json!({"type": "permit", "do": "grant", "kind": "canvases", "level": "everything"})).unwrap();
