@@ -38,6 +38,8 @@ pub struct Library {
     listed: Mutex<Vec<String>>,
     /// Someone has opened or made a document since the start, so nobody needs to be asked which one they want.
     chosen: AtomicBool,
+    /// groups: the experiment with groups of canvases is on for this run (`--groups`).
+    grouped: bool,
 }
 
 /// A document that is ready to be shown. Whatever can go wrong with opening one has happened before this exists.
@@ -148,6 +150,7 @@ impl Library {
             _lock: lock,
             listed: Mutex::default(),
             chosen: AtomicBool::new(false),
+            grouped: false,
         })
     }
 
@@ -156,11 +159,42 @@ impl Library {
         Self { named, ..self }
     }
 
-    fn folder(&self) -> Option<PathBuf> {
+    /// groups: switches the experiment with groups of canvases on or off. It is off unless this says otherwise.
+    pub fn grouped(self, grouped: bool) -> Self {
+        Self { grouped, ..self }
+    }
+
+    /// groups: whether that experiment is on.
+    pub(crate) fn is_grouped(&self) -> bool {
+        self.grouped
+    }
+
+    /// groups (tools): a document that is not open, prepared and locked as for opening, to be changed in its file.
+    /// The lock is held for as long as the result lives; the file a person named is locked by the library itself for
+    /// as long as it runs. The open document is refused: the hub changes that one.
+    #[allow(dead_code, reason = "skeleton: the transfer between canvases calls it")]
+    pub(crate) fn closed(&self, hub: &Hub, id: &str) -> Result<Opened, Problem> {
+        if hub.doc().0 == id {
+            return Err(Problem::Busy("it is the canvas that is open here".into()));
+        }
+        self.prepare(id).and_then(|opened| if opened.file.is_some() { Ok(opened) } else { Err(Problem::Unsaved) })
+    }
+
+    /// groups (tools): what is on a document, read without opening or locking it. The open one is as the hub has it.
+    #[allow(dead_code, reason = "skeleton: `canvas_read` calls it")]
+    pub(crate) fn peek(&self, hub: &Hub, id: &str) -> Result<Stage, Problem> {
+        if hub.doc().0 == id {
+            return Ok(hub.stage());
+        }
+        let path = self.path(id).filter(|path| path.exists()).ok_or(Problem::Unknown)?;
+        read(&path).map_err(Problem::Unreadable)
+    }
+
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
         Some(self.main.as_ref()?.parent().unwrap_or(Path::new("")).join("canvases"))
     }
 
-    fn path(&self, id: &str) -> Option<PathBuf> {
+    pub(crate) fn path(&self, id: &str) -> Option<PathBuf> {
         if id == MAIN {
             return self.main.clone();
         }

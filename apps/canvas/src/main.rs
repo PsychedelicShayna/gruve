@@ -5,6 +5,7 @@ mod assistant;
 mod embed;
 mod feeds;
 mod geometry;
+mod groups;
 mod hub;
 mod interact;
 mod laser;
@@ -55,6 +56,8 @@ usage: gruve-canvas [options]
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments, or `off`
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
   --feed NAME=PROGRAM  an experiment: show the messages that PROGRAM prints as the feed NAME (feeds/README.md)
+  --groups             an experiment: named groups of canvases in Home and the switcher, and tools for the assistant
+                       to read other canvases and carry things between them (needs the grant for canvases)
 
 The page's settings show all of these. What is changed there for the next start is kept in
 $XDG_CONFIG_HOME/gruve/canvas-settings.json, and an option given here comes before it for this run.
@@ -147,6 +150,7 @@ async fn main() -> anyhow::Result<()> {
     // chats (store): a feed is no setting. It is given when the canvas starts, and is neither shown nor kept.
     let (sources, mut args) = feeds::arguments(std::env::args().skip(1))?;
     let grants = grants(&mut args)?;
+    let grouped = groups::flag(&mut args); // groups (store): the switch of the experiment
     let Some(mut given) = options(args.into_iter())? else {
         print!("{USAGE}");
         return Ok(());
@@ -162,7 +166,7 @@ async fn main() -> anyhow::Result<()> {
     let kept = file.as_ref().and_then(|_| settings::default_path());
     // Before the canvas is opened, so that a canvas file that is in the way of the policy is not even read.
     let permissions = permissions::place(file.as_deref(), config_dir())?;
-    let library = Arc::new(library::Library::beside(file)?.named(named));
+    let library = Arc::new(library::Library::beside(file)?.named(named).grouped(grouped));
     // The file that was named, or else the canvas that was changed last. Home offers the others.
     let opened = library.resume()?;
     let hub = Arc::new(hub::Hub::with(library, opened));
