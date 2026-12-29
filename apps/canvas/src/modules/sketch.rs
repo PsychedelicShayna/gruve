@@ -162,7 +162,10 @@ impl Module for Sketch {
                 vec![json!({"op": "set", "id": id, "at": to})]
             }
             Gesture::Resize(size) if sized(thing) => {
-                vec![json!({"op": "set", "id": id, "size": size.map(|side| side.round().clamp(SMALLEST, LARGEST))})]
+                // A side that is already thinner than a pointer may make one, such as a line of a plan, may stay so.
+                let now = extent(thing).0.map(f32::round);
+                let size = [0, 1].map(|i| size[i].round().clamp(SMALLEST.min(now[i]), LARGEST));
+                vec![super::sized(thing, now, size)]
             }
             Gesture::Resize(_) => vec![],
         }
@@ -926,6 +929,19 @@ mod tests {
         assert_eq!(thing(&after, "roof"), thing(&before, "roof"));
         let area = node(&after, "house").area;
         assert_eq!([area.w, area.h], [410.0, 28.0]);
+        // A thin side stays thin while the other is pulled, and back at its size a shape is what it was.
+        let wall = json!({"kind": "box", "id": "wall", "at": [0, 900], "size": [600, 10]});
+        let plain = json!({"kind": "box", "id": "plain", "text": "shed", "at": [0, 1200]});
+        let stage = before.apply(&[wall, plain]).unwrap().stage;
+        let surface = stage.current().unwrap();
+        let edits = Sketch.gesture(surface, "wall", Gesture::Resize([700.0, 10.0]));
+        assert_eq!(edits, [json!({"op": "set", "id": "wall", "size": [700.0, 10.0]})]);
+        let edits = Sketch.gesture(surface, "wall", Gesture::Resize([600.0, 4.0]));
+        assert!(stage.apply(&edits).unwrap().stage.looks_like(&stage));
+        assert_eq!(stage.apply(&edits).unwrap().stage.current().unwrap().thing("wall"), surface.thing("wall"));
+        let edits = Sketch.gesture(surface, "plain", Gesture::Resize(extent(surface.thing("plain").unwrap()).0));
+        assert_eq!(stage.apply(&edits).unwrap().stage.current().unwrap().thing("plain"), surface.thing("plain"));
+        let surface = before.current().unwrap();
         // Words, drawn lines and arrows are as big as what they say.
         for id in ["roof", "name", "a"] {
             assert!(Sketch.gesture(surface, id, Gesture::Resize([200.0, 200.0])).is_empty(), "{id}");

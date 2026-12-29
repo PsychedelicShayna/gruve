@@ -178,8 +178,7 @@ impl Module for Board {
                 from.map(|from| self.carry(surface, id, [to[0] - from[0], to[1] - from[1]])).unwrap_or_default()
             }
             Gesture::Resize(size) if thing.kind == embed::KIND.name => {
-                let size = embed::size_within(size).map(f32::round);
-                vec![json!({"op": "set", "id": id, "size": size})]
+                vec![super::sized(thing, embed::size(thing), embed::size_within(size).map(f32::round))]
             }
             Gesture::Resize(_) => vec![],
         }
@@ -1445,5 +1444,8 @@ mod tests {
         let (was, now) = (rect(&before, "e"), rect(&after, "e"));
         assert_eq!([now.w, now.h], [801.0, 140.0]);
         assert_eq!(now.center(), was.center());
+        // Pulled out and back to the size it has, it is what it was: no size is written where none was.
+        let back = Board.gesture(surface, "e", Gesture::Resize([was.w, was.h]));
+        assert_eq!(before.apply(&back).unwrap().stage.current().unwrap().thing("e"), surface.thing("e"));
     }
 }

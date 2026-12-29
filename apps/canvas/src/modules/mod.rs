@@ -104,6 +104,13 @@ pub trait Module: Sync {
     }
 }
 
+/// The edit that makes a thing, which is `now` this big, as big as `size`. Back at the size it has, it keeps what was
+/// written about its size, or that nothing was, so that a pull out and back changes nothing.
+pub fn sized(thing: &Thing, now: [f32; 2], size: [f32; 2]) -> Value {
+    let size = if size == now { thing.props.get("size").cloned().unwrap_or(Value::Null) } else { json!(size) };
+    json!({"op": "set", "id": thing.id, "size": size})
+}
+
 pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban, &sketch::Sketch, &space::InSpace];
 
 pub fn find(name: &str) -> Option<&'static dyn Module> {
