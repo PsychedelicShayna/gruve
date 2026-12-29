@@ -448,7 +448,23 @@ const STYLE = `
 #export p { padding: 10px 12px 0; color: var(--soft); font-size: 14px; }
 `;
 
-let sheet = null;
+const LAYER = 20;
+let sheet = null, said = '', pause = null;
+
+/**
+ * The choice that was typed while the choice was open: its number, or what stands beside it. Dictation types a letter
+ * every few milliseconds, so "4K" arrives as a 4 and a K, and means the picture in 4K and not the fourth choice.
+ */
+export function picked(text) {
+  const word = text.toLowerCase().replace(/[\s.,!]/g, '');
+  return (/^\d$/.test(word) ? CHOICES[Number(word) - 1] : CHOICES.find(({ detail }) => detail.toLowerCase() === word)) ?? null;
+}
+
+function settle() {
+  const choice = picked(said);
+  close();
+  if (choice) exportCanvas(choice.options);
+}
 
 /** The choice of what to export. Each one is a large button, a number to press, and words to say. */
 function choose() {
@@ -468,6 +484,8 @@ function choose() {
   box.append(make('p', 'Press a number, or say “export 4K”.'));
   sheet = make('div', '', { id: 'export' });
   sheet.setAttribute('role', 'dialog');
+  // Where it is among the things that lie over the canvas: Escape closes the topmost one only.
+  sheet.dataset.layer = LAYER;
   sheet.setAttribute('aria-label', 'Export');
   sheet.append(box);
   sheet.addEventListener('mousedown', event => event.preventDefault());
@@ -478,24 +496,41 @@ function choose() {
 }
 
 function close() {
+  clearTimeout(pause);
+  [said, pause] = ['', null];
   sheet?.remove();
   sheet = null;
 }
 
 function key(event) {
-  if (sheet) {
-    const choice = CHOICES[Number(event.key) - 1];
-    // Any other key is for the words, and the choice makes way for them.
-    if (['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return;
-    close();
-    if (event.key !== 'Escape' && !choice) return;
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'e') {
+    // The browser has a use of its own for these keys, which takes the keyboard away. Held down they come again and
+    // again, and that is still one press.
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (choice) exportCanvas(choice.options);
-  } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'e' && !event.repeat) {
-    event.preventDefault();
-    choose();
+    if (!event.repeat) choose();
+    return;
   }
+  if (!sheet || ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return;
+  // Something that lies over the choice gets the keys first.
+  if ([...document.querySelectorAll('[data-layer]')].some(above => Number(above.dataset.layer) > LAYER)) return;
+  // A key chooses only from the empty field of the words, never while something is written there or elsewhere.
+  const words = document.getElementById('words'), free = document.activeElement === words && !words.value;
+  const typed = free && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing;
+  if (typed && (said || /\d/.test(event.key))) {
+    // A number chooses, once it is clear that nothing follows it: see `picked`.
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    said += event.key;
+    clearTimeout(pause);
+    pause = setTimeout(settle, 160);
+    return;
+  }
+  // Any other key is for the words, and the choice makes way for them.
+  close();
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
 }
 
 // A window that nobody looks at saves no file when another one is told to export.

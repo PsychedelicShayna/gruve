@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
 const { setTheme } = await import('./palette.js');
-const { SIZES, extent, layout, render, room } = await import('./export.js');
+const { SIZES, extent, layout, picked, render, room } = await import('./export.js');
 setTheme('dark');
 
 const words = (text, more = {}) => ({ shape: 'text', at: [-60, -10], lines: [text], size: 16, leading: 1.3, weight: 500, font: 'body', fill: 'ink', align: 'left', ...more });
@@ -252,4 +252,12 @@ test('the room of a scene in space is the room of the bodies that are in it', ()
   expect(room({ nodes: [body('a', [0, 1, 0])], space: { spots: [] } })).toEqual({ low: [-0.5, 0, -0.5], high: [0.5, 2, 0.5] });
   expect(room({ nodes: [body('a', [0, 1, 0]), tube], space: { spots: [] } })).toEqual({ low: [-0.5, -0.25, -0.5], high: [4.25, 2, 0.5] });
   expect(room({ nodes: [], space: { spots: [] } })).toEqual({ low: [-1, -1, -1], high: [1, 1, 1] });
+});
+
+test('while the choice is open a number chooses, and so does what stands beside it', () => {
+  const what = text => picked(text)?.what;
+  expect(['1', '4', '5'].map(what)).toEqual(['export-1080p', 'export-html', 'export-svg']);
+  // Dictated letter by letter, the label of a choice begins with the number of another one.
+  expect(['4K ', '4k.', '2K', '1080p ', '4 K'].map(what)).toEqual(['export-4k', 'export-4k', 'export-2k', 'export-1080p', 'export-4k']);
+  expect(['9', '42', '4x'].map(what)).toEqual([undefined, undefined, undefined]);
 });
