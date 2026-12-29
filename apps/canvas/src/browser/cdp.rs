@@ -218,6 +218,7 @@ impl Tab {
         self.session.ask(Some(&self.id), method, params, patience).await
     }
 
+    #[cfg(test)]
     pub fn id(&self) -> &str {
         &self.id
     }

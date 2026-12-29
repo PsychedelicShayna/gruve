@@ -12,9 +12,6 @@
 //! The parts: `cdp`, `launch`, `door` and `tile` are the spine. `hands` is using the page, `keep` and `life` keep it on
 //! its way and look after the browser program, `cover` and `words` hide it and listen for what is said about it.
 
-// skeleton: the shapes are agreed before the parts that use them exist. This goes when the parts are in.
-#![allow(dead_code)]
-
 pub mod cdp;
 pub mod cover;
 pub mod door;
@@ -136,8 +133,6 @@ pub enum Refusal {
     Unlisted(String),
     /// The browser could not do it, or is gone.
     Browser(String),
-    /// A part that is not built yet. skeleton
-    NotYet(&'static str),
 }
 
 impl fmt::Display for Refusal {
@@ -153,7 +148,6 @@ impl fmt::Display for Refusal {
             Refusal::Stale => write!(f, "The page has changed since."),
             Refusal::Unlisted(origin) => write!(f, "The page may not go to {origin}."),
             Refusal::Browser(why) => write!(f, "The page could not be shown: {why}."),
-            Refusal::NotYet(what) => write!(f, "Not built yet: {what}."),
         }
     }
 }
