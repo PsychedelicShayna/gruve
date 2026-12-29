@@ -207,20 +207,37 @@ test('Escape and a word take back what waits, and nothing more', () => {
   expect(sent).toHaveLength(2);
 });
 
-test('dictated words wait while a stroke is drawn, and the stroke ends where it was released', () => {
-  const { laser, sent, tools, state } = page();
-  laser.linger = () => state.lingered = (state.lingered ?? 0) + 1;
+test('dictated words are held from the press to the release, and the stroke ends where it was released', () => {
+  const { laser, sent, tools } = page();
+  const held = [];
+  laser.hold = on => held.push([on, sent.length]);
   laser.turn(true);
   const at = (x, y) => ({ clientX: x, clientY: y, pointerId: 1, button: 0 });
   tools.down(at(400, 200));
-  expect(state.lingered).toBe(1);
   tools.move(at(440, 200));
-  expect(state.lingered).toBe(2);
-  // A quick hand: no move was seen between there and the release.
+  expect(held).toEqual([[true, 0]]);
+  // A quick hand: no move was seen between there and the release. The words are let go after the stroke was sent.
   tools.up(at(520, 200));
-  expect(state.lingered).toBe(3);
+  expect(held).toEqual([[true, 0], [false, 1]]);
   expect(sent[0].points).toHaveLength(3);
   expect(sent[0].points[2][0] - sent[0].points[1][0]).toBeCloseTo(2 * (sent[0].points[1][0] - sent[0].points[0][0]));
+  // A stroke that is cut short lets them go as well.
+  tools.down(at(400, 200));
+  tools.cancel(at(400, 200));
+  expect(held.slice(2)).toEqual([[true, 1], [false, 1]]);
+});
+
+test('a drag that was only seen at its press and its release is a line', () => {
+  const { sent, tools, laser } = page();
+  laser.turn(true);
+  const at = (x, y) => ({ clientX: x, clientY: y, pointerId: 1, button: 0 });
+  tools.down(at(400, 200));
+  tools.up(at(500, 200));
+  expect(sent[0].points).toEqual([[100, 50], [150, 50]]);
+  // A hand that only trembles still makes a point.
+  tools.down(at(400, 200));
+  tools.up(at(403, 200));
+  expect(sent[1].points).toEqual([[100, 50]]);
 });
 
 test('a stroke the server refused goes out, and with reduced motion it cools in one step', () => {

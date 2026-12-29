@@ -219,7 +219,7 @@ Object.assign(tools, {
 });
 tools.register('move', moveTool({ send, point: held => point(held), cursor, wake }));
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
-laser.start({ tools, send, say: notice, wake, cursor, linger: () => talk.linger(), still: () => still.matches, view: id => views.get(id) });
+laser.start({ tools, send, say: notice, wake, cursor, hold: on => talk.hold(on), still: () => still.matches, view: id => views.get(id) });
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
 canvas.addEventListener('mousedown', event => event.preventDefault());

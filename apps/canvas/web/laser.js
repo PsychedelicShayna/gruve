@@ -5,6 +5,7 @@
 //
 // Every drag has another colour, so that "the green one" and "the pink one" can be told apart in speech.
 import { color, css } from './palette.js';
+import { THRESHOLD } from './tools.js';
 
 /** The colours of the strokes, in the order they are given. The server knows how a person calls each. */
 export const COLOURS = ['leaf', 'rose', 'amber', 'sky', 'coral', 'violet'];
@@ -52,11 +53,11 @@ export class Laser {
   /**
    * `tools` is the seam for pointer tools, `send(message)` tells the server, `say(text, ms)` shows a short note,
    * `wake()` asks for a new picture, `cursor(name, on)` shows what the pointer does, and `view(id)` finds the view of a
-   * surface. `linger()` holds back dictated words while the person is still drawing, and `still()` tells whether
+   * surface. `hold(on)` keeps dictated words from being sent while a stroke is drawn, and `still()` tells whether
    * nothing should move. The rest is for tests: `now()` is the clock, `later` waits.
    */
-  start({ tools, send, say = () => {}, wake = () => {}, cursor = () => {}, linger = () => {}, view, now = () => performance.now(), still = () => false, later = (run, after) => setTimeout(run, after) }) {
-    Object.assign(this, { tools, send, say, wake, cursor, linger, view, now, still, later });
+  start({ tools, send, say = () => {}, wake = () => {}, cursor = () => {}, hold = () => {}, view, now = () => performance.now(), still = () => false, later = (run, after) => setTimeout(run, after) }) {
+    Object.assign(this, { tools, send, say, wake, cursor, hold, view, now, still, later });
     tools.register('laser', this.tool());
     globalThis.addEventListener?.('keydown', event => this.key(event));
     return this;
@@ -104,8 +105,8 @@ export class Laser {
         const level = flat(view);
         this.held = gesture.data = { view, flat: level, color: this.pick(), points: [this.place(view, screen, world)], at: screen, met: [] };
         if (!level && node?.thing) this.held.met.push(node.thing);
-        // Words that were dictated just before wait for the stroke they are about.
-        this.linger();
+        // Words that were dictated just before wait for the stroke they are about, however long it takes.
+        this.hold(true);
         this.wake();
       },
       move: ({ screen, world, node }, { data }) => {
@@ -115,22 +116,27 @@ export class Laser {
         if (Math.hypot(screen[0] - data.at[0], screen[1] - data.at[1]) < 2) return;
         data.points.push(this.place(data.view, screen, world));
         data.at = screen;
-        this.linger();
         this.wake();
       },
-      up: (point, { data, moved }) => {
+      up: (point, { data, moved, start }) => {
         if (!data.view) return;
         this.held = null;
-        // A quick hand is released past the last place it was seen at, and that is where the stroke ends.
-        if (moved && point?.screen && Math.hypot(point.screen[0] - data.at[0], point.screen[1] - data.at[1]) >= 2) {
+        const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+        // A quick hand is released past the last place it was seen at, or without having been seen on its way at all.
+        // Where it was released is where the stroke ends.
+        const dragged = moved || Boolean(point?.screen && far(point.screen, start.screen) >= THRESHOLD);
+        if (dragged && point?.screen && far(point.screen, data.at) >= 2) {
           if (!data.flat && point.node?.thing && data.met.at(-1) !== point.node.thing) data.met.push(point.node.thing);
           data.points.push(this.place(data.view, point.screen, point.world));
         }
-        this.linger();
-        this.finish(data, moved);
+        try { this.finish(data, dragged); } finally { this.hold(false); }
       },
       // A stroke that was cut short was not meant.
-      cancel: () => { this.held = null; this.wake(); },
+      cancel: (point, { data }) => {
+        this.held = null;
+        if (data.view) this.hold(false);
+        this.wake();
+      },
     };
   }
 

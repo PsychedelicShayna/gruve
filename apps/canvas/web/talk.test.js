@@ -106,6 +106,30 @@ test('any change to dictated words gives time again', () => {
   expect(sent).toEqual([]);
 });
 
+test('dictated words wait for a gesture to end, however long it takes', () => {
+  type('What is this ');
+  pass(200);
+  talk.hold(true);
+  pass(5000);
+  expect(sent).toEqual([]);
+  // What is dictated in the middle of it waits as well.
+  type('and that ');
+  pass(5000);
+  expect(sent).toEqual([]);
+  talk.hold(false);
+  pass(300);
+  expect(sent).toEqual([]);
+  pass(2000);
+  expect(sent).toEqual(['What is this and that']);
+  // Typed words do not send themselves after a gesture either.
+  words.value = '';
+  talk.hold(true);
+  for (const letter of 'typed ') { type(letter); pass(90); }
+  talk.hold(false);
+  pass(3000);
+  expect(sent).toEqual(['What is this and that']);
+});
+
 test('words light up when they are heard, not when they are written', () => {
   write('Tom is he', { done: false });
   expect([said.textContent, ahead.textContent]).toEqual(['', 'Tom is he']);
