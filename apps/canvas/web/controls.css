@@ -1,10 +1,26 @@
-/* The dock mirrors the microphone on the other side of the words, and stays as quiet as a glyph can be. */
-#dock { position: fixed; left: 26px; bottom: 28px; display: flex; gap: 10px; }
+/* The dock stands in the row of the words, before them, and stays as quiet as a glyph can be. It takes its room from the
+   row, so the words give way to it and it never lies on what is typed. */
+#dock { flex: none; display: flex; align-items: flex-end; gap: 10px; }
 .dock-button { width: 56px; height: 56px; display: grid; place-items: center; border: 0; border-radius: 28px; background: none; color: color-mix(in srgb, var(--soft) 60%, transparent); cursor: pointer; transition: background .25s, color .25s; }
-.dock-button[hidden] { display: none; }
 .dock-button:hover, .dock-button:focus-visible, .dock-button.on { background: var(--panel); color: var(--ink); }
 .dock-button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 .dock-button svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* A button that says how it is stands out from the glyphs: a word beside it, and the rose while something is open or on
+   its way. It swells with the voice of whoever speaks into an open microphone, by less than the gap to the words. */
+.dock-button[data-state] { background: var(--panel); color: var(--soft); font: 500 17px Figtree, sans-serif; }
+.dock-button[data-state]:hover, .dock-button[data-state]:focus-visible { color: var(--ink); }
+.dock-button[data-says] { width: auto; min-width: 56px; padding: 0 19px 0 16px; display: flex; align-items: center; gap: 10px; }
+.dock-button[data-says]::after { content: attr(data-says); }
+/* A button that is not there is not there, whatever it would say: this stands after all that lay it out. */
+.dock-button[hidden], .dock-button[hidden][data-says] { display: none; }
+.dock-button:is([data-state="ringing"], [data-state="live"]), .dock-button:is([data-state="ringing"], [data-state="live"]):is(:hover, :focus-visible) { background: var(--rose); color: var(--canvas); }
+.dock-button[data-state="live"] { box-shadow: 0 0 0 calc(3px + var(--loud, 0) * 8px) color-mix(in srgb, var(--rose) 28%, transparent); }
+.dock-button[data-state="ringing"] { animation: ringing 1.2s ease-in-out infinite alternate; }
+.dock-button[data-state="ended"], .dock-button[data-state="ended"]:is(:hover, :focus-visible) { color: var(--rose); }
+@keyframes ringing { to { opacity: .55; } }
+/* In a narrow window the colour alone says it, and the words keep their room. */
+@media (max-width: 560px) { .dock-button[data-says]:not([hidden]) { width: 56px; padding: 0; display: grid; } .dock-button[data-says]::after { content: none; } }
+@media (prefers-reduced-motion: reduce) { .dock-button[data-state="ringing"] { animation: none; } }
 /* The loudspeaker of the mute button has waves while it can be heard, and a cross while it cannot. */
 .dock-button .mute-none, .dock-button.on .mute-sound { display: none; }
 .dock-button.on .mute-none { display: inline; }

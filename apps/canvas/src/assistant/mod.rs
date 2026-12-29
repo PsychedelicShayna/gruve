@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -249,12 +249,25 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
     let moved = match action {
         Action::Undo => hub.step(true),
         Action::Redo => hub.step(false),
+        // Here and now, or the words that follow would still carry the strokes, and without a page they would stay.
+        Action::Viewport("wipe-laser") => {
+            crate::laser::wipe(hub);
+            true
+        }
         Action::Viewport(what) => {
             // During a live conversation "mute" is meant for that one, whichever window has it, and none changes how it
             // reads aloud. Otherwise this comes before what follows, or a page that has just ended its call would take it
             // for that setting.
             let all = if what == "silent" && hub.talking() { "hang-up" } else { what };
-            hub.tell(json!({"type": "do", "what": all}));
+            // Every window gets its own copy, and those of one browser keep some choices in one place: `at` tells them
+            // that it is the same word, so that a copy that comes late does not count a second time.
+            // Two words can come within one millisecond, and each has to get a time of its own.
+            static LAST: AtomicU64 = AtomicU64::new(0);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+            let earlier =
+                LAST.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| Some(now.max(last + 1))).unwrap_or(now);
+            let at = now.max(earlier + 1);
+            hub.tell(json!({"type": "do", "what": all, "at": at}));
             if what == "silent" {
                 // It also closes a microphone, and that has to come after a call that is still on its way.
                 pages.iter().for_each(|page| page.tell(&json!({"type": "do", "what": "hang-up"})));
@@ -681,6 +694,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
         news.extend(self.hub.sight.news(&stage, view));
+        news.extend(crate::laser::tell(&self.hub, &stage, view));
         for Pointed { surface, id, part } in pointed {
             let thing = stage.surface(surface).and_then(|s| s.thing(id));
             let known = |thing: &&Thing| match part {
@@ -1077,7 +1091,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 }
                 if self.untold.is_some() {
                     // Then this says how everything in view is now, and not only what changed.
-                    self.hub.forget_known();
+                    self.hub.describe_anew();
                 }
                 let context = self.catch_up();
                 match named {

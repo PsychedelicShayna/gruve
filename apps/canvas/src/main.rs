@@ -5,6 +5,8 @@ mod assistant;
 mod embed;
 mod geometry;
 mod hub;
+mod interact;
+mod laser;
 mod library;
 mod modules;
 mod names;

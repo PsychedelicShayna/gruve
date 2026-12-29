@@ -63,6 +63,17 @@ export const talk = {
     if (fuse) burn();
   },
 
+  /**
+   * Keeps dictated words from being sent while the person is in the middle of a gesture, however long it takes. They
+   * get their time again when it is over, so what the gesture was about is sent before them.
+   */
+  gesture(on) {
+    if (on === held) return;
+    held = on;
+    if (on && fuse) burn();
+    else if (!on && pending) burn();
+  },
+
   /** Keeps dictated words from being sent by themselves, as any key in them does. */
   hold() {
     snuff();
@@ -162,7 +173,7 @@ function send() {
 // shows how long that moment is, and any change or key stops it, to correct the words first. Keys such as Shift do not,
 // because dictation programs press them, too.
 const MODIFIERS = ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph'];
-let fuse = 0, burst = [], lastInput = 0, before = '', replaces = false;
+let fuse = 0, held = false, pending = false, burst = [], lastInput = 0, before = '', replaces = false;
 
 /**
  * Whether new words came from a dictation program: all at once, or faster than anyone types, with a space at the end. A
@@ -187,6 +198,8 @@ function dictated({ inputType, data, timeStamp, isComposing }) {
 
 function burn() {
   snuff();
+  // In the middle of a gesture the words only wait.
+  if (held) { pending = true; return; }
   const count = $('words').value.trim().split(/\s+/).length, duration = 500 + Math.min(count * 60, 900);
   $('talk').style.setProperty('--burn', `${duration}ms`);
   // Reading a size makes the browser notice that the animation begins again.
@@ -203,6 +216,7 @@ function snuff(by) {
   if (fuse && by) handlers.snuffed?.(by);
   clearTimeout(fuse);
   fuse = 0;
+  pending = false;
   $('talk').classList.remove('sending');
 }
 
@@ -356,7 +370,8 @@ function wave(time) {
 /** The line in a live conversation: it swings with whoever speaks, and the voice is the colourful one. */
 function both() {
   const { person, voice: other } = live.levels();
-  $('call').style.setProperty('--loud', person.toFixed(2));
+  // Whatever in the row of the words shows how loud the person is takes it from there.
+  $('composer').style.setProperty('--loud', person.toFixed(2));
   if (other > 0.02) return [0.12 + other * 1.1, 2.3, 1];
   if (person > 0.05) return [0.1 + person, 1.5, 0.35];
   return mood[0] > 0.1 ? mood : [0.1, 0.5, 0.35];

@@ -14,6 +14,7 @@ use tokio::sync::broadcast;
 use crate::assets::{self, Assets};
 use crate::assistant::Session;
 use crate::embed;
+use crate::interact;
 use crate::library::{self, Library, Opened};
 use crate::modules::Gesture;
 use crate::names::Names;
@@ -30,6 +31,8 @@ pub struct Hub {
     library: Arc<Library>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// What the person drew with the laser pointer and the assistant has not heard of. No part of the canvas either.
+    pub marks: crate::laser::Marks,
     /// Where pictures are kept, once someone said so. They follow the document that is open.
     pictures: OnceLock<&'static Assets>,
 }
@@ -104,8 +107,8 @@ struct Drag {
     hand: Hand,
     /// Each step starts from here again, so that many small ones end where a big one does.
     from: Stage,
-    /// Its thing had been moved by hand before.
-    again: bool,
+    /// Those of its things that had been moved by hand before.
+    again: Vec<(String, String)>,
 }
 
 /// A call that the assistant writes, as far as it is known. Every edit names its surface.
@@ -168,7 +171,11 @@ impl State {
                 embeds.insert(thing.id.clone(), source.into());
             }
             let scene = embed::scene(stage, s);
-            json!({"id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds})
+            let handles = interact::handles(s);
+            json!({
+                "id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds,
+                "handles": handles,
+            })
         });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
@@ -257,6 +264,7 @@ impl Hub {
             viewports: broadcast::channel(64).0,
             library,
             sight: Default::default(),
+            marks: Default::default(),
             pictures: OnceLock::new(),
         }
     }
@@ -315,6 +323,8 @@ impl Hub {
             pictures.turn_to(state.file.as_deref().map(assets::folder_of));
         }
         self.sight.forget();
+        // What was drawn with the laser pointer was drawn on the canvas that is put away, and is gone with it.
+        crate::laser::wipe(self);
         self.tell_stage(&mut state);
         Ok(())
     }
@@ -493,6 +503,13 @@ impl Hub {
 
     /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
+        self.marks.forget().into_iter().for_each(|again| self.tell(again));
+        self.describe_anew();
+    }
+
+    /// For an assistant that wants everything in view described and has missed nothing: a stroke of the laser pointer
+    /// is something that happened, and it stays told.
+    pub fn describe_anew(&self) {
         self.sight.forget();
         self.state().known = None;
     }
@@ -597,6 +614,19 @@ impl Hub {
 
     /// Applies what a person did with a pointer. While `live`, later steps replace earlier ones in the same undo step.
     pub fn gesture(&self, hand: &Hand, surface: &str, id: &str, gesture: Gesture, live: bool) -> Result<(), String> {
+        self.gesture_with(hand, surface, id, &[], gesture, live)
+    }
+
+    /// The same, for a move that takes the things in `with` along.
+    pub fn gesture_with(
+        &self,
+        hand: &Hand,
+        surface: &str,
+        id: &str,
+        with: &[String],
+        gesture: Gesture,
+        live: bool,
+    ) -> Result<(), String> {
         let mut state = self.state();
         if hand.over.load(Relaxed) {
             return Ok(());
@@ -607,11 +637,15 @@ impl Hub {
             let _ = self.publish(&mut state);
         }
         state.hand = Some(hand.clone());
-        let held = (surface.to_owned(), id.to_owned());
-        let (from, again) =
-            goes_on.map_or_else(|| (state.stage.clone(), state.held.contains(&held)), |drag| (drag.from, drag.again));
+        let (from, again) = goes_on.map_or_else(|| (state.stage.clone(), None), |drag| (drag.from, Some(drag.again)));
+        // Only what really goes along was moved by hand.
+        let along = from.surface(surface).map(|target| interact::along(target, id, with)).unwrap_or_default();
+        let held: Vec<(String, String)> =
+            [id].into_iter().chain(along).map(|id| (surface.to_owned(), id.to_owned())).collect();
+        let again =
+            again.unwrap_or_else(|| held.iter().filter(|one| state.held.contains(one)).cloned().collect::<Vec<_>>());
         let edits = from.surface(surface).ok_or_else(|| "that surface is gone".to_owned()).map(|target| {
-            let mut edits = target.module().gesture(target, id, gesture);
+            let mut edits = interact::edits(target, id, with, gesture);
             edits.iter_mut().for_each(|edit| edit["surface"] = json!(surface));
             edits
         });
@@ -622,9 +656,10 @@ impl Hub {
                 state.names.keep(&applied);
                 state.stage = applied.stage;
                 // Put back to where it was, it has not been moved, whatever moves around it later.
-                state.held.retain(|other| again || *other != held);
-                if !state.held.contains(&held) && !state.stage.looks_like(&from) {
-                    state.held.push(held);
+                state.held.retain(|other| again.contains(other) || !held.contains(other));
+                if !state.stage.looks_like(&from) {
+                    let new: Vec<_> = held.into_iter().filter(|one| !state.held.contains(one)).collect();
+                    state.held.extend(new);
                 }
             }
             Ok(())
@@ -1569,5 +1604,44 @@ mod tests {
         assert!(Hub::open(Some(path.clone())).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn several_things_moved_together_are_one_undo_step_and_all_were_held() {
+        let hub = hub();
+        hub.edit(&[note("s", "b"), note("s", "c"), note("s", "d")]).unwrap();
+        let at = |id: &str| hub.stage().current().unwrap().thing(id).unwrap().pos.unwrap();
+        let start = ["a", "b", "c", "d"].map(at);
+        // A name that means nothing here goes along with nothing, and was not held.
+        let (hand, with) = (Hand::default(), ["b".to_owned(), "nobody".to_owned(), "c".to_owned()]);
+        for step in 1..=4 {
+            let to = [start[0][0] + step as f32 * 25.0, start[0][1]];
+            hub.gesture_with(&hand, "s", "a", &with, Gesture::Move(to), step < 4).unwrap();
+        }
+        let now = ["a", "b", "c", "d"].map(at);
+        for i in 0..3 {
+            assert_eq!(now[i], [start[i][0] + 100.0, start[i][1]]);
+        }
+        assert_eq!(now[3], start[3]);
+        let held: Vec<String> = hub.state().held.iter().map(|(_, id)| id.clone()).collect();
+        assert_eq!(held, ["a", "b", "c"]);
+        assert!(hub.step(true));
+        assert_eq!(["a", "b", "c", "d"].map(at), start);
+    }
+
+    #[test]
+    fn a_whole_resize_is_one_undo_step_and_the_page_learns_what_has_a_handle() {
+        let hub = Hub::open(None).unwrap();
+        let open = json!({"op": "open", "surface": "s", "module": "sketch"});
+        hub.edit(&[open, json!({"kind": "box", "id": "a", "at": [0, 0], "size": [100, 80]})]).unwrap();
+        assert!(hub.watch().0[0].contains(r#""handles":{"a":"size"}"#));
+        let size = || hub.stage().current().unwrap().thing("a").unwrap().props["size"].clone();
+        let hand = Hand::default();
+        for wide in [120.0, 160.0, 200.0] {
+            hub.gesture(&hand, "s", "a", Gesture::Resize([wide, 90.0]), wide < 200.0).unwrap();
+        }
+        assert_eq!(size(), json!([200.0, 90.0]));
+        assert!(hub.step(true));
+        assert_eq!(size(), json!([100, 80]));
     }
 }

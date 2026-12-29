@@ -40,6 +40,9 @@ pub fn find(text: &str) -> Option<Action> {
         "close settings" => Action::Viewport("no-settings"),
         "connect" => Action::Viewport("connect"),
         "connect off" | "done connecting" => Action::Viewport("no-connect"),
+        "laser" => Action::Viewport("laser"),
+        "laser off" => Action::Viewport("no-laser"),
+        "wipe the laser" | "clear the laser" => Action::Viewport("wipe-laser"),
         "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
         "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
         // The last of them: whoever adds words after these goes on from here with `or_else`.
@@ -78,6 +81,19 @@ mod tests {
         assert_eq!(find("Connect, please."), Some(Action::Viewport("connect")));
         for text in ["Connect off.", "Done connecting."] {
             assert_eq!(find(text), Some(Action::Viewport("no-connect")), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_laser_pointer_has_one_word_to_come_and_one_to_go() {
+        assert_eq!(find("Laser."), Some(Action::Viewport("laser")));
+        assert_eq!(find("laser off"), Some(Action::Viewport("no-laser")));
+        for text in ["Wipe the laser.", "clear the laser, please"] {
+            assert_eq!(find(text), Some(Action::Viewport("wipe-laser")), "{text}");
+        }
+        // Ordinary words stay with the assistant.
+        for text in ["pointer", "wipe", "stop pointing", "point at the form", "what is the laser one around"] {
+            assert_eq!(find(text), None, "{text}");
         }
     }
 

@@ -265,6 +265,35 @@ async fn the_assistant_hears_once_what_the_person_does_not_have_on_the_screen() 
 }
 
 #[tokio::test]
+async fn the_assistant_hears_once_what_the_person_drew_with_the_laser_pointer() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let card = |id: &str, x: i32| json!({"kind": "card", "id": id, "title": id, "at": [x, 0]});
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"}), card("a", 0), card("b", 2000)]).unwrap();
+    let stroke = json!({"id": "1", "surface": "s", "color": "leaf", "zoom": 1, "points": [[0, 0]]});
+    crate::laser::hear(&hub, serde_json::from_value(stroke).unwrap()).unwrap();
+    // The page that drew it shows how it was read, before anything is said.
+    assert_eq!(see(&mut viewport, "laser").await["reads"], "Green: at #1");
+    // Nothing of it is on the canvas.
+    assert!(!hub.stage().describe().contains("laser"));
+
+    assistant.say(say("make this one red"));
+    let prompt = actor.receive().await;
+    let message = prompt["message"].as_str().unwrap();
+    let drawn = "\nThe person drew on `s` with the laser pointer, oldest first (in surface units):\n\
+                 1. green: a point at #1 `a`. Bounds x 0, y 0, w 0, h 0.\n[/canvas]\n";
+    assert!(message.contains(drawn), "{message}");
+    // The pages hear that it has the stroke now, and let it go out.
+    assert_eq!(see(&mut viewport, "laser").await["gone"], json!(["1"]));
+    actor.finish(&prompt).await;
+
+    assistant.say(say("and now"));
+    let prompt = actor.receive().await;
+    assert!(!prompt["message"].as_str().unwrap().contains("laser"), "{prompt}");
+    actor.finish(&prompt).await;
+}
+
+#[tokio::test]
 async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
     let (hub, assistant, mut actor, _viewport) = start();
     actor.greet().await;
@@ -704,11 +733,27 @@ fn instant_words_need_no_assistant() {
     let mut next = || serde_json::from_str::<Value>(&viewport.try_recv().unwrap()).unwrap();
     assert!(at_once(&hub, "show the numbers", &[]));
     assert_eq!(next()["type"], "heard");
-    assert_eq!(next()["what"], "numbers");
+    let first = next();
+    assert_eq!(first["what"], "numbers");
+    // Words that follow each other within a millisecond are still told apart by their time.
+    let mut last = first["at"].as_u64().unwrap();
+    for word in ["no numbers", "numbers"].repeat(20) {
+        assert!(at_once(&hub, word, &[]));
+        assert_eq!(next()["type"], "heard");
+        let at = next()["at"].as_u64().unwrap();
+        assert!(at > last, "{at} follows {last}");
+        last = at;
+    }
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
     assert!(at_once(&hub, "Undo that.", &[]));
     assert!(hub.stage().surfaces.is_empty());
     assert!(!at_once(&hub, "stop", &[]) && !at_once(&hub, "hello", &[]));
+    // Strokes are taken back here, with no page that would have to do it.
+    hub.edit(&[json!({"op": "open", "surface": "t", "module": "board"})]).unwrap();
+    let stroke = json!({"id": "1", "surface": "t", "color": "leaf", "zoom": 1, "points": [[0, 0]]});
+    crate::laser::hear(&hub, serde_json::from_value(stroke).unwrap()).unwrap();
+    assert!(hub.marks.waiting(&hub.view()) && at_once(&hub, "wipe the laser", &[]));
+    assert!(!hub.marks.waiting(&hub.view()));
 }
 
 #[tokio::test]
@@ -1022,6 +1067,28 @@ async fn live_words_learn_what_they_are_about_before_they_change_it() {
 }
 
 #[tokio::test]
+async fn a_live_look_tells_a_stroke_of_the_laser_pointer_once() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    hub.edit(serde_json::from_str::<Value>(EDITS).unwrap()["edits"].as_array().unwrap()).unwrap();
+    let (caller, _own) = call_up(&assistant, &mut actor).await;
+    let stroke = json!({"id": "1", "surface": "s", "color": "leaf", "zoom": 1, "points": [[0, 0]]});
+    crate::laser::hear(&hub, serde_json::from_value(stroke).unwrap()).unwrap();
+    actor.delegate("What is this?").await;
+    let (seen, _) = actor.call_tool(LOOK, json!({})).await;
+    assert!(seen.contains("with the laser pointer") && seen.contains("1. green: a point"), "{seen}");
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+
+    // The next words are about something else. Looking describes the view anew, and the stroke is not news again.
+    assistant.point(vec![Pointed { surface: "s".into(), id: "a".into(), part: None }], caller);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor.delegate("And this?").await;
+    let (seen, _) = actor.call_tool(LOOK, json!({})).await;
+    assert!(seen.contains("points at #1 `a`") && !seen.contains("laser pointer"), "{seen}");
+}
+
+#[tokio::test]
 async fn live_commands_are_carried_out_once() {
     let (hub, assistant, mut actor, mut viewport) = start();
     actor.greet().await;
@@ -1042,7 +1109,10 @@ async fn live_commands_are_carried_out_once() {
     while see(&mut viewport, "mood").await["mood"] != "thinking" {}
     actor.transcript("user", 2, "Show the numbers", true).await;
     actor.delegate("Show the numbers").await;
-    assert_eq!(see(&mut viewport, "do").await["what"], "numbers");
+    let told_to = see(&mut viewport, "do").await;
+    assert_eq!(told_to["what"], "numbers");
+    // The windows of one browser know by this that they were told the same thing.
+    assert!(told_to["at"].as_u64().unwrap() > 0);
     actor.transcript("user", 3, "Stop!", true).await;
     assert_eq!(told(&mut own).await["is"], "quiet");
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");

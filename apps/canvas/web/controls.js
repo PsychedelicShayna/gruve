@@ -3,7 +3,7 @@
 // Other parts add to it and never build chrome of their own:
 //   controls.section({ id, title, order, mount })           a part of the sheet; `mount(body, controls)` runs at the first
 //                                                           opening and may return `update(state)`
-//   controls.action({ id, label, glyph, run, state, order }) a round button in the dock
+//   controls.action({ id, label, glyph, run, state, order }) a button in the dock, round unless it says a word
 //   controls.field({ kind, label, key, ... })               a row for a section: `choice`, `toggle`, `text` or `info`
 //   controls.configure(patch)                               asks the server, and resolves with the new settings
 //   controls.prefs                                          what only this browser cares about
@@ -64,7 +64,11 @@ const LAYER = 30;
 
 function build() {
   if (dock) return;
-  dock = h('div', { id: 'dock' });
+  // The dock stands in the row of the words and takes its room from it, so that it never lies on what is typed.
+  dock = $('dock');
+  // It says how wide it is, for whatever must keep clear of it and does not stand in its row.
+  const measure = () => document.documentElement?.style.setProperty('--dock-width', `${dock.offsetWidth || 0}px`);
+  if (globalThis.ResizeObserver) new ResizeObserver(measure).observe(dock);
   // The sheet keeps its round corners while what is in it scrolls.
   scroller = h('div', { class: 'controls-scroll', tabindex: -1 });
   sheet = h('aside', { id: 'controls', role: 'dialog', 'aria-label': 'Settings', 'data-keeps-focus': true }, scroller);
@@ -74,9 +78,9 @@ function build() {
   sheet.addEventListener('keydown', event => { if (!(event.ctrlKey && event.code === 'Space')) event.stopPropagation(); });
   // A focus that leaves for nowhere goes back to the words.
   sheet.addEventListener('focusout', event => { if (!event.relatedTarget) setTimeout(() => { if (!sheet.contains(document.activeElement)) toWords(); }); });
-  const notice = $('notice');
-  for (const part of [dock, sheet]) document.body.insertBefore(part, notice);
+  document.body.insertBefore(sheet, $('notice'));
   actions.forEach(place);
+  measure();
 }
 
 const toWords = () => { if (!document.activeElement?.closest?.('[data-keeps-focus]')) $('words')?.focus({ preventScroll: true }); };
@@ -219,18 +223,21 @@ export const controls = {
 
   /**
    * A button in the dock. `glyph` is what stands inside an SVG of 24 by 24, drawn with lines. `state()` may return
-   * `{ on, hidden, label }`, and is asked again by `refresh()`.
+   * `{ on, hidden, label, is, says }`, and is asked again by `refresh()`. A button with more than two states names the
+   * one it is in with `is`, which the style sheet reads as `data-state`, and may show a short word beside its glyph
+   * with `says`.
    */
   action({ id, label, glyph, run, state: tell, order = 500 }) {
     const action = { id, label, glyph, run, order, button: null };
     action.refresh = () => {
-      const { on = false, hidden = false, label: now = label } = tell?.() || {};
+      const { on = false, hidden = false, label: now = label, is, says } = tell?.() || {};
       if (!action.button) return;
       action.button.hidden = hidden;
       action.button.classList.toggle('on', on);
       action.button.setAttribute('aria-pressed', String(on));
       action.button.setAttribute('aria-label', now);
       action.button.setAttribute('title', now);
+      for (const [name, value] of [['data-state', is], ['data-says', says]]) value ? action.button.setAttribute(name, value) : action.button.removeAttribute(name);
     };
     actions.push(action);
     actions.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
