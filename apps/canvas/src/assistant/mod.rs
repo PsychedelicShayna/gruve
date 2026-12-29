@@ -533,6 +533,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Stopped => self.stopped = 0,
             Event::Spoken { text, begins } => self.spoken(&text, begins),
             Event::Live(_) => {}                   // `run` deals with it.
+            Event::Cancelled { .. } => {}          // The gate deals with it: only a call it holds can be taken back.
             Event::Heard if self.stopped > 0 => {} // Words from before the stop are not the ones that are waited for.
             Event::Heard => {
                 self.unheard.drain(..1.min(self.unheard.len()));
