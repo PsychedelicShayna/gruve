@@ -8,6 +8,7 @@ import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { Reporter } from './viewport.js';
 import { live } from './live.js';
+import { pictures } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
@@ -82,6 +83,7 @@ const DO = {
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+  ...pictures.words,
   connect: () => tools.activate('connect'),
   'no-connect': () => tools.activate(),
 };
@@ -108,6 +110,7 @@ function update(message) {
   const now = performance.now();
   shown = message.shown.map(s => s.id);
   surfaces = message.surfaces;
+  pictures.see(message, views);
   images.saw(shown);
   const drop = id => { views.get(id)?.close(); views.delete(id); };
   for (const id of views.keys()) if (!shown.includes(id)) drop(id);
@@ -356,5 +359,6 @@ addEventListener('keydown', event => {
 });
 
 addEventListener('resize', arrange);
+pictures.start({ notice });
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);
