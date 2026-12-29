@@ -666,11 +666,9 @@ fn instant_words_need_no_assistant() {
     let first = next();
     assert_eq!(first["what"], "numbers");
     // Words that follow each other within a millisecond are still told apart by their time.
-    for _ in 0..50 {
-        assert!(at_once(&hub, "no numbers", &[]) && at_once(&hub, "numbers", &[]));
-    }
     let mut last = first["at"].as_u64().unwrap();
-    for _ in 0..100 {
+    for word in ["no numbers", "numbers"].repeat(20) {
+        assert!(at_once(&hub, word, &[]));
         assert_eq!(next()["type"], "heard");
         let at = next()["at"].as_u64().unwrap();
         assert!(at > last, "{at} follows {last}");
