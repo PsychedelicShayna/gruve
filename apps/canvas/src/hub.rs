@@ -593,6 +593,11 @@ impl Hub {
         with(&mut state.trail, &state.doc, &state.stage)
     }
 
+    /// Tells the viewports again, after the trail changed without the view.
+    pub fn retell(&self) {
+        self.tell_stage(&mut self.state());
+    }
+
     /// Puts surfaces in view. Looking around is not a change, so it leaves undo and redo alone.
     pub fn show(&self, surfaces: &[String]) -> Result<(), String> {
         let mut state = self.state();

@@ -2,18 +2,18 @@
 //! person was at, so that "back" returns to the last one and "forward" undoes that, as in a browser. It is kept in
 //! memory only: every document saves its own view, and a saved trail would point at surfaces that are gone.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use crate::hub::Hub;
-use crate::library;
+use crate::library::{self, Problem};
 use crate::server::App;
 use crate::stage::Stage;
 
@@ -129,6 +129,12 @@ impl Trail {
         put.pop();
     }
 
+    /// The place is still there, but it cannot be gone to now. The step is undone, so that it can be taken later.
+    pub fn held(&mut self, back: bool, place: Place) {
+        self.missed(back);
+        put(if back { &mut self.back } else { &mut self.forward }, place);
+    }
+
     /// For the pages: what the nearest place each way is called.
     pub fn told(&self, doc: &str, stage: &Stage) -> Value {
         let nearest =
@@ -148,23 +154,50 @@ fn put(places: &mut Vec<Place>, place: Place) {
 
 /// Goes there, for every viewport. The problem is a sentence for the person.
 pub fn go(hub: &Hub, to: Go) -> Result<(), String> {
+    // One step at a time: a second one begins where the first has arrived.
+    static STEP: Mutex<()> = Mutex::new(());
+    let _step = STEP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let back = match to {
         Go::Back => true,
         Go::Forward => false,
         Go::Surface(n) => {
-            let stage = hub.stage();
+            // The numbers are those of what the person sees, with what the assistant is still writing.
+            let stage = hub.picture();
             let surface = n.checked_sub(1).and_then(|i| stage.surfaces.get(i));
             let id = surface.ok_or(format!("There is no surface {n}."))?.id.clone();
             return hub.show(&[id]);
         }
     };
+    // What the assistant is still writing has changed the view, and nothing of that is kept yet. Back is what is kept.
+    let kept = hub.stage().shown;
+    if back && !kept.is_empty() && hub.view() != kept {
+        return hub.show(&kept);
+    }
+    let mut forgot = false;
     loop {
         let (open, _) = hub.doc();
-        let place = hub.trail(|trail, doc, stage| trail.step(back, doc, stage)).ok_or(NOWHERE)?;
-        // A document that cannot be opened any more is no place to go, so the next one is tried.
-        if place.doc != open && hub.library().open(hub, &place.doc).is_err() {
-            hub.trail(|trail, _, _| trail.missed(back));
-            continue;
+        let Some(place) = hub.trail(|trail, doc, stage| trail.step(back, doc, stage)) else {
+            if forgot {
+                // The pages still name a place that is gone.
+                hub.retell();
+            }
+            return Err(NOWHERE.into());
+        };
+        if place.doc != open {
+            match hub.library().open(hub, &place.doc) {
+                Ok(_) => {}
+                // A document that cannot be opened any more is no place to go, so the next one is tried.
+                Err(Problem::Unknown | Problem::Unreadable(_)) => {
+                    hub.trail(|trail, _, _| trail.missed(back));
+                    forgot = true;
+                    continue;
+                }
+                // It is still there, and so is the way to it: only not now.
+                Err(problem) => {
+                    hub.trail(|trail, _, _| trail.held(back, place));
+                    return Err(problem.text());
+                }
+            }
         }
         let left = place.left(&hub.stage());
         // With none of its surfaces left, the document's own view stands.
@@ -193,7 +226,12 @@ pub fn asked(words: &[&str]) -> Option<Go> {
 }
 
 pub fn routes() -> Router<Arc<App>> {
-    Router::new().route("/go/back", post(back)).route("/go/forward", post(forward))
+    Router::new().route("/go/back", post(back)).route("/go/forward", post(forward)).route("/go/canvases", get(canvases))
+}
+
+/// The canvases for the switcher. The numbers a person goes by in Home stay as they are.
+async fn canvases(State(app): State<Arc<App>>) -> Json<Value> {
+    Json(app.hub.library().read(&app.hub))
 }
 
 async fn back(State(app): State<Arc<App>>) -> Response {
@@ -365,6 +403,74 @@ mod tests {
         assert_eq!(trail(&hub), json!({"back": null, "forward": "Plan"}));
         assert_eq!(go(&hub, Go::Forward), Ok(()));
         assert_eq!(hub.doc().0, third);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_canvas_that_cannot_be_opened_now_stays_a_place_to_go_back_to() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-trail-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let library = Arc::new(library::Library::beside(Some(folder.join("canvas.json"))).unwrap());
+        let opened = library.resume().unwrap();
+        let hub = Hub::with(library, opened);
+        hub.edit(&[board("a", "Form")]).unwrap();
+        stay(&hub);
+        let second = hub.library().create(&hub).unwrap();
+        hub.edit(&[board("t", "Trip")]).unwrap();
+        stay(&hub);
+        hub.library().create(&hub).unwrap();
+        hub.edit(&[board("p", "Plan")]).unwrap();
+        stay(&hub);
+        // Another canvas has the one in between open.
+        let path = folder.join("canvases").join(format!("{second}.json"));
+        let lock = crate::hub::lock(&path).unwrap();
+        let problem = go(&hub, Go::Back).unwrap_err();
+        assert!(problem.starts_with("That canvas is open somewhere else"), "{problem}");
+        assert_eq!(trail(&hub), json!({"back": "Trip", "forward": null}));
+        drop(lock);
+        assert_eq!(go(&hub, Go::Back), Ok(()));
+        assert_eq!(hub.doc().0, second);
+        assert_eq!(trail(&hub), json!({"back": "Form", "forward": "Plan"}));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn back_and_the_numbers_go_by_what_the_person_sees_while_the_assistant_writes() {
+        let hub = Hub::open(None).unwrap();
+        hub.edit(&[board("a", "Form"), board("b", "Budget")]).unwrap();
+        hub.show(&["a".into()]).unwrap();
+        stay(&hub);
+        hub.draft(vec![crate::hub::Written { call: hub.begin(), turn: hub.turn(), edits: vec![board("c", "Plan")] }]);
+        assert_eq!(hub.view(), ["c"]);
+        // The surface that is being written is the third, as the switcher lists it.
+        assert_eq!(go(&hub, Go::Surface(2)), Ok(()));
+        assert_eq!(hub.view(), ["b"]);
+        assert_eq!(go(&hub, Go::Surface(3)), Ok(()));
+        assert_eq!(hub.view(), ["c"]);
+        // Back from what is only written yet is what is kept. It takes nothing from the trail.
+        assert_eq!(go(&hub, Go::Back), Ok(()));
+        assert_eq!((hub.view(), hub.stage().shown), (vec!["b".to_owned()], vec!["b".to_owned()]));
+        assert_eq!(trail(&hub), json!({"back": "Form", "forward": null}));
+    }
+
+    #[test]
+    fn a_place_that_is_gone_leaves_the_pages_when_back_finds_nowhere_to_go() {
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-trail-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let library = Arc::new(library::Library::beside(Some(folder.join("canvas.json"))).unwrap());
+        let opened = library.resume().unwrap();
+        let hub = Hub::with(library, opened);
+        // Only passed, so it is no place to go back to.
+        hub.edit(&[board("a", "Form")]).unwrap();
+        let first = hub.library().create(&hub).unwrap();
+        hub.edit(&[board("t", "Trip")]).unwrap();
+        stay(&hub);
+        hub.library().create(&hub).unwrap();
+        hub.edit(&[board("p", "Plan")]).unwrap();
+        assert_eq!(trail(&hub), json!({"back": "Trip", "forward": null}));
+        std::fs::remove_file(folder.join("canvases").join(format!("{first}.json"))).unwrap();
+        assert_eq!(go(&hub, Go::Back), Err(NOWHERE.into()));
+        assert_eq!(trail(&hub), json!({"back": null, "forward": null}));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
