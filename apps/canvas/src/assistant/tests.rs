@@ -1772,6 +1772,38 @@ async fn asked_which_model_runs_an_assistant_that_cannot_tell_is_not_called_gone
 }
 
 #[tokio::test]
+async fn a_level_chosen_while_the_assistant_is_gone_goes_with_the_model_of_the_command_line() {
+    let (hub, assistant, actor, mut viewport) = start_quiet();
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-flag", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = Some(folder.join("canvas-settings.json"));
+    let none = crate::settings::Values::new();
+    let saved: crate::settings::Values =
+        [("model".to_owned(), json!("openai-codex/gpt-6.2-sol"))].into_iter().collect();
+    crate::settings::Settings::open(hub.clone(), kept.clone(), &none).configure(&saved).unwrap();
+    // Sol is saved, and this run was started with Terra.
+    let given = [("model".to_owned(), json!("openai-codex/gpt-6.1-terra"))].into_iter().collect();
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &given));
+    models::start(hub.clone(), settings.clone(), Some(assistant.clone()));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    drop(actor);
+    every_page_heard(&mut viewport, |message| message["type"] == "models" && message["away"] == true).await;
+
+    let ask = |effort| {
+        let (page, own) = Page::new();
+        hub.models.ask(models::Wish::read(None, None, Some(effort)).unwrap(), Some((page, 1)));
+        own
+    };
+    let answer = |text: Arc<str>| serde_json::from_str::<Value>(&text).unwrap();
+    assert_eq!(answer(ask("max").recv().await.unwrap())["error"], "Terra does not offer max thinking.");
+    assert!(answer(ask("high").recv().await.unwrap())["error"].is_null());
+    let (model, thinking) = assistant.begins_with().unwrap();
+    assert_eq!((model.as_deref(), thinking.as_deref()), (Some("openai-codex/gpt-6.1-terra"), Some("high")));
+    assert_eq!(settings.next("model"), "openai-codex/gpt-6.2-sol");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
 async fn a_level_for_the_next_start_is_one_of_the_model_that_starts() {
     let hub = Arc::new(Hub::open(None).unwrap());
     let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-level", std::process::id()));

@@ -623,10 +623,14 @@ async fn carry(
         return known.then_some(None).ok_or_else(|| "No assistant is running, and no model is chosen.".into());
     }
     let Some(assistant) = there else {
-        // One that is to run starts again with what was chosen in this run, saved or not; otherwise with what is saved.
+        // One that is to run starts again with what was chosen in this run, saved or not, and else with what this run
+        // began with, which its command line may have set. Without one, the next start uses what is saved.
         let (model, thinking) = assistant.and_then(Assistant::begins_with).unwrap_or_default();
-        let saved = |key: &str| settings.next(key).as_str().map(str::to_owned);
-        let (model, thinking) = (model.or_else(|| saved("model")), thinking.or_else(|| saved("thinking")));
+        let begun = |key: &str| {
+            let value = if assistant.is_some() { settings.get(key) } else { settings.next(key) };
+            value.as_str().map(str::to_owned)
+        };
+        let (model, thinking) = (model.or_else(|| begun("model")), thinking.or_else(|| begun("thinking")));
         let patch = later(wish, model.as_deref())?;
         let kept = settings.configure(&patch).map_err(|(_, problem)| problem);
         let Some(assistant) = assistant else { return kept.map(|_| None) };
