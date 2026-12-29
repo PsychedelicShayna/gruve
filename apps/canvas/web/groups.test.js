@@ -54,3 +54,18 @@ test('a page hears of a change and shows a note, and a canvas without the experi
   expect(asked).toBe(2);
   groups.forget();
 });
+
+test('a change is sent as it is and gives the groups after it, and a refusal is told in the words of the server', async () => {
+  const said = [], sent = [];
+  groups.start({ notice: (text, duration) => said.push([text, duration]) });
+  const after = { save: true, problem: null, groups: [{ id: 'g-1', name: 'Budget', canvases: ['main'] }] };
+  globalThis.fetch = async (path, given) => { sent.push([path, given.method, given.headers['content-type'], given.body]); return { ok: true, status: 200, json: async () => after }; };
+  expect(await groups.change({ do: 'add', group: 'g-1', canvas: 'main' })).toEqual({ ...after, on: true });
+  expect(sent).toEqual([['/groups', 'POST', 'application/json', '{"do":"add","group":"g-1","canvas":"main"}']]);
+  globalThis.fetch = async () => ({ ok: false, status: 409, text: async () => 'There is a group “Budget” already.' });
+  expect(await groups.change({ do: 'create', name: 'budget' })).toBeUndefined();
+  // A server that cannot be reached is told too.
+  globalThis.fetch = async () => { throw new Error('gone'); };
+  expect(await groups.change({ do: 'delete', group: 'g-1' })).toBeUndefined();
+  expect(said).toEqual([['There is a group “Budget” already.', 7000], ['The groups could not be changed.', 7000]]);
+});

@@ -105,8 +105,10 @@ export const groups = {
    * is refused is told to the person and gives undefined.
    */
   async change(change) {
-    // skeleton (home): POST /groups, `notice` with the server's words when it is refused.
-    void change;
+    const reply = await fetch('/groups', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(change) }).catch(() => undefined);
+    if (reply?.ok) return { ...OFF, ...await reply.json(), on: true };
+    const words = reply ? await reply.text().catch(() => '') : '';
+    notice(words || 'The groups could not be changed.', 7000);
     return undefined;
   },
 
