@@ -284,10 +284,10 @@ pub struct Page {
     tab: Option<Tab>,
     /// The browser's own name for that tab, by which it is closed.
     target: Option<String>,
-    /// The latest live pictures the tab's watcher came by, by the browser's number for each, with the document the
-    /// page showed then. The watcher hears of pictures and of new documents in one order, so this says for certain
-    /// which document a picture is of.
-    pub(crate) cast: VecDeque<(u64, u64)>,
+    /// The latest live pictures the tab's watcher came by, by the time the browser says each was taken, with the
+    /// document the page showed then. The watcher hears of pictures and of new documents in one order, so this says
+    /// for certain which document a picture is of.
+    pub(crate) cast: VecDeque<(f64, u64)>,
 }
 
 impl Page {

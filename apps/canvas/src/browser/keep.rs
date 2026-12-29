@@ -194,6 +194,12 @@ impl Titles {
     }
 }
 
+/// When the browser says a live picture was taken, which tells the pictures of a tab apart. The number it sends with
+/// each is the same for a whole stream.
+pub(crate) fn taken(picture: &Value) -> Option<f64> {
+    picture["metadata"]["timestamp"].as_f64()
+}
+
 /// How many live pictures back the watcher remembers the document of.
 const CAST: usize = 64;
 
@@ -237,7 +243,7 @@ impl Watch {
             match event.method.as_str() {
                 "Fetch.requestPaused" => self.paused(params),
                 "Page.frameNavigated" => self.arrived(&params["frame"]),
-                "Page.screencastFrame" => self.pictured(params["sessionId"].as_u64()),
+                "Page.screencastFrame" => self.pictured(taken(params)),
                 "Page.javascriptDialogOpening" => {
                     // A question would hold the page for ever, because nobody sees it. Leaving is always allowed.
                     let accept = params["type"] == "beforeunload";
@@ -283,8 +289,8 @@ impl Watch {
 
     /// A live picture came. Which document it is of is noted here, where pictures and new documents come in the order
     /// the browser told them, for whoever sends the picture on.
-    fn pictured(&self, number: Option<u64>) {
-        let Some(number) = number else { return };
+    fn pictured(&self, taken: Option<f64>) {
+        let Some(number) = taken else { return };
         self.browser.quietly(&self.site.name, |page| {
             if page.cast.len() >= CAST {
                 page.cast.pop_front();

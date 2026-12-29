@@ -229,8 +229,6 @@ async fn begin(
     tab.call("Emulation.setDeviceMetricsOverride", metrics(size)).await?;
     // Listening before the stream starts, so that its first picture is not missed.
     let events = tab.session().events();
-    // The numbers of an earlier stream's pictures mean nothing for this one.
-    browser.quietly(page, |p| p.cast.clear());
     let most = [f64::from(size[0]) * DENSITY, f64::from(size[1]) * DENSITY];
     let stream =
         json!({"format": "jpeg", "quality": QUALITY, "maxWidth": most[0], "maxHeight": most[1], "everyNthFrame": 1});
@@ -733,15 +731,16 @@ async fn stream_to(
 /// The document a live picture is of. The tab's watcher hears of pictures and of new documents in one order and notes
 /// the document of each picture, so if it has come by this one, that is the answer. If it has not come that far, the
 /// page's count is no later than the picture. If it is so far ahead that it has forgotten the picture, nothing can be
-/// said, and the picture is not shown.
+/// said, and the picture is not shown. A picture that does not say when it was taken is read as before the watcher
+/// noted anything: by the page's count.
 fn document_of(browser: &Browser, page: &str, event: &Event) -> Option<u64> {
-    let number = event.params["sessionId"].as_u64();
+    let taken = keep::taken(&event.params);
     browser
         .see(page, |p| {
-            let noted = number.and_then(|number| p.cast.iter().find(|(noted, _)| *noted == number));
-            match (noted, number, p.cast.back()) {
+            let noted = taken.and_then(|taken| p.cast.iter().rev().find(|(noted, _)| *noted == taken));
+            match (noted, taken, p.cast.back()) {
                 (Some((_, document)), ..) => Some(*document),
-                (None, Some(number), Some((latest, _))) if *latest > number => None,
+                (None, Some(taken), Some((latest, _))) if *latest > taken => None,
                 _ => Some(p.document),
             }
         })
@@ -1348,16 +1347,20 @@ mod tests {
         let cast = |number: u64| Event {
             tab: Some("tab".into()),
             method: "Page.screencastFrame".into(),
-            params: json!({"sessionId": number}),
+            // The browser's number is the same for every picture of a stream. When each was taken tells them apart.
+            params: json!({"sessionId": 1, "metadata": {"timestamp": number as f64 + 0.5}}),
         };
-        browser.quietly("docs", |p| (p.document, p.cast) = (4, [(1, 3), (2, 4)].into()));
+        browser.quietly("docs", |p| (p.document, p.cast) = (4, [(1.5, 3), (2.5, 4)].into()));
         // The page went on to its fourth document after the first picture, whoever reads of it first.
         assert_eq!(document_of(&browser, "docs", &cast(1)), Some(3));
         assert_eq!(document_of(&browser, "docs", &cast(2)), Some(4));
         // A picture the watcher has not come by is no older than the page's count.
         assert_eq!(document_of(&browser, "docs", &cast(3)), Some(4));
         // One it has forgotten is of nobody knows what.
-        browser.quietly("docs", |p| p.cast = [(8, 4)].into());
+        browser.quietly("docs", |p| p.cast = [(8.5, 4)].into());
         assert_eq!(document_of(&browser, "docs", &cast(5)), None);
+        // One that does not say when it was taken is read by the page's count.
+        let unmarked = Event { tab: Some("tab".into()), method: "Page.screencastFrame".into(), params: json!({}) };
+        assert_eq!(document_of(&browser, "docs", &unmarked), Some(4));
     }
 }
