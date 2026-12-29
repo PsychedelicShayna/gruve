@@ -104,10 +104,13 @@ fn composed(id: &str, source: &Surface, inner: Rect) -> Option<Vec<Node>> {
     if space.is_some() {
         return None;
     }
-    if nodes.is_empty() || bounds.w <= 0.0 || bounds.h <= 0.0 {
+    if nodes.is_empty() {
         return Some(Vec::new());
     }
-    let k = (inner.w / bounds.w).min(inner.h / bounds.h).clamp(0.05, 3.0);
+    // No least scale: nothing clips what is shown, so however large the source is, it has to fit. A single straight
+    // line has no height or no width, and is fitted by its other side.
+    let fit = |room: f32, needed: f32| if needed > 0.0 { room / needed } else { f32::INFINITY };
+    let k = fit(inner.w, bounds.w).min(fit(inner.h, bounds.h)).min(3.0);
     let origin = [inner.x + (inner.w - bounds.w * k) / 2.0, inner.y + (inner.h - bounds.h * k) / 2.0];
     let onto = |node: Node| {
         Some(Node {
@@ -322,6 +325,40 @@ mod tests {
         let scene = painted(&stage(edits));
         assert!(inside(&scene).is_empty());
         assert_eq!([frame(&scene).area.w, frame(&scene).area.h], [LEAST[0], 900.0]);
+    }
+
+    /// A sketch with one thing, shown on a board, and the room inside the frame.
+    fn sketched(thing: Value) -> (Scene, Rect) {
+        let edits = json!([
+            {"op": "open", "surface": "draft", "module": "sketch"},
+            thing,
+            {"op": "open", "surface": "plan", "module": "board"},
+            {"kind": "embed", "id": "e", "source": "draft"},
+        ]);
+        let scene = painted(&stage(edits));
+        let outer = Rect::centered(frame(&scene).at, DEFAULT);
+        let inner = Rect::new(outer.x + PAD, outer.y + TOP, outer.w - 2.0 * PAD, outer.h - TOP - PAD);
+        (scene, inner)
+    }
+
+    #[test]
+    fn a_source_far_larger_than_the_frame_stays_inside_it() {
+        let (scene, inner) = sketched(json!({"kind": "box", "id": "huge", "size": [10000, 10000]}));
+        let inside = inside(&scene);
+        assert!(!inside.is_empty());
+        let room = inner.grow(0.5);
+        for node in inside {
+            let area = Rect::new(node.at[0] + node.area.x, node.at[1] + node.area.y, node.area.w, node.area.h);
+            assert!(room.contains([area.x, area.y]) && room.contains([area.right(), area.bottom()]), "{area:?}");
+        }
+    }
+
+    #[test]
+    fn a_single_straight_line_is_still_shown() {
+        let (scene, _) = sketched(json!({"kind": "path", "id": "line", "d": "M0 0 H400"}));
+        let inside = inside(&scene);
+        assert!(!inside.is_empty());
+        assert!(inside.iter().all(|n| n.at.iter().all(|v| v.is_finite()) && !n.shapes.is_empty()));
     }
 
     #[test]
