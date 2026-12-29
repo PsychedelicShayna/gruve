@@ -633,7 +633,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     Some(id) => {
                         let stage = self.hub.stage();
                         let surface = stage.surface(id).ok_or_else(|| format!("there is no surface `{id}`"))?;
-                        Ok(context.unwrap_or_default() + &surface.describe())
+                        Ok(context.unwrap_or_default() + &stage.told(surface))
                     }
                     None => Ok(context.unwrap_or_else(|| self.hub.look())),
                 }
