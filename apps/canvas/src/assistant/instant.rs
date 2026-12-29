@@ -29,6 +29,12 @@ pub fn find(text: &str) -> Option<Action> {
         "voice off" | "mute" => Action::Viewport("silent"),
         "voice on" | "unmute" => Action::Viewport("aloud"),
         "dark" | "dark mode" | "lights off" => Action::Viewport("dark"),
+        "settings" | "open settings" | "show settings" | "open the settings" | "show the settings" => {
+            Action::Viewport("settings")
+        }
+        "close settings" | "hide settings" | "close the settings" | "hide the settings" => {
+            Action::Viewport("no-settings")
+        }
         "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
         "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
         _ => return None,
@@ -45,11 +51,19 @@ mod tests {
             assert_eq!(find(text), Some(Action::Undo), "{text}");
         }
         assert_eq!(find("Show the numbers."), Some(Action::Viewport("numbers")));
+        assert_eq!(find("Settings."), Some(Action::Viewport("settings")));
+        assert_eq!(find("Close the settings, please."), Some(Action::Viewport("no-settings")));
     }
 
     #[test]
     fn the_same_word_inside_a_sentence_is_for_the_assistant() {
-        for text in ["undo the last two links but keep the card", "stop using red", "please", ""] {
+        for text in [
+            "undo the last two links but keep the card",
+            "stop using red",
+            "open the settings for the model",
+            "please",
+            "",
+        ] {
             assert_eq!(find(text), None, "{text}");
         }
     }
