@@ -682,3 +682,25 @@ test('the laser and Home are rows of the Canvas part, which makes way for them a
   row('home').tell('click');
   expect([did.at(-1), controls.isOpen, document.activeElement]).toEqual([['home', false], false, words]);
 });
+
+test('Permissions is a folded part above Runtime, whose line says how it stands, and Tab goes through what is open in it', async () => {
+  const { permissions } = await import('./permissions.js');
+  await import('./runtime.js');
+  controls.section(permissions.section);
+  const policy = more => permissions.hear({ type: 'permissions', kinds: [{ kind: 'paint', title: 'Paint on this canvas', level: 'ask', levels: ['ask', 'allow', 'deny'] }], remembered: [], damaged: null, ...more }, () => true);
+  policy({ remembered: [{ operation: 'open', resource: 'a', allow: true, text: 'open "Budget"' }, { operation: 'open', resource: 'b', allow: false, text: 'open "Form"' }] });
+  controls.open();
+  const mine = part('permissions');
+  // Folded like every other part: one row, and its line.
+  expect([mine.head.getAttribute('aria-expanded'), mine.body.hidden, mine.line.textContent]).toEqual(['false', true, 'asks first · 2 remembered']);
+  expect(scroller.children.indexOf(mine.element)).toBeLessThan(scroller.children.indexOf(part('runtime').element));
+  // What the server says next is in the line at once, also while the part is folded.
+  policy({ kinds: [{ kind: 'paint', title: 'Paint on this canvas', level: 'allow', levels: ['ask', 'allow', 'deny'] }] });
+  expect(mine.line.textContent).toBe('allows everything');
+  controls.open({ section: 'permissions', focus: true });
+  expect([mine.head.getAttribute('aria-expanded'), mine.body.hidden, document.activeElement]).toEqual(['true', false, mine.head]);
+  // Tab goes from the row of the part into what it shows, and stays in the sheet.
+  expect(key({ key: 'Tab' })).toBe(true);
+  expect([mine.body.contains(document.activeElement), document.activeElement.textContent]).toEqual([true, 'Allow']);
+  controls.close();
+});

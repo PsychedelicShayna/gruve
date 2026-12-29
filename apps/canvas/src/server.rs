@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance, chat_tools};
+use crate::assistant::{self, Assistant, Caller, Page, Pointed, Utterance, chat_tools, models};
 use crate::hub::{Hand, Hub};
 use crate::modules::{self, Gesture};
 use crate::permissions::{self, Authority};
@@ -141,11 +141,14 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "laser.js" "text/javascript; charset=utf-8"
     "live.js" "text/javascript; charset=utf-8"
     "mentions.js" "text/javascript; charset=utf-8"
+    "models.js" "text/javascript; charset=utf-8"
     "move-tool.js" "text/javascript; charset=utf-8"
     "mute.js" "text/javascript; charset=utf-8"
     "numbers.js" "text/javascript; charset=utf-8"
     "painter.js" "text/javascript; charset=utf-8"
     "palette.js" "text/javascript; charset=utf-8"
+    "permissions.css" "text/css; charset=utf-8"
+    "permissions.js" "text/javascript; charset=utf-8"
     "preview.js" "text/javascript; charset=utf-8"
     "returned.js" "text/javascript; charset=utf-8"
     "runtime.js" "text/javascript; charset=utf-8"
@@ -250,6 +253,13 @@ enum FromViewport {
         id: Option<u64>,
         patch: Values,
     },
+    /// It wishes for another model, another serving of it or another level of thinking: whatever of these it names.
+    Model {
+        id: Option<u64>,
+        entry: Option<String>,
+        serving: Option<String>,
+        effort: Option<String>,
+    },
 }
 
 async fn live(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> Response {
@@ -290,6 +300,7 @@ async fn talk(
         let (mut next, mut changes) = app.hub.watch();
         next.extend(app.authority.greeting());
         next.push(app.settings.message().to_string().into());
+        next.push(models::message(&app.hub, &app.settings).to_string().into());
         if let Some(voice) = &app.voice {
             voice.stand_by(ear);
             next.push(json!({"type": "voice", "is": "there"}).to_string().into());
@@ -325,6 +336,7 @@ async fn talk(
                         next.extend(app.authority.greeting());
                         // The settings may have been among what was skipped.
                         next.push(app.settings.message().to_string().into());
+                        next.push(models::message(&app.hub, &app.settings).to_string().into());
                     }
                     Err(RecvError::Closed) => return,
                 },
@@ -464,6 +476,14 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
             }
             (Err((_, text)), None) => return Err(text),
         },
+        FromViewport::Model { id, entry, serving, effort } => {
+            match (models::Wish::read(entry.as_deref(), serving.as_deref(), effort.as_deref()), id) {
+                (Ok(wish), id) => app.hub.models.ask(wish, id.map(|id| (back.clone(), id))),
+                // Whoever waits for this wish hears why it is none.
+                (Err(problem), Some(id)) => back.tell(&json!({"type": "models", "reply": id, "error": problem})),
+                (Err(problem), None) => return Err(problem),
+            }
+        }
     }
     Ok(())
 }

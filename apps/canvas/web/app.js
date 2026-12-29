@@ -11,6 +11,8 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import { permissions } from './permissions.js';
+import { models } from './models.js';
 import { canvasRows } from './canvas-rows.js';
 import { numbers } from './numbers.js';
 import { voiceControls } from './voice-controls.js';
@@ -51,7 +53,7 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
-    if (controls.hear(message)) return;
+    if (controls.hear(message) || models.hear(message)) return;
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
@@ -62,13 +64,15 @@ function connect() {
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
     asking.hear(message, send);
+    permissions.hear(message, send);
     talk.hear(message);
     numbers.hear(message);
   };
   socket.onclose = () => {
     voice.lost();
     live.lost();
-    asking.hear({ type: 'ask', done: true });
+    asking.lost();
+    permissions.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -78,6 +82,7 @@ function connect() {
 /** Several that come back one after the other are said again together. */
 function takeBack({ text, pointed: at, view }) {
   if (!talk.takeBack(text, returned.text)) return;
+  asking.returned();
   returned.add({ text, pointed: at, view });
   views.forEach(view => view.pointed.clear());
   for (const { surface, id, part } of returned.pointed) views.get(surface)?.pointAt(id, part);
@@ -365,12 +370,13 @@ talk.start({
   say(text) {
     const all = returned.again(text, { pointed: pointed(), view: shown });
     const sent = [];
-    if (!all.every(words => sent.push(send({ type: 'say', ...words })) && sent.at(-1))) return false;
+    if (!all.every(words => sent.push(send({ type: 'say', ...words, question: asking.question })) && sent.at(-1))) return false;
     returned.forget();
+    asking.words('');
     // The server answers only what reached it.
     return sent.every(how => how === 'here') ? 'here' : true;
   },
-  edited,
+  edited(text) { asking.words(text); edited(text); },
   /** Escape stops the assistant, or else takes back what was drawn with the laser pointer or pointed at. */
   escape(busy) {
     if (!busy && laser.wipe()) return;
@@ -405,6 +411,8 @@ addEventListener('keydown', event => {
 mute.start();
 home.start({ notice, wait: talk.wait });
 controls.start({ send, notice, hold: () => talk.hold() });
+controls.section(permissions.section);
+models.start({ send, notice });
 
 addEventListener('resize', arrange);
 pictures.start({ notice });
