@@ -1,6 +1,7 @@
 //! GRUVE Canvas: a viewport a voice assistant can paint on while you talk to it.
 
 mod assistant;
+mod feeds;
 mod hub;
 mod modules;
 mod names;
@@ -36,6 +37,7 @@ usage: gruve-canvas [options]
   --thinking LEVEL     how long it may think before it answers (default low)
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
+  --feed NAME=PROGRAM  an experiment: show the messages that PROGRAM prints as the feed NAME (feeds/README.md)
 ";
 
 struct Options {
@@ -47,6 +49,8 @@ struct Options {
     thinking: String,
     /// The speech engine's command line.
     voice: Option<Vec<String>>,
+    /// chats (store): the feeds to start. None is the experiment switched off.
+    feeds: Vec<feeds::Source>,
 }
 
 /// `None` when help was asked for.
@@ -59,6 +63,7 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
         model: None,
         thinking: "low".into(),
         voice: None,
+        feeds: Vec::new(),
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
@@ -72,9 +77,15 @@ fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Opti
             "--thinking" => options.thinking = value()?,
             "--voice" => options.voice = Some(voice::command(&value()?)?),
             "--web" => options.web = Some(value()?.into()),
+            "--feed" => options.feeds.push(feeds::flag(&value()?)?), // chats (store)
             "-h" | "--help" => return Ok(None),
             _ => bail!("unknown option {arg}\n\n{USAGE}"),
         }
+    }
+    // chats (store): a canvas with feeds can come to hold what a version without them cannot open, so it keeps away
+    // from the everyday file.
+    if !options.feeds.is_empty() && options.file == default_file() {
+        options.file = data_dir().map(|data| data.join("gruve/canvas-feeds.json"));
     }
     Ok(Some(options))
 }
@@ -99,6 +110,7 @@ async fn main() -> anyhow::Result<()> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
     let listener =
         tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
+    feeds::start(&hub, options.feeds); // chats (store)
     let instructions = assistant::instructions();
     let launch = options.assistant.map(|program| Launch {
         program,

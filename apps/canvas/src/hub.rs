@@ -11,6 +11,7 @@ use anyhow::{Context, anyhow};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
+use crate::feeds::Feeds;
 use crate::modules::Gesture;
 use crate::names::Names;
 use crate::news;
@@ -58,6 +59,8 @@ struct State {
     said: Vec<(String, Arc<str>)>,
     /// A viewport has a live conversation, or is about to.
     talking: bool,
+    /// chats (store): what the sources printed. Shown, and neither saved nor part of the history. Empty without `--feed`.
+    feeds: Arc<Feeds>,
 }
 
 /// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
@@ -245,6 +248,19 @@ impl Hub {
 
     pub fn said(&self) -> Vec<Arc<str>> {
         self.state().said.iter().map(|(_, message)| message.clone()).collect()
+    }
+
+    /// chats (store): the feeds of this canvas.
+    pub fn feeds(&self) -> Arc<Feeds> {
+        self.state().feeds.clone()
+    }
+
+    /// chats (store): paints again for every viewport, because a feed has something new to show. Nothing on the canvas
+    /// has changed, so nothing is saved and nothing becomes a step in the history or news for the assistant.
+    #[allow(dead_code)] // skeleton (store): the sources call it once they run.
+    pub fn refresh(&self) {
+        let state = self.state();
+        let _ = self.viewports.send(state.message());
     }
 
     /// Sends something that is not part of the canvas to every viewport.
