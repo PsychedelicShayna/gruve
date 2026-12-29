@@ -312,6 +312,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         // Words can follow others before the assistant has looked, and it still has to know what those were about.
         let mut all = self.untold.take().map(|(_, pointed)| pointed).unwrap_or_default();
         all.extend(pointed);
+        // chats (tools): a call about a chat acts on its pages as they are when the words arrive, news or not.
+        self.seen = super::chat_tools::note(&self.hub, &view, &all, None);
         if !all.is_empty() || self.hub.has_news(&view) {
             self.untold = Some((view, all));
         }
@@ -321,8 +323,6 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     /// What the assistant should have been told along with words from the live conversation.
     pub(super) fn catch_up(&mut self) -> Option<String> {
         let (view, pointed) = self.untold.take()?;
-        // chats (tools): words from a live conversation are about the chat pages as they are now.
-        self.seen = super::chat_tools::note(&self.hub, &view, &pointed, None);
         Some(self.context(&view, &pointed))
     }
 

@@ -1792,3 +1792,18 @@ async fn live_words_turn_a_page_and_copy_a_row_of_what_was_seen() {
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
     assert_eq!(hub.stage().surface("today").unwrap().things.len(), 2);
 }
+
+#[tokio::test]
+async fn live_words_about_a_chat_need_no_look_first() {
+    let (hub, assistant, mut actor, mut viewport, _file) = chats("live-at-once");
+    actor.greet().await;
+    let _call = call_up(&assistant, &mut actor).await;
+    actor.delegate("Put two on the board").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    // The pages are noted when the words arrive, and not only when it looks or paints.
+    let (said, failed) = actor.call_tool(chat_tools::COPY, json!({"rows": [2]})).await;
+    assert_eq!((said.as_str(), failed), (FIRST_COPY, false));
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    assert_eq!(hub.stage().surface("today").unwrap().things.len(), 2);
+}
