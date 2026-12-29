@@ -9,6 +9,7 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #canvas.grab { cursor: grab; }
 #canvas.grabbing { cursor: grabbing; }
 #canvas.link { cursor: crosshair; }
+#canvas.laser { cursor: crosshair; }
 
 #titles h1 { position: fixed; left: 0; top: 0; padding: 26px 34px 0; max-width: 60vw; font: 420 27px/1.2 Newsreader, serif; letter-spacing: -.01em; color: var(--ink); pointer-events: none; text-wrap: balance; }
 #titles h1.small { font-size: 20px; padding: 18px 24px 0; }

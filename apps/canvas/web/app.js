@@ -12,6 +12,7 @@ import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
 import { connectTool } from './connect-tool.js';
+import { laser } from './laser.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
 
@@ -44,6 +45,7 @@ function connect() {
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
     if (message.type === 'do') DO[message.what]?.();
+    if (message.type === 'laser') laser.hear(message);
     // The assistant has them now. Words that act by themselves leave them.
     if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
@@ -84,6 +86,9 @@ const DO = {
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
   connect: () => tools.activate('connect'),
   'no-connect': () => tools.activate(),
+  laser: () => laser.turn(true),
+  'no-laser': () => laser.turn(false),
+  'wipe-laser': () => laser.wipe(true),
 };
 
 /** Returns whether there is a connection to send it on. */
@@ -180,6 +185,7 @@ function draw() {
   for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers, pixels }) || moving;
   if (shown.length > 1) divide();
   tools.draw(ctx, { pixels });
+  moving = laser.draw(ctx, clock) || moving;
   sight.seen(shown.map(id => views.get(id)));
   drawing = moving;
   if (moving) requestAnimationFrame(draw);
@@ -214,6 +220,7 @@ Object.assign(tools, {
 });
 tools.register('move', moveTool({ send, point: held => point(held), cursor, wake }));
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
+laser.start({ tools, send, say: notice, wake, cursor, view: id => views.get(id) });
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
 canvas.addEventListener('mousedown', event => event.preventDefault());
@@ -325,8 +332,9 @@ talk.start({
     return true;
   },
   edited,
-  /** Escape stops the assistant, or else takes back what was pointed at. */
+  /** Escape stops the assistant, or else takes back what was drawn with the laser pointer or pointed at. */
   escape(busy) {
+    if (!busy && laser.wipe()) return;
     if (!busy && [...views.values()].some(view => view.pointed.size)) point({});
     else send({ type: 'stop' });
   },
