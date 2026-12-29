@@ -1192,3 +1192,388 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
     assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
 }
+
+// ---------- what the assistant may do ----------
+
+use crate::permissions::{self, Kind};
+use tools::Picture;
+
+/// The calls that a tool of the tests carried out, by the mark each call has.
+static RAN: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// Those that have not answered yet.
+static KEPT: Mutex<Vec<(String, Finish)>> = Mutex::new(vec![]);
+
+fn ran(mark: &str) -> bool {
+    RAN.lock().unwrap().iter().any(|other| other == mark)
+}
+
+fn kept(mark: &str) -> Finish {
+    let mut kept = KEPT.lock().unwrap();
+    let i = kept.iter().position(|(other, _)| other == mark).expect("it was not kept");
+    kept.remove(i).1
+}
+
+/// A tool that only notes that it ran, and answers as its `then` says.
+fn probe(name: &'static str, needs: fn(&Value) -> (Operation, String)) -> ToolSpec {
+    let run = |_: &Host, arguments: Value, finish: Finish| {
+        let mark = arguments["mark"].as_str().unwrap_or_default().to_owned();
+        RAN.lock().unwrap().push(mark.clone());
+        match arguments["then"].as_str() {
+            Some("keep") => KEPT.lock().unwrap().push((mark, finish)),
+            Some("drop") => drop(finish),
+            Some("picture") => {
+                let pictures = vec![Picture { mime: "image/png", base64: "aGVsbG8=".into() }];
+                finish.done(Ok(Reply { text: "A picture.".into(), pictures }));
+            }
+            _ => finish.done(Ok(format!("ran {mark}").into())),
+        }
+    };
+    ToolSpec { name, description: "For a test.", parameters: json!({"type": "object"}), needs, run: Run::Host(run) }
+}
+
+/// One tool for each kind of grant besides painting.
+fn probes() -> Vec<ToolSpec> {
+    let mut all = tools::all();
+    all.extend([
+        probe("read_canvas", |arguments| {
+            (Operation::ReadCanvas, arguments["name"].as_str().unwrap_or_default().into())
+        }),
+        probe("fetch", |_| (Operation::Fetch, String::new())),
+        probe("run", |_| (Operation::Run, String::new())),
+        probe("message", |_| (Operation::Message, String::new())),
+    ]);
+    all
+}
+
+/// A conversation under these grants, with the tools of the tests. Returns the names of the tools it was offered.
+async fn start_under(
+    grants: &[(Kind, Decision)],
+) -> (Arc<Hub>, Arc<Authority>, Assistant, Actor, Receiver<Arc<str>>, Vec<String>) {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let authority = Authority::quick(hub.clone());
+    grants.iter().for_each(|(kind, level)| authority.set(*kind, *level));
+    let (neopi, mut actor) = connection();
+    let connection = Mutex::new(Some(neopi));
+    let viewport = hub.watch().1;
+    let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let assistant = Assistant::over(hub.clone(), None, authority.clone(), probes(), connect);
+    let offered = actor.offered().await;
+    (hub, authority, assistant, actor, viewport, offered)
+}
+
+fn names(command: &Value) -> Vec<String> {
+    assert_eq!(command["type"], "set_host_tools");
+    command["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect()
+}
+
+impl Actor {
+    /// Gets ready the way NeoPi does. Returns the names of the tools it is given.
+    async fn offered(&mut self) -> Vec<String> {
+        self.send(json!({"type": "ready"})).await;
+        let tools = self.receive().await;
+        self.send(json!({"type": "response", "id": tools["id"], "success": true})).await;
+        let events = self.receive().await;
+        assert_eq!(events["type"], "set_event_filter");
+        self.send(json!({"type": "response", "id": events["id"], "success": true})).await;
+        names(&tools)
+    }
+
+    async fn call(&mut self, id: &str, tool: &str, arguments: Value) {
+        self.send(json!({"type": "host_tool_call", "id": id, "toolName": tool, "arguments": arguments})).await;
+    }
+
+    /// The answer to a call: its number, its text and whether it is an error.
+    async fn answer(&mut self) -> (String, String, bool) {
+        let answer = self.receive().await;
+        assert_eq!(answer["type"], "host_tool_result", "{answer}");
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        (text(&answer["id"]), text(&answer["result"]["content"][0]["text"]), answer["isError"] == true)
+    }
+
+    /// Nothing more was sent. Whatever the canvas does about what came before has been done when it answers this.
+    async fn nothing_but_a_look(&mut self) {
+        self.call("look", "canvas_look", json!({})).await;
+        assert_eq!(self.answer().await.0, "look");
+    }
+}
+
+fn paint(text: &str) -> Value {
+    json!({"edits": [{"op": "open", "surface": "s", "module": "board"}, {"kind": "note", "id": text, "text": text}]})
+}
+
+fn notes(hub: &Hub) -> usize {
+    hub.stage().current().map_or(0, |surface| surface.things.len())
+}
+
+#[tokio::test]
+async fn out_of_the_box_the_assistant_gets_painting_and_looking_and_nothing_else() {
+    let (.., offered) = start_under(&[]).await;
+    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+}
+
+#[tokio::test]
+async fn a_tool_that_was_not_granted_is_refused_and_does_not_run() {
+    let (_hub, _authority, assistant, mut actor, _viewport, _) = start_under(&[]).await;
+    assistant.say(say("hello"));
+    actor.receive().await;
+    // It was never offered these, and calls them all the same.
+    for (tool, kind) in [("read_canvas", "canvases"), ("fetch", "external"), ("run", "shell"), ("message", "messages")]
+    {
+        let mark = format!("refused-{tool}");
+        actor.call(tool, tool, json!({"mark": mark, "name": "budget"})).await;
+        let (id, text, is_error) = actor.answer().await;
+        assert_eq!((id.as_str(), is_error), (tool, true));
+        assert_eq!(
+            text,
+            format!(
+                "Not allowed: the person has not granted {kind}. Nothing was done. Say so in one sentence and do not try another way."
+            )
+        );
+        assert!(!ran(&mark), "{tool} ran");
+    }
+}
+
+#[tokio::test]
+async fn an_assistant_that_may_not_paint_changes_nothing_and_shows_nothing() {
+    let (hub, _authority, assistant, mut actor, mut viewport, offered) =
+        start_under(&[(Kind::Paint, Decision::Deny)]).await;
+    assert_eq!(offered, ["canvas_look"]);
+    assistant.say(say("draw"));
+    actor.receive().await;
+    actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
+    actor.update(0, json!({"type": "toolcall_delta", "delta": &EDITS[..EDITS.len() - 2]})).await;
+    actor.call("c", "canvas_paint", serde_json::from_str(EDITS).unwrap()).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(is_error && text.starts_with("Not allowed: the person has not granted paint."), "{text}");
+    assert!(hub.stage().surfaces.is_empty());
+    // Not even a draft of it was shown.
+    while let Ok(message) = viewport.try_recv() {
+        let message: Value = serde_json::from_str(&message).unwrap();
+        assert!(message["type"] != "stage" || message["shown"].as_array().unwrap().is_empty(), "{message}");
+    }
+    // Looking is always allowed.
+    actor.call("l", "canvas_look", json!({})).await;
+    assert!(!actor.answer().await.2);
+}
+
+#[tokio::test]
+async fn a_question_is_asked_before_painting_and_the_answer_decides() {
+    let (hub, authority, assistant, mut actor, mut viewport, offered) =
+        start_under(&[(Kind::Paint, Decision::Ask)]).await;
+    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assistant.say(say("draw"));
+    actor.receive().await;
+    let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
+
+    // Nothing shows while it writes, and nothing is painted while the question is open.
+    actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
+    actor.update(0, json!({"type": "toolcall_delta", "delta": &EDITS[..EDITS.len() - 2]})).await;
+    actor.nothing_but_a_look().await;
+    while let Ok(message) = viewport.try_recv() {
+        let message: Value = serde_json::from_str(&message).unwrap();
+        assert!(message["type"] != "stage" || message["shown"].as_array().unwrap().is_empty(), "{message}");
+    }
+    actor.call("one", "canvas_paint", paint("one")).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask, json!({"type": "ask", "id": 1, "kind": "paint", "text": "May the assistant paint on the canvas?"}));
+    actor.nothing_but_a_look().await;
+    assert_eq!(notes(&hub), 0);
+
+    // Yes for this once: it is painted, and the next call is asked about again.
+    answer(1, "once");
+    assert_eq!(actor.answer().await, ("one".into(), "Done. New: #1 one.".into(), false));
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+    actor.call("two", "canvas_paint", paint("two")).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 2);
+    assert_eq!(notes(&hub), 1);
+
+    // No: the assistant hears it, and nothing changes.
+    answer(2, "no");
+    let (id, text, is_error) = actor.answer().await;
+    assert_eq!((id.as_str(), text.as_str(), is_error), ("two", DECLINED, true));
+    assert_eq!(notes(&hub), 1);
+    assert_eq!(see(&mut viewport, "ask").await, json!({"type": "ask", "id": 2, "done": true}));
+
+    // Always: this call is painted, and the next one without a question.
+    actor.call("three", "canvas_paint", paint("three")).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 3);
+    answer(3, "always");
+    assert!(!actor.answer().await.2);
+    actor.call("four", "canvas_paint", paint("four")).await;
+    assert_eq!(actor.answer().await, ("four".into(), "Done. New: #3 four.".into(), false));
+    assert_eq!(notes(&hub), 3);
+}
+
+#[tokio::test]
+async fn words_that_answer_the_question_do_not_reach_the_assistant() {
+    let (hub, _authority, assistant, mut actor, mut viewport, _) = start_under(&[(Kind::Paint, Decision::Ask)]).await;
+    // Without a question, "yes" is for the assistant.
+    assistant.say(say("yes"));
+    assert_eq!(see(&mut viewport, "heard").await["taken"], true);
+    assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: yes"));
+
+    actor.call("one", "canvas_paint", paint("one")).await;
+    see(&mut viewport, "ask").await;
+    assistant.say(say("Yes, please."));
+    // They are shown as heard, and what is pointed at stays for the words the assistant does get.
+    assert_eq!(see(&mut viewport, "heard").await, json!({"type": "heard", "text": "Yes, please."}));
+    // The next thing the assistant gets is the result, and no prompt.
+    assert_eq!(actor.answer().await, ("one".into(), "Done. New: #1 one.".into(), false));
+    assert_eq!(notes(&hub), 1);
+
+    // A sentence that only begins like an answer is for the assistant, and the question stays.
+    actor.call("two", "canvas_paint", paint("two")).await;
+    see(&mut viewport, "ask").await;
+    assistant.say(say("no, make it red instead"));
+    assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: no, make it red instead"));
+    assistant.say(say("never"));
+    assert_eq!(actor.answer().await, ("two".into(), DECLINED.into(), true));
+    assert_eq!(notes(&hub), 1);
+    // And that was for good.
+    actor.call("three", "canvas_paint", paint("three")).await;
+    assert!(actor.answer().await.1.starts_with("Not allowed: the person has not granted paint."));
+}
+
+#[tokio::test]
+async fn words_do_not_answer_while_the_canvas_is_speaking() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let authority = Authority::quick(hub.clone());
+    authority.set(Kind::Paint, Decision::Ask);
+    // An engine that never gets to the end of a sentence.
+    let endless = ["sh", "-c", "echo READY; sleep 20"].map(String::from).into();
+    let voice = Arc::new(Voice::start(hub.clone(), endless));
+    let (neopi, mut actor) = connection();
+    let connection = Mutex::new(Some(neopi));
+    let mut viewport = hub.watch().1;
+    let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let assistant = Assistant::over(hub.clone(), Some(voice.clone()), authority, probes(), connect);
+    actor.offered().await;
+    assistant.say(say("draw"));
+    actor.receive().await;
+    actor.update(0, json!({"type": "text_delta", "delta": "Shall I paint? Say yes. "})).await;
+    actor.call("one", "canvas_paint", paint("one")).await;
+    see(&mut viewport, "ask").await;
+    assert!(voice.busy());
+    // A microphone could have heard the canvas say it.
+    assistant.say(say("yes"));
+    assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: yes"));
+    assert_eq!(notes(&hub), 0);
+}
+
+#[tokio::test]
+async fn stopping_takes_the_question_away_and_nothing_is_painted() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[(Kind::Paint, Decision::Ask)]).await;
+    assistant.say(say("draw"));
+    actor.receive().await;
+    actor.call("one", "canvas_paint", paint("one")).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 1);
+    assistant.say(say("stop"));
+    assert_eq!(actor.answer().await, ("one".into(), STOPPED.into(), true));
+    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    assert_eq!(see(&mut viewport, "ask").await, json!({"type": "ask", "id": 1, "done": true}));
+    // An answer that comes late is for nothing.
+    authority.request(permissions::Request::Answer { id: 1, answer: "always".into() });
+    assert_eq!(authority.authorize(Operation::Paint, ""), Decision::Ask);
+    assert_eq!(notes(&hub), 0);
+}
+
+#[tokio::test]
+async fn a_question_does_not_outlive_the_answer_it_belongs_to() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) = start_under(&[(Kind::Paint, Decision::Ask)]).await;
+    assistant.say(say("draw"));
+    let prompt = actor.receive().await;
+    actor.call("one", "canvas_paint", paint("one")).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 1);
+    // The assistant ends its answer without a word about the call.
+    actor.finish(&prompt).await;
+    assert_eq!(see(&mut viewport, "ask").await, json!({"type": "ask", "id": 1, "done": true}));
+    authority.request(permissions::Request::Answer { id: 1, answer: "once".into() });
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    assert_eq!(notes(&hub), 0);
+}
+
+#[tokio::test]
+async fn a_call_the_assistant_gave_up_is_neither_asked_about_nor_answered() {
+    let (hub, authority, assistant, mut actor, mut viewport, _) =
+        start_under(&[(Kind::Paint, Decision::Ask), (Kind::Canvases, Decision::Allow)]).await;
+    assistant.say(say("draw"));
+    actor.receive().await;
+    actor.call("one", "canvas_paint", paint("one")).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 1);
+    actor.send(json!({"type": "host_tool_cancel", "id": "x", "targetId": "one"})).await;
+    assert_eq!(see(&mut viewport, "ask").await, json!({"type": "ask", "id": 1, "done": true}));
+    authority.request(permissions::Request::Answer { id: 1, answer: "once".into() });
+
+    // The same for a tool that is still at work: what it comes to later is thrown away.
+    actor.call("two", "read_canvas", json!({"mark": "given-up", "then": "keep"})).await;
+    actor.nothing_but_a_look().await;
+    let finish = kept("given-up");
+    assert!(!finish.cancelled());
+    actor.send(json!({"type": "host_tool_cancel", "id": "y", "targetId": "two"})).await;
+    actor.nothing_but_a_look().await;
+    assert!(finish.cancelled());
+    finish.done(Ok("too late".into()));
+    actor.nothing_but_a_look().await;
+    assert_eq!(notes(&hub), 0);
+}
+
+#[tokio::test]
+async fn a_tool_can_answer_later_and_with_a_picture() {
+    let (_hub, _authority, assistant, mut actor, _viewport, offered) =
+        start_under(&[(Kind::Canvases, Decision::Allow)]).await;
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "read_canvas"]);
+    assistant.say(say("look at the budget"));
+    actor.receive().await;
+
+    actor.call("now", "read_canvas", json!({"mark": "now"})).await;
+    assert_eq!(actor.answer().await, ("now".into(), "ran now".into(), false));
+
+    // The conversation goes on while one is at work, and its answer comes when it has one.
+    actor.call("later", "read_canvas", json!({"mark": "later", "then": "keep"})).await;
+    actor.nothing_but_a_look().await;
+    assert!(ran("later"));
+    kept("later").done(Ok("at last".into()));
+    assert_eq!(actor.answer().await, ("later".into(), "at last".into(), false));
+
+    actor.call("picture", "read_canvas", json!({"mark": "picture", "then": "picture"})).await;
+    let answer = actor.receive().await;
+    assert_eq!(
+        answer["result"]["content"],
+        json!([{"type": "text", "text": "A picture."}, {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}])
+    );
+    assert_eq!(answer["isError"], false);
+
+    // One that forgets to answer has failed, so that the assistant never waits for nothing.
+    actor.call("dropped", "read_canvas", json!({"mark": "dropped", "then": "drop"})).await;
+    assert_eq!(actor.answer().await, ("dropped".into(), "The tool gave no answer.".into(), true));
+    // And one that fails says why.
+    actor.call("failed", "read_canvas", json!({"mark": "failed", "then": "keep"})).await;
+    actor.nothing_but_a_look().await;
+    kept("failed").done(Err("there is no such canvas".into()));
+    assert_eq!(actor.answer().await, ("failed".into(), "there is no such canvas".into(), true));
+}
+
+#[tokio::test]
+async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
+    let (_hub, authority, assistant, mut actor, mut viewport, offered) = start_under(&[]).await;
+    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assistant.say(say("hello"));
+    actor.receive().await;
+
+    authority.set(Kind::Canvases, Decision::Ask);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "read_canvas"]);
+    // An answer that is remembered changes the policy, but not what is offered.
+    actor.call("one", "read_canvas", json!({"mark": "granted", "name": "budget"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["text"], "May the assistant read the canvas “budget”?");
+    authority.request(permissions::Request::Answer { id: 1, answer: "always".into() });
+    assert_eq!(actor.answer().await, ("one".into(), "ran granted".into(), false));
+
+    authority.set(Kind::Canvases, Decision::Deny);
+    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look"]);
+    // It may still think it has the tool. Then it is refused, whatever was remembered.
+    actor.call("two", "read_canvas", json!({"mark": "revoked", "name": "budget"})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(is_error && text.starts_with("Not allowed: the person has not granted canvases."), "{text}");
+    assert!(ran("granted") && !ran("revoked"));
+}
