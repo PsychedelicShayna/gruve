@@ -2,6 +2,8 @@
 import { beforeEach, expect, test } from 'bun:test';
 
 let time = 0, timers = [], frame = null;
+/** Every volume control the voice has made. The one that leads out of the page is its mute. */
+const gains = [];
 const listeners = {};
 function element(tag = '') {
   const on = {}, classes = new Set();
@@ -35,7 +37,8 @@ Object.assign(globalThis, {
     get currentTime() { return ((this.state === 'running' ? time : this.since) - this.stood) / 1000; }
     suspend() { if (this.state === 'running') [this.state, this.since] = ['suspended', time]; }
     createAnalyser() { return { connect() {}, fftSize: 0, getFloatTimeDomainData() {} }; }
-    createGain() { return { connect() {}, disconnect() {}, gain: { setTargetAtTime() {} } }; }
+    destination = 'out';
+    createGain() { const gain = { to: null, connect(to) { this.to = to; }, disconnect() {}, gain: { value: 1, setTargetAtTime(value) { this.value = value; } } }; gains.push(gain); return gain; }
     createBuffer(_, length, rate) { return { duration: length / rate, copyToChannel() {} }; }
     createBufferSource() { return { connect() {}, start() {} }; }
     resume() { if (this.state !== 'running') { this.stood += time - this.since; this.state = 'running'; } }
@@ -569,4 +572,24 @@ test('the words take the focus back, except from what may keep it', () => {
   document.activeElement = null;
   listeners.focus();
   expect(focused).toBe(2);
+});
+
+test('a muted voice goes on speaking unheard, and its words keep their time', () => {
+  write('One two three four.');
+  tell('begins', { line: 'l', from: 0, to: 19 });
+  sound(1);
+  const gate = gains.find(gain => gain.to === 'out');
+  expect(gate.gain.value).toBe(1);
+  voice.mute(true);
+  expect(gate.gain.value).toBe(0);
+  tell('ends');
+  pass(600);
+  // Half of it is said, though nobody hears it.
+  expect([voice.busy, voice.on]).toEqual([true, true]);
+  expect(said.textContent.length).toBeGreaterThan(3);
+  expect(said.textContent.length).toBeLessThan(19);
+  pass(1500);
+  expect(said.textContent).toBe('One two three four.');
+  voice.mute(false);
+  expect(gate.gain.value).toBe(1);
 });
