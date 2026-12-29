@@ -32,9 +32,9 @@ const elements = {};
 const $ = id => (elements[id] ??= element('div'));
 const find = (root, test) => all(root).find(test);
 
-// Other files' tests wait with the real clock, so it is given back when these are done.
-const clock = globalThis.setTimeout;
-afterAll(() => { globalThis.setTimeout = clock; });
+// Other files' tests wait with the real clock and ask whether sizes can be watched, so both are given back.
+const clock = globalThis.setTimeout, observer = globalThis.ResizeObserver;
+afterAll(() => { globalThis.setTimeout = clock; globalThis.ResizeObserver = observer; });
 
 Object.assign(globalThis, {
   document: { documentElement: { style: { setProperty: (name, value) => rootStyle.set(name, value) } }, querySelectorAll: () => layers, getElementById: $, createElement: element, createElementNS: (_, tag) => element(tag), body: element('body'), activeElement: null, visibilityState: 'visible' },

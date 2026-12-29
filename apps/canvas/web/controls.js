@@ -69,7 +69,6 @@ function build() {
   // It says how wide it is, for whatever must keep clear of it and does not stand in its row.
   const measure = () => document.documentElement?.style.setProperty('--dock-width', `${dock.offsetWidth || 0}px`);
   if (globalThis.ResizeObserver) new ResizeObserver(measure).observe(dock);
-  measure();
   // The sheet keeps its round corners while what is in it scrolls.
   scroller = h('div', { class: 'controls-scroll', tabindex: -1 });
   sheet = h('aside', { id: 'controls', role: 'dialog', 'aria-label': 'Settings', 'data-keeps-focus': true }, scroller);
@@ -81,6 +80,7 @@ function build() {
   sheet.addEventListener('focusout', event => { if (!event.relatedTarget) setTimeout(() => { if (!sheet.contains(document.activeElement)) toWords(); }); });
   document.body.insertBefore(sheet, $('notice'));
   actions.forEach(place);
+  measure();
 }
 
 const toWords = () => { if (!document.activeElement?.closest?.('[data-keeps-focus]')) $('words')?.focus({ preventScroll: true }); };
