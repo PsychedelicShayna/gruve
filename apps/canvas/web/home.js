@@ -326,6 +326,8 @@ export const home = {
     loads++;
     picked = pending = undefined;
     home.on = true;
+    // Groups that cannot be read are not shown, and the person must not take them for gone.
+    if (next.problem) notice(next.problem, 7000);
     render();
     under = new WeakSet(layers().filter(element => Number(element.dataset.layer) === LAYER));
     layer.dataset.layer = LAYER;
