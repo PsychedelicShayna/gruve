@@ -2,7 +2,7 @@
 // something to offer adds it with `contextMenu.add`, and the menu numbers the rows as they come.
 //
 // It opens with its first row under the pointer, so that a right click and a left click, without moving, do the first
-// thing. A number chooses as well. Escape or a click elsewhere closes it, and any other key closes it and goes on to
+// thing. At the bottom of the window, where that row cannot be there, no row is. A number chooses as well. Escape or a click elsewhere closes it, and any other key closes it and goes on to
 // the words. It never takes the focus from them.
 
 /** Where it is among the things that lie over the canvas: with Home and the pickers, which it does not share the page with. */
@@ -37,7 +37,10 @@ export function gather(point, from = offers) {
 export function place([x, y], count, [width, height], headed = true) {
   const tall = 2 * PAD + (headed ? HEAD : 0) + count * ROW;
   const within = (at, size, room) => Math.round(Math.max(EDGE, Math.min(at, room - size - EDGE)));
-  return [within(x - 44, WIDTH, width), within(y - PAD - (headed ? HEAD : 0) - ROW / 2, tall, height)];
+  const top = y - PAD - (headed ? HEAD : 0) - ROW / 2;
+  // With no room below, it lies above the pointer: moved up only, a later row would be under it, and a click without
+  // moving would do that instead of the first thing.
+  return [within(x - 44, WIDTH, width), within(top + tall + EDGE > height ? y - tall - 4 : top, tall, height)];
 }
 
 /** The row that a key chooses, or nothing. Only from the empty field of the words, where a number cannot be a word. */
@@ -77,8 +80,8 @@ function open(point) {
   const [left, top] = place(point.screen, items.length, [innerWidth, innerHeight], Boolean(head));
   Object.assign(box.style, { left: `${left}px`, top: `${top}px` });
   document.body.append(box);
-  // Lists of this layer do not share the page: when another one opens, this one makes way.
-  watch = new MutationObserver(() => { if ([...document.querySelectorAll('[data-layer]')].some(other => other !== shown && Number(other.dataset.layer) === LAYER)) close(); });
+  // Lists of this layer do not share the page, and what lies above comes first: when one opens, this one makes way.
+  watch = new MutationObserver(() => { if ([...document.querySelectorAll('[data-layer]')].some(other => other !== shown && Number(other.dataset.layer) >= LAYER)) close(); });
   watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-layer'] });
   requestAnimationFrame(() => shown.classList.add('on'));
   return true;

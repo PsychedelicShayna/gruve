@@ -21,7 +21,10 @@ test('the first row is under the pointer, and the menu stays inside the window',
   expect([700 - left > 0 && 700 - left < 248, 400 - (top + 8 + 34)]).toEqual([true, 24]);
   expect(place([700, 400], 2, window, false)[1]).toBe(400 - 8 - 24);
   // In a corner it moves in, by the edge that every side keeps.
-  expect(place([1435, 895], 2, window)).toEqual([1440 - 248 - 12, 900 - (16 + 34 + 96) - 12]);
+  expect(place([1435, 400], 2, window)[0]).toBe(1440 - 248 - 12);
+  // At the bottom it lies above the pointer, so that no other row than the first is ever under it.
+  expect(place([700, 850], 2, window)[1]).toBe(850 - (16 + 34 + 96) - 4);
+  expect(place([700, 895], 2, window)[1] + 16 + 34 + 96).toBeLessThan(895);
   expect(place([2, 3], 2, window)).toEqual([12, 12]);
 });
 
