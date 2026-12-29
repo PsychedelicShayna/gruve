@@ -1493,6 +1493,21 @@ async fn an_early_answer_of_words_alone_is_shown_and_said_only_after_the_final_w
 }
 
 #[tokio::test]
+async fn an_early_answer_that_is_complete_is_dropped_without_a_stop() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "How are you");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(heard()).await;
+    canvas.actor.update(0, json!({"type": "text_end", "content": "Very well."})).await;
+    canvas.actor.finish(&early).await;
+    canvas.actor.look().await;
+    canvas.send(1, "How are you today");
+    // There is nothing left to stop, so the next thing the assistant hears are the final words.
+    canvas.delivered_once("How are you today").await;
+    assert!(canvas.hub.said().iter().all(|said| !said.contains("Very well.")));
+}
+
+#[tokio::test]
 async fn other_final_words_drop_what_was_prepared_and_are_answered_alone() {
     let mut canvas = prepare(READY, early::PATIENCE).await;
     canvas.arm(1, "Draw a pie chart");
@@ -1523,6 +1538,27 @@ async fn pointing_at_something_else_drops_what_was_prepared() {
     let message = canvas.delivered_once("Make this red").await;
     assert!(message.contains("The person points at #1 `a` on `s`."), "{message}");
     assert!(!canvas.hub.stage().current().unwrap().things[0].props.contains_key("color"));
+}
+
+#[tokio::test]
+async fn turning_to_another_surface_drops_what_was_prepared() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    for surface in ["b", "a"] {
+        let open = json!({"op": "open", "surface": surface, "module": "board"});
+        canvas.hub.edit(&[open, json!({"kind": "note", "id": "n", "text": surface})]).unwrap();
+    }
+    canvas.arm(1, "Remove number one");
+    let early = canvas.actor.receive().await;
+    assert!(early["message"].as_str().unwrap().contains("The person sees `a`."), "{early}");
+    canvas.actor.send(paint("one", r##"{"surface":"a","edits":[{"op":"remove","id":"#1"}]}"##)).await;
+    settle().await;
+    canvas.hub.show(&["b".into()]).unwrap();
+    canvas.send(1, "Remove number one");
+    canvas.dropped(&early, &["one"]).await;
+    let message = canvas.delivered_once("Remove number one").await;
+    assert!(message.contains("The person sees `b`."), "{message}");
+    let left = |surface: &str| canvas.hub.stage().surface(surface).unwrap().things.len();
+    assert_eq!((left("a"), left("b")), (1, 1));
 }
 
 #[tokio::test]
