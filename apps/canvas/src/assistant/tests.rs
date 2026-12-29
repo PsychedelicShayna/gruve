@@ -3126,6 +3126,32 @@ async fn after_a_drop_the_assistant_hears_that_what_the_early_words_told_of_the_
 }
 
 #[tokio::test]
+async fn words_that_are_stopped_unheard_leave_it_to_the_next_ones_to_tell_of_a_dropped_answer() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "How are you");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(heard()).await;
+    canvas.actor.update(0, json!({"type": "text_end", "content": "Very well."})).await;
+    canvas.actor.finish(&early).await;
+    canvas.actor.look().await;
+    canvas.send(1, "How are you today");
+    let first = canvas.actor.receive().await;
+    assert!(first["message"].as_str().unwrap().contains("was dropped"), "{first}");
+    // The person stops before the assistant has read these words, so it may never get them.
+    canvas.assistant.stop(None);
+    let stop = canvas.actor.receive().await;
+    assert_eq!(stop["type"], "abort_and_restore_queue", "{stop}");
+    canvas.actor.send(json!({"type": "response", "id": stop["id"], "success": true, "data": {}})).await;
+    canvas.actor.send(json!({"type": "prompt_result", "id": first["id"], "status": "aborted"})).await;
+    canvas.send(2, "And tomorrow");
+    let message = canvas.delivered_once("And tomorrow").await;
+    assert!(message.contains("the words \"How are you\" just before this"), "{message}");
+    // Words that it has read told it, and a stop after that does not have it told again.
+    canvas.send(3, "Good");
+    assert!(!canvas.delivered_once("Good").await.contains("was dropped"));
+}
+
+#[tokio::test]
 async fn an_early_turn_is_dropped_when_another_canvas_is_opened_before_the_final_words() {
     let mut canvas = prepare(READY, early::PATIENCE).await;
     canvas.arm(1, "Put hello on a board");

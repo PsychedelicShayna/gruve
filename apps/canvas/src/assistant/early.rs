@@ -438,6 +438,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
+    /// The words of this prompt reached the assistant, so what they began with needs no keeping.
+    pub(super) fn told(&mut self, prompt: u64) {
+        self.gate.telling.take_if(|(told, _)| *told == prompt);
+    }
+
     /// Looks at what is asked for before it is done. A live conversation that begins takes the early turn with it,
     /// because from then on its voice hands over what the person says. So does the viewport of the turn when it goes.
     pub(super) fn notice(&mut self, ask: &Ask) {

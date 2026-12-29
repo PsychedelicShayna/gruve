@@ -736,10 +736,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             self.reply(id, Err(STOPPED.into()));
         }
         self.give_up();
+        if self.open > 0 && self.neopi.is_some() {
+            // What these words began with never reached it either, and the next ones say it again.
+            for (prompt, ..) in std::mem::take(&mut self.unheard) {
+                self.untold(Some(prompt));
+            }
+        }
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
         {
-            self.unheard.clear();
             // Words that were waiting are gone, and with them what they told about the canvas.
             self.hub.forget_known();
             let sent = neopi.stop();
@@ -842,8 +847,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Heard if self.stopped > 0 => {} // Words from before the stop are not the ones that are waited for.
             Event::Heard => {
                 // From here on it answers the words it has read, which were said to that document and to no later one.
-                if let Some((.., turn)) = self.unheard.drain(..1.min(self.unheard.len())).next() {
+                let read = self.unheard.drain(..1.min(self.unheard.len())).next();
+                if let Some((prompt, _, turn)) = read {
                     self.bound = turn;
+                    self.told(prompt);
                 }
                 self.unaware &= !self.unheard.is_empty();
             }
