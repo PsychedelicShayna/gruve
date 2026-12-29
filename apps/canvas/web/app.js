@@ -8,6 +8,8 @@ import { talk } from './talk.js';
 import { voice } from './voice.js';
 import { Reporter } from './viewport.js';
 import { live } from './live.js';
+import { controls } from './controls.js';
+import './runtime.js';
 import { pictures } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
@@ -41,6 +43,7 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
+    if (controls.hear(message)) return;
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
@@ -83,6 +86,9 @@ const DO = {
   call: () => { if (document.visibilityState === 'visible') live.call(); },
   'hang-up': () => live.hangUp(),
   dark: () => { localStorage.setItem('theme', 'dark'); wear('dark'); },
+  // Words from elsewhere reach every page, and only the one the person looks at opens.
+  settings: () => { if (document.visibilityState === 'visible') controls.open(); },
+  'no-settings': () => controls.close(),
   ...pictures.words,
   connect: () => tools.activate('connect'),
   'no-connect': () => tools.activate(),
@@ -358,6 +364,8 @@ addEventListener('keydown', event => {
     if (send({ type: 'show', surfaces: [surfaces[(at + step) % surfaces.length].id] })) edited('');
   }
 });
+
+controls.start({ send, notice, hold: () => talk.hold() });
 
 addEventListener('resize', arrange);
 pictures.start({ notice });

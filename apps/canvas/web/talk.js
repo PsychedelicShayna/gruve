@@ -48,7 +48,8 @@ export const talk = {
         typed(false);
       }
     });
-    const focus = () => words.focus({ preventScroll: true });
+    // The words have the focus unless the person has moved it into something that may keep it, such as the settings.
+    const focus = () => document.activeElement?.closest?.('[data-keeps-focus]') || words.focus({ preventScroll: true });
     words.addEventListener('blur', () => setTimeout(focus));
     addEventListener('focus', focus);
     focus();
@@ -58,6 +59,11 @@ export const talk = {
   /** Gives the person more time before dictated words are sent, because they are still doing something. */
   linger() {
     if (fuse) burn();
+  },
+
+  /** Keeps dictated words from being sent by themselves, as any key in them does. */
+  hold() {
+    snuff();
   },
 
   /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still. */

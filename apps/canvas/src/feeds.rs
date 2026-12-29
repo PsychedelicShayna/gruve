@@ -48,6 +48,20 @@ pub fn flag(value: &str) -> anyhow::Result<Source> {
     Ok(Source { name: name.to_owned(), command })
 }
 
+/// Takes every `--feed VALUE` out of the arguments of the canvas, and gives the feeds and what is left. A feed is given
+/// when the canvas starts and in no other way, so it is no setting and is taken before those are read.
+pub fn arguments(mut args: impl Iterator<Item = String>) -> anyhow::Result<(Vec<Source>, Vec<String>)> {
+    let (mut sources, mut rest) = (Vec::new(), Vec::new());
+    while let Some(arg) = args.next() {
+        if arg == "--feed" {
+            sources.push(flag(&args.next().context("--feed needs a value")?)?);
+        } else {
+            rest.push(arg);
+        }
+    }
+    Ok((sources, rest))
+}
+
 /// One message, as its source printed it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Message {

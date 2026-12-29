@@ -553,3 +553,20 @@ test('a stop right at the beginning leaves the line that was there', () => {
     pass(2000);
   }
 });
+
+test('the words take the focus back, except from what may keep it', () => {
+  let focused = 0;
+  words.focus = () => focused++;
+  words.tell('blur');
+  pass(20);
+  expect(focused).toBe(1);
+  // The person has asked for the keyboard inside the settings.
+  document.activeElement = { closest: selector => (selector === '[data-keeps-focus]' ? {} : null) };
+  words.tell('blur');
+  listeners.focus();
+  pass(20);
+  expect(focused).toBe(1);
+  document.activeElement = null;
+  listeners.focus();
+  expect(focused).toBe(2);
+});
