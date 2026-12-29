@@ -85,7 +85,15 @@ selectionExport.start({
 frame.start({
   send: message => { log.push(['send', message]); return true; },
   notice: text => log.push(['notice', text]),
-  laser: { last: () => stroke, get strokes() { return stroke?.points ? [{ id: stroke.id, flat: true, points: stroke.points }] : []; } },
+  // A stroke glows, with its line, until the test says that it has faded. The pointer still knows its outline then.
+  laser: {
+    last: () => stroke,
+    get strokes() {
+      if (!stroke || stroke.faded) return [];
+      const { x, y, w, h } = stroke.bounds;
+      return [{ id: stroke.id, flat: true, points: stroke.points ?? [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] }];
+    },
+  },
   paint: async (drawn, options) => { log.push(['paint', options]); blobs.push({ type: 'image/png', options }); return blobs.at(-1); },
   url: made => `blob:${blobs.indexOf(made)}`,
   forget: () => {},
@@ -222,8 +230,8 @@ test('keys choose from the empty field of the words only, and Escape closes the 
   expect(frame.chosen.margin).toBe('roomy');
   press('ArrowDown'); press('ArrowDown'); press('ArrowDown');
   expect(frame.chosen.margin).toBe('tight');
-  // No loop: Tab is not the view's.
-  expect(press('Tab')).toBe(true);
+  // No loop: Tab does nothing, and does not reach the page either, where it would show another surface behind the view.
+  expect([press('Tab'), press('Tab', { shiftKey: true }), frame.open]).toEqual([false, false, true]);
   // With words in the field, the keys are for the words.
   words.value = 'make it';
   expect([press('ArrowRight'), press('Enter'), press('c')]).toEqual([true, true, true]);
@@ -333,7 +341,10 @@ test('the view follows the canvas it frames, and goes with it', async () => {
   // The canvas changes under the view: the choice stays, and the server is asked again what belongs to the things.
   log = [];
   for (const one of [selectionExport, frame]) one.hear(told(6));
-  expect(log.find(([what]) => what === 'send')).toEqual(['send', { type: 'export', surface: 's', things: ['a', 'b'], to: 'frame' }]);
+  // It says that it asks by itself, so that the server does not take this window for the one in use.
+  expect(log.filter(([what]) => what === 'send')).toEqual([['send', { type: 'export', surface: 's', things: ['a', 'b'], to: 'frame', again: true }]]);
+  // An order that waited for its telling is shown with it, and that telling asks nothing more.
+  expect(paints().length).toBe(0);
   answer(6);
   await settled();
   expect(frame.chosen.proportion).toBe('1:1');
@@ -357,4 +368,158 @@ test('a picture that the assistant asks for in a proportion is made from the sam
   log = [];
   await selectionExport.hear({ ...order, frame: undefined });
   expect(paints()[0].crop).toBeUndefined();
+});
+
+test('only the answer to what was asked last opens the view, and none reopens one that was closed', async () => {
+  const reply = (things, keys = things, rev = 4) => selectionExport.hear({ type: 'export', id: 9, doc: 'd1', rev, surface: 's', things, keys, to: 'frame' });
+  // Nobody asked: nothing opens.
+  reply(['a']);
+  expect(frame.open).toBe(false);
+  // A card is asked about and then a loop, before either answer is there. The card's answer is for nobody now.
+  frame.things('s', ['d']);
+  stroke = { id: 'k1', surface: 's', closed: true, bounds: { x: 0, y: 20, w: 850, h: 160 } };
+  frame.circled();
+  reply(['d']);
+  expect(frame.open).toBe(false);
+  reply(['a', 'b', 'c'], ['a', 'b', 'c', 'l1']);
+  await settled();
+  expect([frame.open, group('What the loop means').hidden]).toEqual([true, false]);
+  // The canvas changes, the view asks again, and Escape comes before the answer: the view stays closed.
+  for (const one of [selectionExport, frame]) one.hear(told(5));
+  expect(press('Escape')).toBe(false);
+  reply(['a', 'b', 'c'], ['a', 'b', 'c', 'l1'], 5);
+  await settled();
+  expect(frame.open).toBe(false);
+});
+
+test('after the canvas changed, what is saved waits for what the server says the things hold now', async () => {
+  frame.things('s', ['a', 'b']);
+  answer();
+  await settled();
+  // The link is gone from the canvas. Enter comes before the server has said so: nothing is saved yet, and nothing of
+  // the canvas as it is now is painted with what the things held before.
+  const without = { ...scene, nodes: scene.nodes.filter(node => node.key !== 'l1') };
+  log = [];
+  for (const one of [selectionExport, frame]) one.hear(told(5, 'd1', without));
+  press('Enter');
+  await settled();
+  expect([paints().length, log.some(([what]) => what === 'save'), frame.open]).toEqual([0, false, true]);
+  selectionExport.hear({ type: 'export', id: 9, doc: 'd1', rev: 5, surface: 's', things: ['a', 'b'], keys: ['a', 'b'], to: 'frame' });
+  await settled();
+  expect(paints().map(options => options.keys)).toEqual([['a', 'b']]);
+  expect(log.filter(([what]) => what === 'save').map(([, made]) => made.options.keys)).toEqual([['a', 'b']]);
+  expect(frame.open).toBe(false);
+});
+
+test('a canvas that keeps changing paints one picture at a time, and the last one is of the last choice', async () => {
+  frame.whole();
+  for (const proportion of ['16:9', '4:3', '1:1']) frame.choose('proportion', proportion);
+  const { description } = await frame.painted;
+  // The first, and then the newest: what was chosen in between is not painted.
+  expect(paints().map(options => options.width / options.height).length).toBe(2);
+  expect([description.proportion, description.width]).toEqual(['1:1', description.height]);
+  // Save was pressed while a picture was on its way: the one of the last choice is saved, once.
+  frame.choose('proportion', '3:4');
+  frame.act('save');
+  frame.choose('margin', 'roomy');
+  await settled();
+  const saved = log.filter(([what]) => what === 'save').map(([, made]) => made.options);
+  expect(saved).toEqual([optionsFor(describe(scene, { proportion: '3:4', margin: 'roomy' }))]);
+});
+
+test('an answer that the canvas has passed is asked for again, and after a few times the person is told', async () => {
+  frame.things('s', ['d']);
+  const sends = () => log.filter(([what, message]) => what === 'send' && message.to === 'frame').length;
+  for (let rev = 5; rev < 8; rev++) {
+    for (const one of [selectionExport, frame]) one.hear(told(rev));
+    answer(rev - 1);
+    expect([sends(), frame.open]).toEqual([rev - 3, false]);
+  }
+  for (const one of [selectionExport, frame]) one.hear(told(8));
+  answer(7);
+  expect([sends(), log.at(-1)]).toEqual([4, ['notice', 'The canvas keeps changing, so nothing was framed. Try again in a moment.']]);
+  // And when the canvas rests, the answer opens the view.
+  frame.things('s', ['d']);
+  answer(8);
+  await settled();
+  expect(frame.open).toBe(true);
+});
+
+test('a loop frames what it holds, not what it was drawn inside of, and only while it glows', async () => {
+  // A column with two tasks. The loop goes round one task, in the middle of the column.
+  const column = { key: 'col', thing: 'col', at: [400, 300], shapes: [{ shape: 'rect', rect: [-150, -250, 300, 500], width: 2 }] };
+  const task = (id, y) => ({ key: id, thing: id, at: [400, y], shapes: [{ shape: 'rect', rect: [-100, -30, 200, 60], width: 2 }] });
+  const kanban = { nodes: [column, task('t1', 300), task('t2', 450)] };
+  expect(inside(kanban, { bounds: { x: 280, y: 250, w: 240, h: 100 } }, measure)).toEqual(['t1']);
+  // Round the whole column it is the column, and in an empty part of it there is nothing else to mean.
+  expect(inside(kanban, { bounds: { x: 200, y: 0, w: 400, h: 600 } }, measure)).toEqual(['col', 't1', 't2']);
+  expect(inside({ nodes: [column] }, { bounds: { x: 380, y: 280, w: 40, h: 40 } }, measure)).toEqual(['col']);
+
+  // A loop that has faded waits no more, although the pointer still knows its outline: the menu does not offer it,
+  // and the row of the settings frames the whole surface without a word about it.
+  stroke = { id: 'k1', surface: 's', closed: true, bounds: { x: 0, y: 20, w: 850, h: 160 }, faded: true };
+  expect(frame.items({ view: { id: 's', pointed, meaning: key => ({ id: key }) } })).toBe(null);
+  expect(frame.auto()).toBe(true);
+  await settled();
+  expect([log.map(([what]) => what), view().children[1].children[1].textContent.startsWith('The whole surface')]).toEqual([['paint'], true]);
+});
+
+test('a loop in the open view holds what has its middle in it on the canvas as it is now', async () => {
+  // Nothing is in the loop at first, so it is its area.
+  stroke = { id: 'k4', surface: 's', closed: true, bounds: { x: 180, y: 0, w: 140, h: 60 } };
+  frame.circled();
+  await settled();
+  expect(frame.chosen.mode).toBe('area');
+  // A card is put into it: both readings are offered now.
+  const more = { ...scene, nodes: [...scene.nodes, box('f', 250, {})].map(node => (node.key === 'f' ? { ...node, at: [250, 30] } : node)) };
+  log = [];
+  for (const one of [selectionExport, frame]) one.hear(told(5, 'd1', more));
+  expect(log.filter(([what]) => what === 'send')).toEqual([['send', { type: 'export', surface: 's', things: ['f'], to: 'frame', again: true }]]);
+  answer(5);
+  await settled();
+  expect(group('What the loop means').hidden).toBe(false);
+  // And when it is taken out again, the loop is its area once more, and says so.
+  for (const one of [selectionExport, frame]) one.hear(told(6));
+  await settled();
+  expect([frame.chosen.mode, group('What the loop means').hidden, view().children[1].children[3].textContent]).toEqual(['area', true, 'Nothing has its middle inside the loop, so this is its area.']);
+});
+
+test('a C that Enter follows at once is not typed, and what lies above the view does not close it', async () => {
+  frame.whole();
+  await settled();
+  press('c');
+  expect(press('Enter')).toBe(false);
+  await new Promise(done => setTimeout(done, 220));
+  expect([words.value, typed, frame.open]).toEqual(['', 0, false]);
+  expect(log.filter(([what]) => what === 'save' || what === 'copy').map(([what]) => what)).toEqual(['save']);
+
+  // A question of the assistant opens over the view: the choices are still there when it is answered.
+  let seen;
+  globalThis.MutationObserver = class { constructor(act) { seen = act; } observe() {} disconnect() {} };
+  frame.whole();
+  frame.choose('proportion', '1:1');
+  others = [{ dataset: { layer: '40' } }];
+  seen();
+  expect(frame.chosen?.proportion).toBe('1:1');
+  // A list of its own layer takes its place.
+  others = [{ dataset: { layer: '20' } }];
+  seen();
+  expect(frame.open).toBe(false);
+  delete globalThis.MutationObserver;
+});
+
+test('a scene in space is not framed in the place of what was asked for', async () => {
+  const space = { ...scene, space: {} };
+  for (const one of [selectionExport, frame]) one.hear(told(5, 'd1', space));
+  // The assistant asked for a square: it is told that there is none, and no picture in another shape is saved.
+  await selectionExport.hear({ type: 'export', id: 7, doc: 'd1', rev: 5, surface: 's', things: ['a'], keys: ['a'], to: 'file', frame: { proportion: '1:1' } });
+  expect(log.some(([what]) => what === 'save')).toBe(false);
+  expect(log.at(-1)[1]).toMatchObject({ type: 'exported', ok: false });
+  expect(log.at(-1)[1].text).toContain('no flat picture to frame');
+  // What is pointed at there is refused by the row of the settings, and nothing else is framed instead.
+  pointed = new Set(['d']);
+  stroke = { id: 'k1', surface: 's', closed: true, bounds: { x: 0, y: 20, w: 850, h: 160 } };
+  log = [];
+  expect(frame.auto()).toBe(false);
+  expect([log, frame.open]).toEqual([[['notice', 'A scene in space has no flat picture to frame.']], false]);
 });

@@ -24,6 +24,9 @@ const SHADOW = 26 + 9;
 const SMALLEST = 8;
 /** How long a C waits for a letter after it: dictation types "can you" a letter every few milliseconds. */
 const PAUSE = 160;
+/** How often an answer of the server may come too late for a canvas that keeps changing before the person is told. */
+const TRIES = 3;
+const EMPTY = 'Nothing has its middle inside the loop, so this is its area.';
 
 const named = (list, name, fallback) => list.find(([known]) => known === name) ?? list[fallback];
 
@@ -90,7 +93,8 @@ function within([px, py], line) {
 /**
  * The things whose middle lies in a loop, by their ids in the order of the scene. `points` is the line as it was drawn;
  * without it the rectangle around it counts. A thing that is only a line, such as a link, does not count beside others:
- * it comes along by itself when both of its ends are in the picture.
+ * it comes along by itself when both of its ends are in the picture. And a thing that the loop was drawn inside of, such
+ * as the column of the tasks that were circled, is left out when the loop holds something else.
  */
 export function inside(scene, { bounds: { x, y, w, h }, points }, measure) {
   const line = points?.length > 2 ? points : [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
@@ -103,7 +107,10 @@ export function inside(scene, { bounds: { x, y, w, h }, points }, measure) {
       ? { box: [Math.min(had.box[0], e[0]), Math.min(had.box[1], e[1]), Math.max(had.box[2], e[2]), Math.max(had.box[3], e[3])], line: had.line && drawn }
       : { box: e, line: drawn });
   }
-  const hit = [...found].filter(([, { box }]) => within([(box[0] + box[2]) / 2, (box[1] + box[3]) / 2], line));
+  const middle = [...found].filter(([, { box }]) => within([(box[0] + box[2]) / 2, (box[1] + box[3]) / 2], line));
+  // A column or a group that reaches round the whole loop is around it, not in it: its middle only happens to be there.
+  const held = middle.filter(([, { box }]) => !(box[0] <= x && box[1] <= y && box[2] >= x + w && box[3] >= y + h));
+  const hit = held.length ? held : middle;
   const solid = hit.filter(([, thing]) => !thing.line);
   return (solid.length ? solid : hit).map(([id]) => id);
 }
@@ -139,15 +146,23 @@ const shownAs = id => stage?.shown.find(surface => surface.id === id);
 const make = (tag, text = '', more = {}) => Object.assign(document.createElement(tag), { textContent: text, ...more });
 const above = () => [...document.querySelectorAll('[data-layer]')].some(other => other !== view?.box && Number(other.dataset.layer) > LAYER);
 
-/** The loop that the laser pointer drew last, if it is one that can frame something on a flat surface in view. */
+/**
+ * The stroke that the laser pointer drew last, as long as it still glows in this window. The pointer remembers its
+ * outline for longer, but a stroke that nobody sees any more waits for nothing.
+ */
+function glowing() {
+  const last = on.laser?.last?.(), stroke = last && on.laser.strokes?.find(stroke => stroke.id === last.id && stroke.flat);
+  return stroke?.points ? { ...last, points: stroke.points } : null;
+}
+
+/** The loop that waits, if the last stroke is one that can frame something on a flat surface in view. */
 function circled() {
-  const last = on.laser?.last?.();
+  const last = glowing();
   if (!last?.closed || !last.bounds || Math.max(last.bounds.w, last.bounds.h) < SMALLEST) return null;
   const shown = shownAs(last.surface);
   if (!shown || shown.scene.space) return null;
-  // The line itself, as long as this window still has it. After that the rectangle around it stands for it.
-  const points = on.laser.strokes?.find(stroke => stroke.id === last.id && stroke.flat)?.points;
-  return { surface: last.surface, bounds: last.bounds, points };
+  // The line is kept with the view, which outlives the glow.
+  return { surface: last.surface, bounds: last.bounds, points: last.points };
 }
 
 /** How the picture is made at the moment: what it shows and the two choices. */
@@ -164,10 +179,56 @@ function said({ source, mode }) {
   return name || (source.things.length === 1 ? 'One thing' : `${source.things.length} things`);
 }
 
-/** Paints the picture for what is chosen and shows it. The last one asked for is the one that counts. */
+/** Saves or copies the picture that is shown, as was asked, and closes the view. */
+async function hand(mine) {
+  const { want, made, source } = mine, doc = stage.doc;
+  const titled = list => list?.find(surface => surface.title)?.title;
+  const things = mine.mode === 'area' || !source.things ? null : source.things;
+  const name = fileName(titled(stage.shown) || titled(stage.surfaces), things ? shownAs(source.surface)?.names : { frame: mine.mode === 'area' ? 'area' : 'frame' }, things ?? ['frame']);
+  close();
+  await on.exporter.give({ blob: made.blob, name, doc, width: made.description.width, height: made.description.height, things: things ?? [] }, want === 'copy' ? 'clipboard' : 'file');
+}
+
+/**
+ * Paints for a view until what it shows is what is chosen: one picture at a time, and after each the newest choice, so
+ * that a canvas that keeps changing does not pile pictures up. Only a picture of what is chosen now, of things that the
+ * server named for the canvas as it is now, becomes `made`, the one that can be saved.
+ */
+async function paint(mine) {
+  mine.busy = true;
+  let made = null;
+  try {
+    while (mine.dirty && view === mine) {
+      mine.dirty = false;
+      const description = chosen();
+      made = { description, blob: await on.paint(shownAs(mine.source.surface).scene, optionsFor(description)) };
+      if (view !== mine) return made;
+      if (mine.address) on.forget(mine.address);
+      mine.address = on.url(made.blob);
+      mine.image.src = mine.address;
+      mine.image.alt = `${said(mine)}, framed`;
+      mine.says.textContent = `${said(mine)} · ${description.width} by ${description.height} pixels`;
+    }
+  } catch (error) {
+    if (view === mine) {
+      close();
+      on.notice(`That could not be framed. ${error.message}`, 5000);
+    }
+    return null;
+  } finally {
+    mine.busy = false;
+  }
+  if (view !== mine || mine.stale) return made;
+  mine.made = made;
+  // Save or Copy was pressed while this was on its way.
+  if (mine.want) await hand(mine);
+  return made;
+}
+
+/** Shows what is chosen and has the picture painted for it. */
 function redraw() {
   if (!view) return;
-  const turn = ++turns, mine = view;
+  const mine = view;
   for (const [group, value] of [['mode', mine.mode], ['proportion', mine.proportion], ['margin', mine.margin]]) {
     for (const button of mine.buttons[group]) {
       button.classList.toggle('on', button.dataset.value === value);
@@ -177,22 +238,8 @@ function redraw() {
   // An area is exact, so there is no margin to choose.
   mine.rows.margin.hidden = mine.mode === 'area';
   mine.keys.textContent = ['← → proportion', ...(mine.mode === 'area' ? [] : ['↑ ↓ margin']), ...(mine.rows.mode.hidden ? [] : ['tab things or area'])].join(' · ');
-  mine.painted = (async () => {
-    const description = chosen(), blob = await on.paint(shownAs(mine.source.surface).scene, optionsFor(description));
-    return { description, blob };
-  })();
-  mine.painted.then(({ description, blob }) => {
-    if (view !== mine || turn !== turns) return;
-    if (mine.address) on.forget(mine.address);
-    mine.address = on.url(blob);
-    mine.image.src = mine.address;
-    mine.image.alt = `${said(mine)}, framed`;
-    mine.says.textContent = `${said(mine)} · ${description.width} by ${description.height} pixels`;
-  }, error => {
-    if (view !== mine || turn !== turns) return;
-    close();
-    on.notice(`That could not be framed. ${error.message}`, 5000);
-  });
+  Object.assign(mine, { made: null, stale: false, dirty: true });
+  if (!mine.busy) mine.painted = paint(mine);
 }
 
 function show(source) {
@@ -247,14 +294,15 @@ function show(source) {
   // The words keep the focus, as they do when the canvas is clicked.
   box.addEventListener('mousedown', event => event.preventDefault());
   box.addEventListener('click', event => { if (event.target === box || event.target === figure) close(); });
-  view = { box, image, says, note, keys, buttons, rows, source, mode, proportion: 'as-is', margin: 'balanced', painted: null, address: null };
+  view = { box, image, says, note, keys, buttons, rows, source, mode, proportion: 'as-is', margin: 'balanced', painted: null, address: null, made: null, want: null, stale: false, dirty: false, busy: false };
   // Under the words, like Home: what is typed or dictated stays in sight.
   const talk = document.getElementById('talk');
   if (talk?.before) talk.before(box);
   else document.body.append(box);
-  // Lists of this layer do not share the page, and what lies above comes first: when one opens, this one makes way.
+  // Lists of this layer do not share the page: when one opens, this one makes way. What lies above, a question or the
+  // settings, covers it for a while and takes its keys, and what was chosen is still there afterwards.
   if (globalThis.MutationObserver) {
-    watch = new MutationObserver(() => { if ([...document.querySelectorAll('[data-layer]')].some(other => other !== box && Number(other.dataset.layer) >= LAYER)) close(); });
+    watch = new MutationObserver(() => { if ([...document.querySelectorAll('[data-layer]')].some(other => other !== box && Number(other.dataset.layer) === LAYER)) close(); });
     watch.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-layer'] });
   }
   requestAnimationFrame(() => box.classList.add('on'));
@@ -262,41 +310,59 @@ function show(source) {
   return true;
 }
 
+/** Closes the view. An answer of the server that is still on its way is for nobody then. */
 function close() {
   clearTimeout(held?.timer);
   watch?.disconnect();
   if (view?.address) on.forget(view.address);
   view?.box.remove();
-  [view, held, watch] = [null, null, null];
+  [view, held, watch, asked, waits] = [null, null, null, null, null];
 }
 
-/** Asks the server what belongs to these things, which then orders the view with `ordered`. */
-function ask(surface, things, loop = null, note = '') {
+const same = (a, b) => [...new Set(a)].sort().join('\n') === [...new Set(b)].sort().join('\n');
+
+/**
+ * Asks the server what belongs to these things, which then orders the view with `ordered`. `again` is set when the view
+ * asks by itself because the canvas changed, which is not the person using this window, and `tries` counts the times an
+ * answer came too late for the canvas.
+ */
+function ask(surface, things, { loop = null, note = '', again = false, tries = 0 } = {}) {
   const shown = shownAs(surface);
   if (!shown) { on.notice('That surface is not in view.', 3000); return false; }
   if (shown.scene.space) { on.notice('A scene in space has no flat picture to frame.', 4000); return false; }
-  asked = { surface, loop, note };
-  if (on.send({ type: 'export', surface, things, to: 'frame' })) return true;
+  asked = { surface, things, loop, note, again, tries, rev: stage.rev };
+  if (on.send({ type: 'export', surface, things, to: 'frame', ...(again ? { again } : {}) })) return true;
   asked = null;
-  on.notice('The canvas is not running.', 3000);
+  if (!again) on.notice('The canvas is not running.', 3000);
   return false;
 }
 
-/** The server says what belongs in the picture of the things that were asked about. */
+/**
+ * The server says what belongs in the picture of the things that were asked about. Only the answer to what was asked
+ * last counts: one for a view that was closed since, or for things that something else was asked about after, is dropped.
+ * Returns whether the view shows it now.
+ */
 function ordered(order) {
-  if (!stage || stage.doc !== order.doc || stage.rev > order.rev) return;
+  if (!stage || stage.doc !== order.doc || !asked) return false;
+  if (asked.surface !== order.surface || !same(asked.things, order.things) || order.rev < asked.rev) return false;
   // The telling of the canvas that it is about is still on its way.
-  if (stage.rev < order.rev) { waits = order; return; }
-  const mine = asked?.surface === order.surface ? asked : null;
+  if (stage.rev < order.rev) { waits = order; return false; }
+  const mine = asked;
   asked = null;
-  show({ surface: order.surface, things: order.things, keys: order.keys, loop: mine?.loop ?? null, note: mine?.note ?? '' });
+  if (stage.rev > order.rev) {
+    // The canvas went on before the answer came. It is asked again a few times, and then the person is told.
+    if (mine.tries < TRIES) ask(mine.surface, mine.things, { ...mine, tries: mine.tries + 1 });
+    else if (!view) on.notice('The canvas keeps changing, so nothing was framed. Try again in a moment.', 5000);
+    return false;
+  }
+  return show({ surface: order.surface, things: order.things, keys: order.keys, loop: mine.loop, note: mine.note });
 }
 
 function key(event) {
   if (!view || ['Control', 'Shift', 'Alt', 'Meta'].includes(event.key) || above()) return;
   const words = document.getElementById('words'), free = Boolean(words) && document.activeElement === words && words.value === '';
   // A C that is followed by another letter at once was the beginning of a word, and goes to the words with it.
-  if (held && event.key !== 'Escape') {
+  if (held && event.key.length === 1) {
     clearTimeout(held.timer);
     words.value += held.letter;
     words.dispatchEvent(new Event('input', { bubbles: true }));
@@ -304,9 +370,11 @@ function key(event) {
     return;
   }
   const act = keyAct(event, { free, loop: !view.rows.mode.hidden });
-  if (!act) return;
+  // Tab would show the next surface behind the view, which then had nothing to frame. It does nothing here.
+  if (!act && event.key !== 'Tab') return;
   event.preventDefault();
   event.stopImmediatePropagation();
+  if (!act) return;
   if (act !== 'copy') return void frame.act(act);
   held = { letter: event.key, timer: setTimeout(() => { held = null; frame.act('copy'); }, PAUSE) };
 }
@@ -338,17 +406,20 @@ export const frame = {
     if (before && before.doc !== message.doc) { close(); [asked, waits] = [null, null]; return; }
     const order = waits;
     waits = null;
-    if (order) ordered(order);
+    // An order that waited for this telling shows the view as it is now.
+    if (order && ordered(order)) return;
     if (!view || before?.rev === message.rev) return;
     const { source } = view, shown = shownAs(source.surface);
     if (!shown || shown.scene.space) return close();
-    if (!source.things) return redraw();
-    // What was framed may hold other things now: the server says which. Until it has, what is still there is shown.
-    const left = source.things.filter(id => shown.scene.nodes.some(node => node.thing === id));
-    if (!left.length) { close(); on.notice('What was framed is gone.', 3000); return; }
-    redraw();
-    asked = { surface: source.surface, loop: source.loop, note: source.note };
-    if (!on.send({ type: 'export', surface: source.surface, things: left, to: 'frame' })) asked = null;
+    if (!source.things && !source.loop) return redraw();
+    // A loop holds what has its middle in it now, and things hold what the server says they hold now. Until it has
+    // said so, the picture that is shown is of the canvas as it was, and is not the one to save.
+    const things = source.loop ? inside(shown.scene, source.loop) : source.things.filter(id => shown.scene.nodes.some(node => node.thing === id));
+    if (!things.length && !source.loop) { close(); on.notice('What was framed is gone.', 3000); return; }
+    if (!things.length) { asked = null; return void show({ surface: source.surface, loop: source.loop, note: EMPTY }); }
+    view.stale = true;
+    view.made = null;
+    if (!ask(source.surface, things, { loop: source.loop, again: true })) redraw();
   },
 
   get open() { return Boolean(view); },
@@ -365,12 +436,12 @@ export const frame = {
   circled() {
     const loop = circled();
     if (!loop) {
-      on.notice('The last laser stroke is not a closed loop, so it frames nothing.', 4000);
+      if (glowing()) on.notice('The last laser stroke is not a closed loop, so it frames nothing.', 4000);
       return frame.pointed();
     }
     const things = inside(shownAs(loop.surface).scene, loop);
-    if (things.length) return ask(loop.surface, things, loop);
-    return show({ surface: loop.surface, loop, note: 'Nothing has its middle inside the loop, so this is its area.' });
+    if (things.length) return ask(loop.surface, things, { loop });
+    return show({ surface: loop.surface, loop, note: EMPTY });
   },
 
   /** Frames what is pointed at, on the first surface that has any. Returns whether there was something. */
@@ -388,10 +459,11 @@ export const frame = {
 
   /** Frames what is pointed at, or else the last loop of the laser pointer, or else the whole surface. */
   auto() {
-    if (frame.pointed()) return true;
+    // What is pointed at and cannot be framed is said to be so, and nothing else is framed in its place.
+    if (on.exporter.selected().length) return frame.pointed();
     if (circled()) return frame.circled();
     // A stroke that still waits and is no loop is said to be none, so that nobody wonders why it was passed over.
-    const last = on.laser?.last?.();
+    const last = glowing();
     const done = frame.whole();
     if (last && done) on.notice('The last laser stroke is not a closed loop, so this is the whole surface.', 4000);
     return done;
@@ -426,17 +498,11 @@ export const frame = {
     if (what === 'up' || what === 'down') return frame.choose('margin', step(MARGINS, view.margin, what === 'up' ? 1 : -1, false));
     if (what === 'mode') return frame.choose('mode', view.mode === 'area' ? 'things' : 'area');
     if (what !== 'save' && what !== 'copy') return;
-    const mine = view, doc = stage.doc;
-    const painting = mine.painted;
-    let made;
-    try { made = await painting; } catch { return; }
-    // Painting takes a moment, in which the view can have been closed or something else chosen.
-    if (view !== mine) return;
-    if (mine.painted !== painting) return frame.act(what);
-    const titled = list => list?.find(surface => surface.title)?.title;
-    const { source } = mine, things = mine.mode === 'area' || !source.things ? null : source.things;
-    const name = fileName(titled(stage.shown) || titled(stage.surfaces), things ? shownAs(source.surface)?.names : { frame: mine.mode === 'area' ? 'area' : 'frame' }, things ?? ['frame']);
-    close();
-    await on.exporter.give({ blob: made.blob, name, doc, width: made.description.width, height: made.description.height, things: things ?? [] }, what === 'copy' ? 'clipboard' : 'file');
+    // The picture that is shown is the one that goes. While one is still on its way, or the server has yet to say
+    // what the things hold on the canvas as it is now, it goes as soon as it is there.
+    const mine = view;
+    mine.want = what;
+    if (mine.made) return hand(mine);
+    await mine.painted;
   },
 };
