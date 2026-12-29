@@ -630,7 +630,6 @@ impl Hub {
     /// groups (tools): puts a surface that was carried over from another canvas on this one, as one step that can be
     /// undone, and tells every viewport. It answers words said to the opening `turn`, and does nothing if another
     /// document was opened since: `Err(None)` then. What is in view stays in view.
-    #[allow(dead_code, reason = "skeleton: `canvas_transfer` calls it")]
     pub fn adopt(&self, turn: u64, carried: &crate::transfer::Carried) -> Result<Adopted, Option<String>> {
         let state = &mut *self.state();
         if state.turn != turn {
@@ -840,7 +839,6 @@ impl Hub {
 }
 
 /// groups (tools): what came of `Hub::adopt`.
-#[allow(dead_code, reason = "skeleton: `canvas_transfer` reads it")]
 #[derive(Debug, PartialEq)]
 pub struct Adopted {
     /// The id the surface got on this canvas.
@@ -853,7 +851,6 @@ pub struct Adopted {
 
 /// groups (tools): saves a document that is not open into its file, the way the open one is saved. `id` is what the
 /// file says it is (`Opened::tag`). The caller holds the lock of that file.
-#[allow(dead_code, reason = "skeleton: `canvas_transfer` calls it")]
 pub(crate) fn keep(path: &Path, id: Option<&str>, stage: &Stage) -> anyhow::Result<()> {
     save(path, &Saved { id, stage })
 }

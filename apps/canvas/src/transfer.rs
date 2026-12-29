@@ -4,7 +4,6 @@
 //! surface: no id of a thing is rewritten. Everything here is a function of stages, with no file and no hub. The
 //! order that keeps a move from losing anything is the caller's: `carry`, `land`, save, `arrived`, and only then
 //! `without` at the place the things came from.
-#![allow(dead_code, reason = "skeleton: the transfer is built in the tools part")]
 
 use std::fs::{DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

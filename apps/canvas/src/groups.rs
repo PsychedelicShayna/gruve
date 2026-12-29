@@ -4,7 +4,6 @@
 //! A group is a list of document ids. A document can be in any number of groups, and a group changes no document.
 //! All of them are kept in one file inside the library's folder. Its name is nothing a document can be called, so the
 //! library never lists it, and two canvases that run beside one library change it one after the other.
-#![allow(dead_code, reason = "skeleton: the store, the tools and the pages are built in parts")]
 
 use std::fs::{File, Permissions};
 use std::io::{ErrorKind, Write};
@@ -263,12 +262,6 @@ impl<'a> Groups<'a> {
     fn known(&self, canvas: &str) -> Result<(), Problem> {
         let listed = self.hub.library().ids(self.hub).iter().any(|id| id == canvas);
         if listed { Ok(()) } else { Err(Problem::NoCanvas(canvas.to_owned())) }
-    }
-
-    /// The groups a canvas is in. None if they cannot be read.
-    pub fn of(&self, canvas: &str) -> Vec<Group> {
-        let groups = self.list().unwrap_or_default();
-        groups.into_iter().filter(|group| group.canvases.iter().any(|id| id == canvas)).collect()
     }
 
     /// The group with this id, or else with this name, compared as lower-case words.
@@ -562,7 +555,7 @@ mod tests {
         // Twice is no mistake, and nothing new to tell.
         assert_eq!(groups.change(add(&travel.id)).unwrap().groups.len(), 2);
         assert_eq!(told(&mut pages), [] as [Value; 0]);
-        assert_eq!(groups.of("main").len(), 2);
+        assert!(groups.list().unwrap().iter().all(|group| group.canvases == ["main"]));
 
         let remove = Change::Remove { group: "BUDGET".into(), canvas: "main".into() };
         assert_eq!(groups.change(remove.clone()).unwrap().group.unwrap().canvases, [] as [&str; 0]);
@@ -675,7 +668,7 @@ mod tests {
         hub.library().open(&hub, "main").unwrap();
         std::fs::remove_file(main.with_file_name("canvases").join(format!("{other}.json"))).unwrap();
         assert_eq!(shown(&hub), [("Budget".into(), vec!["main".to_owned()])]);
-        assert_eq!(groups.of(&other), []);
+        assert!(groups.list().unwrap().iter().all(|group| !group.canvases.contains(&other)));
         // Another change does not forget it either, so it is back in its group if its file comes back.
         let done_ = groups.change(Change::Rename { group: group.id.clone(), name: "Plans".into() }).unwrap();
         assert_eq!(done_.group.unwrap().canvases, ["main"]);

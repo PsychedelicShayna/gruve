@@ -3779,10 +3779,6 @@ async fn the_assistant_keeps_the_groups_and_lists_by_them_and_being_in_a_group_g
     let (budget, trips) = ("\u{201c}Budget\u{201d}", "\u{201c}Travel\u{201d}");
     let create = json!({"do": "create", "name": "Budget", "canvas": "main"});
     let (text, failed) = actor.call_tool(canvases::ORGANIZE, create).await;
-    if failed && text.contains("not built yet") {
-        // The store of the groups is another part of this experiment. Until it is in, there is nothing to keep.
-        return std::fs::remove_dir_all(folder).unwrap();
-    }
     assert_eq!((text, failed), (format!("There is a canvas group {budget} now, with `main` in it."), false));
     let add = json!({"do": "add", "group": "budget", "canvas": travel});
     let said = format!("`{travel}` is in the canvas group {budget} now.");

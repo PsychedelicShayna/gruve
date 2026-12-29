@@ -4,7 +4,6 @@
 //!
 //! All of them need the grant for canvases, and each call is decided by `Authority` for the one canvas it names:
 //! being in a group grants nothing. Whatever changes the open canvas needs painting to be allowed as well.
-#![allow(dead_code, reason = "skeleton: the tools are built in the tools part")]
 
 use serde_json::{Value, json};
 

@@ -171,7 +171,6 @@ impl Library {
 
     /// groups (store): the ids of all documents there are, the open one too if it has no file yet. Nothing is read
     /// for this, so one that cannot be opened is among them.
-    #[allow(dead_code, reason = "skeleton: the groups ask which canvases there are")]
     pub(crate) fn ids(&self, hub: &Hub) -> Vec<String> {
         let mut ids: Vec<String> = self.files().into_iter().map(|(id, ..)| id).collect();
         let active = hub.doc().0;
@@ -184,7 +183,6 @@ impl Library {
     /// groups (tools): a document that is not open, prepared and locked as for opening, to be changed in its file.
     /// The lock is held for as long as the result lives; the file a person named is locked by the library itself for
     /// as long as it runs. The open document is refused: the hub changes that one.
-    #[allow(dead_code, reason = "skeleton: the transfer between canvases calls it")]
     pub(crate) fn closed(&self, hub: &Hub, id: &str) -> Result<Opened, Problem> {
         if self.main.is_none() {
             return Err(Problem::Unsaved);
@@ -205,7 +203,6 @@ impl Library {
     }
 
     /// groups (tools): what is on a document, read without opening or locking it. The open one is as the hub has it.
-    #[allow(dead_code, reason = "skeleton: `canvas_read` calls it")]
     pub(crate) fn peek(&self, hub: &Hub, id: &str) -> Result<Stage, Problem> {
         if hub.doc().0 == id {
             return Ok(hub.stage());
