@@ -282,6 +282,8 @@ struct Turn {
     until: Instant,
     /// What the assistant had been told of what the person sees before this turn told it more.
     sight: Vec<(String, String)>,
+    /// The surfaces of which this turn told it something else. That stays in its conversation when the turn is dropped.
+    shown: Vec<String>,
     /// The assistant read the canvas after something on it or in view had changed. What it prepared before that is
     /// about how it was, and the reading took the change, so nothing else shows it any more.
     stale: bool,
@@ -408,8 +410,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.prompts += 1;
         let message = format!("{told}{}The person says: {text}", self.unseen(self.prompts));
         let (prompt, document, until) = (self.prompts, self.hub.turn(), since + self.gate.patience);
-        let (held, cancelled, done, stale) = (vec![], false, false, false);
-        self.gate.turn = Some(Turn { armed, page, ear, prompt, document, until, sight, stale, held, cancelled, done });
+        let (held, cancelled, done, stale, shown) = (vec![], false, false, false, self.hub.sight.since(&sight));
+        let turn = Turn { armed, page, ear, prompt, document, until, sight, shown, stale, held, cancelled, done };
+        self.gate.turn = Some(turn);
         self.early.tally.started();
         // The assistant does one thing at a time, so being asked for its models waits as it does for any words.
         self.put_off();
@@ -516,10 +519,18 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Event::Call { id, tool, arguments, .. } if tool == LOOK && reads && !turn.holds_a_call() => {
                 // Reading takes what is new, so `meet` would not find it any more. What the turn holds by now, down to
                 // the beginning of this call, was written without it.
-                let view = &turn.armed.view;
-                let moved = !self.hub.sight.news(&self.hub.picture(), view).is_empty();
-                turn.stale |= moved || self.hub.marks.waiting(view) || self.hub.has_news(view);
+                let view = turn.armed.view.clone();
+                let before = self.hub.sight.told();
+                let moved = !self.hub.sight.news(&self.hub.picture(), &view).is_empty();
+                let news = moved || self.hub.marks.waiting(&view) || self.hub.has_news(&view);
                 let result = self.call(&tool, &arguments, (0, 0)).map(Reply::from);
+                // A viewport reports on its own, also between that question and the reading. The reading takes such a
+                // report as well, so what it told is compared with what was told before.
+                let told = self.hub.sight.since(&before);
+                if let Some(turn) = &mut self.gate.turn {
+                    turn.stale |= news || !told.is_empty();
+                    turn.shown.extend(told);
+                }
                 self.reply(id, result);
             }
             event => turn.hold(event),
@@ -604,11 +615,13 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.early.tally.ended(Verdict::Drop(why));
         // What the early words told about the stage and the view is taken back with them, so the next words describe
         // both again. Of the view the assistant is taken to know what it knew before them: then it also hears that
-        // everything is in view again, which is only worth saying to one who was told otherwise. A stroke of the laser pointer stays told: an early turn never tells one, so the ones that are told
-        // were told with words the person sent. What `Hub::news` hands out once (another canvas was opened, what is
+        // everything is in view again, which is only worth saying to one who was told otherwise. What the early turn
+        // itself told of the view stays in its conversation, so of those surfaces it hears how they are seen now. A
+        // stroke of the laser pointer stays told: an early turn never tells one, so the ones that are told were told
+        // with words the person sent. What `Hub::news` hands out once (another canvas was opened, what is
         // being dragged) is not told again either; it stays in the assistant's conversation with the dropped words.
         self.hub.describe_anew();
-        self.hub.sight.recall(turn.sight);
+        self.hub.sight.recall(turn.sight, &turn.shown);
         self.gate.unseen = Some(turn.armed.text.trim().to_owned());
         for event in turn.held {
             if let Event::Call { id, .. } = event {

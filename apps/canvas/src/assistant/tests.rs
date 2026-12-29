@@ -3102,6 +3102,30 @@ async fn after_a_drop_the_assistant_hears_that_everything_is_in_view_again() {
 }
 
 #[tokio::test]
+async fn after_a_drop_the_assistant_hears_that_what_the_early_words_told_of_the_view_holds_no_longer() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    canvas.hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+    let report = |x: i32, fitted: bool| {
+        let frame = json!({"x": x, "y": -100, "w": 800, "h": 600});
+        let report = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "frame": frame, "fitted": fitted});
+        serde_json::from_value(report).unwrap()
+    };
+    // The early words are the first to tell of an empty part, and they stay in the assistant's conversation.
+    let (page, _open) = Page::new();
+    canvas.hub.sight.keep(&page, report(2000, false));
+    canvas.arm(1, "Make it red");
+    let early = canvas.actor.receive().await;
+    assert!(early["message"].as_str().unwrap().contains("the person sees none of its things"), "{early}");
+    settle().await;
+    canvas.hub.sight.keep(&page, report(-100, true));
+    canvas.send(1, "Make it red");
+    canvas.dropped(&early, &[]).await;
+    let message = canvas.delivered_once("Make it red").await;
+    assert!(message.contains("On `s` the person sees everything."), "{message}");
+}
+
+#[tokio::test]
 async fn an_early_turn_is_dropped_when_another_canvas_is_opened_before_the_final_words() {
     let mut canvas = prepare(READY, early::PATIENCE).await;
     canvas.arm(1, "Put hello on a board");

@@ -196,9 +196,27 @@ impl Sight {
         self.seen().told.clone()
     }
 
-    /// Takes the assistant to have been told this and nothing since.
-    pub fn recall(&self, told: Vec<(String, String)>) {
-        self.seen().told = told;
+    /// The surfaces of which the assistant has been told something else since it had been told this.
+    pub fn since(&self, before: &[(String, String)]) -> Vec<String> {
+        let seen = self.seen();
+        let of = |told: &[(String, String)], id: &String| {
+            told.iter().find(|(other, _)| other == id).map(|(_, words)| words.clone())
+        };
+        let mut surfaces: Vec<&String> = before.iter().chain(&seen.told).map(|(surface, _)| surface).collect();
+        surfaces.sort();
+        surfaces.dedup();
+        surfaces.into_iter().filter(|id| of(before, id) != of(&seen.told, id)).cloned().collect()
+    }
+
+    /// Takes the assistant to have been told this and nothing since. Of these surfaces it was told something in between
+    /// that it still remembers and that may hold no longer, so of them it hears next how they are seen now, whatever
+    /// that is.
+    pub fn recall(&self, told: Vec<(String, String)>, again: &[String]) {
+        let mut seen = self.seen();
+        seen.told = told;
+        seen.told.retain(|(surface, _)| !again.contains(surface));
+        // No words are ever empty, so whatever there is to say about them is news.
+        seen.told.extend(again.iter().map(|surface| (surface.clone(), String::new())));
     }
 
     /// For an assistant that has been told nothing yet.
@@ -320,6 +338,28 @@ mod tests {
 
     fn view() -> Vec<String> {
         vec!["s".to_owned()]
+    }
+
+    #[test]
+    fn what_a_reading_told_shows_afterwards_and_is_said_again_after_it_is_taken_back() {
+        let (sight, stage, (page, _open)) = (Sight::default(), board(), Page::new());
+        let before = sight.told();
+        // Nothing was reported, so reading tells nothing.
+        sight.tell(&stage, &view());
+        assert!(sight.since(&before).is_empty());
+        // A report that comes just before the reading is taken by it, and only this shows that.
+        sight.keep(&page, looks_at([5000.0, 0.0], 1.0));
+        assert!(sight.tell(&stage, &view()).contains("none of its things"));
+        assert_eq!(sight.since(&before), view());
+        // They look at all of it again. One who was told of the empty part hears that, though it was taken back.
+        let fitted = json!({"surface": "s", "zoom": 1, "size": {"w": 1200, "h": 800}, "fitted": true,
+            "frame": {"x": 0, "y": 0, "w": 1200, "h": 800}});
+        sight.keep(&page, serde_json::from_value(fitted).unwrap());
+        sight.recall(before.clone(), &[]);
+        assert!(sight.news(&stage, &view()).is_empty());
+        sight.recall(before, &view());
+        assert_eq!(sight.news(&stage, &view()), ["On `s` the person sees everything."]);
+        assert!(sight.news(&stage, &view()).is_empty());
     }
 
     #[test]
