@@ -123,7 +123,15 @@ class Source(QWidget):
         self.calls = ref.calls(text)
         self.paths = references(text)
         self.model.setVisible(bool(self.calls) and not self.doc.readonly)
-        self.model.setToolTip("Change arguments on this call, or double-click Model in the source.")
+        if len(self.calls) == 1:
+            call = self.calls[0]
+            name = call.options["model"]
+            role = "Decisions" if call.operation == "score" else "Model"
+            self.model.setText(f"{role} · {name}…" if len(name) < 24 else f"{role}…")
+            self.model.setToolTip(f"Edit {call.options['provider']} / {name} on line {call.line}")
+        else:
+            self.model.setText("Models…")
+            self.model.setToolTip("Choose a model call to edit.")
 
     def reveal(self, document, cursor):
         if self.doc is document and not self.page.departed:

@@ -8,13 +8,13 @@ from pathlib import Path
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QWidget,
+    QDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QWidget,
 )
 
 from ... import post
 from ...post.files import bindings
 from ...shape.filters import cleanup, source_files
-from .theme import Button, GOLD, MUTED, STYLE, box, caption, font, label, line, note
+from .theme import Button, Choice, GOLD, MUTED, STYLE, box, caption, font, label, line, note
 
 # Keep the Python objects here. Go to definition opens the same installed implementation.
 ENTRIES = {
@@ -142,6 +142,8 @@ class Call:
         if not changed:
             return text
         if self.legacy:
+            if "provider" in changed:
+                return source_files.switch_provider(text, options)
             return source_files.configure(text, changed)
         provider = options["provider"]
         if (self.operation != "score" and provider in ("openai", "anthropic")
@@ -216,7 +218,9 @@ def at_cursor(text, row, column):
 
 
 def combo(options):
-    widget = QComboBox()
+    widget = Choice("")
+    widget.setStyleSheet("QComboBox { background:#1d2735; border:1px solid #374c63; padding:7px 10px; }"
+                         "QComboBox:focus { border-color:#79dcbc; }")
     widget.addItems(options)
     return widget
 
@@ -235,12 +239,11 @@ class ModelDialog(QDialog):
         form.setSpacing(10)
         self.call = call
         choices = {"ask": ["openai", "anthropic", "openrouter"], "score": ["openai", "openrouter"]}
-        providers = choices.get(call.operation, ["openai", "anthropic", "openrouter"])
+        providers = ["openai", "anthropic"] if call.legacy else choices[call.operation]
         if call.options["provider"] not in providers:
             providers.append(call.options["provider"])
         self.provider = combo(providers)
         self.provider.setCurrentText(call.options["provider"])
-        self.provider.setEnabled(not call.legacy)
         self.model = combo([])
         self.model.setEditable(True)
         self.effort = combo(source_files._OPTIONS["effort"])
@@ -259,7 +262,9 @@ class ModelDialog(QDialog):
         for key, value in call.options.items():
             if key in self.fields and isinstance(value, str):
                 self.fields[key].setCurrentText(value)
-        text = ("Changing a setting replaces its Python expression, including any environment override."
+        text = ("Changing providers replaces the model settings, including any environment overrides. "
+                "The prompt stays linked." if call.legacy else
+                "Changing a setting replaces its Python expression, including any environment override."
                 if call.options.get("overrides") else "Updates this call in the draft. Save to change the file.")
         body.addWidget(note(text, GOLD if call.options.get("overrides") else MUTED))
         body.addLayout(line(None, Button("Cancel", self.reject), Button("Update draft", self.accept, "primary")))
@@ -272,7 +277,7 @@ class ModelDialog(QDialog):
             catalog = {"openai": [post.LUNA_DECISIONS.name], "openrouter": [post.JEV.name]}
         else:
             catalog = {"openai": [post.LUNA.name, "gpt-6.1-terra"],
-                       "anthropic": [post.HAIKU.name, "claude-haiku-4-5"],
+                       "anthropic": [post.HAIKU.name] if self.call.legacy else [post.HAIKU.name, "claude-haiku-4-5"],
                        "openrouter": ["openai/gpt-6-luna", "anthropic/claude-haiku-5.5"]}
         self.model.addItems(catalog.get(provider, []))
         self.form.setRowVisible(self.tier, not scoring and provider == "openai")

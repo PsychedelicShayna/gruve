@@ -255,6 +255,39 @@ def validate_settings(details):
             raise ValueError(f'Choose adaptive thinking for {model} at {effort} effort')
 
 
+def switch_provider(source, options):
+    """Retarget a recognised clean() in the native source editor. Keep its input and prompt."""
+    if not model_info(source):
+        raise ValueError("Choose a recognized cleanup script.")
+    _, _, call = _template(source)
+    provider = options.get("provider")
+    if provider not in ("openai", "anthropic") or not _model_id(provider, options.get("model")):
+        raise ValueError("Choose a model for this provider.")
+    option = "tier" if provider == "openai" else "thinking"
+    if set(options) != {"model", "provider", "effort", option}:
+        raise ValueError("Check the model settings for this provider.")
+    validate_settings(options)
+    prompt = next(k.value for k in call.keywords if k.arg == "prompt")
+    expression = ast.get_source_segment(source, prompt)
+    if expression == "instructions(__file__)":
+        expression = "instructions(__file__, 'system-prompt.md')"
+    # Keep the adapter's wrapping, key lookup and response handling. Replace the
+    # provider-specific arguments as a group so an old setting cannot leak through.
+    lines = source.encode().splitlines(keepends=True)
+    start = sum(map(len, lines[:call.lineno-1])) + call.col_offset
+    end = sum(map(len, lines[:call.end_lineno-1])) + call.end_col_offset
+    indent = " " * (call.col_offset + len("clean("))
+    updated = (f"clean(text, prompt={expression},\n"
+               f"{indent}provider={provider!r}, model={options['model']!r},\n"
+               f"{indent}effort={options['effort']!r}, {option}={options[option]!r})")
+    raw = source.encode()
+    result = (raw[:start] + updated.encode() + raw[end:]).decode()
+    check_python("cleanup.py", result)
+    if model_info(result) != options:
+        raise ValueError("Could not confirm the new cleanup settings.")
+    return result
+
+
 def configure(source, changes):
     """Edit only the selected literal arguments, preserving comments and line breaks."""
     if not model_info(source):
