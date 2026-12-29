@@ -58,6 +58,12 @@ pub(super) fn switch_on() {
     ON.store(true, Relaxed);
 }
 
+/// For a test that needs a canvas without pages after it made a tile, as a file from a canvas with pages holds one.
+#[cfg(test)]
+pub fn switch_off_here() {
+    ON_HERE.set(false);
+}
+
 /// Whether the guide speaks of a kind: of this one only with the switch.
 pub fn told(kind: &Kind) -> bool {
     kind.name != KIND.name || on()

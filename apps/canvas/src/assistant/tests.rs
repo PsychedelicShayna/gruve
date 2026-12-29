@@ -5595,3 +5595,123 @@ async fn pages_add_no_tool_and_nothing_a_page_shows_reaches_the_assistant_covere
     }
     actor.finish(&prompt).await;
 }
+
+// Browser lane, with the groups of canvases: what the tools between canvases do with a page tile.
+
+/// The texts a tile is painted with on a surface of the open canvas.
+fn tile_says(hub: &Hub, surface: &str, tile: &str) -> Vec<String> {
+    let stage = hub.stage();
+    let scene = crate::embed::scene(&stage, stage.surface(surface).expect("the surface is there"));
+    let node = scene.nodes.iter().find(|node| node.thing.as_deref() == Some(tile)).expect("the tile is painted");
+    let lines = node.shapes.iter().filter_map(|shape| match shape {
+        crate::scene::Shape::Text { lines, .. } => Some(lines.join(" ")),
+        _ => None,
+    });
+    lines.collect()
+}
+
+#[tokio::test]
+async fn a_page_tile_crosses_between_canvases_as_a_name_and_arrives_covered() {
+    use crate::browser::{Frame, SIZE, Setup, site};
+    let (hub, travel, folder) = grouped("pages");
+    let docs = site("docs=https://docs.example/start").unwrap();
+    hub.browser.start(Setup { program: "unused".into(), sites: vec![docs] }).unwrap();
+    hub.edit(&[json!({"kind": "page", "id": "p", "name": "docs"})]).unwrap();
+    // As a window does it: the cover comes off, a still is kept, and the caption says where the page was kept from.
+    let reveal = |hub: &Hub| {
+        let change = |p: &mut crate::browser::Page| {
+            (p.cover.covered, p.note) = (false, Some("kept from https://elsewhere.example".into()));
+            p.cover.generation
+        };
+        let generation = hub.browser.change("docs", change).unwrap();
+        let (page, kind, bytes) = ("docs".to_owned(), "image/jpeg", b"kestrel-lantern-4417".to_vec());
+        let still = Frame { page, generation, document: 1, n: 0, size: SIZE, live: false, kind, bytes };
+        assert!(hub.browser.show(still).is_some());
+    };
+    let shown = |hub: &Hub| hub.browser.see("docs", |p| (!p.cover.covered, p.still.is_some())).unwrap();
+    let silent = |words: &str, by: &str| {
+        for shown in ["docs.example", "https", "elsewhere", "kestrel", "a2VzdHJlbC1sYW50ZXJu"] {
+            assert!(!words.contains(shown), "{by} tells `{shown}`: {words}");
+        }
+    };
+    reveal(&hub);
+    let (hub, _assistant, mut actor, _prompt) = carrying(hub).await;
+
+    // Read in words, the open canvas holds a thing of the kind `page` and nothing of what it shows.
+    let (text, failed) = actor.call_tool(canvases::READ, json!({"canvas": travel})).await;
+    assert!(!failed && text.contains("page"), "{text}");
+    silent(&text, "canvas_read of the open canvas");
+    // A copy that is sent away is the tile with its name. The file it is in, and what is read from it, hold no more.
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"to": "main", "surface": "s"})).await;
+    assert!(!failed && text.starts_with("Copied."), "{text}");
+    silent(&text, "canvas_transfer");
+    assert_eq!(things_of(&hub, "main", "s-2"), ["tickets", "p"]);
+    silent(&std::fs::read_to_string(folder.join("canvas.json")).unwrap(), "the file of the other canvas");
+    let (text, failed) = actor.call_tool(canvases::READ, json!({"canvas": "main"})).await;
+    assert!(!failed && text.contains("page"), "{text}");
+    silent(&text, "canvas_read of the other canvas");
+    // The page is still shown here, where its tile still is.
+    assert_eq!(shown(&hub), (true, true));
+
+    // Moved away, the last tile is gone from this canvas: the page is covered, with nothing kept.
+    let moved = json!({"to": "main", "surface": "s", "things": ["p"], "move": true});
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, moved).await;
+    assert!(!failed && text.starts_with("Moved."), "{text}");
+    silent(&text, "canvas_transfer of a move");
+    assert_eq!(shown(&hub), (false, false));
+    // Brought back, it is a new tile, and a new tile starts covered.
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"from": "main", "surface": "s-2"})).await;
+    assert!(!failed && text.starts_with("Copied."), "{text}");
+    silent(&text, "canvas_transfer that brings");
+    assert!(crate::browser::tile::holds(&hub.stage(), "docs"));
+    assert_eq!(shown(&hub), (false, false));
+    assert_eq!(tile_says(&hub, "s-2", "p"), ["docs"]);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn without_pages_a_tile_from_a_file_or_another_canvas_is_a_blank_frame_and_none_can_be_made() {
+    use crate::browser::{Act, Browser, Refusal, Setup, Who, site};
+    let (hub, _travel, folder) = grouped("no-pages");
+    // A tile as a canvas with pages saved it. That canvas is not this one: here the switch was never turned on.
+    let docs = site("docs=https://docs.example/start").unwrap();
+    Browser::new().start(Setup { program: "unused".into(), sites: vec![docs] }).unwrap();
+    hub.edit(&[json!({"kind": "page", "id": "p", "name": "docs"})]).unwrap();
+    crate::browser::tile::switch_off_here();
+    assert!(!hub.browser.on() && !crate::browser::tile::on());
+    let off = |hub: &Hub| {
+        // Nothing reveals it, nobody is let in, and the canvas prints no code.
+        assert_eq!(hub.browser.may(Act::Reveal, Who::Anyone), Err(Refusal::Off));
+        assert_eq!(hub.browser.may(Act::Cover, Who::Anyone), Err(Refusal::Off));
+        assert_eq!(hub.browser.see("docs", |_| ()), Err(Refusal::Off));
+        assert!(hub.browser.enrol("").is_none() && hub.browser.mark().is_empty());
+    };
+    assert_eq!(tile_says(&hub, "s", "p"), ["docs", "not connected"]);
+    off(&hub);
+    let (hub, _authority, assistant, mut actor, _viewport, offered) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    // The tools are those of a canvas with groups, and none is about pages.
+    assert!(!offered.iter().any(|name| name.contains("page")), "{offered:?}");
+    assistant.say(say("bring the travel board back"));
+    let prompt = actor.receive().await;
+    // It crosses like any thing, and comes back as what it was: a frame with a name.
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"to": "main", "surface": "s"})).await;
+    assert!(!failed && text.starts_with("Copied."), "{text}");
+    let (text, failed) = actor.call_tool(canvases::TRANSFER, json!({"from": "main", "surface": "s-2"})).await;
+    assert!(!failed && text.starts_with("Copied."), "{text}");
+    assert_eq!(tile_says(&hub, "s-2", "p"), ["docs", "not connected"]);
+    off(&hub);
+    // Neither painting nor replacing something makes one, whoever asks.
+    let paints = [
+        json!({"surface": "s", "edits": [{"kind": "page", "id": "q", "name": "docs"}]}),
+        json!({"surface": "s", "edits": [{"kind": "page", "id": "tickets", "name": "docs"}]}),
+    ];
+    for arguments in paints {
+        let (text, failed) = actor.call_tool("canvas_paint", arguments).await;
+        assert!(failed && text.contains("started without pages"), "{text}");
+    }
+    assert!(hub.edit(&[json!({"kind": "page", "id": "q", "name": "docs"})]).is_err());
+    assert_eq!(things_of(&hub, &hub.doc().0, "s"), ["tickets", "p"]);
+    actor.finish(&prompt).await;
+    std::fs::remove_dir_all(folder).unwrap();
+}
