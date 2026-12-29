@@ -153,6 +153,28 @@ Nothing of a feed is saved, undone or told to the assistant, which learns only t
 
 The programs are in [`feeds/`](feeds/README.md): a played file, the answers of one NeoPi session, a Telegram bot and an IRC channel, each a single file that needs only [bun](https://bun.sh) and one small helper they share, and how to write one of your own.
 
+## Pages: an experiment, off by default
+
+A page is a web page as a thing on a board: a tile with a name that you can open, use by hand and cover. It is switched on only by starting the canvas with a browser and at least one page. Without that nothing of it exists: the guide does not name the kind, a new tile is refused, and a tile in a file that was saved with the switch on is drawn as a blank frame that says "not connected".
+
+```sh
+gruve-canvas --no-file --browser /path/to/chrome --page docs=https://docs.example/start
+```
+
+`--browser PROGRAM` is a Chromium-based browser. The canvas starts it itself when a page is first opened: without a window, without sound, on a new empty folder that is removed when the canvas ends, and reachable only over a pipe that the canvas holds. It is never your everyday browser or its profile, so no sign-in exists there and none survives: this is for pages that need none. `--page NAME=URL` names a page, at most two; origins it may also visit follow after commas (`docs=https://docs.example/start,https://cdn.example`). With the switch on, the canvas refuses to keep its drawing in the everyday file: name a `--file` for the trial or pass `--no-file`.
+
+The canvas prints its address with a code behind `#`. Only a window opened with that address shows pages or uses them; the code is taken out of the address at once. Any other window, `/edit` and `/say` can place a tile (`{"kind":"page","id":"p","name":"docs"}`), move it and cover it, and nothing more. The assistant learns that a page called `docs` is there and never what it shows.
+
+- **Covered is the rule.** Every tile starts covered, also after a reload or a new window. The page itself is first loaded when you open it.
+- **Use it.** Double-click anywhere on the tile, or say or type *use the page docs*. The page fills the window, laid out 960 points wide so that its own targets are about twice their size. Pointer, wheel and every key but `Escape` go to the page and not to the board, and so does text that arrives whole, as dictated words do.
+- **Let go.** `Escape`, or the word *done*. The tile is back in its place with a still picture and the time it was taken; it says *changed* when the page's title has changed since. While you use a page, *go back* and *reload* said in a live conversation of that window do that to the page; at any other time these three are ordinary words for the assistant.
+- **Cover.** `Escape` once more covers every page, in the window first and then for everyone. *Hide the pages* does the same from anywhere, also through `/say`.
+- **Kept on its way.** A link or a redirect to an origin that was not listed fails, and the tile says so. New windows are closed, downloads and permissions are denied.
+
+What a page shows is never part of the canvas. It is drawn in an element above it and travels on a socket of its own, so it is in no saved file, no export, no picture the assistant can order and not in what the assistant reads. The latest still is kept in memory only and dropped when the page is covered.
+
+Left out on purpose: sign-in and a kept profile, reading a page's text, anything a model does in a page, uploads and the clipboard. A site can tell that this browser is led by a program. Why it is built this way is in [the decision](../../docs/adr/0003-pages-in-a-private-browser.md).
+
 ## In the viewport
 
 Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans. What you have clicked can be taken: with several things clicked, dragging one of them moves them all; a clicked group moves with everything in it, and a clicked kanban column goes to the slot you drop it in, with its tasks. A card, note or frame dropped inside a group joins it. A clicked box or oval of a sketch, or a frame on a board, shows a dot at its lower right corner, and dragging the dot changes the size. Each of these is one step for `Ctrl+Z`. Scrolling zooms, and a double click brings everything into view, or opens what an embed shows. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant. On a board, `Alt+L` or the word "connect" lets you draw a link yourself: drag from one thing to another, or click the first and then the second. `Escape`, `Alt+L` again or "connect off" leaves, and that `Escape` does nothing else.
