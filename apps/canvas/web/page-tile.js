@@ -87,7 +87,19 @@ export class Pages {
     this.code = takeCode({ location: where.location, history: where.history, storage: where.sessionStorage });
     startCover(this, where);
     hands.start(this, where);
+    // The printed address opened in a tab that shows the canvas already changes only what follows the `#`.
+    where.addEventListener?.('hashchange', () => this.coded(where));
     if (this.code) this.open();
+  }
+
+  /** The address may hold a new code: it is taken out, and the window comes in with it. */
+  coded(where = globalThis) {
+    const had = this.code, code = takeCode({ location: where.location, history: where.history, storage: where.sessionStorage });
+    if (!code || code === had) return;
+    this.code = code;
+    // A connection with the old code starts again by itself when it closes.
+    if (had) this.socket?.close();
+    else this.open();
   }
 
   open() {
@@ -150,6 +162,9 @@ export class Pages {
     // Decoding takes a moment, in which the page may have been covered.
     if (!mayDraw(this.known.get(header.page), header)) return bitmap.close?.();
     if (header.live) return hands.frame(this, header, bitmap);
+    // Two stills can be ready in the other order than they were taken in.
+    const held = this.pictures.get(header.page)?.header;
+    if (held && held.generation === header.generation && held.frame > header.frame) return bitmap.close?.();
     this.pictures.get(header.page)?.bitmap.close?.();
     this.pictures.set(header.page, { header, bitmap });
     for (const tile of this.tiles.values()) if (tile.page === header.page) tile.drawn = null;

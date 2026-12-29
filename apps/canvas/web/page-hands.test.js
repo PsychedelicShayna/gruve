@@ -234,3 +234,43 @@ test('going back and loading again name the lease', () => {
   hands.travel(pages, 'reload');
   expect(sent).toEqual([{ type: 'navigate', lease: 7, how: 'back' }, { type: 'navigate', lease: 7, how: 'reload' }]);
 });
+
+test('hands that come after the window was left are given back', () => {
+  const { pages, sent, heard } = window_();
+  hands.take(pages, 'docs');
+  // The person looks elsewhere while the page is still opening.
+  heard.blur();
+  sent.length = 0;
+  hands.heard(pages, { type: 'lease', page: 'docs', lease: 7, size: [960, 500] });
+  expect(sent).toEqual([{ type: 'release', lease: 7 }]);
+  expect([hands.page, hands.lease]).toEqual([null, null]);
+});
+
+test('"done" and "hide the pages" that arrive as text are ways out and never typed into the page', () => {
+  const first = inHands();
+  first.sink.value = 'Budget';
+  hands.written(first.pages, {}, 'input');
+  expect(first.sent.at(-1)).toEqual({ ...aimed, kind: 'text', text: 'Budget' });
+  first.sink.value = ' Done. ';
+  hands.written(first.pages, {}, 'input');
+  expect(first.sent.at(-1)).toEqual({ type: 'release', lease: 7 });
+  expect(hands.lease).toBe(null);
+
+  const second = inHands(), covered = [];
+  second.pages.cover = () => covered.push('all');
+  second.sink.value = 'hide the pages';
+  hands.written(second.pages, {}, 'input');
+  expect([covered, second.sent]).toEqual([['all'], []]);
+});
+
+test('the words do not get the focus back while a page is used', () => {
+  const { heard, sink, pages } = inHands(), had = sink.focused;
+  // A sheet closes and gives the focus to the words, as it does on the board.
+  heard.focusin({ target: { id: 'words' } });
+  expect(sink.focused).toBe(had + 1);
+  heard.focusin({ target: { id: 'elsewhere' } });
+  expect(sink.focused).toBe(had + 1);
+  hands.leave(pages);
+  heard.focusin({ target: { id: 'words' } });
+  expect(sink.focused).toBe(had + 1);
+});

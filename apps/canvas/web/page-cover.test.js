@@ -224,3 +224,13 @@ test('a picture that was being decoded when the page was covered here is thrown 
   expect([pages.pictures.size, pages.revealed]).toEqual([0, false]);
   socket.close();
 });
+
+test('an older state of the server that arrives after a newer one uncovers nothing', () => {
+  // The server said that the page was covered for the second time, and then a state from before that arrives.
+  const covered = merged(merged(undefined, { generation: 1, covered: false }), { generation: 2, covered: true });
+  const late = merged(covered, { generation: 1, covered: false });
+  expect(late.covered).toBe(true);
+  expect(mayDraw(late, { generation: 1 })).toBe(false);
+  // What the server says next counts as always.
+  expect(mayDraw(merged(late, { generation: 2, covered: false }), { generation: 2 })).toBe(true);
+});

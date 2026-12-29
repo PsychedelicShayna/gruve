@@ -23,10 +23,13 @@ export function coverHere(known) {
   known.least = Math.max(known.least ?? 0, known.generation + 1);
 }
 
-/** What the server says of a page, with what this window covered since: an older state does not uncover it again. */
+/**
+ * What the server says of a page, with what this window covered since and what the server said before: an older state
+ * does not uncover it again, in whatever order the states arrive.
+ */
 export function merged(before, told) {
   const least = before?.least ?? 0;
-  return { ...told, least, covered: told.covered || told.generation < least };
+  return { ...told, least: Math.max(least, told.generation), covered: told.covered || told.generation < least };
 }
 
 /**

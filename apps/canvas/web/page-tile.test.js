@@ -182,3 +182,30 @@ test('a code from an earlier run is refused once and not presented again', () =>
   enrol().onmessage({ data: JSON.stringify({ type: 'refused', what: 'enrol' }) });
   expect([pages.code, sockets.length, sockets[0].readyState]).toEqual([null, 1, 3]);
 });
+
+test('the printed address opened in a window that shows the canvas already lets it in', () => {
+  // The window came without a code, or with one of an earlier run that was refused.
+  const { pages, where, sockets } = window_('');
+  expect([pages.code, sockets.length]).toEqual([null, 0]);
+  where.location.hash = '#pages=00ff';
+  pages.coded(where);
+  expect([pages.code, where.location.hash, sockets.length]).toEqual(['00ff', '', 1]);
+  // Anything else behind the `#` changes nothing, and a new code takes the place of the one in use.
+  where.location.hash = '#elsewhere';
+  pages.coded(where);
+  expect(sockets.length).toBe(1);
+  where.location.hash = '#pages=11ee';
+  pages.coded(where);
+  expect([pages.code, sockets[0].readyState]).toEqual(['11ee', 3]);
+});
+
+test('of two stills that are ready in the wrong order the newer one stays', async () => {
+  const { pages, enrol, decoded } = window_();
+  const socket = enrol();
+  socket.onmessage({ data: state({ covered: false }) });
+  socket.onmessage({ data: still(0, { frame: 3 }) });
+  await decoded();
+  socket.onmessage({ data: still(0, { frame: 2 }) });
+  await decoded();
+  expect(pages.pictures.get('docs').header.frame).toBe(3);
+});

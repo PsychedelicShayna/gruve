@@ -58,6 +58,11 @@ export const hands = {
     // Whoever looks away lets go: nothing stays held in a page that nobody watches.
     where.addEventListener?.('blur', () => this.leave(pages));
     where.addEventListener?.('resize', () => { this.space = this.room(); this.lay(); });
+    // Whatever gives the focus back to the words while a page is used, such as a sheet that closes: it stays with the
+    // page, so that dictated words never go to the assistant by mistake.
+    where.addEventListener?.('focusin', event => {
+      if (this.lease != null && event.target?.id === 'words') this.sink?.focus?.({ preventScroll: true });
+    }, true);
   },
 
   /**
@@ -84,6 +89,8 @@ export const hands = {
 
   /** Every way out ends here: Escape, the word, a blur. Releases what is held and tells the server. Does nothing without the hands. */
   leave(pages) {
+    // What was asked for and has not come is not wanted any more: `heard` gives it back when it comes.
+    this.asked = null;
     if (this.lease == null) return;
     pages.send({ type: 'release', lease: this.lease });
     this.exit(pages);
@@ -102,8 +109,11 @@ export const hands = {
 
   /** Everything the server says on the pages' socket, after the spine has read it: `lease`, `refused`, `pages`. */
   heard(pages, message) {
-    if (message.type === 'lease' && message.lease != null) this.enter(pages, message);
-    else if (message.type === 'lease' && (message.page === this.page || message.page === this.asked)) {
+    if (message.type === 'lease' && message.lease != null) {
+      // Hands that were not asked for, or not any more since the window was left: they are given back at once.
+      if (message.page !== this.asked && message.page !== this.page) return void pages.send({ type: 'release', lease: message.lease });
+      this.enter(pages, message);
+    } else if (message.type === 'lease' && (message.page === this.page || message.page === this.asked)) {
       this.asked = null;
       this.exit(pages, message.why);
     }
@@ -249,6 +259,11 @@ export const hands = {
     const text = sink.value;
     sink.value = '';
     if (!text) return;
+    // The two ways out by word also work when the words arrive here as text, as dictation without a live conversation
+    // sends them. They are whole pieces of their own then, and never typed into the page.
+    const said = text.trim().toLowerCase().replace(/[.!]+$/, '');
+    if (said === 'done') return this.leave(pages);
+    if (said === 'hide the pages') return pages.cover();
     this.flush(pages);
     this.input(pages, { kind: 'text', text });
   },
