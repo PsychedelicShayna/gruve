@@ -215,7 +215,7 @@ test('what is being typed stays through news, and a click elsewhere asks for it'
   controls.open({ section: 'typed' });
   const part = (row, name) => find(row, node => node.classList.contains(name));
   const input = part(rows[0], 'controls-text'), quiet = part(rows[1], 'controls-switch');
-  input.tell('pointerdown');
+  input.tell('mousedown');
   input.focus();
   input.value = '90';
   // News of something else, from this page or another, leaves the unfinished number alone.
@@ -234,7 +234,7 @@ test('what is being typed stays through news, and a click elsewhere asks for it'
   controls.hear(settings({ reply: sent[0].id, values: { port: 9100, thinking: 'low', quiet: false } }));
   await null; await null; await null;
   // Enter gives the focus back to whoever came with the pointer, and leaves it to whoever came with Tab.
-  input.tell('pointerdown');
+  input.tell('mousedown');
   input.focus();
   input.value = '9200';
   input.tell('keydown', { key: 'Enter' });
@@ -560,6 +560,29 @@ test('the second click of a double one does nothing in a sheet that has just mov
   // The sheet is seen for a moment after it has closed, and takes no click then.
   controls.close();
   expect([passes({ detail: 2, timeStamp: 9000 }), pressed({ detail: 1, timeStamp: 9000 })]).toEqual([false, false]);
+});
+
+test('a press that the sheet turned away does not count as having come to a field with the pointer', async () => {
+  let row;
+  controls.section({ id: 'turned', title: 'Turned', order: 6, mount(body, { field }) {
+    row = field({ kind: 'text', label: 'Port', key: 'port' });
+    body.append(row);
+    return state => row.show(state);
+  } });
+  controls.open();
+  const turned = part('turned'), input = find(row, node => node.classList.contains('controls-text'));
+  turned.head.tell('click', { detail: 1, timeStamp: 20000, clientX: 200, clientY: 300 });
+  // The field came under the pointer: its press is turned away, and Enter leaves whoever comes with Tab later in it.
+  input.tell('mousedown', { detail: 2, timeStamp: 20100, clientX: 200, clientY: 300 });
+  input.focus();
+  input.value = '9500';
+  input.tell('keydown', { key: 'Enter' });
+  expect(document.activeElement).toBe(input);
+  // A press that was meant brings the pointer's way back.
+  input.tell('mousedown', { detail: 1, timeStamp: 21000, clientX: 200, clientY: 300 });
+  input.value = '9600';
+  input.tell('keydown', { key: 'Enter' });
+  expect(document.activeElement === input).toBe(false);
 });
 
 test('a click on another row takes the keyboard along from the row that had it', () => {

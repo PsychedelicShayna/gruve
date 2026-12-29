@@ -488,7 +488,8 @@ export const controls = {
       };
       control.addEventListener('change', commit);
       control.addEventListener('blur', () => { commit(); pointed = false; });
-      control.addEventListener('pointerdown', () => { pointed = true; });
+      // A press that the sheet turns away brings nobody into the field, so it is asked the same question here.
+      control.addEventListener('mousedown', event => { if (!stray(event)) pointed = true; });
       control.addEventListener('keydown', event => {
         if (event.key !== 'Enter' || event.isComposing) return;
         commit();
