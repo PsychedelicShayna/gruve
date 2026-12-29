@@ -231,6 +231,22 @@ test('a copy that is through after another canvas was opened is answered for the
   expect(sent().at(-1)).toMatchObject({ id: 7, doc: 'd1', rev: 4, ok: true });
 });
 
+test('an older picture whose first copy is refused late leaves the newer one that waits', async () => {
+  // The older one takes long to paint; the newer one is made and refused the clipboard in the meantime.
+  let release;
+  selectionExport.start({ copy: () => Promise.reject(new Error('not focused')), paint: () => new Promise(done => { release = () => done(blob); }) });
+  const older = selectionExport.hear(order({ to: 'clipboard' }));
+  selectionExport.start({ paint: async () => blob });
+  await selectionExport.hear(order({ id: 8, to: 'clipboard', things: ['form'], keys: ['form'] }));
+  const newer = line();
+  release();
+  await older;
+  expect(line()).toBe(newer);
+  expect(sent().at(-1)).toMatchObject({ id: 7, ok: false });
+  press('Enter', { shiftKey: true });
+  expect(did('save').at(-1)[2]).toBe('sign-up-form.png');
+});
+
 test('a late refusal of an older picture leaves the newer one that waits', async () => {
   refuse = true;
   await selectionExport.hear(order({ to: 'clipboard' }));

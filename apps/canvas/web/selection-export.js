@@ -75,6 +75,8 @@ export function nodeKeys(shown, keys) {
 }
 
 let stage = null, held = null, ready = null;
+// Orders are counted as they come, so that a picture that is late does not take the place of a later one that waits.
+let turns = 0;
 let on = {
   send: () => false,
   notice: () => {},
@@ -135,8 +137,9 @@ async function make(order) {
     return;
   }
   if (fit !== true) return refuse(fit);
+  const turn = ++turns;
   try {
-    const made = await picture(order);
+    const made = { ...await picture(order), turn };
     // Painting takes a moment, in which another canvas can have been opened. Its window keeps nothing of this one.
     if (stage?.doc !== order.doc) return refuse('Another canvas was opened before the picture was made. Nothing was exported.');
     const size = `${made.width} by ${made.height} pixels`;
@@ -149,6 +152,8 @@ async function make(order) {
       await on.copy(made.blob);
     } catch {
       if (stage?.doc !== order.doc) return refuse('Another canvas was opened before the picture was copied. Nothing was exported.');
+      // A picture that was asked for later already waits: the one line stays about that one.
+      if (ready?.turn > turn) return refuse('A picture that was asked for later is waiting. This one was not copied.');
       // A browser lets a page write pictures to the clipboard only while it has the focus. The picture is kept for a key.
       offer(made);
       return answer(true, `The picture is ready (${counted(made.things)}, ${size}), but the browser did not let it onto the clipboard yet. The person sees a line and presses Enter to copy it.`);
