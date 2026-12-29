@@ -90,6 +90,16 @@ Click something and say "this". Everything has a number while you type, so you c
 
 For scripts, `GET /guide` returns the vocabulary, `GET /look` the canvas in words, `POST /edit` applies edits, and `POST /say` speaks to the assistant. Edits that name no surface are for the one opened before them in the list, or else for the first in view. `bun test web` runs the page's tests.
 
-The server listens on this machine only and refuses requests from other websites. The canvas is saved in `~/.local/share/gruve/canvas.json` after every change.
+## Several canvases
+
+Say *home*, or press `Home` (`Ctrl+Home` while you type), to see every canvas you have: the one changed last first, each with a small picture, its title, when it changed and which kinds of surfaces it holds. Every canvas has a number. Say *open three*, press `3`, or click anywhere on its tile. *New canvas* makes an empty one. `Escape` or *close home* goes back. Home comes up by itself when the page loads, there are several canvases, and nobody has chosen one since the canvas was started. Until then the canvas that was changed last is open.
+
+One canvas is open at a time, in every window. Opening another puts away the undo history of the one before. The conversation with the assistant goes on, and the assistant is told which canvas it now sees. A canvas does not remember its own conversation.
+
+The canvas you always had is saved in `~/.local/share/gruve/canvas.json` after every change, in the format it always had. Further canvases are files in the folder `canvases` beside it, one each, in the same format with an `id` added, so each can be copied or given to `--file` by itself. With `--file PATH` that folder is beside `PATH`. With `--no-file` there is one canvas and nothing is kept.
+
+For scripts, `GET /canvases` lists them, `POST /canvases` makes one and opens it, and `POST /canvases/{id}/open` opens one. `/edit` and `/look` are about the canvas that is open. Stage messages on `/live` name it in `doc` and count up in `rev`. A page may send `doc` with what it does, and is refused if another canvas was opened since.
+
+The server listens on this machine only and refuses requests from other websites.
 
 The fonts in `web/fonts` are Figtree, Newsreader and Patrick Hand, under the SIL Open Font License.
