@@ -31,6 +31,9 @@ const PATIENCE: Duration = Duration::from_secs(20);
 pub enum To {
     File,
     Clipboard,
+    /// Nowhere yet: the window shows the picture in its frame view first, where the person saves or copies it. Only a
+    /// window asks for this.
+    Frame,
 }
 
 impl To {
@@ -43,6 +46,7 @@ impl To {
         match self {
             To::File => "file",
             To::Clipboard => "clipboard",
+            To::Frame => "frame",
         }
     }
 
@@ -51,8 +55,27 @@ impl To {
         match self {
             To::File => "a file in the downloads",
             To::Clipboard => "the clipboard",
+            To::Frame => "the frame view",
         }
     }
+}
+
+/// The proportions and margins a framed picture can have, as the window knows them.
+const PROPORTIONS: [&str; 5] = ["as-is", "16:9", "4:3", "1:1", "3:4"];
+const MARGINS: [&str; 3] = ["tight", "balanced", "roomy"];
+
+/// The frame that the assistant asked for, if it named a proportion or a margin: what the window is told with the
+/// order. A word that is none of the choices is a mistake, not a picture in some other shape.
+fn framing(arguments: &Value) -> Result<Option<Value>, String> {
+    let mut frame = serde_json::Map::new();
+    for (name, choices) in [("proportion", &PROPORTIONS[..]), ("margin", &MARGINS[..])] {
+        match &arguments[name] {
+            Value::Null => {}
+            Value::String(word) if choices.contains(&word.as_str()) => drop(frame.insert(name.into(), json!(word))),
+            other => return Err(format!("`{name}` must be one of {}, not {other}.", choices.join(", "))),
+        }
+    }
+    Ok((!frame.is_empty()).then_some(Value::Object(frame)))
 }
 
 /// The things a thing cannot be without: what its `Ref` and `End` fields name.
@@ -184,6 +207,20 @@ impl Exports {
         page: Option<&Page>,
         meant: Meant,
     ) -> Result<oneshot::Receiver<Result<String, String>>, String> {
+        self.order_framed(hub, surface, things, (to, None), page, meant)
+    }
+
+    /// Like `order`, with the frame of the picture beside where it goes: the proportion and the margin that were asked
+    /// for, which the window turns into a size and a crop the way its frame view does.
+    pub fn order_framed(
+        &self,
+        hub: &Hub,
+        surface: Option<&str>,
+        things: &[String],
+        (to, frame): (To, Option<Value>),
+        page: Option<&Page>,
+        meant: Meant,
+    ) -> Result<oneshot::Receiver<Result<String, String>>, String> {
         // The canvas as the windows were last told of it, with the number of that telling.
         let (stage, doc, rev, turn) = loop {
             let (before, stage) = ((hub.doc(), hub.turn()), hub.picture());
@@ -207,10 +244,14 @@ impl Exports {
         state.orders += 1;
         let (answer, answered) = oneshot::channel();
         let id = state.orders;
-        page.tell(&json!({
+        let mut order = json!({
             "type": "export", "id": id, "doc": doc, "rev": rev,
             "surface": surface, "things": things, "keys": keys, "to": to.name(),
-        }));
+        });
+        if let Some(frame) = frame {
+            order["frame"] = frame;
+        }
+        page.tell(&order);
         state.open.push(Open { id, page, doc, rev, answer });
         Ok(answered)
     }
@@ -234,13 +275,15 @@ impl Exports {
 pub fn tool() -> ToolSpec {
     ToolSpec {
         name: EXPORT,
-        description: "Give the person a picture (PNG) of some things on a surface in view: as a file in their downloads, or on their clipboard. A column brings its tasks, a group its members, and a link comes along when both of its ends are in the picture. You do not get the picture yourself.",
+        description: "Give the person a picture (PNG) of some things on a surface in view: as a file in their downloads, or on their clipboard. A column brings its tasks, a group its members, and a link comes along when both of its ends are in the picture. With `proportion` or `margin` the picture is framed: it only grows around the things, which stay whole and in the middle. You do not get the picture yourself.",
         parameters: json!({
             "type": "object",
             "properties": {
                 "surface": {"type": "string", "description": "The surface the things are on. Left out: the first one in view that has them all"},
                 "things": {"type": "array", "items": {"type": "string"}, "description": "Ids or #numbers of the things, such as [\"#3\", \"form\"]"},
                 "to": {"type": "string", "enum": ["file", "clipboard"], "description": "Where the picture goes. `file` if left out"},
+                "proportion": {"type": "string", "enum": PROPORTIONS, "description": "Width to height of the picture, on a flat surface. `as-is` if left out: as the things are"},
+                "margin": {"type": "string", "enum": MARGINS, "description": "How much room is around the things in a framed picture. `balanced` if left out"},
             },
             "required": ["things"],
         }),
@@ -262,7 +305,11 @@ fn run(host: &Host, arguments: Value, finish: Finish) {
     // The words were said to one canvas. A yes that comes after another one was opened is not about that one.
     let meant = Meant { doc: None, turn: finish.turn() };
     let (surface, to) = (arguments["surface"].as_str(), To::asked(&arguments));
-    let ordered = host.hub.exports.order(&host.hub, surface, &things, to, None, meant);
+    let frame = match framing(&arguments) {
+        Ok(frame) => frame,
+        Err(problem) => return finish.done(Err(problem)),
+    };
+    let ordered = host.hub.exports.order_framed(&host.hub, surface, &things, (to, frame), None, meant);
     match ordered {
         Err(problem) => finish.done(Err(problem)),
         Ok(answered) => drop(tokio::spawn(async move {
@@ -351,6 +398,42 @@ mod tests {
             Err("surface `s` is not in view; show it first".into())
         );
         assert_eq!(resolve(&hidden, None, &ids(&["form"])), Err("there is no `form` on surface `k`".into()));
+    }
+
+    #[test]
+    fn a_frame_is_a_proportion_or_a_margin_of_the_few_that_there_are() {
+        assert_eq!(framing(&json!({"things": ["#1"]})), Ok(None));
+        assert_eq!(framing(&json!({"proportion": "16:9"})), Ok(Some(json!({"proportion": "16:9"}))));
+        assert_eq!(
+            framing(&json!({"proportion": "as-is", "margin": "roomy"})),
+            Ok(Some(json!({"proportion": "as-is", "margin": "roomy"})))
+        );
+        // Another shape is not turned into one of these, and neither is a number.
+        assert!(framing(&json!({"proportion": "21:9"})).unwrap_err().contains("16:9, 4:3"));
+        assert!(framing(&json!({"margin": 12})).unwrap_err().starts_with("`margin` must be one of tight"));
+        // Only a window asks for the frame view, and the assistant cannot: any other word is a file.
+        assert_eq!(serde_json::from_value::<To>(json!("frame")).unwrap(), To::Frame);
+        assert_eq!(To::asked(&json!({"to": "frame"})), To::File);
+    }
+
+    #[tokio::test]
+    async fn an_order_carries_the_frame_only_when_one_was_asked_for() {
+        let hub = hub_with(cards());
+        let (exports, (page, mut own)) = (Exports::default(), Page::new());
+        let frame = json!({"proportion": "1:1", "margin": "tight"});
+        let how = (To::File, Some(frame.clone()));
+        drop(exports.order_framed(&hub, None, &ids(&["#1"]), how, Some(&page), Meant::default()).unwrap());
+        let asked = told(&mut own).unwrap();
+        assert_eq!((&asked["frame"], &asked["keys"], &asked["to"]), (&frame, &json!(["form"]), &json!("file")));
+        // The frame view is ordered like a picture, with what comes along, and says nothing of a frame itself.
+        drop(
+            exports
+                .order(&hub, Some("s"), &ids(&["form", "confirm"]), To::Frame, Some(&page), Meant::default())
+                .unwrap(),
+        );
+        let asked = told(&mut own).unwrap();
+        assert_eq!((&asked["to"], &asked["keys"]), (&json!("frame"), &json!(["form", "confirm", "l1"])));
+        assert!(asked.get("frame").is_none());
     }
 
     fn hub_with(edits: Value) -> Hub {
