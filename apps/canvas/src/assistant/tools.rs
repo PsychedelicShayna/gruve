@@ -74,11 +74,24 @@ pub struct Finish {
     call: Option<u64>,
     finished: mpsc::UnboundedSender<Finished>,
     cancelled: Arc<AtomicBool>,
+    turn: Option<u64>,
 }
 
 impl Finish {
     pub(super) fn new(call: u64, finished: mpsc::UnboundedSender<Finished>, cancelled: Arc<AtomicBool>) -> Self {
-        Self { call: Some(call), finished, cancelled }
+        Self { call: Some(call), finished, cancelled, turn: None }
+    }
+
+    /// Says which opening of a document the words that this call answers were said to.
+    pub(super) fn said_to(mut self, turn: u64) -> Self {
+        self.turn = Some(turn);
+        self
+    }
+
+    /// The opening of a document, from `Hub::turn`, that the words were said to. A tool that acts on the open canvas
+    /// must refuse when another one was opened since, because the call is about the one the person spoke of.
+    pub fn turn(&self) -> Option<u64> {
+        self.turn
     }
 
     pub fn done(mut self, result: Result<Reply, String>) {
@@ -106,7 +119,7 @@ impl Drop for Finish {
 
 /// Every tool there is. Which of them the assistant is offered depends on what the person has granted.
 pub fn all() -> Vec<ToolSpec> {
-    vec![paint(), look(), super::navigation::list(), super::navigation::open()]
+    vec![paint(), look(), super::navigation::list(), super::navigation::open(), super::export::tool()]
 }
 
 fn paint() -> ToolSpec {

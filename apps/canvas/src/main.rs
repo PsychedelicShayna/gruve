@@ -5,6 +5,8 @@ mod assistant;
 mod embed;
 mod geometry;
 mod hub;
+mod interact;
+mod laser;
 mod library;
 mod modules;
 mod names;
@@ -179,6 +181,7 @@ async fn main() -> anyhow::Result<()> {
     });
     let voice = voice_command(&settings, &given)?.map(|command| Arc::new(Voice::start(hub.clone(), command)));
     let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), authority.clone(), launch));
+    assistant::models::start(hub.clone(), settings.clone(), assistant.clone());
     let web = path(settings.get("web"));
     let pages = server::Pages::default();
     let app = Arc::new(server::App { hub, assistant, voice, authority, web, settings, pages });

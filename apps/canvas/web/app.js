@@ -1,6 +1,6 @@
 // The viewport: keeps the connection, gives every shown surface a frame, and turns pointer and keys into messages.
 import { color, css, setTheme } from './palette.js';
-import { View } from './painter.js';
+import { View, still } from './painter.js';
 import { Listener } from './mentions.js';
 import { returned } from './returned.js';
 import { SpaceView } from './space.js';
@@ -11,21 +11,30 @@ import { live } from './live.js';
 import { asking } from './asking.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import { permissions } from './permissions.js';
+import { models } from './models.js';
+import { canvasRows } from './canvas-rows.js';
+import { numbers } from './numbers.js';
+import { voiceControls } from './voice-controls.js';
+import { mute } from './mute.js';
 import { pictures } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
 import { moveTool } from './move-tool.js';
+import { handleTool } from './handle-tool.js';
 import { connectTool } from './connect-tool.js';
+import { laser } from './laser.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
 import { home } from './home.js';
 import { navigation } from './navigation.js';
+import { selectionExport } from './selection-export.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 const views = new Map();
 let shown = [], surfaces = [], doc;
-let numbers = 0, numbersAim = 0, numbersKept = false;
+let shade = 0, shadeAim = 0;
 let drawing = false, last = 0;
 /** What is talked about lights up at that moment. */
 const listener = new Listener(({ surface, key }) => { views.get(surface)?.light(key); wake(); });
@@ -46,22 +55,27 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === 'voice') return voice.hear(message);
     if (message.type === 'live') return live.hear(message);
-    if (controls.hear(message)) return;
+    if (controls.hear(message) || models.hear(message)) return;
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
-    if (message.type === 'do') DO[message.what]?.();
+    if (message.type === 'do') DO[message.what]?.(message);
+    if (message.type === 'laser') laser.hear(message);
     // The assistant has them now. Words that act by themselves leave them.
     if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
     asking.hear(message, send);
+    selectionExport.hear(message);
+    permissions.hear(message, send);
     talk.hear(message);
+    numbers.hear(message);
   };
   socket.onclose = () => {
     voice.lost();
     live.lost();
-    asking.hear({ type: 'ask', done: true });
+    asking.lost();
+    permissions.lost();
     notice('The canvas is not running. Reconnecting…');
     setTimeout(connect, retry);
     retry = Math.min(retry * 1.6, 5000);
@@ -71,6 +85,7 @@ function connect() {
 /** Several that come back one after the other are said again together. */
 function takeBack({ text, pointed: at, view }) {
   if (!talk.takeBack(text, returned.text)) return;
+  asking.returned();
   returned.add({ text, pointed: at, view });
   views.forEach(view => view.pointed.clear());
   for (const { surface, id, part } of returned.pointed) views.get(surface)?.pointAt(id, part);
@@ -80,11 +95,14 @@ function takeBack({ text, pointed: at, view }) {
 
 /** What a viewport does by itself when it is told in a word. */
 const DO = {
-  numbers: () => { numbersKept = true; look(); },
-  'no-numbers': () => { numbersKept = false; look(); },
+  numbers: ({ at }) => numbers.say('always', at),
+  'no-numbers': ({ at }) => numbers.say('off', at),
   fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
   light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
-  aloud: () => { voice.turn(true); notice('Voice on', 1500); },
+  // Whoever asks for the voice wants to hear it, so the mute of the button goes as well.
+  aloud: () => { voice.turn(true); mute.set(false); notice('Voice on', 1500); },
+  // "Unmute", said in a live conversation: only the mute of the button goes, and reading aloud stays as it is set.
+  hear: () => { if (mute.on) { mute.set(false); notice('Voice on', 1500); } },
   // Whoever says "mute" to the live voice wants it to be quiet, and not to go on listening.
   silent: () => { if (live.state !== 'off') return live.hangUp(); voice.turn(false); notice('Voice off', 1500); },
   // A page that nobody looks at must not open the microphone.
@@ -101,14 +119,16 @@ const DO = {
   ...pictures.words,
   connect: () => tools.activate('connect'),
   'no-connect': () => tools.activate(),
+  laser: () => laser.turn(true),
+  'no-laser': () => laser.turn(false),
 };
 
 /** Returns whether there is a connection to send it on, and `'here'` for words that the page carried out itself. */
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
   if (message.type === 'say' && (home.said(message.text) || navigation.said(message.text))) return 'here';
-  // Which canvas this is about, in case another one is opened before it arrives.
-  socket.send(JSON.stringify({ ...message, doc }));
+  // Which canvas this is about, in case another one is opened before it arrives. An answer to an order names its own.
+  socket.send(JSON.stringify({ doc, ...message }));
   return true;
 }
 /** Tells the server what is on the screen, whenever that has come to rest. */
@@ -129,6 +149,7 @@ function update(message) {
   if (message.doc !== doc) {
     // A drag or dictated words that were under way were for the canvas that is gone, and the words stay to be sent.
     tools.drop();
+    laser.forget();
     views.forEach(view => view.close());
     views.clear();
     if (doc !== undefined) { talk.wait(); returned.moved(); }
@@ -142,12 +163,12 @@ function update(message) {
   images.saw(shown);
   const drop = id => { views.get(id)?.close(); views.delete(id); };
   for (const id of views.keys()) if (!shown.includes(id)) drop(id);
-  for (const { id, scene, names, module, embeds } of message.shown) {
+  for (const { id, scene, names, module, embeds, handles } of message.shown) {
     // The same name can come back as something else.
     const Kind = scene.space ? SpaceView : View;
     if (views.get(id)?.constructor !== Kind) { drop(id); views.set(id, new Kind(id)); }
     views.get(id).update(scene, now, message.live);
-    Object.assign(views.get(id), { names, module, embeds });
+    Object.assign(views.get(id), { names, module, embeds, handles });
   }
   listener.among(message.shown.flatMap(({ id }) => views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(surface => heading(surface)));
@@ -206,11 +227,12 @@ function draw() {
   // The clock used by messages can be a moment ahead of the frame's own time.
   const clock = performance.now(), elapsed = Math.min(clock - last, 60);
   last = clock;
-  numbers += (numbersAim - numbers) * (1 - Math.exp(-elapsed / 70));
-  let moving = Math.abs(numbersAim - numbers) > 0.01;
-  for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers, pixels }) || moving;
+  shade += (shadeAim - shade) * (1 - Math.exp(-elapsed / 70));
+  let moving = Math.abs(shadeAim - shade) > 0.01;
+  for (const id of shown) moving = views.get(id).draw(ctx, clock, elapsed, { numbers: shade, pixels }) || moving;
   if (shown.length > 1) divide();
   tools.draw(ctx, { pixels });
+  moving = laser.draw(ctx, clock) || moving;
   sight.seen(shown.map(id => views.get(id)));
   drawing = moving;
   if (moving) requestAnimationFrame(draw);
@@ -241,10 +263,13 @@ Object.assign(tools, {
   settled: () => arrange(),
   wake: () => wake(),
   // The canvas says that a tool is on, so that Escape goes to whatever is open on top.
-  changed: () => (tools.special ? canvas.dataset.layer = LAYER : delete canvas.dataset.layer),
+  changed: () => { tools.special ? canvas.dataset.layer = LAYER : delete canvas.dataset.layer; controls.refresh(); },
 });
-tools.register('move', moveTool({ send, point: held => point(held), cursor, wake }));
+tools.register('move', handleTool(moveTool({ send, point: held => point(held), cursor, wake }), { send, views: () => shown.map(id => views.get(id)), cursor, wake }));
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
+laser.start({ tools, send, say: notice, wake, cursor, hold: on => talk.gesture(on), still: () => still.matches, view: id => views.get(id) });
+// What has no button of its own is a row of the settings. After the tools are there, which the rows ask how they stand.
+for (const row of canvasRows({ tools, pictures, laser, home, switcher: navigation.button })) controls.row(row);
 
 // A click does not take the focus from the words, not even for a moment, in which dictated ones would be lost.
 canvas.addEventListener('mousedown', event => event.preventDefault());
@@ -309,9 +334,10 @@ images.start({
 // ---------- words ----------
 /** The numbers show as long as the person is putting something into words, which is when they are needed. */
 function look() {
-  numbersAim = numbersKept || talk.typing ? 1 : 0;
+  shadeAim = numbers.shown ? 1 : 0;
   wake();
 }
+numbers.start({ changed: look, notice, controls, levels: () => live.levels() });
 
 voice.start({ began: () => talk.wake(), hushed: () => talk.hushed(), blocked: () => notice('Press any key to hear the voice.', 7000) });
 
@@ -332,34 +358,33 @@ live.start({
   pointed,
   taken: unpoint,
   changed() {
-    const button = $('call'), { state } = live;
-    button.hidden = !live.there;
-    button.classList.toggle('calling', state === 'calling');
-    button.classList.toggle('on', state === 'on');
-    button.lastElementChild.textContent = { off: '', calling: 'Connecting', on: 'Listening' }[state];
-    button.setAttribute('aria-label', state === 'off' ? 'Talk' : 'Stop listening');
-    button.setAttribute('aria-pressed', String(state !== 'off'));
-    if (state === 'off') talk.ended();
+    voiceControls.changed();
+    // The mute button is there only while something can speak.
+    controls.refresh();
+    if (live.state === 'off') talk.ended();
+    numbers.listen(live.state === 'on');
     talk.wake();
   },
 });
-$('call').addEventListener('click', () => live.toggle());
+voiceControls.start({ controls, live, voice });
 
 talk.start({
-  changed: look,
+  changed: () => numbers.typed(talk.typing),
   spoken: line => listener.hear(line),
   resized: arrange,
   say(text) {
     const all = returned.again(text, { pointed: pointed(), view: shown });
     const sent = [];
-    if (!all.every(words => sent.push(send({ type: 'say', ...words })) && sent.at(-1))) return false;
+    if (!all.every(words => sent.push(send({ type: 'say', ...words, question: asking.question })) && sent.at(-1))) return false;
     returned.forget();
+    asking.words('');
     // The server answers only what reached it.
     return sent.every(how => how === 'here') ? 'here' : true;
   },
-  edited,
-  /** Escape stops the assistant, or else takes back what was pointed at. */
+  edited(text) { asking.words(text); edited(text); },
+  /** Escape stops the assistant, or else takes back what was drawn with the laser pointer or pointed at. */
   escape(busy) {
+    if (!busy && laser.wipe()) return;
     if (!busy && [...views.values()].some(view => view.pointed.size)) point({});
     else send({ type: 'stop' });
   },
@@ -388,11 +413,15 @@ addEventListener('keydown', event => {
   }
 });
 
+mute.start();
 home.start({ notice, wait: talk.wait });
 navigation.start({ notice, wait: talk.wait, left: () => edited(''), open: id => home.open(id), home: () => home.show(), show: id => { if (send({ type: 'show', surfaces: [id] })) edited(''); } });
 controls.start({ send, notice, hold: () => talk.hold() });
+controls.section(permissions.section);
+models.start({ send, notice });
 
 addEventListener('resize', arrange);
 pictures.start({ notice });
+selectionExport.start({ send, notice, wake, tools, views: () => views });
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);
