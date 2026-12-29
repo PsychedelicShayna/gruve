@@ -20,6 +20,10 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #pages .hands { position: absolute; inset: 0; pointer-events: auto; background: var(--canvas); touch-action: none; cursor: default; }
 #pages .hands[hidden] { display: none; }
 #pages .hands canvas { position: absolute; border-radius: 6px; }
+/* What belongs to the board steps back while a page has the window: the title, the welcome, and the shade under the conversation, whose words get a ground of their own where they lie over the page. */
+#pages:has(.hands:not([hidden])) ~ :is(#titles, #welcome) { visibility: hidden; }
+#pages:has(.hands:not([hidden])) ~ #talk { background: none; }
+#pages:has(.hands:not([hidden])) ~ #talk p.on { padding: 0 14px; border-radius: 12px; background: var(--canvas); }
 #pages .hands textarea { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
 
 #titles h1 { position: fixed; left: 0; top: 0; padding: 26px 34px 0; max-width: 60vw; font: 420 27px/1.2 Newsreader, serif; letter-spacing: -.01em; color: var(--ink); pointer-events: none; text-wrap: balance; }

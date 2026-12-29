@@ -50,20 +50,23 @@ export const hands = {
 
   /** Called once. `where` stands in for the window in tests. */
   start(pages, where = globalThis) {
-    Object.assign(this, { page: null, lease: null, asked: null, shown: null, rect: null, moved: null, pacing: false, last: null, layer: null, picture: null, sink: null, where });
+    Object.assign(this, { page: null, lease: null, asked: null, shown: null, rect: null, moved: null, pacing: false, last: null, layer: null, picture: null, sink: null, space: null, where });
     this.buttons.clear();
     // Before the canvas and the words hear a key.
     where.addEventListener?.('keydown', event => this.key(pages, event, true), true);
     where.addEventListener?.('keyup', event => this.key(pages, event, false), true);
     // Whoever looks away lets go: nothing stays held in a page that nobody watches.
     where.addEventListener?.('blur', () => this.leave(pages));
-    where.addEventListener?.('resize', () => this.lay());
+    where.addEventListener?.('resize', () => { this.space = this.room(); this.lay(); });
   },
 
-  /** The room a page in hands gets: the window down to where the words are. */
+  /**
+   * The room a page in hands gets: the window down to where the conversation is when nothing is said. It is measured
+   * when the hands are taken and when the window changes, not while words come and go, so that the page keeps still.
+   */
   room() {
     const { innerWidth: wide, innerHeight: high } = this.where ?? {};
-    const words = this.where?.document?.getElementById?.('composer')?.getBoundingClientRect?.().top;
+    const words = this.where?.document?.getElementById?.('heard')?.getBoundingClientRect?.().top;
     return [0, 0, wide, words > high / 2 ? words : high];
   },
 
@@ -73,7 +76,7 @@ export const hands = {
     const holder = pages.known.get(name)?.hands;
     if (holder != null && holder !== pages.viewer) return pages.notice('Another window is using this page.', 5000);
     this.leave(pages);
-    const [, , wide, high] = this.room();
+    const [, , wide, high] = this.space = this.room();
     if (pages.send({ type: 'hands', page: name, room: [wide, high] })) this.asked = name;
     // Without a connection this says why not.
     else pages.reveal(name);
@@ -156,7 +159,7 @@ export const hands = {
   /** Puts the picture where it fits in the room as it is now, so that a point of the window still means the same point of the page. */
   lay() {
     if (!this.shown || !this.picture) return;
-    const [x, y, w, h] = this.rect = fit(this.room(), this.shown.size);
+    const [x, y, w, h] = this.rect = fit(this.space ?? this.room(), this.shown.size);
     Object.assign(this.picture.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
   },
 

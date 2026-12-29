@@ -14,14 +14,14 @@ function element() {
   });
 }
 
-/** A window of 1920 by 1100 pixels whose words begin at 1000, the pages in it, and what they sent, said and put off. */
+/** A window of 1920 by 1100 pixels whose conversation begins at 1000, the pages in it, and what they sent, said and put off. */
 function window_() {
   const sent = [], said = [], later = [], heard = {};
-  const words = element(), composer = { getBoundingClientRect: () => ({ top: where.wordsAt }) }, active = { blurred: 0, blur() { this.blurred += 1; } };
+  const words = element(), heard_ = { getBoundingClientRect: () => ({ top: where.wordsAt }) }, active = { blurred: 0, blur() { this.blurred += 1; } };
   const where = {
     innerWidth: 1920, innerHeight: 1100, wordsAt: 1000,
     addEventListener: (type, listener) => { heard[type] = listener; },
-    document: { activeElement: active, getElementById: id => ({ words, composer })[id], querySelectorAll: () => where.open ?? [] },
+    document: { activeElement: active, getElementById: id => ({ words, heard: heard_ })[id], querySelectorAll: () => where.open ?? [] },
   };
   const pages = {
     known: new Map([['docs', { name: 'docs', covered: false, hands: null }]]), viewer: 4, host: element(), talk: {}, connected: true,
@@ -82,7 +82,7 @@ test('a page is drawn as large as fits in its room, and a click still means the 
   expect(sent.length).toBe(before);
 });
 
-test('taking the hands asks the server once, with the room down to the words, and not while another window has them', () => {
+test('taking the hands asks the server once, with the room down to the conversation, and not while another window has them', () => {
   const { pages, sent, said } = window_();
   hands.take(pages, 'docs');
   hands.take(pages, 'docs');
