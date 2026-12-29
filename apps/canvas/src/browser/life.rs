@@ -3,7 +3,7 @@
 //!
 //! A program that was started has to say what it is before it is given anything to do. One that dies is started again
 //! at the next reveal, but only [`RESTARTS`] times in one run: after that the pages stay stopped and say why. When the
-//! canvas ends, the program is ended first and its folder removed. A canvas that is killed cannot do that, so a small
+//! canvas ends, by itself or because it was asked to, the program is ended first and its folder removed. A canvas that is killed cannot do that, so a small
 //! watcher beside it does: it holds the other end of a pipe that closes when the canvas is gone, however it went.
 
 use std::fs::DirBuilder;
@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use serde_json::json;
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::signal::unix::{SignalKind, signal};
 
 use super::cdp::{Problem, Session};
 use super::{Browser, Setup, Stage, Who, keep, launch};
@@ -289,15 +288,6 @@ fn remove(profile: &Path) {
     let ours = profile.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(FOLDER));
     if ours {
         let _ = std::fs::remove_dir_all(profile);
-    }
-}
-
-/// Waits until the canvas is asked to end the polite way, so that it can end the browser first. Without pages it never
-/// returns, and the canvas ends as it always did.
-pub async fn asked_to_end(browser: &Browser) {
-    match signal(SignalKind::terminate()) {
-        Ok(mut asked) if browser.on() => drop(asked.recv().await),
-        _ => std::future::pending().await,
     }
 }
 

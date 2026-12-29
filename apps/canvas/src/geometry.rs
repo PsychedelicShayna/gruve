@@ -30,6 +30,7 @@ pub fn of_shape(shape: &Shape) -> Option<Rect> {
             let left = if *align == Align::Center { x - wide / 2.0 } else { *x };
             (!lines.is_empty()).then(|| Rect::new(left, *y, wide, lines.len() as f32 * size * leading))
         }
+        Shape::Image { rect, .. } => Some(*rect),
         Shape::Solid { .. } | Shape::Tube { .. } => None,
     }
 }

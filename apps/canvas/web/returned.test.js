@@ -39,3 +39,14 @@ test('words from another program have no view of their own', () => {
   returned.add({ text: 'Hello.', pointed: [], view: null });
   expect(returned.again('Hello.', now)).toEqual([{ text: 'Hello.', ...now }]);
 });
+
+test('words that came back stay when another canvas is opened, without what they pointed at there', () => {
+  returned.forget();
+  returned.add({ text: 'Make this red.', pointed: [{ surface: 's', id: 'a' }], view: ['s'] });
+  returned.moved();
+  expect(returned.text).toBe('Make this red.');
+  expect(returned.pointed).toEqual([]);
+  const now = { pointed: [], view: ['o'] };
+  expect(returned.again('Make this red.', now)).toEqual([{ text: 'Make this red.', ...now }]);
+  returned.forget();
+});

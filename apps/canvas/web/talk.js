@@ -48,8 +48,9 @@ export const talk = {
         typed(false);
       }
     });
+    // The words have the focus unless the person has moved it into something that may keep it, such as the settings.
     // Part hands (browser lane): while a page has the hands, `talk.away` is set and the words give up the focus.
-    const focus = () => talk.away || words.focus({ preventScroll: true });
+    const focus = () => talk.away || document.activeElement?.closest?.('[data-keeps-focus]') || words.focus({ preventScroll: true });
     words.addEventListener('blur', () => setTimeout(focus));
     addEventListener('focus', focus);
     focus();
@@ -59,6 +60,22 @@ export const talk = {
   /** Gives the person more time before dictated words are sent, because they are still doing something. */
   linger() {
     if (fuse) burn();
+  },
+
+  /**
+   * Keeps dictated words from being sent while the person is in the middle of a gesture, however long it takes. They
+   * get their time again when it is over, so what the gesture was about is sent before them.
+   */
+  gesture(on) {
+    if (on === held) return;
+    held = on;
+    if (on && fuse) burn();
+    else if (!on && pending) burn();
+  },
+
+  /** Keeps dictated words from being sent by themselves, as any key in them does. */
+  hold() {
+    snuff();
   },
 
   /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still. */
@@ -129,6 +146,9 @@ export const talk = {
     if (over) fadeAfter(5000);
   },
 
+  /** Dictated words are not sent by themselves after all. They stay for the person to send. */
+  wait: () => snuff(),
+
   /** Lets the line move again, for example because the voice begins. */
   wake() {
     if (asleep) { asleep = false; requestAnimationFrame(wave); }
@@ -139,8 +159,10 @@ function send() {
   snuff();
   const words = $('words'), text = words.value.trim();
   // Without a connection the words stay, so that nobody has to repeat them.
-  if (text && !handlers.say(text)) return;
-  if (text) voice.hold();
+  const sent = text && handlers.say(text);
+  if (text && !sent) return;
+  // Words that the page carried out itself never reach the server, which would have to answer for the voice to go on.
+  if (sent && sent !== 'here') voice.hold();
   words.value = '';
   typed(false);
 }
@@ -150,7 +172,7 @@ function send() {
 // shows how long that moment is, and any change or key stops it, to correct the words first. Keys such as Shift do not,
 // because dictation programs press them, too.
 const MODIFIERS = ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph'];
-let fuse = 0, burst = [], lastInput = 0, before = '', replaces = false;
+let fuse = 0, held = false, pending = false, burst = [], lastInput = 0, before = '', replaces = false;
 
 /**
  * Whether new words came from a dictation program: all at once, or faster than anyone types, with a space at the end. A
@@ -175,6 +197,8 @@ function dictated({ inputType, data, timeStamp, isComposing }) {
 
 function burn() {
   snuff();
+  // In the middle of a gesture the words only wait.
+  if (held) { pending = true; return; }
   const count = $('words').value.trim().split(/\s+/).length, duration = 500 + Math.min(count * 60, 900);
   $('talk').style.setProperty('--burn', `${duration}ms`);
   // Reading a size makes the browser notice that the animation begins again.
@@ -186,6 +210,7 @@ function burn() {
 function snuff() {
   clearTimeout(fuse);
   fuse = 0;
+  pending = false;
   $('talk').classList.remove('sending');
 }
 
@@ -339,7 +364,8 @@ function wave(time) {
 /** The line in a live conversation: it swings with whoever speaks, and the voice is the colourful one. */
 function both() {
   const { person, voice: other } = live.levels();
-  $('call').style.setProperty('--loud', person.toFixed(2));
+  // Whatever in the row of the words shows how loud the person is takes it from there.
+  $('composer').style.setProperty('--loud', person.toFixed(2));
   if (other > 0.02) return [0.12 + other * 1.1, 2.3, 1];
   if (person > 0.05) return [0.1 + person, 1.5, 0.35];
   return mood[0] > 0.1 ? mood : [0.1, 0.5, 0.35];

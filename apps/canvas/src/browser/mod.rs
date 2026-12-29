@@ -82,6 +82,22 @@ pub fn site(flag: &str) -> anyhow::Result<Site> {
     Ok(Site { name: name.to_owned(), url: url.to_owned(), origins })
 }
 
+/// Takes `--browser PROGRAM` and every `--page NAME=URL` out of the command line. They are no settings: the switch is
+/// given when the canvas starts, and is neither shown in the page's settings nor kept.
+pub fn arguments(args: &mut Vec<String>) -> anyhow::Result<(Option<PathBuf>, Vec<Site>)> {
+    let (mut program, mut sites) = (None, Vec::new());
+    while let Some(i) = args.iter().position(|arg| arg == "--browser" || arg == "--page") {
+        let value = args.get(i + 1).with_context(|| format!("{} needs a value", args[i]))?;
+        if args[i] == "--page" {
+            sites.push(site(value)?);
+        } else {
+            program = Some(PathBuf::from(value));
+        }
+        args.drain(i..i + 2);
+    }
+    Ok((program, sites))
+}
+
 /// Checks what the canvas was started with. `everyday_file` says that it would keep its drawing in the default file,
 /// where a trial has no business.
 pub fn setup(program: Option<PathBuf>, sites: Vec<Site>, everyday_file: bool) -> anyhow::Result<Option<Setup>> {
@@ -656,6 +672,20 @@ pub mod tests {
         for wrong in ["docs", "=https://docs.example", "My Docs=https://docs.example", "docs=", "docs=nowhere"] {
             assert!(site(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn the_switch_is_taken_out_of_the_command_line() {
+        let mut args = ["--page", "docs=https://docs.example", "--port", "9100", "--browser", "chrome", "--no-file"]
+            .map(str::to_owned)
+            .to_vec();
+        let (program, sites) = arguments(&mut args).unwrap();
+        assert_eq!((program, sites), (Some("chrome".into()), vec![site("docs=https://docs.example").unwrap()]));
+        assert_eq!(args, ["--port", "9100", "--no-file"]);
+        // Without the switch nothing is taken and nothing is on.
+        assert_eq!(arguments(&mut args).unwrap(), (None, vec![]));
+        assert!(arguments(&mut vec!["--browser".to_owned()]).is_err());
+        assert!(arguments(&mut vec!["--page".to_owned(), "docs".to_owned()]).is_err());
     }
 
     #[test]

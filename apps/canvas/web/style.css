@@ -8,7 +8,9 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; }
 #canvas.grab { cursor: grab; }
 #canvas.grabbing { cursor: grabbing; }
+#canvas.size { cursor: nwse-resize; }
 #canvas.link { cursor: crosshair; }
+#canvas.laser { cursor: crosshair; }
 
 /* Browser lane: page tiles are drawn over the canvas, each in an element that follows its frame. The board keeps the pointer. */
 #pages { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
@@ -41,6 +43,10 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #talk { position: fixed; left: 0; right: 0; bottom: 0; padding: 70px 24px 18px; display: grid; justify-items: center; gap: 6px; text-align: center; pointer-events: none; background: linear-gradient(color-mix(in srgb, var(--canvas) 0%, transparent), var(--canvas) 58%); }
 #talk p { max-width: 860px; text-wrap: balance; transition: opacity .5s; opacity: 0; }
 #talk p.on { opacity: 1; }
+#ask { display: grid; justify-items: center; gap: 2px; margin-bottom: 12px; max-width: 860px; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 18px; color: var(--ink); opacity: 0; transition: opacity .5s; }
+#ask.on { opacity: 1; }
+#ask button { min-width: 88px; min-height: 44px; margin: 0 6px; padding: 0 12px; border: 0; background: none; color: var(--soft); font: 500 15px Figtree, sans-serif; cursor: pointer; pointer-events: auto; }
+#ask button:hover { color: var(--ink); }
 /* Of long texts the last lines show, so that they never cover the picture. */
 #heard, #said { --lines: 2; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; max-height: calc(var(--lines) * 1lh); }
 #heard { font-size: 16px; color: var(--soft); }
@@ -62,21 +68,6 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 @keyframes burn { from { opacity: .7; } to { opacity: .7; transform: scaleX(0); } }
 #talk.typing p.on { opacity: .25; }
 
-/* Large, because it is there for people whose hands hurt. It is filled for as long as the microphone is open. */
-#call { --loud: 0; flex: none; min-width: 64px; height: 64px; padding: 0 19px; display: flex; align-items: center; gap: 10px; border: 0; border-radius: 32px; background: var(--panel); color: var(--soft); font: 500 17px Figtree, sans-serif; cursor: pointer; transition: background .25s, color .25s; }
-#call[hidden] { display: none; }
-#call:hover, #call:focus-visible { color: var(--ink); }
-#call:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
-#call svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-#call svg rect { fill: currentColor; stroke: none; }
-#call span:empty { display: none; }
-/* In a narrow window the fill alone says that the microphone is open, and the words keep their room. */
-@media (max-width: 560px) { #call span { display: none; } }
-#call.on, #call.calling { background: var(--rose); color: var(--canvas); }
-#call.on { box-shadow: 0 0 0 calc(3px + var(--loud) * 16px) color-mix(in srgb, var(--rose) 28%, transparent); }
-#call.calling { animation: calling 1.2s ease-in-out infinite alternate; }
-@keyframes calling { to { opacity: .55; } }
-
 #notice { position: fixed; left: 50%; top: 24px; transform: translate(-50%, -12px); max-width: min(620px, 90vw); padding: 11px 18px; border-radius: 14px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none; }
 #notice.on { opacity: 1; transform: translate(-50%, 0); }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } #call.calling { animation: none; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

@@ -5,6 +5,8 @@ let peer = null, microphone = null, sound = null, context, ears = null, mouth = 
 let attempt = 0;
 /** The voice is silent until it says something other than this. `null` while it can be heard. */
 let hushed = null, line = '';
+/** The person does not want to hear the voice in this window, in this call or the next. The microphone stays as it is. */
+let muted = false;
 /** The server knows of this call, and what is pointed at in it. */
 let offered = false, told = '', patience = 0;
 /** In milliseconds. The assistant may still have to start. */
@@ -152,12 +154,22 @@ export const live = {
     sound.muted = true;
   },
 
+  get muted() {
+    return muted;
+  },
+
+  /** Only what is heard: the call goes on, and the voice still hears the person. */
+  mute(on) {
+    muted = on;
+    if (sound) sound.muted = muted || hushed !== null;
+  },
+
   /** The voice is saying something in this line. */
   says(id) {
     line = id;
     if (hushed === null || hushed === id) return;
     hushed = null;
-    if (sound) sound.muted = false;
+    if (sound) sound.muted = muted;
   },
 
   /** How loud the person and the voice are right now, from 0 to 1. */
@@ -179,7 +191,7 @@ function silence(stream) {
 function hearVoice(stream) {
   sound = new Audio();
   sound.srcObject = stream;
-  sound.muted = hushed !== null;
+  sound.muted = muted || hushed !== null;
   sound.play().catch(() => handlers.problem('Press any key to hear the voice.'));
   addEventListener('keydown', () => sound?.play().catch(() => {}), { once: true });
   mouth = meter(stream);
