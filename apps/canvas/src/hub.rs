@@ -132,7 +132,7 @@ impl State {
             // An embed is called what it shows. A page also learns which surface that is, to open it.
             let mut embeds = Map::new();
             for (thing, source) in embed::sources(s) {
-                names.insert(thing.id.clone(), stage.surface(source).map_or("", |s| &s.title).into());
+                names.insert(thing.id.clone(), stage.surface(source).map_or("", embed::title).into());
                 embeds.insert(thing.id.clone(), source.into());
             }
             let scene = embed::scene(stage, s);
@@ -758,6 +758,12 @@ mod tests {
         let shown = &message["shown"][0];
         assert_eq!(shown["embeds"], json!({"e": "spend"}));
         assert_eq!(shown["names"]["e"], "Spending");
+        // Without a title the frame says the id of what it shows, so that is what the embed is called.
+        hub.edit(&[json!({"op": "open", "surface": "spend", "title": ""}), json!({"op": "show", "surfaces": ["s"]})])
+            .unwrap();
+        let message: serde_json::Value = serde_json::from_str(&hub.watch().0[0]).unwrap();
+        assert_eq!(message["shown"][0]["names"]["e"], "spend");
+        assert!(hub.step(true));
         let composed = |n: &serde_json::Value| n["key"].as_str().is_some_and(|key| key.starts_with("e/"));
         assert!(shown["scene"]["nodes"].as_array().unwrap().iter().any(composed));
         assert!(hub.step(true));

@@ -46,6 +46,11 @@ pub fn sources(surface: &Surface) -> impl Iterator<Item = (&Thing, &str)> {
     embeds.map(|t| (t, t.text("source")))
 }
 
+/// What an embed of this surface is called: its title, or its id while it has none.
+pub fn title(source: &Surface) -> &str {
+    if source.title.is_empty() { &source.id } else { &source.title }
+}
+
 /// What no surface can check by itself: every embed shows a surface that exists and that holds no embeds of its own.
 pub fn check(stage: &Stage) -> Result<(), String> {
     for host in &stage.surfaces {
@@ -79,8 +84,7 @@ pub fn scene(stage: &Stage, surface: &Surface) -> Scene {
         let frame = &mut scene.nodes[at];
         let [w, h] = size(thing);
         let outer = Rect::centered(frame.at, [w, h]);
-        let title = if source.title.is_empty() { &source.id } else { &source.title };
-        let caption = vec![text::clip(title, CAPTION, w - 28.0 - PAD)];
+        let caption = vec![text::clip(title(source), CAPTION, w - 28.0 - PAD)];
         frame.shapes.push(Shape::text([28.0 - w / 2.0, 14.0 - h / 2.0], caption, CAPTION, 1.4, "ink/70"));
         let inner = Rect::new(outer.x + PAD, outer.y + TOP, w - 2.0 * PAD, h - TOP - PAD);
         match composed(&thing.id, source, inner).or_else(|| picture(source, inner)) {
