@@ -78,8 +78,7 @@ pub struct Layout {
 }
 
 pub fn layout(thing: &Thing, style: Style, leading: f32) -> Layout {
-    let given = thing.props.get(SIZE.name).and_then(|size| Some([size[0].as_f64()? as f32, size[1].as_f64()? as f32]));
-    let [wide, high] = given.unwrap_or(UNKNOWN);
+    let [wide, high] = frame(thing);
     let words = thing.text(TITLE.name).trim();
     let title = if words.is_empty() { vec![] } else { text::wrap(words, style, wide.max(160.0)) };
     let below = if title.is_empty() { 0.0 } else { UNDER + title.len() as f32 * style.size * leading };
@@ -87,6 +86,23 @@ pub fn layout(thing: &Thing, style: Style, leading: f32) -> Layout {
     let size = [widest, (high + below).ceil()];
     let top = -size[1] / 2.0;
     Layout { size, frame: Rect::new(-wide / 2.0, top, wide, high), title, title_at: [0.0, top + high + UNDER] }
+}
+
+/// How large the picture itself is shown, without the title under it.
+pub fn frame(thing: &Thing) -> [f32; 2] {
+    let given = thing.props.get(SIZE.name).and_then(|size| Some([size[0].as_f64()? as f32, size[1].as_f64()? as f32]));
+    given.unwrap_or(UNKNOWN)
+}
+
+/// The size a picture gets when a pointer pulls its corner until it would be `asked` big. It keeps the shape it has:
+/// the side that was pulled further counts, and the other follows. No side leaves the room between `least` and `most`,
+/// except one that is already thinner than `least`, which may stay so.
+pub fn pulled(thing: &Thing, asked: [f32; 2], least: f32, most: f32) -> [f32; 2] {
+    let now = frame(thing);
+    let (thin, long) = (now[0].min(now[1]).max(1.0), now[0].max(now[1]).max(1.0));
+    let by = (asked[0] / now[0].max(1.0)).max(asked[1] / now[1].max(1.0));
+    let by = by.min(most / long).max((least / thin).min(1.0));
+    now.map(|side| (side * by).round())
 }
 
 /// A picture and its title. `ground` is what shows through a picture that is transparent in places, if anything.

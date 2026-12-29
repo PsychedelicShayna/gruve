@@ -161,7 +161,7 @@ impl Module for Sketch {
     }
 
     /// The way is a whole number, so that every part goes exactly as far, also one that is a path. A new size is for
-    /// the shapes that have one; what is drawn on them stays as it is.
+    /// the shapes that have one, and for pictures; what is drawn on them stays as it is.
     fn gesture(&self, surface: &Surface, id: &str, gesture: Gesture) -> Vec<Value> {
         let Some(thing) = surface.thing(id) else { return vec![] };
         match gesture {
@@ -176,12 +176,17 @@ impl Module for Sketch {
                 let size = [0, 1].map(|i| size[i].round().clamp(SMALLEST.min(now[i]), LARGEST));
                 vec![super::sized(thing, now, size)]
             }
+            // A picture keeps its shape, and the title under it is no part of its size.
+            Gesture::Resize(size) if picture::is(thing) => {
+                let now = picture::frame(thing).map(f32::round);
+                vec![super::sized(thing, now, picture::pulled(thing, size, SMALLEST, LARGEST))]
+            }
             Gesture::Resize(_) => vec![],
         }
     }
 
     fn handle(&self, _surface: &Surface, thing: &Thing) -> Option<&'static str> {
-        sized(thing).then_some("size")
+        (sized(thing) || picture::is(thing)).then_some("size")
     }
 }
 
@@ -963,5 +968,39 @@ mod tests {
             assert_eq!(Sketch.handle(surface, surface.thing(id).unwrap()), None);
         }
         assert_eq!(Sketch.handle(surface, surface.thing("knob").unwrap()), Some("size"));
+    }
+
+    #[test]
+    fn a_picture_takes_a_new_size_in_its_own_shape_and_its_title_does_not_count() {
+        let hash = crate::assets::store().put(&crate::assets::samples::png(400, 200)).unwrap().hash;
+        let before = stage(json!([
+            {"op": "open", "surface": "s", "module": "sketch"},
+            {"kind": "image", "id": "map", "image": hash, "title": "Route", "at": [100, 50]},
+        ]));
+        let surface = before.current().unwrap();
+        let map = surface.thing("map").unwrap();
+        assert_eq!(Sketch.handle(surface, map), Some("size"));
+        // It is shown 360 by 180, and with its title it takes more room than that.
+        assert_eq!(map.props["size"], json!([360, 180]));
+        assert!(extent(map).0[1] > 180.0);
+        // The side that is pulled further counts, and the other one follows in the picture's shape.
+        let size = |asked: [f32; 2]| Sketch.gesture(surface, "map", Gesture::Resize(asked))[0]["size"].clone();
+        assert_eq!(size([540.0, 190.0]), json!([540.0, 270.0]));
+        assert_eq!(size([300.0, 240.0]), json!([480.0, 240.0]));
+        assert_eq!(size([180.0, 90.0]), json!([180.0, 90.0]));
+        // It gets neither too small to take hold of nor larger than anything else, and keeps its shape there too.
+        assert_eq!(size([2.0, 1.0]), json!([56.0, 28.0]));
+        assert_eq!(size([90000.0, 10.0]), json!([4000.0, 2000.0]));
+        // Pulled out and back, it is what it was.
+        let edits = Sketch.gesture(surface, "map", Gesture::Resize([360.0, 180.0]));
+        assert_eq!(before.apply(&edits).unwrap().stage.current().unwrap().thing("map"), Some(map));
+        // The new size is the picture's, so that the title still stands under it, and its place stays.
+        let after = before.apply(&Sketch.gesture(surface, "map", Gesture::Resize([540.0, 270.0]))).unwrap().stage;
+        let frame = node(&after, "map").shapes.into_iter().find_map(|shape| match shape {
+            Shape::Image { rect, .. } => Some([rect.w, rect.h]),
+            _ => None,
+        });
+        assert_eq!(frame, Some([540.0, 270.0]));
+        assert_eq!(pos(&after, "map"), pos(&before, "map"));
     }
 }
