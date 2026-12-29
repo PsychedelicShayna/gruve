@@ -107,15 +107,22 @@ function show() {
   for (const section of sections) section.update?.(state);
 }
 
-const focusable = () => [...sheet.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href]')].filter(node => !node.closest?.('[hidden]'));
+/** What Tab stops at: nothing that is switched off, taken out of the order, or not there to be seen. */
+export const STOPS = ['button', 'input:not([type="hidden"])', 'textarea', 'select', 'a[href]'].map(kind => `${kind}:not([disabled]):not([tabindex="-1"])`).join(', ');
+const focusable = () => [...sheet.querySelectorAll(STOPS)].filter(node => !node.closest?.('[hidden]'));
 
 /** Dictated words are not sent while the person presses a key of the sheet's in them, as with every other key there. */
 const hold = event => { if (event.target === $('words')) link?.hold?.(); };
 
-/** A click anywhere but in a field ends what is typed there: it is asked for, and the words have the focus again. */
+/**
+ * A click anywhere but in a field ends what is typed there: it is asked for, and the words have the focus again. A click
+ * outside the sheet takes the focus from whatever of the sheet had it, since the canvas does not take it by itself.
+ */
 function onPointer(event) {
-  const field = document.activeElement;
-  if (sheet.contains(field) && edits(field) && !(sheet.contains(event.target) && edits(event.target))) field.blur();
+  const field = document.activeElement, inside = sheet.contains(event.target);
+  if (!sheet.contains(field) || (inside && (edits(event.target) || !edits(field)))) return;
+  field.blur();
+  if (!inside) toWords();
 }
 
 function onKey(event) {
@@ -177,11 +184,12 @@ export const controls = {
     }
     // Answers and news come by two ways, so an older picture can arrive after a newer one of the same run.
     const { run, revision } = message;
-    const stale = state && run === state.run && revision < state.revision;
-    if (!stale) state = { values: message.values, capabilities: message.capabilities, run, revision };
+    const stale = state && run === state.run && revision < state.revision, same = state && Number.isFinite(revision) && run === state.run && revision === state.revision;
+    if (!stale && !same) state = { values: message.values, capabilities: message.capabilities, run, revision };
     // Whoever asked is answered whatever a section or a follower does with the news.
     waiting?.resolve(state);
-    if (stale) return true;
+    // What is known already is not told twice: a change comes both as its answer and as news.
+    if (stale || same) return true;
     show();
     for (const follow of followers) follow(state);
     return true;
@@ -286,11 +294,14 @@ export const controls = {
     const chip = h('button', { type: 'button', class: 'controls-chip', hidden: true, tabindex: -1, title: 'Copy the command line' });
     const applies = h('small');
     const row = h('div', { class: 'controls-row', 'data-key': key || label }, h('span', { class: 'controls-label' }, h('span', { text: label }), applies));
-    let command = '', current, offered = '', disabled = false, control, shown = '', asking, pointed = false;
+    let command = '', current, offered = '', disabled = false, control, shown = '', wanted, turn = 0, pointed = false;
+    // Only the last change that was asked for may say that it failed: an older answer can come after a newer question.
     const set = value => {
+      const mine = ++turn;
       error.textContent = '';
       if (!key) { write(value); return row.show(state); }
       return controls.configure({ [key]: value }).then(() => {}, problem => {
+        if (mine !== turn) return;
         error.textContent = problem.text;
         if (state) row.show(state);
       });
@@ -313,12 +324,14 @@ export const controls = {
       control = h('button', { type: 'button', class: 'controls-switch', role: 'switch', 'aria-label': label, onclick: () => set(!current) }, h('i'));
     } else if (kind === 'text') {
       control = h('input', { class: 'controls-text', autocomplete: 'off', spellcheck: 'false', 'aria-label': label, placeholder });
-      // Enter, a change and leaving the field all ask for what is typed, and the same text is asked for once.
+      // Enter, a change and leaving the field all ask for what is typed, and the same text is asked for once. While an
+      // answer is awaited, what was asked for last is what counts, so that a correction back to the old value is sent.
       const commit = () => {
         const text = control.value.trim();
-        if (text === (current ?? '').toString() || text === asking) return;
-        asking = text;
-        Promise.resolve(set(text || null)).then(() => { asking = undefined; });
+        if (text === (wanted ?? (current ?? '').toString())) return;
+        wanted = text;
+        const asked = set(text || null), mine = turn;
+        Promise.resolve(asked).then(() => { if (mine === turn) wanted = undefined; });
       };
       control.addEventListener('change', commit);
       control.addEventListener('blur', () => { commit(); pointed = false; });

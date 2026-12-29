@@ -37,7 +37,7 @@ Object.assign(globalThis, {
   setTimeout: act => timers.push(act),
 });
 
-const { controls, note, when } = await import('./controls.js');
+const { controls, note, when, STOPS } = await import('./controls.js');
 let sent = [], accepts = true, noticed = [], held = 0;
 controls.start({ send: message => accepts && Boolean(sent.push(message)), notice: text => noticed.push(text), hold: () => held++ });
 const [dock, sheet] = document.body.children, [scroller] = sheet.children;
@@ -306,4 +306,73 @@ test('Escape is left to what lies over the sheet, and a key of the sheet holds d
   key({ key: ',', ctrlKey: true });
   expect(document.activeElement).toBe(scroller);
   expect([key({ key: 'Tab' }), document.activeElement]).toEqual([true, scroller]);
+});
+
+test('a click on the canvas gives the focus back to the words, whatever of the sheet had it', () => {
+  controls.open({ focus: true });
+  const [first, second] = sheet.querySelectorAll();
+  expect(document.activeElement).toBe(first);
+  // A click on another control of the sheet leaves the keyboard where it is.
+  listeners.pointerdown({ target: second });
+  expect(document.activeElement).toBe(first);
+  listeners.pointerdown({ target: $('canvas') });
+  expect(document.activeElement).toBe(words);
+  scroller.focus();
+  listeners.pointerdown({ target: $('canvas') });
+  expect(document.activeElement).toBe(words);
+  // Tab stops at nothing that is hidden or taken out of the order, whatever a section puts in.
+  expect(STOPS.split(', ').every(stop => stop.endsWith(':not([disabled]):not([tabindex="-1"])'))).toBe(true);
+  expect(STOPS).toContain('input:not([type="hidden"])');
+});
+
+test('of several changes of one field the last one counts', async () => {
+  let row;
+  controls.section({ id: 'last', title: 'Last', order: 3, mount(body, { field }) {
+    row = field({ kind: 'text', label: 'Port', key: 'port' });
+    body.append(row);
+    return state => row.show(state);
+  } });
+  controls.open();
+  const input = find(row, node => node.classList.contains('controls-text')), error = find(row, node => node.classList.contains('controls-error'));
+  const enter = text => { input.value = text; input.tell('keydown', { key: 'Enter' }); };
+  const port = (reply, value, revision) => settings({ run: 7, revision, reply, values: { port: 8790, thinking: 'low', quiet: false }, capabilities: { saves: true, options: { port: option('next-start', { next: value }) } } });
+  const settle = async () => { for (let i = 0; i < 4; i++) await null; };
+  input.focus();
+  // A correction back to what was there is sent while the first change is still on its way.
+  enter('9000');
+  input.value = '8790';
+  input.blur();
+  expect(sent.map(message => message.patch.port)).toEqual(['9000', '8790']);
+  controls.hear(port(sent[0].id, 9000, 1));
+  controls.hear(port(sent[1].id, 8790, 2));
+  await settle();
+  expect(input.value).toBe('8790');
+  // The answer to an older change does not let the newer one be asked for again.
+  input.focus();
+  enter('9001');
+  enter('9002');
+  controls.hear(port(sent[2].id, 9001, 3));
+  await settle();
+  input.blur();
+  expect(sent.length).toBe(4);
+  // An older refusal that comes late says nothing about what was asked for since.
+  input.focus();
+  enter('70000');
+  enter('9003');
+  controls.hear({ type: 'settings', reply: sent[4].id, error: { key: 'port', text: 'Too high.' } });
+  await settle();
+  expect(error.textContent).toBe('');
+  controls.hear({ type: 'settings', reply: sent[5].id, error: { key: 'port', text: 'Taken.' } });
+  await settle();
+  expect(error.textContent).toBe('Taken.');
+});
+
+test('a change that comes as its answer and as news is told once', () => {
+  const told = [];
+  const end = controls.watch(state => told.push(state.revision));
+  controls.hear(settings({ run: 9, revision: 1 }));
+  controls.hear(settings({ run: 9, revision: 1, reply: 99 }));
+  controls.hear(settings({ run: 9, revision: 2 }));
+  end();
+  expect(told).toEqual([1, 2]);
 });
