@@ -63,8 +63,8 @@ pub fn told(kind: &Kind) -> bool {
     kind.name != KIND.name || on()
 }
 
-/// Whether a thing of a kind may be put. One that is `there` already may be replaced, so that a saved tile can still
-/// be moved and resized by a canvas without pages.
+/// Whether a thing of a kind may be put. A tile that is `there` already may be replaced, so that a saved tile can still
+/// be moved and resized by a canvas without pages. Something else that is there does not become a tile.
 pub fn admit(kind: &Kind, there: bool) -> Result<(), String> {
     if told(kind) || there {
         return Ok(());
@@ -143,6 +143,14 @@ mod tests {
         let refused = Stage::default().apply(&edits).map(|_| ()).unwrap_err();
         assert!(refused.contains("started without pages"), "{refused}");
         assert!(!modules::guide().contains("- page:"));
+        // Nor does something that is there already become one, and a kind that does not exist is not answered with it.
+        let card =
+            json!([{"op": "open", "surface": "s", "module": "board"}, {"kind": "card", "id": "a", "title": "Form"}]);
+        let stage = stage(card);
+        let refused = stage.apply(&[json!({"kind": "page", "id": "a", "name": "docs"})]).map(|_| ()).unwrap_err();
+        assert!(refused.contains("started without pages"), "{refused}");
+        let unknown = stage.apply(&[json!({"kind": "nothing", "id": "b"})]).map(|_| ()).unwrap_err();
+        assert!(unknown.contains("has no kind") && !unknown.contains("page"), "{unknown}");
     }
 
     #[test]
