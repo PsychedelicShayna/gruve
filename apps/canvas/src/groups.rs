@@ -13,8 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::Router;
+use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -410,8 +413,30 @@ pub fn at_once(hub: &Hub, ask: Ask, text: &str) {
 
 /// `GET /groups` and `POST /groups` with one `Change` as JSON. Both answer `404` while the experiment is off.
 pub fn routes() -> Router<Arc<App>> {
-    // skeleton (store): the two routes.
-    Router::new()
+    Router::new().route("/groups", get(told).post(change))
+}
+
+async fn told(State(app): State<Arc<App>>) -> Response {
+    match Groups::at(&app.hub) {
+        Some(groups) => Json(groups.told()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// The body is read here and not by the framework, so that what is no change gets one status and plain words.
+async fn change(State(app): State<Arc<App>>, body: String) -> Response {
+    let Some(groups) = Groups::at(&app.hub) else { return StatusCode::NOT_FOUND.into_response() };
+    let change = match serde_json::from_str::<Change>(&body) {
+        Ok(change) => change,
+        Err(error) => {
+            let text = format!("That is no change to the canvas groups: {error}");
+            return (StatusCode::UNPROCESSABLE_ENTITY, text).into_response();
+        }
+    };
+    match groups.change(change) {
+        Ok(_) => Json(groups.told()).into_response(),
+        Err(problem) => (problem.status(), problem.text()).into_response(),
+    }
 }
 
 #[cfg(test)]
