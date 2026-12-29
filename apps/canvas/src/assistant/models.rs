@@ -4,6 +4,7 @@
 //! reads back what it settled on, and tells every page. Nothing is shown as chosen that the assistant did not confirm,
 //! and nothing is offered that it did not list.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -184,6 +185,8 @@ pub struct Wish {
     pub entry: Option<&'static str>,
     pub serving: Option<Serving>,
     pub effort: Option<Effort>,
+    /// Faster or not, without leaving the long context if that is what runs. `serving` goes first.
+    pub quick: Option<bool>,
     /// Only to hear which model answers now.
     pub tell: bool,
 }
@@ -204,7 +207,8 @@ impl Wish {
             "easier" => Ok(Effort::Easier),
             name => level(name).map(Effort::Level).ok_or_else(|| unknown("level of thinking", name)),
         });
-        Ok(Self { entry: entry.transpose()?, serving: serving.transpose()?, effort: effort.transpose()?, tell: false })
+        let (entry, serving, effort) = (entry.transpose()?, serving.transpose()?, effort.transpose()?);
+        Ok(Self { entry, serving, effort, ..Self::default() })
     }
 }
 
@@ -220,8 +224,8 @@ pub fn word(words: &str) -> Option<Wish> {
     match words {
         "think harder" => return effort(Effort::Harder),
         "think less" => return effort(Effort::Easier),
-        "fast mode" => return Some(Wish { serving: Some(Serving::Fast), ..wish }),
-        "fast mode off" => return Some(Wish { serving: Some(Serving::Standard), ..wish }),
+        "fast mode" => return Some(Wish { quick: Some(true), ..wish }),
+        "fast mode off" => return Some(Wish { quick: Some(false), ..wish }),
         "which model" => return Some(Wish { tell: true, ..wish }),
         _ => {}
     }
@@ -372,6 +376,12 @@ pub fn message(hub: &Hub, settings: &Settings) -> Value {
     let mut message = view(&hub.session());
     let (model, thinking) = (settings.next("model"), settings.next("thinking"));
     message["next"] = model.as_str().map(|model| describe(model, thinking.as_str())).unwrap_or_default();
+    // The assistant was to run and does not: a choice is for when it starts again.
+    message["away"] = json!(hub.models.away.load(Ordering::Relaxed));
+    // While nothing runs, a level is chosen for the model that starts next.
+    if let Some(next) = message["next"]["entry"].as_str().and_then(entry).filter(|_| message["now"].is_null()) {
+        message["efforts"] = json!(efforts(Some(next), LEVELS));
+    }
     message
 }
 
@@ -380,6 +390,11 @@ pub fn message(hub: &Hub, settings: &Settings) -> Value {
 pub struct Plan {
     /// Commands for the assistant, one after the other.
     pub commands: Vec<Value>,
+    /// Whether the assistant's own fast mode has to be on afterwards, where that matters. The assistant keeps one for
+    /// each family of models, so whether it is on already is only known once the model is set.
+    pub mode: Option<bool>,
+    /// How the model is then served, if the wish was about that.
+    pub serving: Option<Serving>,
     /// The model it then runs, as `provider/id`.
     pub model: String,
     pub thinking: Option<String>,
@@ -422,14 +437,26 @@ pub fn resolve(wish: &Wish, session: &Session) -> Result<Plan, String> {
         }
     };
 
-    let (target, mode) = match chosen {
+    // Only faster or not: the long context stays if that is what runs.
+    let long = same && matches!(now, Some((_, Serving::Long | Serving::FastLong)));
+    let serving = wish.serving.or(wish.quick.map(|quick| match (quick, long) {
+        (true, true) => Serving::FastLong,
+        (false, true) => Serving::Long,
+        (true, false) => Serving::Fast,
+        (false, false) => Serving::Standard,
+    }));
+    let (target, mode, serving) = match chosen {
         // Only how long it thinks changes, whatever the model is.
-        _ if same && wish.serving.is_none() => (running, None),
+        _ if same && serving.is_none() => (running, None, None),
         None => return Err(format!("{name} is not on the list here. Choose a model first.")),
         Some(entry) => {
-            let serving = wish.serving.unwrap_or(Serving::Standard);
-            way(entry, serving, session, &running.provider)
-                .ok_or_else(|| format!("{} is not offered by this account.", label(entry.name, serving, None)))?
+            let serving = serving.unwrap_or(Serving::Standard);
+            // Only the ways the short list names, whatever else the account has.
+            let listed = entry.servings.contains(&serving).then(|| way(entry, serving, session, &running.provider));
+            let (target, mode) = listed
+                .flatten()
+                .ok_or_else(|| format!("{} is not offered by this account.", label(entry.name, serving, None)))?;
+            (target, mode, Some(serving))
         }
     };
     let mut commands = Vec::new();
@@ -442,11 +469,10 @@ pub fn resolve(wish: &Wish, session: &Session) -> Result<Plan, String> {
     } else if let Some(level) = thinking.filter(|level| Some(*level) != session.thinking.as_deref()) {
         commands.push(json!({"type": "set_thinking_level", "level": level}));
     }
-    if let Some(enabled) = mode.filter(|enabled| *enabled != session.fast) {
-        commands.push(json!({"type": "set_fast_mode", "enabled": enabled}));
-    }
     Ok(Plan {
         commands,
+        mode,
+        serving,
         model: format!("{}/{}", target.provider, target.id),
         thinking: thinking.map(str::to_owned),
         remark,
@@ -456,7 +482,7 @@ pub fn resolve(wish: &Wish, session: &Session) -> Result<Plan, String> {
 /// What is saved for the next start when no assistant runs that could be asked: only what needs no asking.
 fn later(wish: &Wish, settings: &Settings) -> Result<Values, String> {
     let mut patch = Values::new();
-    if wish.serving.is_some_and(|serving| serving != Serving::Standard) {
+    if wish.serving.is_some_and(|serving| serving != Serving::Standard) || wish.quick == Some(true) {
         return Err("Without the assistant nobody knows whether this account offers that.".into());
     }
     let chosen = wish.entry.and_then(entry);
@@ -464,7 +490,15 @@ fn later(wish: &Wish, settings: &Settings) -> Result<Values, String> {
         patch.insert("model".into(), json!(format!("{}/{}", entry.family.providers()[0], entry.id)));
         patch.insert("thinking".into(), json!(entry.effort));
     }
+    // The level has to be one of the model that starts next: the one just wished, or else the saved one.
+    let saved = settings.next("model");
+    let saved = saved.as_str().and_then(|model| model.split_once('/')).and_then(|(provider, id)| place(provider, id));
+    let starts = chosen.or(saved.map(|(entry, _)| entry));
     match wish.effort {
+        Some(Effort::Level(level)) if efforts(starts, [level]).is_empty() => {
+            let name = starts.map_or("It", |entry| entry.name);
+            return Err(format!("{name} does not offer {} thinking.", effort_words(level)));
+        }
         Some(Effort::Level(level)) => drop(patch.insert("thinking".into(), json!(level))),
         Some(_) => return Err("No assistant is running. Choose a level of thinking in the settings.".into()),
         None => {}
@@ -481,6 +515,8 @@ pub struct Door {
     /// Taken by the one task that carries the wishes out.
     taken: Mutex<Option<mpsc::UnboundedReceiver<Asked>>>,
     changed: Notify,
+    /// The assistant was to run and does not, because it could not start or has gone.
+    away: AtomicBool,
 }
 
 /// A wish, and the page that waits for what came of it, with its own number for the question.
@@ -489,7 +525,7 @@ type Asked = (Wish, Option<(Page, u64)>);
 impl Default for Door {
     fn default() -> Self {
         let (wishes, taken) = mpsc::unbounded_channel();
-        Self { wishes, taken: Mutex::new(Some(taken)), changed: Notify::new() }
+        Self { wishes, taken: Mutex::new(Some(taken)), changed: Notify::new(), away: AtomicBool::new(false) }
     }
 }
 
@@ -497,6 +533,12 @@ impl Door {
     /// Wishes are carried out in the order they come, so that two steps of thinking harder are two steps.
     pub fn ask(&self, wish: Wish, asker: Option<(Page, u64)>) {
         let _ = self.wishes.send((wish, asker));
+    }
+
+    /// Whether the assistant is gone, or there again. Until it is there, a choice is for when it starts.
+    pub fn away(&self, away: bool) {
+        self.away.store(away, Ordering::Relaxed);
+        self.changed();
     }
 
     /// The session may be another now.
@@ -558,39 +600,67 @@ async fn carry(
     assistant: Option<&Assistant>,
     wish: &Wish,
 ) -> Result<Option<String>, String> {
-    let session = hub.session();
+    let mut session = hub.session();
     if wish.tell {
         let known = session.model.is_some() || !settings.next("model").is_null();
         return known.then_some(None).ok_or_else(|| "No assistant is running, and no model is chosen.".into());
     }
-    let Some(assistant) = assistant else {
+    let Some(assistant) = assistant.filter(|_| !hub.models.away.load(Ordering::Relaxed)) else {
         let patch = later(wish, settings)?;
-        settings.configure(&patch).map_err(|(_, problem)| problem)?;
-        return Ok(None);
+        let kept = settings.configure(&patch).map_err(|(_, problem)| problem);
+        // One that is to run starts again with the next words, and then with this choice, saved or not.
+        let Some(assistant) = assistant else { return kept.map(|_| None) };
+        let text =
+            |key: &str| patch.get(key).cloned().unwrap_or_else(|| settings.next(key)).as_str().map(str::to_owned);
+        if let Some(model) = text("model") {
+            assistant.begin_with(model, text("thinking"));
+        }
+        return Ok(kept
+            .err()
+            .map(|problem| format!("Chosen for when the assistant starts again. Not saved: {problem}")));
     };
     if session.models.is_empty() {
         return Err("The assistant has not told which models it has. Try again in a moment.".into());
+    }
+    if session.model.is_none() {
+        // Reading back failed after an earlier change. It is asked once more before anything is refused.
+        for question in Session::questions_after_a_change() {
+            let _ = assistant.command(question).await;
+        }
+        session = hub.session();
     }
     let plan = resolve(wish, &session)?;
     for command in &plan.commands {
         assistant.command(command.clone()).await.map_err(|why| why.to_string())?;
     }
+    // The fast mode of the model that runs now, which may be of another family than the one before.
+    let read = hub.session();
+    if let Some(enabled) = plan.mode.filter(|enabled| read.model.is_some() && *enabled != read.fast) {
+        let mode = json!({"type": "set_fast_mode", "enabled": enabled});
+        assistant.command(mode).await.map_err(|why| why.to_string())?;
+    }
     // Only the assistant knows what it settled on.
     let session = hub.session();
     let now = view(&session)["now"].take();
     let runs = now["label"].as_str().unwrap_or("something it has not told");
-    if now["model"] != plan.model.as_str() {
+    if now["model"] != plan.model.as_str() || plan.serving.is_some_and(|serving| now["serving"] != serving.name()) {
         return Err(format!("The assistant did not take that. It runs {runs}."));
     }
-    // What runs is what the next start begins with. Where nothing is saved, the sheet says so.
+    if plan.thinking.is_some() && session.thinking != plan.thinking {
+        return Err(format!("The assistant settled on something else: {runs}."));
+    }
+    // What runs is what the assistant starts with again in this run, and what the next start begins with. Where
+    // nothing is saved, the sheet says so.
+    assistant.begin_with(plan.model.clone(), session.thinking.clone());
     let mut patch = Values::new();
     patch.insert("model".into(), json!(plan.model));
     if let Some(level) = session.thinking.as_deref().filter(|level| LEVELS.contains(level)) {
         patch.insert("thinking".into(), json!(level));
     }
-    let _ = settings.configure(&patch);
-    if plan.thinking.is_some() && session.thinking != plan.thinking {
-        return Err(format!("The assistant settled on something else: {runs}."));
+    if settings.message()["capabilities"]["saves"] == true
+        && let Err((_, problem)) = settings.configure(&patch)
+    {
+        return Ok(Some(format!("{runs}, but it was not saved: {problem}")));
     }
     Ok(plan.remark)
 }
@@ -735,15 +805,48 @@ mod tests {
         assert_eq!((types(&plan), &plan.commands[0]["modelId"]), (vec!["set_model"], &json!("gpt-6.1-terra-fast")));
         let mut running = session("anthropic", "claude-sonnet-5-6", "medium");
         let plan = resolve(&wish(None, Some("fast"), None), &running).unwrap();
-        assert_eq!(plan.commands, [json!({"type": "set_fast_mode", "enabled": true})]);
+        assert_eq!((plan.commands.len(), plan.mode, plan.serving), (0, Some(true), Some(Serving::Fast)));
         running.fast = true;
         let plan = resolve(&wish(None, Some("standard"), None), &running).unwrap();
-        assert_eq!(plan.commands, [json!({"type": "set_fast_mode", "enabled": false})]);
-        // Another model is chosen as it is usually served, so the mode goes off with it.
+        assert_eq!((plan.commands.len(), plan.mode, plan.serving), (0, Some(false), Some(Serving::Standard)));
+        // Another model is chosen as it is usually served, so the mode has to be off for it, too.
         let plan = resolve(&wish(Some("opus"), None, None), &running).unwrap();
-        assert_eq!(types(&plan), ["set_model", "set_fast_mode"]);
+        assert_eq!((types(&plan), plan.mode), (vec!["set_model"], Some(false)));
         let plan = resolve(&wish(Some("sol"), Some("fast"), None), &running).unwrap();
         assert_eq!((types(&plan), &plan.commands[0]["modelId"]), (vec!["set_model"], &json!("gpt-6.2-sol")));
+        assert_eq!(plan.mode, Some(true));
+        // Leaving a family says nothing about the mode of the one that comes: it is asked to be off there as well.
+        let plan = resolve(&wish(Some("sonnet"), None, None), &session("openai-codex", "gpt-6-luna", "low")).unwrap();
+        assert_eq!((types(&plan), plan.mode, plan.serving), (vec!["set_model"], Some(false), Some(Serving::Standard)));
+    }
+
+    #[test]
+    fn only_the_ways_of_the_short_list_are_taken_whatever_the_account_has() {
+        let mut running = session("openai-codex", "gpt-6-luna", "low");
+        running.models.push(model("openai-codex", "gpt-6-luna-fast", false));
+        running.models.push(model("openai-codex", "gpt-6.2-sol-900k", false));
+        running.models.iter_mut().for_each(|model| model.fast = true);
+        for wished in [word("fast mode").unwrap(), word("use luna fast").unwrap(), wish(None, Some("fast"), None)] {
+            assert_eq!(resolve(&wished, &running), Err("Luna, fast is not offered by this account.".into()));
+        }
+        let problem = resolve(&wish(Some("sol"), Some("900k"), None), &running);
+        assert_eq!(problem, Err("Sol, 900K is not offered by this account.".into()));
+    }
+
+    #[test]
+    fn faster_or_not_keeps_the_long_context() {
+        let to = |id: &str, words: &str| {
+            let plan = resolve(&word(words).unwrap(), &session("openai-codex", id, "low")).unwrap();
+            (plan.model, plan.commands.len())
+        };
+        assert_eq!(to("gpt-6.3-astra-900k", "fast mode"), ("openai-codex/gpt-6.3-astra-fast-900k".into(), 1));
+        assert_eq!(to("gpt-6.3-astra-fast-900k", "fast mode off"), ("openai-codex/gpt-6.3-astra-900k".into(), 1));
+        assert_eq!(to("gpt-6.3-astra-900k", "fast mode off"), ("openai-codex/gpt-6.3-astra-900k".into(), 0));
+        assert_eq!(to("gpt-6.3-astra", "fast mode"), ("openai-codex/gpt-6.3-astra-fast".into(), 1));
+        assert_eq!(to("gpt-6.2-sol-ultra", "fast mode off"), ("openai-codex/gpt-6.2-sol".into(), 1));
+        // A click on Standard means the standard serving, also from the long context.
+        let plan = resolve(&wish(None, Some("standard"), None), &session("openai-codex", "gpt-6.3-astra-900k", "low"));
+        assert_eq!(plan.unwrap().model, "openai-codex/gpt-6.3-astra");
     }
 
     #[test]
@@ -811,8 +914,8 @@ mod tests {
         assert_eq!(word("think extra high"), effort(Effort::Level("xhigh")));
         assert_eq!(word("think maximum"), effort(Effort::Level("max")));
         assert_eq!(word("think off"), effort(Effort::Level("off")));
-        assert_eq!(word("fast mode").unwrap().serving, Some(Serving::Fast));
-        assert_eq!(word("fast mode off").unwrap().serving, Some(Serving::Standard));
+        assert_eq!(word("fast mode"), Some(Wish { quick: Some(true), ..Wish::default() }));
+        assert_eq!(word("fast mode off"), Some(Wish { quick: Some(false), ..Wish::default() }));
         assert!(word("which model").unwrap().tell);
         for other in [
             "use sol for the chart",

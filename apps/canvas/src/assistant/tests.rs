@@ -1672,6 +1672,62 @@ async fn a_wish_the_assistant_refuses_changes_and_keeps_nothing() {
 }
 
 #[tokio::test]
+async fn a_model_that_comes_back_fast_is_set_to_its_standard_serving_or_the_wish_fails() {
+    let (hub, settings, mut actor, _viewport, folder) = with_models("fast").await;
+    let (page, mut own) = Page::new();
+    // The assistant keeps a fast mode for each family of models, so the new model may be in it.
+    let sol = listed_model("openai-codex", "gpt-6.2-sol");
+    actor.plays("set_model", Ok(json!({})));
+    actor.plays("set_fast_mode", Ok(json!({})));
+    actor.plays("get_state", Ok(json!({"model": sol, "thinkingLevel": "low", "fastModeActive": true})));
+    hub.models.ask(models::Wish::read(Some("sol"), None, None).unwrap(), Some((page.clone(), 7)));
+    let read = ["get_state", "get_available_thinking_levels"];
+    for expected in ["set_model"].into_iter().chain(read).chain(["set_fast_mode"]).chain(read) {
+        let command = actor.answer_command().await;
+        assert_eq!(command["type"], expected);
+        assert!(expected != "set_fast_mode" || command["enabled"] == false, "{command}");
+    }
+    // It said yes and is fast all the same: that is not what was wished, and nothing is kept.
+    let reply: Value = serde_json::from_str(&own.recv().await.unwrap()).unwrap();
+    assert_eq!(reply["error"], "The assistant did not take that. It runs Sol, fast · low thinking.");
+    assert!(settings.next("model").is_null());
+
+    hub.models.ask(models::Wish::read(None, Some("standard"), None).unwrap(), Some((page, 8)));
+    assert_eq!(actor.answer_command().await["type"], "set_fast_mode");
+    actor.plays("get_state", Ok(json!({"model": sol, "thinkingLevel": "low", "fastModeActive": false})));
+    for expected in read {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    let reply: Value = serde_json::from_str(&own.recv().await.unwrap()).unwrap();
+    assert_eq!(reply, json!({"type": "models", "reply": 8}));
+    assert_eq!(settings.next("model"), "openai-codex/gpt-6.2-sol");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
+async fn a_level_for_the_next_start_is_one_of_the_model_that_starts() {
+    let hub = Arc::new(Hub::open(None).unwrap());
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-level", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = Some(folder.join("canvas-settings.json"));
+    let settings = Arc::new(crate::settings::Settings::open(hub.clone(), kept, &crate::settings::Values::new()));
+    models::start(hub.clone(), settings.clone(), None);
+    let ask = |entry, effort| {
+        let (page, own) = Page::new();
+        hub.models.ask(models::Wish::read(entry, None, effort).unwrap(), Some((page, 1)));
+        own
+    };
+    let answer = |text: Arc<str>| serde_json::from_str::<Value>(&text).unwrap();
+    assert_eq!(answer(ask(Some("terra"), None).recv().await.unwrap()), json!({"type": "models", "reply": 1}));
+    let refused = answer(ask(None, Some("max")).recv().await.unwrap());
+    assert_eq!(refused["error"], "Terra does not offer max thinking.");
+    assert_eq!(settings.next("thinking"), "low");
+    assert_eq!(models::message(&hub, &settings)["efforts"], json!(["low", "medium", "high"]));
+    assert!(answer(ask(Some("terra"), Some("off")).recv().await.unwrap())["error"].is_string());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[tokio::test]
 async fn without_an_assistant_a_wish_is_kept_for_the_next_start() {
     let hub = Arc::new(Hub::open(None).unwrap());
     let folder = std::env::temp_dir().join(format!("gruve-canvas-models-{}-later", std::process::id()));

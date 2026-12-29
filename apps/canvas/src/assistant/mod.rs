@@ -10,7 +10,7 @@ mod session;
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -86,13 +86,33 @@ const QUIET: Duration = Duration::from_secs(3);
 pub struct Assistant {
     hub: Arc<Hub>,
     asks: mpsc::UnboundedSender<Ask>,
+    chosen: Chosen,
 }
+
+/// The model and the thinking chosen in this run, for when the assistant has to start again within it.
+type Chosen = Arc<Mutex<Option<(String, Option<String>)>>>;
 
 impl Assistant {
     /// Starts the conversation. The assistant itself starts right away, so that the first words do not wait for it.
     /// With a voice, what it says can also be heard.
     pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, launch: Launch) -> Self {
-        Self::with(hub, voice, move || NeoPi::launch(&launch), QUIET)
+        let chosen = Chosen::default();
+        let again = chosen.clone();
+        let connect = move || {
+            let mut launch = launch.clone();
+            if let Some((model, thinking)) = again.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
+                launch.model = Some(model);
+                launch.thinking = thinking.unwrap_or(launch.thinking);
+            }
+            NeoPi::launch(&launch)
+        };
+        Self { chosen, ..Self::with(hub, voice, connect, QUIET) }
+    }
+
+    /// What the assistant starts with if it has to start again within this run: what was chosen while it ran, and not
+    /// what the run began with.
+    pub fn begin_with(&self, model: String, thinking: Option<String>) {
+        *self.chosen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((model, thinking));
     }
 
     fn with(
@@ -103,7 +123,7 @@ impl Assistant {
     ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
         tokio::spawn(Conversation::new(hub.clone(), voice, connect, quiet).run(heard));
-        Self { hub, asks }
+        Self { hub, asks, chosen: Arc::default() }
     }
 
     pub fn say(&self, utterance: Utterance) {
@@ -377,6 +397,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Ok(Ok(neopi)) => {
                 let capabilities = neopi.capabilities().to_vec();
                 self.hub.learn(|session| *session = Session { capabilities, ..Session::default() });
+                self.hub.models.away(false);
                 self.neopi = Some(neopi);
                 self.woke = Instant::now();
                 self.hub.forget_known();
@@ -474,6 +495,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.waiting.clear();
         self.models = None;
         self.hub.learn(|session| *session = Session::default());
+        self.hub.models.away(true);
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
         (self.spoken, self.untold) = (false, None);
