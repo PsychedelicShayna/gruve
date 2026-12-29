@@ -10,6 +10,8 @@ pub enum Action {
     /// Begins or ends a live conversation, in the viewport where that was said.
     Call,
     HangUp,
+    /// Another model, another serving of it, or more or less thinking.
+    Model(super::models::Wish),
     /// Opens or makes a canvas.
     Library(crate::library::Ask),
 }
@@ -40,10 +42,13 @@ pub fn find(text: &str) -> Option<Action> {
         "close settings" => Action::Viewport("no-settings"),
         "connect" => Action::Viewport("connect"),
         "connect off" | "done connecting" => Action::Viewport("no-connect"),
+        "laser" => Action::Viewport("laser"),
+        "laser off" => Action::Viewport("no-laser"),
+        "wipe the laser" | "clear the laser" => Action::Viewport("wipe-laser"),
         "talk to me" | "talk with me" | "start listening" | "go live" => Action::Call,
         "hang up" | "stop listening" | "stop talking to me" => Action::HangUp,
         // The last of them: whoever adds words after these goes on from here with `or_else`.
-        other => return export(other).map(Action::Viewport),
+        other => return export(other).map(Action::Viewport).or_else(|| super::models::word(other).map(Action::Model)),
     })
 }
 
@@ -82,6 +87,19 @@ mod tests {
     }
 
     #[test]
+    fn the_laser_pointer_has_one_word_to_come_and_one_to_go() {
+        assert_eq!(find("Laser."), Some(Action::Viewport("laser")));
+        assert_eq!(find("laser off"), Some(Action::Viewport("no-laser")));
+        for text in ["Wipe the laser.", "clear the laser, please"] {
+            assert_eq!(find(text), Some(Action::Viewport("wipe-laser")), "{text}");
+        }
+        // Ordinary words stay with the assistant.
+        for text in ["pointer", "wipe", "stop pointing", "point at the form", "what is the laser one around"] {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn an_export_is_asked_for_by_its_format_or_left_to_choose() {
         for (text, what) in [
             ("Export.", "export"),
@@ -110,6 +128,58 @@ mod tests {
             "export this image to the canvas",
             "export it as SVG",
             "export 4k 2k",
+        ] {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_wish_for_another_model_comes_after_every_other_word() {
+        let wish = |text: &str| match find(text) {
+            Some(Action::Model(wish)) => Some(wish),
+            _ => None,
+        };
+        assert_eq!(wish("Use Sol, please.").unwrap().entry, Some("sol"));
+        assert_eq!(wish("Switch to Opus 5.5.").unwrap().entry, Some("opus-5-5"));
+        assert!(wish("Think harder.").is_some() && wish("Which model?").is_some());
+        // Words that end something stay what they are, and thinking is nothing that "stop" stops.
+        assert_eq!(find("stop"), Some(Action::Stop));
+        for text in ["stop thinking", "use sol for the chart", "export sol"] {
+            assert_eq!(find(text), None, "{text}");
+        }
+        assert_eq!(find("export svg"), Some(Action::Viewport("export-svg")));
+    }
+
+    #[test]
+    fn the_words_about_the_model_and_the_words_of_other_parts_leave_each_other_alone() {
+        let model = |text: &str| matches!(find(text), Some(Action::Model(_)));
+        // The words of the other parts stay theirs, with the model words behind them.
+        assert_eq!(find("home"), Some(Action::Viewport("home")));
+        assert_eq!(find("close home"), Some(Action::Viewport("no-home")));
+        assert_eq!(find("laser"), Some(Action::Viewport("laser")));
+        assert_eq!(find("laser off"), Some(Action::Viewport("no-laser")));
+        assert_eq!(find("numbers"), Some(Action::Viewport("numbers")));
+        assert_eq!(find("settings"), Some(Action::Viewport("settings")));
+        assert_eq!(find("connect"), Some(Action::Viewport("connect")));
+        assert!(matches!(find("open canvas 2"), Some(Action::Library(_))));
+        assert!(matches!(find("new canvas"), Some(Action::Library(_))));
+        // A wish for a model is one only as all that was said.
+        for text in
+            ["use sol", "switch to opus", "use terra fast", "think harder", "fast mode", "fast mode off", "which model"]
+        {
+            assert!(model(text), "{text}");
+        }
+        for text in [
+            "use sol and open canvas 2",
+            "switch to canvas 2",
+            "switch to home",
+            "use the laser",
+            "use numbers",
+            "think harder about the chart",
+            "which model drew this",
+            "fast mode for the laser",
+            "new canvas with sol",
+            "home use sol",
         ] {
             assert_eq!(find(text), None, "{text}");
         }

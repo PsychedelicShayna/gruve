@@ -17,6 +17,8 @@ const HOST: &str = "board";
 const DEFAULT: [f32; 2] = [640.0, 360.0];
 /// Never smaller, so that the frame stays an easy target.
 const LEAST: [f32; 2] = [200.0, 140.0];
+/// The longest side a pointer can give it.
+const MOST: f32 = 4000.0;
 const CAPTION: Style = Style::body(15.0, 650);
 /// Room between the frame and what it shows: at the sides and the bottom, and at the top, where the caption is.
 const PAD: f32 = 20.0;
@@ -38,6 +40,11 @@ pub fn size(thing: &Thing) -> [f32; 2] {
     let given = thing.props.get("size").and_then(Value::as_array).filter(|sides| sides.len() == 2);
     let side = |i: usize| given.and_then(|sides| sides[i].as_f64()).map_or(DEFAULT[i], |s| (s as f32).max(LEAST[i]));
     [side(0), side(1)]
+}
+
+/// The size a pointer asks for, kept between the least an embed can be and what a board has room for.
+pub fn size_within(size: [f32; 2]) -> [f32; 2] {
+    [0, 1].map(|i| size[i].clamp(LEAST[i], MOST))
 }
 
 /// The embeds on a surface, each with the id of the surface it shows.
