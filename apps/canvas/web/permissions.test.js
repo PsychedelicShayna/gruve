@@ -100,6 +100,18 @@ test('a button that is pressed with the keyboard leaves the focus at its place',
   forgets()[1].focus();
   hear({ remembered: [answers[0], answers[2]] });
   expect(document.activeElement).toBe(forgets()[1]);
+  // The last of three is gone: the one before it has the focus, and not the button that forgets all the others.
+  hear({ remembered: answers });
+  forgets()[2].focus();
+  hear({ remembered: [answers[0], answers[1]] });
+  expect(document.activeElement).toBe(forgets()[1]);
+  // "Forget all" keeps the focus while it is there.
+  const every = () => all(body).find(node => node.textContent === 'Forget all');
+  hear({ remembered: answers });
+  every().focus();
+  hear({ remembered: [answers[0], answers[2]] });
+  expect(document.activeElement).toBe(every());
+  forgets()[1].focus();
   // The last of them is gone: the one before it has the focus, and never a button that is no longer on the page.
   hear({ remembered: [answers[0]] });
   expect(document.activeElement).toBe(forgets()[0]);

@@ -52,7 +52,9 @@ export const permissions = {
     const damaged = h('div', 'controls-row permissions-damaged'), kinds = h('div'), kept = h('div'), failed = h('p', 'controls-error');
     failed.setAttribute('role', 'alert');
     body.append(damaged, kinds, kept, failed);
-    let rows = [], built = null;
+    let rows = [], built = null, every = null;
+    /** The buttons of a part that each do one thing. "Forget all" is no place among them. */
+    const single = part => buttons(part).filter(node => node !== every);
     /** Asks the server for a change. Nothing is shown as changed before it says so. */
     const ask = wish => { failed.textContent = failure = send({ type: 'permit', ...wish }) ? '' : 'The canvas is not running.'; };
     const level = kind => policy?.kinds.find(line => line.kind === kind)?.level;
@@ -68,7 +70,8 @@ export const permissions = {
       const lines = policy.kinds || [], answers = policy.remembered || [];
       // A button that was pressed with the keyboard is built anew below. The focus stays at its place.
       const held = [damaged, kept].find(part => part.contains?.(document.activeElement));
-      const place = held ? buttons(held).indexOf(document.activeElement) : -1;
+      const onEvery = Boolean(every) && document.activeElement === every;
+      const place = held ? Math.max(single(held).indexOf(document.activeElement), 0) : -1;
       // Only while the file cannot be read: what is wrong with it, and the one way to start afresh.
       damaged.hidden = !policy.damaged;
       damaged.replaceChildren(...(policy.damaged ? [
@@ -98,14 +101,17 @@ export const permissions = {
         row.append(h('span', 'controls-value', `${answer.allow ? 'always' : 'never'}: ${answer.text}`), button('Forget', () => forget(answer)));
         return row;
       }) : [h('p', 'controls-note permissions-none', 'No answer is remembered.')]));
-      if (answers.length > 1) {
+      every = answers.length > 1 ? button('Forget all', () => answers.forEach(forget)) : null;
+      if (every) {
         const all = h('div', 'controls-row permissions-kept');
-        all.append(h('span'), button('Forget all', () => answers.forEach(forget)));
+        all.append(h('span'), every);
         kept.append(all);
       }
       if (held) {
-        const left = buttons(held).length ? buttons(held) : buttons(kept);
-        (left[Math.min(place, left.length - 1)] || body.closest?.('.controls-scroll'))?.focus({ preventScroll: true });
+        // From forgetting one, the focus never goes on to forgetting all: the next Enter would take every answer.
+        const left = single(held).length ? single(held) : single(kept);
+        const to = (onEvery && every) || left[Math.min(place, left.length - 1)];
+        (to || body.closest?.('.controls-scroll'))?.focus({ preventScroll: true });
       }
     };
     draw();
