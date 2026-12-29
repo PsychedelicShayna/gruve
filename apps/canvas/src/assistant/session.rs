@@ -90,13 +90,8 @@ impl Session {
             // That says nothing about the command.
             Err(Refusal::Late | Refusal::Away) => None,
         };
-        // Without an answer, the model and the levels are unknown instead of what they were before: `Null` has neither.
-        // The models stay, because nothing that is set changes them.
-        let data = match result {
-            Ok(data) => data,
-            Err(_) if command != MODELS => &Value::Null,
-            Err(_) => return,
-        };
+        // A question that failed changes nothing: what was known before may still be true. See `doubt`.
+        let Ok(data) = result else { return };
         match command {
             STATE => {
                 self.model = Model::read(&data["model"]);
@@ -107,6 +102,16 @@ impl Session {
                 self.levels = levels.filter_map(Value::as_str).map(str::to_owned).collect();
             }
             MODELS => self.models = data["models"].as_array().into_iter().flatten().filter_map(Model::read).collect(),
+            _ => {}
+        }
+    }
+
+    /// A question that followed a change got no answer, so what it asks for is unknown instead of what it was before
+    /// the change. The models stay, because nothing that is set changes them.
+    pub fn doubt(&mut self, command: &str) {
+        match command {
+            STATE => (self.model, self.thinking) = (None, None),
+            LEVELS => self.levels.clear(),
             _ => {}
         }
     }
@@ -181,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_that_failed_leaves_nothing_stale_behind() {
+    fn a_question_that_failed_keeps_what_was_known_unless_it_followed_a_change() {
         let mut session = Session::default();
         let model = json!({"provider": "p", "id": "m-1"});
         session.learn(STATE, &Ok(json!({"model": model, "thinkingLevel": "low"})));
@@ -190,6 +195,11 @@ mod tests {
         session.learn(STATE, &Err(Refusal::Late));
         session.learn(LEVELS, &Err(Refusal::Refused("no".into())));
         session.learn(MODELS, &Err(Refusal::Late));
+        assert_eq!(
+            (session.model.is_some(), session.thinking.as_deref(), session.levels.len()),
+            (true, Some("low"), 2)
+        );
+        [STATE, LEVELS, MODELS].into_iter().for_each(|command| session.doubt(command));
         assert_eq!((&session.model, &session.thinking, session.levels.len()), (&None, &None, 0));
         assert_eq!(session.models.len(), 1);
         // An answer that comes after all is taken in.

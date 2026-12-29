@@ -1431,6 +1431,27 @@ async fn words_do_not_wait_for_the_models() {
 }
 
 #[tokio::test]
+async fn a_question_that_fails_takes_nothing_away_unless_it_follows_a_change() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    eventually(|| !hub.session().levels.is_empty()).await;
+    actor.plays("get_state", Err("Not now"));
+    let asked = tokio::spawn(assistant.command(json!({"type": "get_state"})));
+    actor.answer_command().await;
+    assert_eq!(asked.await.unwrap(), Err(Refusal::Refused("Not now".into())));
+    assert_eq!(hub.session().model.map(|model| model.id).as_deref(), Some("actor-1"));
+    // After a change the same failure leaves the model unknown, because the old one may no longer be true.
+    actor.plays("set_thinking_level", Ok(json!({})));
+    let set = tokio::spawn(assistant.command(json!({"type": "set_thinking_level", "level": "high"})));
+    for expected in ["set_thinking_level", "get_state", "get_available_thinking_levels"] {
+        assert_eq!(actor.answer_command().await["type"], expected);
+    }
+    set.await.unwrap().unwrap();
+    let session = hub.session();
+    assert_eq!((session.model, session.thinking, session.levels.len()), (None, None, 3));
+}
+
+#[tokio::test]
 async fn a_change_that_nobody_waits_for_any_more_is_still_read_back() {
     let (hub, assistant, mut actor, _viewport) = start();
     actor.greet().await;

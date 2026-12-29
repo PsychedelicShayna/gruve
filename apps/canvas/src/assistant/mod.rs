@@ -406,7 +406,15 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     }
 
     fn replied(&mut self, id: u64, command: &str, result: Result<Value, Refusal>) {
-        self.hub.learn(|session| session.learn(command, &result));
+        // Only a question that follows a change leaves the answer unknown when it fails. Whoever just asks keeps what
+        // was known.
+        let doubtful = result.is_err() && matches!(self.waiting.get(&id), Some(Waiter::Again(_)));
+        self.hub.learn(|session| {
+            session.learn(command, &result);
+            if doubtful {
+                session.doubt(command);
+            }
+        });
         let Some(waiter) = self.waiting.remove(&id) else {
             // It answered after all what was given up as late. What that set is read back like anything else.
             if result.is_ok() && Session::changes(command) {
