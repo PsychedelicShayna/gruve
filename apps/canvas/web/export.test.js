@@ -254,6 +254,77 @@ test('signs that XML cannot hold are left out of the words', async () => {
   expect(text).toContain('>[31mred &amp; blue</text>');
 });
 
+/** Stands in for the canvas that keeps pictures: `there` maps a hash to its bytes, and `gone` are hashes it lost. */
+function assets(there, gone = []) {
+  const old = [globalThis.Image, globalThis.fetch], asked = [];
+  // A picture comes at once, or fails at once.
+  globalThis.Image = class {
+    naturalWidth = 200;
+    naturalHeight = 100;
+    set src(address) {
+      this.address = address;
+      queueMicrotask(() => (gone.some(hash => address.endsWith(hash)) ? this.onerror() : this.onload()));
+    }
+    addEventListener(name, heard) { const before = this[`on${name}`]; this[`on${name}`] = () => { before?.(); heard(); }; }
+  };
+  globalThis.fetch = async address => {
+    asked.push(String(address));
+    const hash = String(address).split('/').pop();
+    return hash in there ? new Response(there[hash], { headers: { 'content-type': 'image/png' } }) : new Response('', { status: 404 });
+  };
+  return { asked, done: () => { [globalThis.Image, globalThis.fetch] = old; } };
+}
+
+const photo = (id, asset, x, y) => ({ key: id, thing: id, at: [x, y], area: [-100, -50, 200, 100], drag: true, enter: 'pop', shapes: [{ shape: 'image', asset, rect: [-100, -50, 200, 100], r: 10, fit: 'contain' }] });
+
+test('a picture on a board is in every export: painted into the pixels, and with its bytes in an SVG and a page', async () => {
+  const hash = '1'.repeat(64), stand = assets({ [hash]: 'bytes of a picture' });
+  const scene = { bounds: [0, 0, 1, 1], dots: false, nodes: [card('a', 0, 0, 'Form'), photo('p', hash, 400, 0)] };
+  try {
+    // It counts for the size of the drawing like a card does.
+    expect(extent(scene.nodes[1])).toEqual([300, -50, 500, 50]);
+    // Pixels: the painter draws it, and the export waits until it has come instead of painting the place kept for it.
+    const { calls, canvas } = fake();
+    await render(scene, { canvas, background: null });
+    const drawn = calls.filter(([name]) => name === 'drawImage');
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0].slice(2)).toEqual([-100, -50, 200, 100]);
+    // Shapes: the bytes are in the file, cut to the rounded corners, and nothing points back at the canvas.
+    const address = `data:image/png;base64,${btoa('bytes of a picture')}`;
+    const text = await svg(scene);
+    expect(balanced(text)).toBe(true);
+    expect(text).toContain(`<image x="-100" y="-50" width="200" height="100" preserveAspectRatio="none" href="${address}" clip-path="url(#clip`);
+    expect(text).toMatch(/<clipPath id="clip\d+" ><path d="M-90 -50[^"]*"\/><\/clipPath>/);
+    expect(text).not.toContain('/assets/');
+    // What comes after the picture is not cut by its corners.
+    const after = await svg({ ...scene, nodes: [photo('p', hash, 400, 0), card('a', 0, 0, 'Form')] });
+    expect(after.match(/clip-path=/g)).toHaveLength(1);
+    const html = await (await render(scene, { format: 'html', ...plain })).text();
+    expect(html).toContain(`href="${address}"`);
+    expect(html).not.toContain('/assets/');
+    expect(html).not.toContain('<script');
+  } finally {
+    stand.done();
+  }
+});
+
+test('a picture that the canvas has lost is a frame with a stroke through it, as on the page, and one without bytes is a mistake', async () => {
+  const [lost, half] = ['2'.repeat(64), '3'.repeat(64)];
+  // The first cannot be had at all. The second can be shown, and then its bytes cannot be read.
+  const stand = assets({}, [lost]);
+  try {
+    const text = await svg({ bounds: [0, 0, 1, 1], dots: false, nodes: [photo('p', lost, 0, 0)] });
+    expect(text).not.toContain('<image');
+    expect(text).toContain('stroke-dasharray="6 6"');
+    const { calls, canvas } = fake();
+    await render({ bounds: [0, 0, 1, 1], dots: false, nodes: [photo('p', lost, 0, 0)] }, { canvas });
+    expect(calls.map(([name]) => name)).not.toContain('drawImage');
+    await expect(svg({ bounds: [0, 0, 1, 1], dots: false, nodes: [photo('q', half, 0, 0)] })).rejects.toThrow(`no picture ${half}`);
+  } finally {
+    stand.done();
+  }
+});
+
 test('the room of a scene in space is the room of the bodies that are in it', () => {
   const body = (key, center) => ({ key, thing: key, shapes: [{ shape: 'solid', center, size: [1, 2, 1] }] });
   const tube = { key: 't', thing: 't', shapes: [{ shape: 'tube', points: [[0, 0, 0], [4, 0, 0]], thick: 0.5 }] };

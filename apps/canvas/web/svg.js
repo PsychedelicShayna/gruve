@@ -36,12 +36,15 @@ export class Vector {
     Object.assign(this, {
       matrix: [1, 0, 0], globalAlpha: 1, fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
       dash: [], font: '10px sans-serif', textAlign: 'start', textBaseline: 'alphabetic', shadowColor: 'transparent', shadowBlur: 0, shadowOffsetY: 0,
+      clipped: '',
     });
+    /** The pictures that can be drawn, each with the address that holds its bytes. */
+    this.pictures = new Map();
   }
 
   save() {
-    const { matrix, globalAlpha, fillStyle, strokeStyle, lineWidth, lineCap, lineJoin, dash, font, textAlign, shadowColor, shadowBlur, shadowOffsetY } = this;
-    this.stack.push({ matrix: [...matrix], globalAlpha, fillStyle, strokeStyle, lineWidth, lineCap, lineJoin, dash, font, textAlign, shadowColor, shadowBlur, shadowOffsetY });
+    const { matrix, globalAlpha, fillStyle, strokeStyle, lineWidth, lineCap, lineJoin, dash, font, textAlign, shadowColor, shadowBlur, shadowOffsetY, clipped } = this;
+    this.stack.push({ matrix: [...matrix], globalAlpha, fillStyle, strokeStyle, lineWidth, lineCap, lineJoin, dash, font, textAlign, shadowColor, shadowBlur, shadowOffsetY, clipped });
   }
 
   restore() {
@@ -115,6 +118,24 @@ export class Vector {
   stroke() {
     if (!this.path) return;
     this.elements.push(`<path d="${this.path}" fill="none"${this.stroked()}${this.placed()}/>`);
+  }
+
+  /**
+   * What is drawn from now on shows only inside the path, until the state before it is restored. The path is kept in the
+   * coordinates it was drawn in, which are the ones of every element that is cut by it.
+   */
+  clip() {
+    if (this.path) this.clipped = ` clip-path="url(#${this.named('clip', `><path d="${this.path}"/>`, 'clipPath')})"`;
+  }
+
+  /**
+   * A picture in a rectangle, stretched to it as a canvas does. Its bytes are in the file, as the address that
+   * `pictures` has for it: a picture without one would be a hole that nobody sees until the file is opened elsewhere.
+   */
+  drawImage(image, x, y, w, h) {
+    const address = this.pictures.get(image);
+    if (!address) throw new Error('A picture has no bytes to put into the file.');
+    this.elements.push(`<image x="${round(x)}" y="${round(y)}" width="${round(w)}" height="${round(h)}" preserveAspectRatio="none" href="${escape(address)}"${this.clipped}${this.placed()}/>`);
   }
 
   fillText(text, x, y) {

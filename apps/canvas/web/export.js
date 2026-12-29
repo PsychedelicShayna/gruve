@@ -1,6 +1,7 @@
 // Pictures of a surface to keep or to pass on. Everything goes through `render`, which paints a settled scene off the
 // screen in the coordinates of its surface. Where the camera of the window is, and what moves there, plays no part.
 import { color, css } from './palette.js';
+import * as images from './images.js';
 import { DRAW } from './painter.js';
 import { smooth } from './space.js';
 import { Vector, escape } from './svg.js';
@@ -41,7 +42,7 @@ export function extent(node, measure = widthOf) {
     box[2] = Math.max(box[2], x + by); box[3] = Math.max(box[3], y + by);
   };
   for (const shape of node.shapes) {
-    if (shape.shape === 'rect') {
+    if (shape.shape === 'rect' || shape.shape === 'image') {
       const [x, y, w, h] = shape.rect, by = shape.stroke ? shape.width / 2 : 0;
       add(x, y, by);
       add(x + w, y + h, by);
@@ -185,10 +186,27 @@ function makeCanvas(width, height) {
   return new OffscreenCanvas(width, height);
 }
 
+/**
+ * Waits for the pictures that these nodes show, so that the painter draws them and not the place it keeps for one that
+ * is on its way. One that cannot be had is drawn as on the page, as a frame with a stroke through it. With `inside`
+ * the bytes of each are fetched as well, for a file that has to hold them: they are returned by picture, as `data:`
+ * addresses. Bytes that cannot be read while the picture itself is there are a mistake, not a hole in the file.
+ */
+async function gather(nodes, inside = false) {
+  const held = new Map();
+  await Promise.all(images.shownIn(nodes).map(async hash => {
+    const image = await images.loaded(hash).catch(() => null);
+    if (image && inside) held.set(image, await dataUrl(await images.bytes(hash)));
+  }));
+  return held;
+}
+
 const toBlob = (canvas, kind) => (canvas.convertToBlob ? canvas.convertToBlob({ type: kind }) : new Promise((done, fail) => canvas.toBlob(blob => (blob ? done(blob) : fail(new Error('The picture is too large for this browser.'))), kind)));
 
 async function raster(scene, o) {
-  const plan = layout(scene, o, o.measure), canvas = (o.canvas ?? makeCanvas)(plan.width, plan.height), ctx = canvas.getContext('2d');
+  const plan = layout(scene, o, o.measure);
+  await gather(plan.nodes);
+  const canvas = (o.canvas ?? makeCanvas)(plan.width, plan.height), ctx = canvas.getContext('2d');
   const back = tone(o.background);
   if (back) {
     ctx.fillStyle = back;
@@ -252,6 +270,8 @@ async function vector(scene, o) {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><image width="${width}" height="${height}" href="${url}"/></svg>`;
   }
   const plan = layout(scene, o, o.measure), ctx = new Vector(), back = tone(o.background);
+  // A file cannot ask the canvas for a picture later, so it carries the bytes of every one it shows.
+  ctx.pictures = await gather(plan.nodes, true);
   paintNodes(ctx, plan);
   let under = '', more = '', shapes = ctx.elements.join('');
   if (back) under += `<rect width="100%" height="100%"${ctx.filled(back)}/>`;
