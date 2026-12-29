@@ -27,7 +27,7 @@ pub const KIND: Kind = Kind {
     about: "another surface, such as a chart, shown here and kept up to date; it is one thing with one number",
     fields: &[
         Field::new("source", Type::Text).required().about("the id of the surface to show; not a board"),
-        Field::new("size", Type::Size).about("[width, height], 640 by 360 if left out"),
+        Field::new("size", Type::Size).about("[width, height], 640 by 360 if left out, never under 200 by 140"),
         Field::new("at", Type::Place)
             .about("only when a person asks for a place: \"right of a\", \"below a\", \"between a and b\", [x,y]"),
     ],

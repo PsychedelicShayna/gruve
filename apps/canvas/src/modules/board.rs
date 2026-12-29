@@ -95,7 +95,9 @@ impl Module for Board {
          \"title\":\"Spending\"},{\"kind\":\"series\",\"id\":\"costs\",\"as\":\"donut\",\"values\":{\"Rent\":900,\"Food\":400}},\
          {\"op\":\"open\",\"surface\":\"plan\",\"module\":\"board\"},\
          {\"kind\":\"embed\",\"id\":\"spend-chart\",\"source\":\"spend\"}]. \
-         Change the chart later with \"surface\":\"spend\"; `show` opens it by itself.\n\
+         Change the chart later with \"surface\":\"spend\"; `show` opens it by itself. A chart with many bars or \
+         a line needs a larger `size`, about [1000,520], to stay readable. An embed that was made larger may cover \
+         its neighbours: move them, or `tidy`.\n\
          Example: [{\"op\":\"open\",\"surface\":\"signup\",\"module\":\"board\",\"title\":\"Sign-up\"},\
          {\"kind\":\"card\",\"id\":\"form\",\"title\":\"Form\",\"text\":\"Email only\",\"color\":\"sky\"},\
          {\"kind\":\"card\",\"id\":\"mail\",\"title\":\"Confirm\"},\
