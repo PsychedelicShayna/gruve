@@ -206,6 +206,48 @@ test('a first thing that has gone meanwhile is forgotten', () => {
   expect(saved).toEqual([]);
 });
 
+test('a thing that the frame hides altogether is not meant, and the right edge of a frame is the neighbour\'s', () => {
+  // `c` begins ten pixels beyond the right edge of the frame: within reach of a pointer at the edge, but unseen.
+  const { tools, view, saved, drag } = page([card('a', -200), card('c', 460)]);
+  tools.activate('connect');
+  drag([200, 200], [500, 200], [795, 200]);
+  expect(saved).toEqual([]);
+  // `d` shows by ten pixels, and so it keeps its generous reach; on the edge itself the pointer is in the next view.
+  view.update({ nodes: [card('a', -200), card('d', 440)], bounds: [-400, -200, 800, 400] }, 0);
+  drag([200, 200], [500, 200], [800, 200]);
+  expect(saved).toEqual([]);
+  drag([200, 200], [500, 200], [780, 200]);
+  expect(saved).toEqual([{ kind: 'link', surface: 's', from: 'a', to: 'd' }]);
+});
+
+test('a thing that became a link under its name in the meantime is no end any more', () => {
+  const { tools, view, saved, at, click } = page();
+  const turned = () => view.update({ nodes: [card('a', -200), line('b', 200)], bounds: [-400, -200, 800, 400] }, 0);
+  tools.activate('connect');
+  click(200, 200);
+  tools.down(at(600, 200));
+  turned();
+  tools.up(at(600, 200));
+  expect(saved).toEqual([]);
+  // The first thing, too.
+  view.update({ nodes: pair(), bounds: [-400, -200, 800, 400] }, 0);
+  click(600, 200);
+  turned();
+  click(200, 200);
+  expect(saved).toEqual([]);
+});
+
+test('another button keeps the first thing, however little it moves', () => {
+  const { tools, saved, at, click } = page();
+  tools.activate('connect');
+  click(200, 200);
+  tools.down({ ...at(400, 100), button: 1 });
+  tools.move({ ...at(403, 100), button: 1 });
+  tools.up({ ...at(403, 100), button: 1 });
+  click(600, 200);
+  expect(saved).toEqual([{ kind: 'link', surface: 's', from: 'a', to: 'b' }]);
+});
+
 test('where connecting does not apply it says so quietly and does nothing', async () => {
   const chart = page(pair(), 'chart');
   expect(chart.tools.activate('connect')).toBe(false);

@@ -19,12 +19,16 @@ export function box(view, { at, area: [x, y, w, h] }) {
 const holds = ([x, y, w, h], [ox, oy, ow, oh]) => ox >= x && oy >= y && ox + ow <= x + w && oy + oh <= y + h;
 const away = ([x, y, w, h], [px, py]) => Math.hypot(Math.max(x - px, 0, px - x - w), Math.max(y - py, 0, py - y - h));
 
+/** Whether a link can begin or end at what an actor shows: a whole thing, but not another link. */
+const end = ({ node, leaving }) => !leaving && node.thing && node.part == null && node.shapes[0]?.shape !== 'curve';
+
 /** What a link can begin or end at: whole things, but not other links. */
 export function ends(view) {
-  return [...view.actors.values()]
-    .filter(({ node, leaving }) => !leaving && node.thing && node.part == null && node.shapes[0]?.shape !== 'curve')
-    .map(({ node }) => node);
+  return [...view.actors.values()].filter(end).map(({ node }) => node);
 }
+
+/** Whether any of a box shows in the frame of its view. Its right and bottom edges belong to the neighbour. */
+const shows = ({ frame: [fx, fy, fw, fh] }, [x, y, w, h]) => x < fx + fw && y < fy + fh && x + w > fx && y + h > fy;
 
 /**
  * The thing a point on the screen means: the smallest one it is in, or else the nearest within reach. With `from`, the
@@ -35,6 +39,8 @@ export function meant(view, screen, from) {
   const near = [];
   for (const node of ends(view)) {
     const at = box(view, node);
+    // What the frame hides altogether cannot be meant: nobody sees it, or the ring around it.
+    if (!shows(view, at)) continue;
     if (from && node.key !== from.key && (holds(at, mine) || holds(mine, at))) continue;
     const score = [away(at, screen), at[2] * at[3]];
     if (score[0] <= REACH) near.push({ node, at, score });
@@ -69,7 +75,8 @@ export function connectTool({ save, say = () => {}, views = () => [], cursor = (
 
   const node = (view, key) => {
     const actor = view.actors.get(key);
-    return actor && !actor.leaving ? actor.node : null;
+    // Under the same name a thing may have become a link in the meantime, and a link is no end.
+    return actor && end(actor) ? actor.node : null;
   };
   /** The thing the link begins at, unless it has gone in the meantime. */
   const begun = () => {
@@ -82,7 +89,7 @@ export function connectTool({ save, say = () => {}, views = () => [], cursor = (
   const find = ({ view, screen }, first) => {
     if (!applies(view)) return undefined;
     const [x, y, w, h] = view.frame;
-    if (screen[0] < x || screen[1] < y || screen[0] > x + w || screen[1] > y + h) return undefined;
+    if (screen[0] < x || screen[1] < y || screen[0] >= x + w || screen[1] >= y + h) return undefined;
     return meant(view, screen, first)?.key;
   };
   const look = point => {
@@ -124,6 +131,8 @@ export function connectTool({ save, say = () => {}, views = () => [], cursor = (
       const main = !point.button;
       // `on` is the thing that was pressed, and `press` the one a link from the first thing can go to.
       gesture.data = { last: point.screen, on: main ? find(point, null) ?? null : null, press: main ? look(point) : null };
+      // Another button never draws, however little it moves, and so it keeps what was clicked.
+      if (!main) gesture.data.drag = 'pan';
       if (gesture.data.on && !begun()) {
         from = { view: point.view, key: gesture.data.on };
         gesture.data.began = true;
