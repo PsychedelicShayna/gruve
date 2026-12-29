@@ -29,6 +29,8 @@ pub struct Hub {
     _lock: Option<File>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// What the person drew with the laser pointer and the assistant has not heard of. No part of the canvas either.
+    pub marks: crate::laser::Marks,
 }
 
 #[derive(Default)]
@@ -225,7 +227,14 @@ impl Hub {
             _ => Stage::default(),
         };
         let state = Mutex::new(State { names: Names::of(&stage), stage, mood: "away", ..State::default() });
-        Ok(Self { state, viewports: broadcast::channel(64).0, file, _lock: lock, sight: Default::default() })
+        Ok(Self {
+            state,
+            viewports: broadcast::channel(64).0,
+            file,
+            _lock: lock,
+            sight: Default::default(),
+            marks: Default::default(),
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -384,6 +393,7 @@ impl Hub {
     /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
         self.sight.forget();
+        self.marks.forget().into_iter().for_each(|again| self.tell(again));
         self.state().known = None;
     }
 

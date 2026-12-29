@@ -5,6 +5,7 @@ mod assistant;
 mod embed;
 mod geometry;
 mod hub;
+mod laser;
 mod modules;
 mod names;
 mod news;

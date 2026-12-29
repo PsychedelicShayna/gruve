@@ -264,6 +264,35 @@ async fn the_assistant_hears_once_what_the_person_does_not_have_on_the_screen() 
 }
 
 #[tokio::test]
+async fn the_assistant_hears_once_what_the_person_drew_with_the_laser_pointer() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    let card = |id: &str, x: i32| json!({"kind": "card", "id": id, "title": id, "at": [x, 0]});
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"}), card("a", 0), card("b", 2000)]).unwrap();
+    let stroke = json!({"id": "1", "surface": "s", "color": "leaf", "zoom": 1, "points": [[0, 0]]});
+    crate::laser::hear(&hub, serde_json::from_value(stroke).unwrap()).unwrap();
+    // The page that drew it shows how it was read, before anything is said.
+    assert_eq!(see(&mut viewport, "laser").await["reads"], "Green: at #1");
+    // Nothing of it is on the canvas.
+    assert!(!hub.stage().describe().contains("laser"));
+
+    assistant.say(say("make this one red"));
+    let prompt = actor.receive().await;
+    let message = prompt["message"].as_str().unwrap();
+    let drawn = "\nThe person drew on `s` with the laser pointer, oldest first (in surface units):\n\
+                 1. green: a point at #1 `a`. Bounds x 0, y 0, w 0, h 0.\n[/canvas]\n";
+    assert!(message.contains(drawn), "{message}");
+    // The pages hear that it has the stroke now, and let it go out.
+    assert_eq!(see(&mut viewport, "laser").await["gone"], json!(["1"]));
+    actor.finish(&prompt).await;
+
+    assistant.say(say("and now"));
+    let prompt = actor.receive().await;
+    assert!(!prompt["message"].as_str().unwrap().contains("laser"), "{prompt}");
+    actor.finish(&prompt).await;
+}
+
+#[tokio::test]
 async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
     let (hub, assistant, mut actor, _viewport) = start();
     actor.greet().await;
