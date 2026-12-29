@@ -594,6 +594,22 @@ test('the second click of a double one does nothing in a sheet that has just mov
   expect([passes({ detail: 2, timeStamp: 9000 }), pressed({ detail: 1, timeStamp: 9000 })]).toEqual([false, false]);
 });
 
+test('the sheet holds still: a part that opens is read from its beginning, and the sheet is not scrolled to it', () => {
+  controls.section({ id: 'calm', title: 'Calm', order: 8, mount() {} });
+  controls.open();
+  const calm = part('calm');
+  // Where the row would be if the sheet scrolled, and how far down what it holds was read the last time.
+  Object.assign(calm.element, { offsetTop: 300 });
+  Object.assign(calm.body, { scrollTop: 140 });
+  scroller.scrollTop = 0;
+  calm.head.tell('click', { detail: 1, timeStamp: 20000 });
+  expect([open(), scroller.scrollTop, calm.body.scrollTop]).toEqual([['calm'], 0, 0]);
+  // Opened for a part from elsewhere, it stays as still.
+  controls.close();
+  controls.open({ section: 'calm' });
+  expect([open(), scroller.scrollTop]).toEqual([['calm'], 0]);
+});
+
 test('a press that the sheet turned away does not count as having come to a field with the pointer', async () => {
   let row;
   controls.section({ id: 'turned', title: 'Turned', order: 6, mount(body, { field }) {
