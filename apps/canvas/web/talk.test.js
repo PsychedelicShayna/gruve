@@ -1,5 +1,9 @@
 // The conversation and the voice on a page that only pretends to be one, with a clock that the tests turn.
-import { beforeEach, expect, test } from 'bun:test';
+import { afterAll, beforeEach, expect, test } from 'bun:test';
+
+// The clock of these tests is theirs alone. Tests in other files run in the same process and wait on the real one.
+const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+afterAll(() => Object.assign(globalThis, real));
 
 let time = 0, timers = [], frame = null;
 const listeners = {};
@@ -571,4 +575,21 @@ test('a stop right at the beginning leaves the line that was there', () => {
     talk.hear({ type: 'heard', text: 'next', taken: true });
     pass(2000);
   }
+});
+
+test('the words take the focus back, except from what may keep it', () => {
+  let focused = 0;
+  words.focus = () => focused++;
+  words.tell('blur');
+  pass(20);
+  expect(focused).toBe(1);
+  // The person has asked for the keyboard inside the settings.
+  document.activeElement = { closest: selector => (selector === '[data-keeps-focus]' ? {} : null) };
+  words.tell('blur');
+  listeners.focus();
+  pass(20);
+  expect(focused).toBe(1);
+  document.activeElement = null;
+  listeners.focus();
+  expect(focused).toBe(2);
 });
