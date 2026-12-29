@@ -584,6 +584,9 @@ test('the second click of a double one does nothing in a sheet that has just mov
   still.head.tell('click', { detail: 0, timeStamp: 5000, clientX: 200, clientY: 300 });
   expect([passes({ detail: 0, timeStamp: 5001, clientX: 200, clientY: 300 }), passes({ detail: 1, timeStamp: 5100, clientX: 200, clientY: 300 })]).toEqual([true, true]);
   // The sheet is seen for a moment after it has closed, and takes no click then.
+  // A row that opens another part moves the sheet as well, and says with which click.
+  controls.open({ section: 'still', from: { detail: 1, timeStamp: 7000, clientX: 200, clientY: 300 } });
+  expect([passes({ detail: 2, timeStamp: 7200, clientX: 201, clientY: 301 }), passes({ detail: 1, timeStamp: 7200, clientX: 200, clientY: 380 }), passes({ detail: 1, timeStamp: 7600, clientX: 200, clientY: 300 })]).toEqual([false, true, true]);
   controls.close();
   expect([passes({ detail: 2, timeStamp: 9000 }), pressed({ detail: 1, timeStamp: 9000 })]).toEqual([false, false]);
 });
