@@ -823,6 +823,10 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Decision::Ask if tool == eyes::PICTURE && !eyes::window(&self.hub) => {
                 self.reply(id, Err(eyes::no_window()));
             }
+            // Nor about one of a canvas that was put away since, which would be refused after the answer anyway.
+            Decision::Ask if tool == eyes::PICTURE && begun.1 != self.hub.turn() => {
+                self.reply(id, Err(eyes::PUT_AWAY.into()));
+            }
             Decision::Ask => {
                 let stops = self.host.authority.stops();
                 let allowed = self.host.authority.ask_since(stops, operation, &resource);

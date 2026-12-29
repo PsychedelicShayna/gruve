@@ -2293,6 +2293,9 @@ async fn a_yes_to_a_picture_is_not_a_yes_to_one_of_a_canvas_opened_since() {
     assert!(own.try_recv().is_err());
     actor.call("late too", "canvas_measure", json!({})).await;
     assert!(actor.answer().await.1.starts_with("The person opened another canvas since you asked"));
+    // A picture that is first asked for after the canvas was put away is refused without a question to the person.
+    actor.call("later still", "canvas_picture", json!({})).await;
+    assert!(actor.answer().await.1.starts_with("The person opened another canvas since you asked"));
 }
 
 #[tokio::test]
