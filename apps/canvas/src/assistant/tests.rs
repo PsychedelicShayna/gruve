@@ -3301,6 +3301,51 @@ async fn opening_a_canvas_for_an_early_turn_is_asked_about_only_after_the_final_
     canvas.actor.hears_no_more().await;
 }
 
+#[tokio::test]
+async fn words_that_ask_for_a_line_to_be_kept_or_forgotten_are_not_begun_on_early() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    for words in ["remember that tidy means a grid", "forget that"] {
+        canvas.arm(1, words);
+        settle().await;
+        // The canvas asks the person first, and only once these words are final.
+        canvas.actor.hears_no_more().await;
+        assert_eq!(canvas.seen(), Vec::<String>::new(), "{words}");
+    }
+    canvas.arm(2, "remember that tidy means a grid");
+    canvas.send(2, "remember that tidy means a grid");
+    let ask = see(&mut canvas.viewport, "ask").await;
+    assert!(ask["text"].as_str().unwrap().contains("Tidy means a grid"), "{ask}");
+    canvas.actor.hears_no_more().await;
+}
+
+#[tokio::test]
+async fn early_words_carry_rewritten_instructions_which_are_told_again_after_a_drop_and_not_after_that() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    instruct(&canvas.assistant, "Answer briefly.");
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    let told = early["message"].as_str().unwrap();
+    assert!(told.starts_with("[instructions]\n") && told.contains("Answer briefly."), "{told}");
+    canvas.actor.send(heard()).await;
+    settle().await;
+
+    // The assistant is taken not to have read words that were dropped, so the next ones say it again.
+    canvas.send(1, "Put hello on a wall");
+    canvas.dropped(&early, &[]).await;
+    let again = canvas.delivered_once("Put hello on a wall").await;
+    assert!(again.starts_with("[instructions]\n") && again.contains("Answer briefly."), "{again}");
+
+    // Those it has read. Words that are confirmed after that carry nothing of it.
+    canvas.arm(2, "Put more on it");
+    let early = canvas.actor.receive().await;
+    assert!(!early["message"].as_str().unwrap().contains("[instructions]"), "{early}");
+    canvas.send(2, "Put more on it");
+    canvas.actor.send(heard()).await;
+    canvas.actor.finish(&early).await;
+    while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+    canvas.actor.hears_no_more().await;
+}
+
 /// A canvas with a card on it, and a stroke of the laser pointer that points at the card.
 fn card_and_stroke(hub: &Hub) -> impl Fn() + '_ {
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
