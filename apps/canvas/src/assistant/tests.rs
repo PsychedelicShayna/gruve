@@ -1649,6 +1649,25 @@ impl Actor {
         }
     }
 
+    /// The answer to a call and the tools that are offered anew because of it, whichever comes first.
+    async fn answer_and_offer(&mut self) -> ((String, String, bool), Vec<String>) {
+        let (mut answer, mut offer) = (None, None);
+        loop {
+            let frame = self.receive().await;
+            if frame["type"] == "set_host_tools" {
+                offer = Some(names(&frame));
+            } else {
+                let text = |value: &Value| value.as_str().unwrap().to_owned();
+                let result =
+                    (text(&frame["id"]), text(&frame["result"]["content"][0]["text"]), frame["isError"] == true);
+                answer = Some(result);
+            }
+            if let (Some(answer), Some(offer)) = (&answer, &offer) {
+                return (answer.clone(), offer.clone());
+            }
+        }
+    }
+
     /// Nothing more was sent. Whatever the canvas does about what came before has been done when it answers this.
     async fn nothing_but_a_look(&mut self) {
         self.call("look", "canvas_look", json!({})).await;
@@ -1801,11 +1820,12 @@ async fn words_that_answer_the_question_do_not_reach_the_assistant() {
     assert!(actor.receive().await["message"].as_str().unwrap().ends_with("The person says: always"));
     assert_eq!(notes(&hub), 1);
     assistant.say(answering("never", 2));
-    assert_eq!(actor.answer().await, ("two".into(), DECLINED.into(), true));
+    // With that the tool is no longer offered, which the assistant hears before or after the answer.
+    assert_eq!(actor.answer_after_offers().await, ("two".into(), DECLINED.into(), true));
     assert_eq!(notes(&hub), 1);
     // And that was for good.
     actor.call("three", "canvas_paint", paint("three")).await;
-    assert!(actor.answer().await.1.starts_with("Not allowed: the person has not granted paint."));
+    assert!(actor.answer_after_offers().await.1.starts_with("Not allowed: the person has not granted paint."));
 }
 
 #[tokio::test]
@@ -2966,6 +2986,48 @@ async fn an_answer_follows_only_a_canvas_it_opened_itself_and_still_needs_leave_
     let (_, text, is_error) = actor.answer().await;
     assert!(is_error && text.starts_with("Not allowed: the person has not granted paint."), "{text}");
     assert_eq!((hub.doc().0.as_str(), notes(&hub)), (trip.as_str(), 1));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn a_tool_the_person_said_never_to_is_no_longer_offered_until_they_take_that_back() {
+    let (hub, trip, folder) = two_canvases("never");
+    let (hub, authority, assistant, mut actor, mut viewport, offered) =
+        start_under_on(hub, &[(Kind::Paint, Decision::Ask), (Kind::Canvases, Decision::Ask)]).await;
+    assert!(offered.iter().any(|name| name == "canvas_paint") && offered.iter().any(|name| name == "canvas_open"));
+    let never = |ask: &Value| permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: "never".into() };
+    assistant.say(say("add a note"));
+    actor.receive().await;
+    actor.call("one", "canvas_paint", paint("one")).await;
+    authority.request(never(&see(&mut viewport, "ask").await));
+    // Every paint call would be refused from now on, so the assistant is told that it has no such tool.
+    let (answer, left) = actor.answer_and_offer().await;
+    assert_eq!(answer, ("one".into(), DECLINED.into(), true));
+    assert!(!left.iter().any(|name| name == "canvas_paint"), "{left:?}");
+    assert!(left.iter().any(|name| name == "canvas_open"), "{left:?}");
+    // Should it call the tool all the same, that is refused as before.
+    actor.call("two", "canvas_paint", paint("two")).await;
+    assert!(actor.answer().await.2);
+    assert_eq!(notes(&hub), 0);
+
+    // A never for one canvas is for that canvas: the tool that opens canvases stays, for the others.
+    actor.call("open", "canvas_open", json!({"canvas": "main"})).await;
+    let ask = loop {
+        // The question before this one left the page first.
+        let ask = see(&mut viewport, "ask").await;
+        if ask["done"] != true {
+            break ask;
+        }
+    };
+    authority.request(never(&ask));
+    assert_eq!(actor.answer().await, ("open".into(), DECLINED.into(), true));
+    // Nothing else is offered for that: the next thing it hears is the answer to its next call.
+    actor.nothing_but_a_look().await;
+    assert_eq!(hub.doc().0, trip);
+
+    // Taking the never back in the menu brings the tool back.
+    authority.forget(Operation::Paint, "");
+    assert!(names(&actor.receive().await).iter().any(|name| name == "canvas_paint"));
     std::fs::remove_dir_all(folder).unwrap();
 }
 

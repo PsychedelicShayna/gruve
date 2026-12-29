@@ -1368,9 +1368,11 @@ async fn next_kept(keeping: &mut Option<Keeping>) -> Verdict {
     }
 }
 
-/// The tools whose kind is not switched off. The others are not even offered, and refused all the same.
+/// The tools whose kind is not switched off, and that the person has not said "never" to as a whole. The others are
+/// not even offered, and refused all the same.
 fn offered<'a>(tools: &'a [ToolSpec], authority: &Authority) -> Vec<&'a ToolSpec> {
-    tools.iter().filter(|tool| authority.offers((tool.needs)(&Value::Null).0)).collect()
+    let stays = |tool: &&ToolSpec| authority.offers((tool.needs)(&Value::Null).0) && !tool.refused(authority);
+    tools.iter().filter(stays).collect()
 }
 
 /// What the assistant hears instead of a result.
