@@ -189,6 +189,8 @@ pub struct Told {
     log: VecDeque<(bool, String)>,
     /// The line that "remember that" added last, and when.
     added: Option<(String, Instant)>,
+    /// How many things the assistant has said since words were sent to it last.
+    since: usize,
 }
 
 impl Told {
@@ -212,6 +214,27 @@ impl Told {
         self.standing_with.take_if(|with| *with == prompt);
     }
 
+    /// The assistant answered the words with this number and never said that it read them. They stand before what it
+    /// said since they were sent, which is its answer to them.
+    pub fn answered(&mut self, prompt: u64, words: &str) {
+        let said = self.since.min(self.log.len());
+        let mine: Vec<_> = self.log.drain(self.log.len() - said..).collect();
+        self.reached(prompt, words);
+        self.log.extend(mine);
+        while self.log.len() > TURNS {
+            self.log.pop_front();
+        }
+    }
+
+    /// The words with this number were refused. The blocks that went with them are told again with the next words,
+    /// whatever else is still on its way: blocks that other words carry are not.
+    pub fn refused(&mut self, prompt: u64) {
+        if self.standing_with.take_if(|with| *with == prompt).is_some() {
+            self.standing = None;
+        }
+        self.recap |= self.recap_with.take_if(|with| *with == prompt).is_some();
+    }
+
     /// Words were dropped before the assistant read them. If blocks of `news` or `keep` went with them, it is told
     /// again how the instructions read, and how the conversation went. Blocks it has read are not repeated.
     pub fn unheard(&mut self) {
@@ -224,6 +247,7 @@ impl Told {
     fn note(&mut self, person: bool, words: &str) {
         let words: String = words.trim().chars().take(TURN_LENGTH).collect();
         if !words.is_empty() {
+            self.since += usize::from(!person);
             self.log.push_back((person, words));
             while self.log.len() > TURNS {
                 self.log.pop_front();
@@ -238,6 +262,7 @@ impl Told {
 
     fn news_of(&mut self, standing: &str, history: bool, prompt: u64) -> String {
         let mut news = String::new();
+        self.since = 0;
         if std::mem::take(&mut self.kept) {
             self.standing_with = Some(prompt);
         }
@@ -504,6 +529,31 @@ mod tests {
         // An assistant that starts has them in its system prompt, so it is told nothing.
         told.woke("Use red.".into());
         assert_eq!(told.news_of("Use red.", true, 1), "");
+        // Words that were refused while an earlier answer runs: the very next ones carry the block again. A refusal
+        // of other words repeats nothing.
+        assert!(told.news_of("Use grey.", true, 2).contains("Use grey."));
+        told.refused(1);
+        assert_eq!(told.news_of("Use grey.", true, 3), "");
+        told.refused(2);
+        assert!(told.news_of("Use grey.", true, 4).contains("Use grey."));
+        told.reached(4, "");
+        told.refused(4);
+        assert_eq!(told.news_of("Use grey.", true, 5), "");
+    }
+
+    #[test]
+    fn words_that_were_answered_unread_stand_before_their_answer() {
+        let mut told = Told::default();
+        told.woke(String::new());
+        told.reached(1, "Is it done?");
+        told.said("Yes.");
+        told.news_of("", true, 2);
+        told.said("Aurora it is.");
+        told.answered(2, "Call the plan Aurora.");
+        told.woke(String::new());
+        let news = told.news_of("", true, 3);
+        let order = "Person: Is it done?\nYou: Yes.\nPerson: Call the plan Aurora.\nYou: Aurora it is.\n";
+        assert!(news.contains(order), "{news}");
     }
 
     #[test]

@@ -1091,8 +1091,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let problem =
             problem.or_else(|| (dropped && unheard.is_some()).then(|| "The assistant did not get to that.".into()));
         // It answered words without a sign that it read them. They have reached it all the same.
-        if let (None, Some(prompt), Some(words)) = (&problem, prompt, &unheard) {
-            self.told.reached(prompt, &words.text);
+        match (&problem, prompt, &unheard) {
+            (None, Some(prompt), Some(words)) => self.told.answered(prompt, &words.text),
+            // Not only once every answer has ended: the words may be said again at once.
+            (Some(_), Some(prompt), _) => self.told.refused(prompt),
+            _ => {}
         }
         self.missed |= problem.is_some();
         // The live voice tells only what answers live words, and what they were about is of no use to others.
