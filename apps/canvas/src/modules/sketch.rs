@@ -991,6 +991,13 @@ mod tests {
         // It gets neither too small to take hold of nor larger than anything else, and keeps its shape there too.
         assert_eq!(size([2.0, 1.0]), json!([56.0, 28.0]));
         assert_eq!(size([90000.0, 10.0]), json!([4000.0, 2000.0]));
+        // A picture too long and thin for both ends of that room keeps to the larger end, and gets thinner.
+        let strip = stage(json!([
+            {"op": "open", "surface": "s", "module": "sketch"},
+            {"kind": "image", "id": "strip", "image": hash, "size": [10000, 40]},
+        ]));
+        let pulled = Sketch.gesture(strip.current().unwrap(), "strip", Gesture::Resize([2000.0, 8.0]));
+        assert_eq!(pulled[0]["size"], json!([4000.0, 16.0]));
         // Pulled out and back, it is what it was.
         let edits = Sketch.gesture(surface, "map", Gesture::Resize([360.0, 180.0]));
         assert_eq!(before.apply(&edits).unwrap().stage.current().unwrap().thing("map"), Some(map));
