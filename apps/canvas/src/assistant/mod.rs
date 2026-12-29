@@ -48,7 +48,7 @@ pub struct Utterance {
     /// when the words arrive.
     pub view: Option<Vec<String>>,
     /// Which words these are, if their viewport reported them before it sent them. See `early`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "early::stamp")]
     pub early: Option<early::Stamp>,
 }
 
@@ -667,7 +667,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return give_back(&self.hub, &utterance);
         }
         let view = utterance.view.as_deref().unwrap_or_default();
-        let message = format!("{}The person says: {}", self.context(view, &utterance.pointed), utterance.text.trim());
+        // Preparing early: after a dropped turn, the assistant is told that nobody saw what it did for it.
+        let told = self.context(view, &utterance.pointed) + self.unseen();
+        let message = format!("{told}The person says: {}", utterance.text.trim());
         if self.open == 0 {
             self.asked = self.hub.begin();
         }
@@ -691,10 +693,17 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// What happened on the canvas since the assistant last knew, and what the person has in view and points at.
     fn context(&self, view: &[String], pointed: &[Pointed]) -> String {
+        self.describe(view, pointed, true)
+    }
+
+    /// Preparing early leaves out the `strokes` of the laser pointer: telling them is something a person sees.
+    fn describe(&self, view: &[String], pointed: &[Pointed], strokes: bool) -> String {
         let mut news = self.hub.news(view);
         let stage = self.hub.picture();
         news.extend(self.hub.sight.news(&stage, view));
-        news.extend(crate::laser::tell(&self.hub, &stage, view));
+        if strokes {
+            news.extend(crate::laser::tell(&self.hub, &stage, view));
+        }
         for Pointed { surface, id, part } in pointed {
             let thing = stage.surface(surface).and_then(|s| s.thing(id));
             let known = |thing: &&Thing| match part {

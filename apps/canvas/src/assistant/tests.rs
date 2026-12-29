@@ -2620,8 +2620,13 @@ async fn an_early_answer_that_is_complete_is_dropped_without_a_stop() {
     canvas.actor.look().await;
     canvas.send(1, "How are you today");
     // There is nothing left to stop, so the next thing the assistant hears are the final words.
-    canvas.delivered_once("How are you today").await;
+    // It still has "Very well." in its conversation, so it is told that the person never got that, and told once.
+    let message = canvas.delivered_once("How are you today").await;
+    assert!(message.contains("none of it was shown, said or carried out"), "{message}");
     assert!(canvas.hub.said().iter().all(|said| !said.contains("Very well.")));
+    canvas.send(2, "And tomorrow");
+    let message = canvas.delivered_once("And tomorrow").await;
+    assert!(!message.contains("was dropped"), "{message}");
 }
 
 #[tokio::test]
@@ -2741,7 +2746,16 @@ async fn words_whose_fuse_was_stopped_are_dropped_and_the_next_ones_prepared() {
     // The person goes on talking, and the assistant begins anew before it has said that it stopped.
     canvas.arm(2, "Put hello on a board");
     let second = canvas.actor.receive().await;
-    assert_eq!(second["message"], "[canvas]\nThe canvas is empty.\n[/canvas]\nThe person says: Put hello on a board");
+    // It is told the canvas again, and that nobody saw what it did for the words before.
+    let message = second["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("[canvas]\nThe canvas is empty.\n[/canvas]\nWhatever you answered just before"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("carried out. Answer what follows in full.\nThe person says: Put hello on a board"),
+        "{message}"
+    );
     // What still comes from the first turn is too late.
     canvas.actor.send(paint_call("late", EDITS)).await;
     let (call, refused, _) = canvas.actor.result().await;
@@ -3072,6 +3086,30 @@ async fn words_that_come_with_a_stroke_of_the_laser_pointer_are_not_begun_on_ear
     canvas.send(1, "Make this red");
     let message = canvas.delivered_once("Make this red").await;
     assert!(message.contains("with the laser pointer"), "{message}");
+}
+
+#[tokio::test]
+async fn dropping_what_was_prepared_does_not_bring_back_a_stroke_that_earlier_words_told() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    let hub = canvas.hub.clone();
+    card_and_stroke(&hub)();
+    canvas.send(1, "Make this red");
+    let message = canvas.delivered_once("Make this red").await;
+    assert!(message.contains("with the laser pointer"), "{message}");
+    canvas.seen();
+    // The stroke is told, so the next words are begun on early. They change, and what was prepared is dropped.
+    canvas.arm(2, "Make it wide");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(heard()).await;
+    settle().await;
+    canvas.send(2, "Make it wide and tall");
+    canvas.dropped(&early, &[]).await;
+    // The stroke neither glows again nor is it told again, as if the person had pointed for these words too.
+    assert!(!hub.marks.waiting(&hub.view()));
+    let seen = canvas.seen();
+    assert!(!seen.iter().any(|kind| kind == "laser"), "{seen:?}");
+    let message = canvas.delivered_once("Make it wide and tall").await;
+    assert!(!message.contains("laser"), "{message}");
 }
 
 #[tokio::test]

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::bail;
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::instant;
@@ -109,6 +109,12 @@ pub struct Armed {
     pub pointed: Vec<Pointed>,
     /// The surfaces in view.
     pub view: Vec<String>,
+}
+
+/// Reads the stamp that words carry, and takes anything else under that name for none: whoever sends words to the
+/// canvas may have put something of their own there, and their words count all the same.
+pub fn stamp<'de, D: Deserializer<'de>>(given: D) -> Result<Option<Stamp>, D::Error> {
+    Ok(Value::deserialize(given).ok().and_then(|given| serde_json::from_value(given).ok()))
 }
 
 impl Armed {
@@ -232,6 +238,8 @@ pub(super) struct Gate {
     draining: Option<Why>,
     /// What was held back is being carried out, so it passes.
     passing: bool,
+    /// An early turn was dropped, and the assistant has not been told yet that nobody saw what it did for it.
+    unseen: bool,
 }
 
 impl Default for Gate {
@@ -244,6 +252,7 @@ impl Default for Gate {
             dropped: vec![],
             draining: None,
             passing: false,
+            unseen: false,
         }
     }
 }
@@ -315,6 +324,11 @@ impl Gate {
     }
 }
 
+/// What the assistant is told with the next words after an early turn was dropped. That turn stays in its conversation,
+/// and without this it would take its answer for one that the person got.
+const UNSEEN: &str = "Whatever you answered just before this was prepared before the person had finished speaking, and \
+                      it was dropped: none of it was shown, said or carried out. Answer what follows in full.\n";
+
 /// What the assistant is told about a call that was held and is not carried out.
 fn refusal(why: Why) -> String {
     match why {
@@ -368,12 +382,14 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let text = armed.text.trim();
         let free = self.open == 0 && !self.spoken && self.gate.turn.is_none() && self.engaged.is_none();
         let wanted = self.early.mode == Eager::Ready && !text.is_empty() && instant::find(text).is_none();
-        // A stroke of the laser pointer stops glowing when the assistant is told of it, and a person would see that.
+        // A stroke of the laser pointer stops glowing when the assistant is told of it, and a person would see that. So
+        // an early turn never tells one: not one that waits now, and not one that is drawn a moment later.
         let drawn = self.hub.marks.waiting(&armed.view);
         if !wanted || !free || drawn || !matches!(self.phone, Phone::Free) || self.neopi.is_none() {
             return;
         }
-        let message = format!("{}The person says: {text}", self.context(&armed.view, &armed.pointed));
+        let told = self.describe(&armed.view, &armed.pointed, false);
+        let message = format!("{told}{}The person says: {text}", self.unseen());
         self.prompts += 1;
         let (prompt, document, until) = (self.prompts, self.hub.turn(), since + self.gate.patience);
         let (held, cancelled, done) = (vec![], false, false);
@@ -385,6 +401,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             let sent = neopi.prompt(prompt, message);
             self.check(sent);
         }
+    }
+
+    /// What the next words begin with if an early turn was dropped since the assistant last got any. Said once.
+    pub(super) fn unseen(&mut self) -> &'static str {
+        if std::mem::take(&mut self.gate.unseen) { UNSEEN } else { "" }
     }
 
     /// Looks at what is asked for before it is done. A live conversation that begins takes the early turn with it,
@@ -489,6 +510,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.gate.waiting = None;
         let Some(turn) = &self.gate.turn else { return Some(utterance) };
         let last = Utterance { view: Some(view.to_vec()), ..utterance };
+        // The wait can be over without the timer having said so yet, if both came due together.
+        if turn.until <= Instant::now() {
+            self.drop_early(Why::Expired);
+            return Some(last);
+        }
         // What was prepared is for the document it began on, and the words are for the one that is open.
         let elsewhere = document != turn.document || document != self.hub.turn();
         // Asking what the person sees also tells it. That only counts if there is something to tell, and then the early
@@ -544,8 +570,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.gate.waiting = None;
         let Some(turn) = self.gate.turn.take() else { return };
         self.early.tally.ended(Verdict::Drop(why));
-        // What the early words told about the canvas is taken back with them, so the next words tell it again.
-        self.hub.forget_known();
+        // What the early words told about the stage and the view is taken back with them, so the next words describe
+        // both again. A stroke of the laser pointer stays told: an early turn never tells one, so the ones that are told
+        // were told with words the person sent. What `Hub::news` hands out once (another canvas was opened, what is
+        // being dragged) is not told again either; it stays in the assistant's conversation with the dropped words.
+        self.hub.describe_anew();
+        self.gate.unseen = true;
         for event in turn.held {
             if let Event::Call { id, .. } = event {
                 self.refuse_early(id, why);
@@ -574,14 +604,26 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         self.gate.dropped.clear();
         self.gate.draining = None;
+        // A new assistant begins a new conversation, without the dropped turn.
+        self.gate.unseen = false;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, from_value};
+    use serde_json::from_value;
 
     use super::*;
+
+    #[test]
+    fn words_count_whatever_else_they_carry_as_their_stamp() {
+        let stamp = |early: Value| from_value::<Utterance>(json!({"text": "Draw", "early": early})).unwrap().early;
+        assert_eq!(stamp(json!({"request": 1, "revision": 2})), Some(Stamp { request: 1, revision: 2 }));
+        for other in [json!(false), json!(null), json!("soon"), json!({"request": 1}), json!([1])] {
+            assert_eq!(stamp(other), None);
+        }
+        assert_eq!(from_value::<Utterance>(json!({"text": "Draw"})).unwrap().early, None);
+    }
 
     #[test]
     fn the_switch_is_off_unless_it_names_a_mode() {
