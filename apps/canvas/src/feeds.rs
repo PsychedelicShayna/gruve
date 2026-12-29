@@ -415,6 +415,13 @@ impl Feeds {
         feed.push(Row { kind: RowKind::Gap, id, ..Row::default() });
     }
 
+    /// Another document was opened: the pages of the surfaces that were put away are dropped, open rows with them. A
+    /// surface of the next document begins at the latest messages, also when it has the name of one that was left, and
+    /// its page has a revision that no page before it had.
+    pub fn put_away(&self) {
+        self.store().views.clear();
+    }
+
     /// The page that a surface shows of a feed. The first look is at the latest messages; after that it stays where it is
     /// until it is turned, and only fills up if it has room. Without the feed it is not connected and empty.
     pub fn page(&self, surface: &str, feed: &str) -> Page {
@@ -990,6 +997,25 @@ pub mod tests {
         assert_eq!((runs(), page.connected, page.rows.len()), (1, false, 0));
         assert!(feeds.on() && !feeds.page("s", "nowhere").connected);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Another document has surfaces of its own, and may call one as the document before it did.
+    #[test]
+    fn the_pages_of_a_document_that_was_put_away_are_dropped() {
+        let feeds = Feeds::default();
+        feeds.add("team");
+        (1..=8).for_each(|i| feeds.take("team", message(&format!("m{i}"), &format!("t{i}"))));
+        feeds.turn("s", "team", Turn::Earlier, None).unwrap();
+        feeds.turn("s", "team", Turn::Open(2), None).unwrap();
+        let before = feeds.page("s", "team");
+        assert_eq!((texts(&before), before.open), (vec!["t2"], true));
+        feeds.put_away();
+        let after = feeds.page("s", "team");
+        assert_eq!(texts(&after), ["t3", "t4", "t5", "t6", "t7", "t8"]);
+        assert!(!after.open && after.rev > before.rev);
+        // The feed itself is the canvas's, and keeps what it has.
+        assert_eq!((after.kept, feeds.on()), (8, true));
+        assert!(matches!(feeds.pick("s", "team", before.rev, &[1]), Err(Refusal::Changed)));
     }
 
     #[tokio::test]

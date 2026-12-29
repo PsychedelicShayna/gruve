@@ -7,10 +7,11 @@
 use serde_json::{Value, json};
 
 use super::Pointed;
-use super::neopi::Tool;
+use super::tools::{Run, ToolSpec};
 use crate::feeds::{self, Feeds, Grant, Message, Refusal, Turn};
 use crate::hub::Hub;
 use crate::modules::chat;
+use crate::permissions::Operation;
 use crate::stage::{Stage, Surface, Thing};
 
 pub const PAGE: &str = "chat_page";
@@ -21,14 +22,20 @@ pub fn is(tool: &str) -> bool {
     tool == PAGE || tool == COPY
 }
 
-/// The tools, or none where no feed was started.
-pub fn tools(feeds: &Feeds) -> Vec<Tool> {
+/// The tools for the registry, or none where no feed was started. `Authority` decides about each call like about any
+/// other tool's. Turning a page shows the assistant nothing and changes nothing on the canvas, so it is as free as
+/// reading the canvas. Copying hands it what somebody else wrote, which takes the grant for messages; that it also
+/// paints is asked of the policy when the call is carried out (`may_paint`). Neither depends on the arguments, so one
+/// answer for good covers every chat of this canvas. The store's own rule, `Feeds::granted`, holds besides.
+pub fn specs(feeds: &Feeds) -> Vec<ToolSpec> {
     if !feeds.on() {
         return Vec::new();
     }
     let chat = json!({"type": "string", "description": "The chat surface. Leave it out if only one is in view"});
     vec![
-        Tool {
+        ToolSpec {
+            needs: |_| (Operation::Look, String::new()),
+            run: Run::Inside,
             name: PAGE,
             description: "Turn the page of a chat. Its pages never turn by themselves.",
             parameters: json!({
@@ -41,7 +48,9 @@ pub fn tools(feeds: &Feeds) -> Vec<Tool> {
                 "required": ["to"],
             }),
         },
-        Tool {
+        ToolSpec {
+            needs: |_| (Operation::CopyMessages, String::new()),
+            run: Run::Inside,
             name: COPY,
             description: "Copy rows of the chat page the person sees to a kanban surface, one task for each row.",
             parameters: json!({
@@ -97,6 +106,8 @@ pub struct Seen {
     pub unsure: bool,
     /// Two such moments did not mean the same chat when none is named: an unnamed call is about none.
     pub apart: bool,
+    /// The opening of the document that all of this was seen in, from `Hub::turn`.
+    pub turn: u64,
 }
 
 impl Seen {
@@ -123,8 +134,11 @@ impl Seen {
             let (now, then): (Vec<_>, Vec<_>) = (chats(&self), chats(earlier));
             now != then
         };
+        // Another document was opened between the two moments: no page of the one is a page of the other.
+        let elsewhere = self.turn != earlier.turn;
         for page in &mut self.pages {
             let then = earlier.pages.iter().find(|then| then.surface == page.surface && then.feed == page.feed);
+            let then = then.filter(|_| !elsewhere);
             // No page has the revision 0.
             page.rev = then.map_or(0, |then| then.rev);
             if pointing && then.is_none_or(|then| then.pointed != page.pointed) {
@@ -133,8 +147,8 @@ impl Seen {
         }
         let same = |a: &[String], b: &[String]| a.iter().all(|kanban| b.contains(kanban));
         let differ = !same(&self.kanbans, &earlier.kanbans) || !same(&earlier.kanbans, &self.kanbans);
-        self.unsure = self.unsure || earlier.unsure || differ;
-        self.apart = self.apart || earlier.apart || apart;
+        self.unsure = self.unsure || earlier.unsure || differ || elsewhere;
+        self.apart = self.apart || earlier.apart || apart || elsewhere;
         self
     }
 }
@@ -146,6 +160,8 @@ pub fn note(hub: &Hub, view: &[String], pointed: &[Pointed], words: Option<&str>
     if !feeds.on() {
         return Seen::default();
     }
+    // First, so that a document that is opened in between leaves this older than what it shows.
+    let turn = hub.turn();
     let stage = hub.picture();
     let page = |surface: &Surface| {
         let feed = chat::feed_of(surface)?;
@@ -160,7 +176,7 @@ pub fn note(hub: &Hub, view: &[String], pointed: &[Pointed], words: Option<&str>
     let pages = view.iter().filter_map(|id| stage.surface(id)).filter_map(page).collect();
     let kanban = |id: &&String| stage.surface(id).is_some_and(|surface| surface.module == "kanban");
     let kanbans = view.iter().filter(kanban).cloned().collect();
-    Seen { words: words.map(str::to_owned), pages, kanbans, unsure: false, apart: false }
+    Seen { words: words.map(str::to_owned), pages, kanbans, unsure: false, apart: false, turn }
 }
 
 /// Carries out a call of one of the tools. The answer is the sentence for the voice, whether it worked or not: an `Err`
@@ -172,6 +188,10 @@ pub fn call(hub: &Hub, seen: &Seen, tool: &str, arguments: &Value) -> Result<Str
     }
     let (nothing, grant) = if tool == PAGE { ("Nothing turned", Grant::Show) } else { ("Nothing copied", Grant::Copy) };
     let done = || -> Result<String, String> {
+        // What was seen was seen on the canvas that was open then, whatever the surfaces of this one are called.
+        if seen.turn != hub.turn() {
+            return Err(ELSEWHERE.into());
+        }
         let page = which(seen, arguments["chat"].as_str())?;
         // Asked on every call, for the feed the call is about.
         feeds.granted(&page.feed, grant).map_err(|refusal| why(&refusal))?;
@@ -183,6 +203,18 @@ pub fn call(hub: &Hub, seen: &Seen, tool: &str, arguments: &Value) -> Result<Str
         if tool == PAGE { turn(hub, &feeds, page, arguments) } else { copy(hub, &feeds, &stage, seen, page, arguments) }
     };
     done().map_err(|why| format!("{nothing}: {why}"))
+}
+
+/// What a call hears that answers words said to a canvas that was put away since.
+pub const ELSEWHERE: &str = "another canvas was opened after you spoke. Say it again if you mean a chat of this one.";
+
+/// A copy writes tasks, so it needs what painting needs. The registry asks about one thing for each call, which is
+/// the messages: painting has to be simply allowed, and a copy puts no second question.
+pub fn may_paint(decision: crate::permissions::Decision) -> Result<(), String> {
+    match decision {
+        crate::permissions::Decision::Allow => Ok(()),
+        _ => Err("Nothing copied: painting on this canvas is not simply allowed, and a copy paints tasks.".into()),
+    }
 }
 
 /// The chat a call is about: the one named, else the one pointed at, else the only one in view. Never a guess.
@@ -471,7 +503,8 @@ fn copy(
     let first = !stage.surfaces.iter().flat_map(|surface| &surface.things).any(copied);
     // Why the canvas did not take them names the tasks, and so the messages. The assistant is not told.
     let refused = format!("{name} did not take the tasks.");
-    let report = hub.edit(&edits).map_err(|_| refused)?;
+    let report =
+        hub.edit_for(seen.turn, &edits).map_err(|why| why.map_or_else(|| ELSEWHERE.to_owned(), |_| refused))?;
     let mut said = format!("{} added to {name}", capital(&word(edits.len())));
     match already {
         0 => {}
@@ -495,10 +528,18 @@ mod tests {
 
     #[test]
     fn the_tools_are_only_there_with_a_feed() {
-        assert!(tools(&Feeds::default()).is_empty());
+        assert!(specs(&Feeds::default()).is_empty());
         assert!(guide(&Feeds::default()).is_empty());
-        let names: Vec<_> = tools(&filled("team", &[])).iter().map(|tool| tool.name).collect();
+        let specs = specs(&filled("team", &[]));
+        let names: Vec<_> = specs.iter().map(|tool| tool.name).collect();
         assert_eq!(names, [PAGE, COPY]);
+        // Turning a page is as free as reading the canvas, and a copy takes the grant for messages, whatever it names.
+        let needs: Vec<_> = specs.iter().map(|tool| (tool.needs)(&json!({"chat": "team", "rows": [1]}))).collect();
+        assert_eq!(needs, [(Operation::Look, String::new()), (Operation::CopyMessages, String::new())]);
+        assert_eq!(
+            (Operation::Look.kind(), Operation::CopyMessages.kind()),
+            (None, Some(crate::permissions::Kind::Messages))
+        );
         assert!(names.iter().all(|name| is(name)) && !is("canvas_paint"));
         assert!(guide(&filled("team", &[])).contains("## chat"));
         assert!(guide(&filled("team", &[])).contains("Say it as it is"));
@@ -589,6 +630,38 @@ mod tests {
         let said = call(&hub, &three.since(&two), COPY, &json!({})).unwrap_err();
         assert_eq!(said, "Nothing copied: no row was named.");
         assert!(call(&hub, &fresh, COPY, &json!({"rows": [1]})).is_ok());
+    }
+
+    #[test]
+    fn what_was_seen_on_a_canvas_that_was_put_away_is_no_page_of_the_next() {
+        let hub = canvas(DAY);
+        let seen = seeing(&hub, &[("team", "m2")]);
+        // Another canvas is opened, and happens to call its surfaces the same.
+        let other =
+            crate::library::Opened { id: "other".into(), stage: Stage::default(), file: None, lock: None, tag: None };
+        hub.switch(other).unwrap();
+        hub.edit(&[
+            json!({"op": "open", "surface": "today", "module": "kanban", "title": "Today"}),
+            json!({"kind": "column", "id": "todo", "title": "To do"}),
+            json!({"op": "open", "surface": "team", "module": "chat", "title": "Team"}),
+            json!({"kind": "feed", "id": "feed", "source": "team"}),
+            json!({"op": "show", "surfaces": ["today", "team"]}),
+        ])
+        .unwrap();
+        let elsewhere = format!("Nothing copied: {ELSEWHERE}");
+        assert_eq!(call(&hub, &seen, COPY, &json!({"rows": [2]})).unwrap_err(), elsewhere);
+        assert_eq!(call(&hub, &seen, COPY, &json!({})).unwrap_err(), elsewhere);
+        let turned = call(&hub, &seen, PAGE, &json!({"to": "open", "row": 2})).unwrap_err();
+        assert_eq!(turned, elsewhere.replace("copied", "turned"));
+        // Words that come while the answer to the older ones is open carry nothing over: no page, no pointing, no
+        // chat that both moments meant and no kanban that both had in view.
+        let both = seeing(&hub, &[("team", "m2")]).since(&seen);
+        assert!(both.apart && both.unsure && both.pages[0].pointed.is_empty() && both.pages[0].rev == 0, "{both:?}");
+        assert!(call(&hub, &both, COPY, &json!({"rows": [2], "chat": "team", "surface": "today"})).is_err());
+        assert!(tasks(&hub).is_empty());
+        // What is seen and said on the canvas that is open is carried out there.
+        assert!(call(&hub, &seeing(&hub, &[("team", "m2")]), COPY, &json!({})).is_ok());
+        assert_eq!(tasks(&hub).len(), 1);
     }
 
     #[test]

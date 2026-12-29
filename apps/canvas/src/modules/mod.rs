@@ -23,6 +23,8 @@ use crate::stage::{Surface, Thing};
 pub enum Gesture {
     /// Dropped with its centre at this point.
     Move([f32; 2]),
+    /// Pulled at a corner until it is this wide and this high. Its centre stays.
+    Resize([f32; 2]),
 }
 
 pub trait Module: Sync {
@@ -72,8 +74,43 @@ pub trait Module: Sync {
     fn gesture(&self, _surface: &Surface, id: &str, gesture: Gesture) -> Vec<Value> {
         match gesture {
             Gesture::Move(to) => vec![json!({"op": "set", "id": id, "at": to})],
+            Gesture::Resize(_) => vec![],
         }
     }
+
+    /// The point of a thing that a `Move` puts somewhere: where its node is. `None` for what has no place of its own.
+    fn anchor(&self, surface: &Surface, id: &str) -> Option<[f32; 2]> {
+        surface.thing(id)?.pos
+    }
+
+    /// The edits that move a thing by this much and do nothing else, for when it goes along with others.
+    fn carry(&self, surface: &Surface, id: &str, by: [f32; 2]) -> Vec<Value> {
+        let to = self.anchor(surface, id).map(|at| [at[0] + by[0], at[1] + by[1]]);
+        to.map(|to| self.gesture(surface, id, Gesture::Move(to))).unwrap_or_default()
+    }
+
+    /// The edits that move several things by this much; the first is the one that is dragged.
+    fn carry_all(&self, surface: &Surface, ids: &[&str], by: [f32; 2]) -> Vec<Value> {
+        ids.iter().flat_map(|id| self.carry(surface, id, by)).collect()
+    }
+
+    /// Whether two things can be moved in one go. Where a place means an order, only things of one kind can.
+    fn together(&self, _surface: &Surface, _id: &str, _other: &str) -> bool {
+        true
+    }
+
+    /// What a pointer can do with a thing once it is pointed at, beyond the drag its node allows: `"move"` for one
+    /// that is otherwise only a target, `"size"` for one that can be made larger and smaller.
+    fn handle(&self, _surface: &Surface, _thing: &Thing) -> Option<&'static str> {
+        None
+    }
+}
+
+/// The edit that makes a thing, which is `now` this big, as big as `size`. Back at the size it has, it keeps what was
+/// written about its size, or that nothing was, so that a pull out and back changes nothing.
+pub fn sized(thing: &Thing, now: [f32; 2], size: [f32; 2]) -> Value {
+    let size = if size == now { thing.props.get("size").cloned().unwrap_or(Value::Null) } else { json!(size) };
+    json!({"op": "set", "id": thing.id, "size": size})
 }
 
 pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban, &sketch::Sketch, &space::InSpace];
