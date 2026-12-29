@@ -12,7 +12,7 @@
 // skeleton: the parts that call this are built at the same time. Remove when they are joined.
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, ensure};
@@ -180,22 +180,70 @@ pub enum Grant {
     Copy,
 }
 
+/// How many rows of a feed are kept, gaps among them. Older ones go; a page that shows them keeps its own.
+pub const KEPT: usize = 1000;
+
+/// What the kept rows of a feed may weigh together, so that long messages go earlier than short ones.
+pub const KEPT_BYTES: usize = 4 * 1024 * 1024;
+
+fn weight(row: &Row) -> usize {
+    row.id.len() + row.from.len() + row.text.len() + row.at.as_ref().map_or(0, String::len)
+}
+
 #[derive(Default)]
 struct Feed {
-    entries: Vec<Row>,
+    /// What is kept, oldest first.
+    entries: VecDeque<Row>,
+    /// How many older rows went. A row's position counts from the first that ever came, so that it stays what it is
+    /// when the front is cut.
+    cut: u64,
+    bytes: usize,
     connected: bool,
+    gaps: u64,
+}
+
+impl Feed {
+    /// The position after the last row.
+    fn end(&self) -> u64 {
+        self.cut + self.entries.len() as u64
+    }
+
+    /// Where the page of the latest rows begins.
+    fn latest(&self) -> u64 {
+        self.end().saturating_sub(ROWS as u64).max(self.cut)
+    }
+
+    fn at(&self, position: u64) -> Option<&Row> {
+        self.entries.get(usize::try_from(position.checked_sub(self.cut)?).ok()?)
+    }
+
+    /// A message by its id. A gap is never meant, whatever a source calls its messages.
+    fn message(&mut self, id: &str) -> Option<&mut Row> {
+        self.entries.iter_mut().rev().find(|entry| entry.kind != RowKind::Gap && entry.id == id)
+    }
+
+    fn push(&mut self, row: Row) {
+        self.bytes += weight(&row);
+        self.entries.push_back(row);
+        while self.entries.len() > KEPT || self.bytes > KEPT_BYTES {
+            let Some(old) = self.entries.pop_front() else { break };
+            self.bytes -= weight(&old);
+            self.cut += 1;
+        }
+    }
 }
 
 /// The page one surface shows.
 #[derive(Default)]
 struct View {
     feed: String,
-    /// The first entry on the page.
-    start: usize,
-    /// The entry that is open.
-    open: Option<usize>,
+    /// The position of the first row of the page.
+    start: u64,
+    /// The position of the row that is open.
+    open: Option<u64>,
+    /// 0 asks for a new one with the next look.
     rev: u64,
-    /// The rows as they were when `rev` was given.
+    /// The rows as they were when `rev` was given. A row that the feed no longer keeps is shown from here.
     rows: Vec<Row>,
 }
 
@@ -205,6 +253,43 @@ struct Store {
     /// By surface.
     views: BTreeMap<String, View>,
     revs: u64,
+}
+
+impl Store {
+    fn page(&mut self, surface: &str, feed: &str) -> Page {
+        let Some(source) = self.feeds.get(feed) else {
+            return Page { source: feed.to_owned(), ..Page::default() };
+        };
+        let view = self.views.entry(surface.to_owned()).or_default();
+        if view.feed != feed {
+            *view = View { feed: feed.to_owned(), start: source.latest(), ..View::default() };
+        }
+        let end = (view.start + ROWS as u64).min(source.end());
+        let shown = match view.open {
+            Some(open) => open..(open + 1).min(end),
+            None => view.start..end,
+        };
+        let row = |position: u64| {
+            let n = (position - view.start + 1) as u32;
+            let row = source.at(position).or_else(|| view.rows.iter().find(|row| row.n == n))?;
+            Some(Row { n, ..row.clone() })
+        };
+        let rows: Vec<Row> = shown.filter_map(row).collect();
+        if view.rev == 0 || rows != view.rows {
+            self.revs += 1;
+            (view.rev, view.rows) = (self.revs, rows.clone());
+        }
+        Page {
+            rev: view.rev,
+            source: feed.to_owned(),
+            connected: source.connected,
+            since: source.entries.iter().find_map(|entry| entry.at.clone()),
+            kept: source.entries.iter().filter(|entry| entry.kind != RowKind::Gap).count(),
+            newer: (source.end() - end) as usize,
+            open: view.open.is_some(),
+            rows,
+        }
+    }
 }
 
 /// Every feed of this canvas. An empty one is the switch being off.
@@ -240,100 +325,97 @@ impl Feeds {
 
     /// Adds a feed without a program, or says that its program runs again.
     pub fn add(&self, feed: &str) {
-        self.store().feeds.entry(feed.to_owned()).or_default().connected = true;
+        self.connect(feed, true);
+    }
+
+    /// Says whether the program of a feed runs. The feed is there from the first word about it.
+    fn connect(&self, feed: &str, connected: bool) {
+        self.store().feeds.entry(feed.to_owned()).or_default().connected = connected;
     }
 
     /// Takes in a line of a source. The caller tells the windows with `Hub::refresh`, after this has returned.
-    // skeleton (store): no limit to what is kept yet.
+    ///
+    /// A message whose id is kept already takes that one's place, where it stands: it was edited. A withdrawn one keeps
+    /// its place and loses its text, also on a page that still shows it after the feed let it go.
     pub fn take(&self, feed: &str, line: Line) {
-        let mut store = self.store();
-        let Some(feed) = store.feeds.get_mut(feed) else { return };
+        let store = &mut *self.store();
+        let Some(source) = store.feeds.get_mut(feed) else { return };
         match line {
             Line::Message(Message { id, from, text, at }) => {
                 let row = Row { n: 0, kind: RowKind::Message, id, from, at, text };
-                match feed.entries.iter_mut().find(|entry| entry.id == row.id) {
-                    Some(entry) => *entry = row,
-                    None => feed.entries.push(row),
+                match source.message(&row.id) {
+                    Some(entry) => {
+                        let before = weight(entry);
+                        *entry = row;
+                        let after = weight(entry);
+                        source.bytes = source.bytes - before + after;
+                    }
+                    None => source.push(row),
                 }
             }
             Line::Gone(id) => {
-                if let Some(entry) = feed.entries.iter_mut().find(|entry| entry.id == id) {
+                if let Some(entry) = source.message(&id) {
+                    let lighter = entry.text.len();
                     (entry.kind, entry.text) = (RowKind::Gone, String::new());
+                    source.bytes -= lighter;
+                }
+                for view in store.views.values_mut().filter(|view| view.feed == feed) {
+                    let shown = view.rows.iter_mut().filter(|row| row.kind == RowKind::Message && row.id == id);
+                    for row in shown {
+                        (row.kind, row.text, view.rev) = (RowKind::Gone, String::new(), 0);
+                    }
                 }
             }
         }
     }
 
-    /// Notes that the source of a feed stopped and came back, so that the page says where messages may be missing.
-    // skeleton (store): the row is there, its wording and its id are the store's to choose.
+    /// Notes that the source of a feed stopped, so that the page says where messages may be missing. A source that
+    /// stops again and again leaves one row, not many, and one that never printed anything leaves none.
     pub fn gap(&self, feed: &str) {
         let mut store = self.store();
         let Some(feed) = store.feeds.get_mut(feed) else { return };
-        let id = format!("gap-{}", feed.entries.len());
-        feed.entries.push(Row { kind: RowKind::Gap, id, ..Row::default() });
+        if feed.entries.back().is_none_or(|last| last.kind == RowKind::Gap) {
+            return;
+        }
+        feed.gaps += 1;
+        let id = format!("gap-{}", feed.gaps);
+        feed.push(Row { kind: RowKind::Gap, id, ..Row::default() });
     }
 
     /// The page that a surface shows of a feed. The first look is at the latest messages; after that it stays where it is
     /// until it is turned, and only fills up if it has room. Without the feed it is not connected and empty.
     pub fn page(&self, surface: &str, feed: &str) -> Page {
-        let store = &mut *self.store();
-        let Some(source) = store.feeds.get(feed) else {
-            return Page { source: feed.to_owned(), ..Page::default() };
-        };
-        let latest = source.entries.len().saturating_sub(ROWS);
-        let view = store.views.entry(surface.to_owned()).or_default();
-        if view.feed != feed {
-            *view = View { feed: feed.to_owned(), start: latest, ..View::default() };
-        }
-        let range = match view.open {
-            Some(open) => open..(open + 1).min(source.entries.len()),
-            None => view.start.min(source.entries.len())..(view.start + ROWS).min(source.entries.len()),
-        };
-        let numbered = |(i, row): (usize, &Row)| Row { n: (i - view.start + 1) as u32, ..row.clone() };
-        let rows: Vec<Row> =
-            source.entries.iter().enumerate().skip(range.start).take(range.len()).map(numbered).collect();
-        if view.rev == 0 || rows != view.rows {
-            store.revs += 1;
-            (view.rev, view.rows) = (store.revs, rows.clone());
-        }
-        Page {
-            rev: view.rev,
-            source: feed.to_owned(),
-            connected: source.connected,
-            since: source.entries.iter().find_map(|entry| entry.at.clone()),
-            kept: source.entries.iter().filter(|entry| entry.kind != RowKind::Gap).count(),
-            newer: source.entries.len() - range.end,
-            open: view.open.is_some(),
-            rows,
-        }
+        self.store().page(surface, feed)
     }
 
     /// Turns the page of a surface, and returns the new one. The caller tells the windows with `Hub::refresh`. This is no
     /// edit: nothing is saved and there is nothing to undo.
     pub fn turn(&self, surface: &str, feed: &str, to: Turn) -> Result<Page, Refusal> {
         self.granted(feed, Grant::Show)?;
-        let before = self.page(surface, feed);
-        {
-            let store = &mut *self.store();
-            let kept = store.feeds.get(feed).map_or(0, |feed| feed.entries.len());
-            let view = store.views.entry(surface.to_owned()).or_default();
-            let latest = kept.saturating_sub(ROWS);
-            if let Turn::Open(n) = to {
-                let row = before.rows.iter().find(|row| row.n == n).ok_or(Refusal::NoRow(n))?;
-                view.open = Some(view.start + row.n as usize - 1);
-            } else {
-                // Any other turn closes an open row, and that alone is a turn.
-                let was_open = view.open.take().is_some();
-                match to {
-                    Turn::Latest if view.start < latest => view.start = latest,
-                    Turn::Later if view.start < latest => view.start = (view.start + ROWS).min(latest),
-                    Turn::Earlier if view.start > 0 => view.start = view.start.saturating_sub(ROWS),
-                    _ if was_open => {}
-                    _ => return Err(Refusal::NoFurther),
-                }
-            }
+        let store = &mut *self.store();
+        let before = store.page(surface, feed);
+        let (Some(source), Some(view)) = (store.feeds.get(feed), store.views.get_mut(surface)) else {
+            return Err(Refusal::NoFeed(feed.to_owned()));
+        };
+        let (oldest, latest, rows) = (source.cut, source.latest(), ROWS as u64);
+        if let Turn::Open(n) = to {
+            let row = before.rows.iter().find(|row| row.n == n).ok_or(Refusal::NoRow(n))?;
+            view.open = Some(view.start + u64::from(row.n) - 1);
+        } else {
+            // Any other turn closes an open row, and that alone is a turn.
+            let was_open = view.open.take().is_some();
+            let start = match to {
+                Turn::Latest if view.start < latest => latest,
+                Turn::Later if view.start < latest => (view.start + rows).min(latest),
+                Turn::Earlier if view.start > oldest => view.start.saturating_sub(rows),
+                _ if was_open => view.start,
+                _ => return Err(Refusal::NoFurther),
+            };
+            // Never to where nothing is kept any more.
+            view.start = start.max(oldest);
         }
-        Ok(self.page(surface, feed))
+        view.rev = 0;
+        Ok(store.page(surface, feed))
     }
 
     /// The messages of these rows, if the surface still shows the page with this revision and every row is a message.
@@ -392,6 +474,14 @@ pub mod tests {
         feeds
     }
 
+    fn message(id: &str, text: &str) -> Line {
+        Line::Message(Message { id: id.into(), from: "Sam".into(), text: text.into(), at: None })
+    }
+
+    fn texts(page: &Page) -> Vec<&str> {
+        page.rows.iter().map(|row| row.text.as_str()).collect()
+    }
+
     #[test]
     fn a_flag_names_a_feed_and_its_program() {
         let source = flag("team=bun feeds/played.js day.jsonl").unwrap();
@@ -424,7 +514,7 @@ pub mod tests {
     fn a_page_stays_while_messages_arrive_and_turns_when_asked() {
         let feeds = filled("team", &["a", "b", "c", "d", "e", "f", "g", "h"]);
         let page = feeds.page("s", "team");
-        assert_eq!(page.rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["c", "d", "e", "f", "g", "h"]);
+        assert_eq!(texts(&page), ["c", "d", "e", "f", "g", "h"]);
         assert_eq!((page.rows[0].n, page.kept, page.newer, page.connected), (1, 8, 0, true));
         feeds.take("team", parse(r#"{"id":"m9","text":"i"}"#).unwrap());
         let later = feeds.page("s", "team");
@@ -433,6 +523,143 @@ pub mod tests {
         assert_eq!((latest.rows[5].text.as_str(), latest.newer), ("i", 0));
         assert_ne!(latest.rev, page.rev);
         assert_eq!(feeds.turn("s", "team", Turn::Latest), Err(Refusal::NoFurther));
+    }
+
+    #[test]
+    fn three_hundred_arrivals_leave_the_page_as_it_is() {
+        let feeds = filled("team", &["a", "b", "c", "d", "e", "f", "g", "h"]);
+        let page = feeds.page("s", "team");
+        for i in 0..300 {
+            feeds.take("team", message(&format!("n{i}"), "Budget"));
+            let now = feeds.page("s", "team");
+            assert_eq!((now.rev, &now.rows, now.newer), (page.rev, &page.rows, i + 1));
+        }
+        assert_eq!(feeds.page("s", "team").kept, 308);
+        // Another surface that looks for the first time sees the latest, and does not disturb the first.
+        assert_eq!(feeds.page("t", "team").rows[5].id, "n299");
+        assert_eq!(feeds.page("s", "team").rev, page.rev);
+    }
+
+    #[test]
+    fn a_page_that_is_not_full_fills_up_and_then_stays() {
+        let feeds = filled("team", &["a", "b", "c", "d"]);
+        let page = feeds.page("s", "team");
+        feeds.take("team", message("m5", "e"));
+        let fuller = feeds.page("s", "team");
+        assert_eq!(texts(&fuller), ["a", "b", "c", "d", "e"]);
+        assert_eq!(fuller.rows[..4], page.rows[..]);
+        assert_ne!(fuller.rev, page.rev);
+        feeds.take("team", message("m6", "f"));
+        let full = feeds.page("s", "team");
+        feeds.take("team", message("m7", "g"));
+        let after = feeds.page("s", "team");
+        assert_eq!((after.rev, &after.rows, after.newer), (full.rev, &full.rows, 1));
+    }
+
+    #[test]
+    fn a_page_keeps_its_rows_when_old_messages_go() {
+        let feeds = filled("team", &["a", "b", "c", "d", "e", "f"]);
+        let page = feeds.page("s", "team");
+        for i in 0..KEPT + 10 {
+            let at = format!("2026-01-28T{:02}:{:02}:00+01:00", i / 60, i % 60);
+            feeds.take("team", Line::Message(Message { id: format!("n{i}"), at: Some(at), ..Message::default() }));
+        }
+        let now = feeds.page("s", "team");
+        assert_eq!((now.rev, &now.rows), (page.rev, &page.rows), "the page is what the person saw");
+        assert_eq!((now.kept, now.newer), (KEPT, KEPT + 10));
+        assert_eq!(now.since.as_deref(), Some("2026-01-28T00:10:00+01:00"), "the oldest that is kept");
+        assert_eq!(feeds.pick("s", "team", page.rev, &[2]).unwrap()[0].text, "b");
+        // A withdrawal reaches a row that only the page still has.
+        feeds.take("team", Line::Gone("m2".into()));
+        let withdrawn = feeds.page("s", "team");
+        assert_ne!(withdrawn.rev, page.rev);
+        let row = &withdrawn.rows[1];
+        assert_eq!((row.kind, row.text.as_str(), row.n), (RowKind::Gone, "", 2));
+        assert_eq!(feeds.turn("s", "team", Turn::Earlier), Err(Refusal::NoFurther));
+        let later = feeds.turn("s", "team", Turn::Later).unwrap();
+        assert_eq!((later.rows.len(), later.rows[0].id.as_str(), later.rows[0].n), (ROWS, "n10", 1));
+        assert_eq!(feeds.turn("s", "team", Turn::Earlier), Err(Refusal::NoFurther), "what went does not come back");
+    }
+
+    #[test]
+    fn long_messages_go_before_there_are_too_many_bytes() {
+        let feeds = filled("team", &[]);
+        let long = "x".repeat(KEPT_BYTES / 4);
+        for i in 0..9 {
+            feeds.take("team", message(&format!("m{i}"), &long));
+        }
+        let page = feeds.page("s", "team");
+        assert_eq!((page.kept, page.rows.last().unwrap().id.as_str()), (3, "m8"));
+        // An edit that makes a message short gives the room back.
+        feeds.take("team", message("m8", "Budget"));
+        feeds.take("team", message("m9", &long));
+        assert_eq!(feeds.page("s", "team").kept, 4);
+    }
+
+    #[test]
+    fn the_same_id_again_takes_the_place_of_the_message() {
+        let feeds = filled("team", &["a", "b", "c"]);
+        let page = feeds.page("s", "team");
+        feeds.take("team", message("m2", "Budget"));
+        let edited = feeds.page("s", "team");
+        assert_eq!((texts(&edited), edited.kept), (vec!["a", "Budget", "c"], 3));
+        assert_ne!(edited.rev, page.rev);
+        assert_eq!(feeds.pick("s", "team", page.rev, &[2]), Err(Refusal::Changed));
+        // A withdrawn message that is printed again is a message again, in its place.
+        feeds.take("team", Line::Gone("m1".into()));
+        assert_eq!(feeds.page("s", "team").rows[0].kind, RowKind::Gone);
+        feeds.take("team", message("m1", "Form"));
+        assert_eq!(texts(&feeds.page("s", "team")), ["Form", "Budget", "c"]);
+    }
+
+    #[test]
+    fn a_gap_is_one_row_however_often_the_source_stops() {
+        let feeds = filled("team", &[]);
+        feeds.gap("team");
+        assert!(feeds.page("s", "team").rows.is_empty(), "nothing came before it");
+        feeds.take("team", message("1", "Form"));
+        feeds.gap("team");
+        feeds.gap("team");
+        // Whatever a source calls its messages, none of them is the gap.
+        feeds.take("team", message("gap-1", "Confirm"));
+        feeds.gap("team");
+        let page = feeds.page("s", "team");
+        let kinds: Vec<_> = page.rows.iter().map(|row| row.kind).collect();
+        assert_eq!(kinds, [RowKind::Message, RowKind::Gap, RowKind::Message, RowKind::Gap]);
+        assert_eq!((page.kept, page.rows[1].n, page.rows[1].text.as_str()), (2, 2, ""));
+        assert_ne!(page.rows[1].id, page.rows[3].id);
+        assert_eq!(feeds.pick("s", "team", page.rev, &[1, 2]), Err(Refusal::Gap(2)));
+    }
+
+    #[test]
+    fn every_turn_makes_a_new_page_and_an_open_row_keeps_its_number() {
+        let feeds = filled("team", &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"]);
+        let page = feeds.page("s", "team");
+        assert_eq!(texts(&page), ["i", "j", "k", "l", "m", "n"]);
+        assert_eq!(feeds.turn("s", "team", Turn::Later), Err(Refusal::NoFurther));
+        let earlier = feeds.turn("s", "team", Turn::Earlier).unwrap();
+        assert_eq!((texts(&earlier), earlier.newer), (vec!["c", "d", "e", "f", "g", "h"], 6));
+        let first = feeds.turn("s", "team", Turn::Earlier).unwrap();
+        assert_eq!((texts(&first), first.newer), (vec!["a", "b", "c", "d", "e", "f"], 8));
+        assert_eq!(feeds.turn("s", "team", Turn::Earlier), Err(Refusal::NoFurther));
+        assert_eq!(feeds.turn("s", "team", Turn::Open(7)), Err(Refusal::NoRow(7)));
+        let open = feeds.turn("s", "team", Turn::Open(4)).unwrap();
+        assert_eq!((open.open, open.rows.len(), open.rows[0].n, open.rows[0].text.as_str()), (true, 1, 4, "d"));
+        assert_eq!(open.newer, first.newer);
+        assert_eq!(feeds.pick("s", "team", open.rev, &[4]).unwrap()[0].text, "d");
+        assert_eq!(feeds.pick("s", "team", open.rev, &[1]), Err(Refusal::NoRow(1)));
+        // Turning a way that leads nowhere still closes the row.
+        let closed = feeds.turn("s", "team", Turn::Earlier).unwrap();
+        assert_eq!((closed.open, &closed.rows), (false, &first.rows));
+        let later = feeds.turn("s", "team", Turn::Later).unwrap();
+        assert_eq!(texts(&later), ["g", "h", "i", "j", "k", "l"]);
+        let revs = [page.rev, earlier.rev, first.rev, open.rev, closed.rev, later.rev];
+        assert!(revs.windows(2).all(|pair| pair[0] < pair[1]), "{revs:?}");
+        // A page of one row is another page when that row is open.
+        let one = filled("team", &["a"]);
+        let (page, open) = (one.page("s", "team"), one.turn("s", "team", Turn::Open(1)).unwrap());
+        assert_ne!(page.rev, open.rev);
+        assert_eq!(one.turn("s", "other", Turn::Latest), Err(Refusal::NoFeed("other".into())));
     }
 
     #[test]
@@ -446,6 +673,7 @@ pub mod tests {
         assert_eq!(feeds.pick("s", "team", page.rev, &[2]), Err(Refusal::Changed));
         let now = feeds.page("s", "team");
         assert_eq!(feeds.pick("s", "team", now.rev, &[1, 2]), Err(Refusal::Withdrawn(2)));
+        assert_eq!((now.rows[1].n, now.rows[1].from.as_str(), now.rows[1].text.as_str()), (2, "Sam", ""));
     }
 
     #[test]
