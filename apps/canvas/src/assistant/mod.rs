@@ -4,6 +4,7 @@ mod chunks;
 mod draft;
 mod instant;
 mod live;
+pub mod models;
 mod neopi;
 mod session;
 pub mod tools;
@@ -12,8 +13,8 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -88,13 +89,18 @@ enum Waiter {
 /// may take seconds to find them all, and words that come meanwhile would have to wait for that.
 const QUIET: Duration = Duration::from_secs(3);
 
-/// The way into the conversation. It runs until this is dropped.
+/// The way into the conversation. It runs until every copy of this is dropped.
+#[derive(Clone)]
 pub struct Assistant {
     hub: Arc<Hub>,
     voice: Option<Arc<Voice>>,
     authority: Arc<Authority>,
     asks: mpsc::UnboundedSender<Ask>,
+    chosen: Chosen,
 }
+
+/// The model and the thinking chosen in this run, for when the assistant has to start again within it.
+type Chosen = Arc<Mutex<Option<(Option<String>, Option<String>)>>>;
 
 impl Assistant {
     /// Starts the conversation. The assistant itself starts right away, so that the first words do not wait for it.
@@ -103,7 +109,29 @@ impl Assistant {
     /// However the policy is set, NeoPi is started without any tool of its own. Whatever the assistant can do is a tool
     /// of the canvas, and `authority` decides about each call.
     pub fn start(hub: Arc<Hub>, voice: Option<Arc<Voice>>, authority: Arc<Authority>, launch: Launch) -> Self {
-        Self::over(hub, voice, authority, tools::all(), move || NeoPi::launch(&launch), QUIET)
+        let chosen = Chosen::default();
+        let again = chosen.clone();
+        let connect = move || {
+            let mut launch = launch.clone();
+            if let Some((model, thinking)) = again.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
+                launch.model = model.or(launch.model);
+                launch.thinking = thinking.unwrap_or(launch.thinking);
+            }
+            NeoPi::launch(&launch)
+        };
+        Self { chosen, ..Self::over(hub, voice, authority, tools::all(), connect, QUIET) }
+    }
+
+    /// What the assistant starts with if it has to start again within this run: what was chosen while it ran, and not
+    /// what the run began with.
+    /// Without a model, only the thinking is another, and the model is the one the run began with.
+    pub fn begin_with(&self, model: Option<String>, thinking: Option<String>) {
+        *self.chosen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((model, thinking));
+    }
+
+    /// What was chosen in this run for when the assistant starts again, if anything was.
+    pub fn begins_with(&self) -> Option<(Option<String>, Option<String>)> {
+        self.chosen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     /// With the policy and the tools it has out of the box.
@@ -129,7 +157,7 @@ impl Assistant {
         let (asks, heard) = mpsc::unbounded_channel();
         let host = Host { hub: hub.clone(), authority: authority.clone() };
         tokio::spawn(Conversation::new(host, voice.clone(), tools, connect, quiet).run(heard));
-        Self { hub, voice, authority, asks }
+        Self { hub, voice, authority, asks, chosen: Arc::default() }
     }
 
     pub fn say(&self, utterance: Utterance) {
@@ -196,7 +224,6 @@ impl Assistant {
     /// When a command that can change the session has worked, the session is read back before this resolves, which may
     /// take as long again. `Hub::session` then tells what the assistant settled on. If reading back failed, it has no
     /// model or no levels instead of the old ones, until the assistant tells them after all.
-    #[allow(dead_code)] // The controls sheet and the model picker are its first users.
     pub fn command(&self, payload: Value) -> impl Future<Output = Result<Value, Refusal>> + Send + 'static {
         let (answer, outcome) = oneshot::channel();
         let _ = self.asks.send(Ask::Command(payload, answer));
@@ -246,6 +273,11 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             if pages.is_empty() && action == Action::Call {
                 hub.tell(json!({"type": "problem", "text": "There is no window that could listen."}));
             }
+            true
+        }
+        // What comes of it is told when the assistant has answered.
+        Action::Model(wish) => {
+            hub.models.ask(wish, None);
             true
         }
         Action::Library(ask) => {
@@ -486,6 +518,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                 self.offered = offered.iter().map(|tool| tool.name).collect();
                 let capabilities = neopi.capabilities().to_vec();
                 self.hub.learn(|session| *session = Session { capabilities, ..Session::default() });
+                self.hub.models.away(false);
                 self.neopi = Some(neopi);
                 self.woke = Instant::now();
                 self.hub.forget_known();
@@ -583,6 +616,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.waiting.clear();
         self.models = None;
         self.hub.learn(|session| *session = Session::default());
+        self.hub.models.away(true);
         (self.open, self.stopped, self.missed) = (0, 0, false);
         self.unaware = false;
         (self.spoken, self.untold) = (false, None);

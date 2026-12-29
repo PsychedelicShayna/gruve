@@ -31,6 +31,8 @@ pub struct Hub {
     library: Arc<Library>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// Where wishes for another model go in. Whoever carries them out follows the session from here.
+    pub models: crate::assistant::models::Door,
     /// What the person drew with the laser pointer and the assistant has not heard of. No part of the canvas either.
     pub marks: crate::laser::Marks,
     /// Where pictures are kept, once someone said so. They follow the document that is open.
@@ -264,6 +266,7 @@ impl Hub {
             viewports: broadcast::channel(64).0,
             library,
             sight: Default::default(),
+            models: Default::default(),
             marks: Default::default(),
             pictures: OnceLock::new(),
         }
@@ -388,6 +391,7 @@ impl Hub {
 
     pub fn learn(&self, change: impl FnOnce(&mut Session)) {
         change(&mut self.state().session);
+        self.models.changed();
     }
 
     pub fn set_mood(&self, mood: &'static str) {
@@ -1451,6 +1455,14 @@ mod tests {
         let now: Value = serde_json::from_str(&hub.watch().0[0]).unwrap();
         assert_eq!((now["doc"].as_str().unwrap(), now["rev"].as_u64().unwrap()), (seen[4].0.as_str(), seen[4].1));
         assert_eq!(hub.doc(), seen[4]);
+    }
+
+    #[test]
+    fn another_canvas_is_looked_at_by_the_model_that_was_running() {
+        let hub = hub();
+        hub.learn(|session| session.thinking = Some("high".into()));
+        hub.switch(another("Other")).unwrap();
+        assert_eq!(hub.session().thinking.as_deref(), Some("high"));
     }
 
     #[test]
