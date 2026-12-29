@@ -3,10 +3,10 @@
 //! The assistant says what belongs together and the board finds the room. Once placed, a thing stays where it is until
 //! someone moves it or asks for a tidy-up, because people remember where they left things.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::layered::{self, Flow};
-use super::{Module, picture};
+use super::{Gesture, Module, picture};
 use crate::embed;
 use crate::scene::{Align, Enter, Node, Rect, Scene, Shape};
 use crate::schema::{Field, Kind, Place, Type};
@@ -172,6 +172,86 @@ impl Module for Board {
         let bounds = Rect::around(areas.iter().map(|(_, r)| *r).chain(middles)).unwrap_or_default();
         Scene { bounds, dots: true, nodes, space: None }
     }
+
+    /// A box goes where it is dropped, and into the group it is dropped in. A group goes with everything in it. An embed
+    /// can be made larger and smaller.
+    fn gesture(&self, surface: &Surface, id: &str, gesture: Gesture) -> Vec<Value> {
+        let Some(thing) = surface.thing(id) else { return vec![] };
+        match gesture {
+            Gesture::Move(to) if is_box(thing) => {
+                let mut edits = vec![json!({"op": "set", "id": id, "at": to})];
+                edits.extend(joining(surface, id, to));
+                edits
+            }
+            Gesture::Move(to) => {
+                let from = self.anchor(surface, id);
+                from.map(|from| self.carry(surface, id, [to[0] - from[0], to[1] - from[1]])).unwrap_or_default()
+            }
+            Gesture::Resize(size) if thing.kind == embed::KIND.name => {
+                // What the pointer sends is whole, so the size it has is compared as a whole one too.
+                vec![super::sized(thing, embed::size(thing).map(f32::round), embed::size_within(size).map(f32::round))]
+            }
+            Gesture::Resize(_) => vec![],
+        }
+    }
+
+    /// A group is where its members are, so its place is the middle of the area around them.
+    fn anchor(&self, surface: &Surface, id: &str) -> Option<[f32; 2]> {
+        let thing = surface.thing(id)?;
+        if thing.kind == "group" { area(surface, thing).map(|r| r.center()) } else { thing.pos }
+    }
+
+    /// Moving never changes what belongs to what: that is for a drop of one thing alone.
+    fn carry(&self, surface: &Surface, id: &str, by: [f32; 2]) -> Vec<Value> {
+        let Some(thing) = surface.thing(id) else { return vec![] };
+        let moved = |t: &Thing| {
+            let [x, y] = t.pos.filter(|_| is_box(t))?;
+            Some(json!({"op": "set", "id": t.id, "at": [x + by[0], y + by[1]]}))
+        };
+        match thing.kind.as_str() {
+            "group" => thing.list("of").filter_map(|member| moved(surface.thing(member)?)).collect(),
+            _ => moved(thing).into_iter().collect(),
+        }
+    }
+
+    fn handle(&self, surface: &Surface, thing: &Thing) -> Option<&'static str> {
+        match thing.kind.as_str() {
+            "group" if area(surface, thing).is_some() => Some("move"),
+            "embed" => Some("size"),
+            _ => None,
+        }
+    }
+}
+
+/// The edits that put a box dropped at `to` into the group painted there, and take it out of the ones it was in. A
+/// group that would be left with nothing in it goes, unless a link holds on to it. A group is as big as it is without
+/// the box, so that one which the box itself stretched over a neighbour does not keep it. Dropped inside a group that
+/// holds it, a box stays what it was.
+fn joining(surface: &Surface, id: &str, to: [f32; 2]) -> Vec<Value> {
+    let holds = |group: &Thing| group.list("of").any(|member| member == id);
+    let groups = || surface.things.iter().filter(|t| t.kind == "group");
+    let under = groups().filter_map(|g| Some((g, room(surface, g, Some(id))?))).filter(|(_, r)| r.contains(to));
+    // Of groups that lie over each other, the smaller one is the one that was aimed at.
+    let Some((into, _)) = under.min_by(|(_, a), (_, b)| (a.w * a.h).total_cmp(&(b.w * b.h))) else {
+        return vec![];
+    };
+    if holds(into) {
+        return vec![];
+    }
+    let members: Vec<&str> = into.list("of").chain([id]).collect();
+    let mut edits = vec![json!({"op": "set", "id": into.id, "of": members})];
+    let linked = |group: &Thing| {
+        surface.things.iter().any(|t| is_link(t) && [t.text("from"), t.text("to")].contains(&&*group.id))
+    };
+    for old in groups().filter(|group| holds(group)) {
+        let left: Vec<&str> = old.list("of").filter(|member| *member != id).collect();
+        edits.push(if left.is_empty() && !linked(old) {
+            json!({"op": "remove", "id": old.id})
+        } else {
+            json!({"op": "set", "id": old.id, "of": left})
+        });
+    }
+    edits
 }
 
 fn is_link(thing: &Thing) -> bool {
@@ -218,8 +298,14 @@ fn area(surface: &Surface, thing: &Thing) -> Option<Rect> {
     if thing.kind != "group" {
         return Some(Rect::centered(thing.pos?, measure(thing).2));
     }
-    let members = Rect::around(thing.list("of").filter_map(|id| area(surface, surface.thing(id)?)))?;
-    let title = if thing.text("title").is_empty() { 0.0 } else { GROUP_TITLE };
+    room(surface, thing, None)
+}
+
+/// The area of a group, as it is or as it would be without one of its members.
+fn room(surface: &Surface, group: &Thing, without: Option<&str>) -> Option<Rect> {
+    let of = group.list("of").filter(|id| Some(*id) != without);
+    let members = Rect::around(of.filter_map(|id| area(surface, surface.thing(id)?)))?;
+    let title = if group.text("title").is_empty() { 0.0 } else { GROUP_TITLE };
     let r = members.grow(GROUP_PAD);
     Some(Rect::new(r.x, r.y - title, r.w, r.h + title))
 }
@@ -1257,5 +1343,127 @@ mod tests {
     #[test]
     fn an_empty_board_paints_nothing() {
         assert!(Board.paint(board(vec![]).current().unwrap()).nodes.is_empty());
+    }
+
+    /// A board with two groups, a loose card and an embed.
+    fn grouped() -> Stage {
+        stage(json!([
+            {"op": "open", "surface": "spend", "module": "chart"},
+            {"kind": "series", "id": "costs", "as": "donut", "values": {"Rent": 900, "Food": 400}},
+            {"op": "open", "surface": "s", "module": "board"},
+            {"kind": "card", "id": "a", "title": "Form", "at": [0, 0]},
+            {"kind": "card", "id": "b", "title": "Confirm", "at": [300, 0]},
+            {"kind": "card", "id": "c", "title": "Budget", "at": [0, 600]},
+            {"kind": "card", "id": "d", "title": "Later", "at": [900, 0]},
+            {"kind": "embed", "id": "e", "source": "spend", "at": [900, 700]},
+            {"kind": "link", "id": "ab", "from": "a", "to": "b"},
+            {"kind": "group", "id": "g", "title": "Sign-up", "of": ["a", "b"]},
+            {"kind": "group", "id": "h", "title": "Money", "of": ["c"]},
+        ]))
+    }
+
+    fn gesture(stage: &Stage, id: &str, gesture: Gesture) -> Stage {
+        let edits = Board.gesture(stage.current().unwrap(), id, gesture);
+        if edits.is_empty() { stage.clone() } else { stage.apply(&edits).unwrap().stage }
+    }
+
+    fn members(stage: &Stage, group: &str) -> Vec<String> {
+        let group = stage.current().unwrap().thing(group);
+        group.map(|g| g.list("of").map(str::to_owned).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_group_moves_with_its_members_its_area_and_their_links() {
+        let before = grouped();
+        let from = rect(&before, "g");
+        let [x, y] = from.center();
+        let after = gesture(&before, "g", Gesture::Move([x + 70.0, y - 30.0]));
+        for id in ["a", "b", "g"] {
+            let (was, now) = (rect(&before, id), rect(&after, id));
+            assert_eq!([now.x - was.x, now.y - was.y, now.w, now.h], [70.0, -30.0, was.w, was.h], "{id}");
+        }
+        let link =
+            |stage: &Stage| Board.paint(stage.current().unwrap()).nodes.into_iter().find(|n| n.key == "ab").unwrap();
+        let (was, now) = (link(&before), link(&after));
+        assert_eq!([now.at[0] - was.at[0], now.at[1] - was.at[1]], [70.0, -30.0]);
+        assert_eq!(rect(&after, "d"), rect(&before, "d"));
+        // A link has no place of its own to give.
+        assert!(Board.gesture(before.current().unwrap(), "ab", Gesture::Move([5.0, 5.0])).is_empty());
+    }
+
+    #[test]
+    fn a_box_dropped_inside_a_group_joins_it_and_leaves_the_one_it_was_in() {
+        let before = grouped();
+        let inside = rect(&before, "g").center();
+        // A loose card joins.
+        let after = gesture(&before, "d", Gesture::Move(inside));
+        assert_eq!(members(&after, "g"), ["a", "b", "d"]);
+        assert_eq!(rect(&after, "d").center(), inside);
+        // A member of another group changes groups, and the group it leaves empty goes.
+        let after = gesture(&before, "c", Gesture::Move(inside));
+        assert_eq!(members(&after, "g"), ["a", "b", "c"]);
+        assert!(after.current().unwrap().thing("h").is_none());
+        // One of two members leaves the other behind in a group that stays.
+        let money = rect(&before, "h").center();
+        let after = gesture(&before, "a", Gesture::Move(money));
+        assert_eq!([members(&after, "g"), members(&after, "h")], [vec!["b"], vec!["c", "a"]]);
+        // An embed is a box like the others.
+        let after = gesture(&before, "e", Gesture::Move(inside));
+        assert_eq!(members(&after, "g"), ["a", "b", "e"]);
+    }
+
+    #[test]
+    fn a_box_dropped_in_its_own_group_or_outside_of_all_stays_what_it_was() {
+        let before = grouped();
+        let g = rect(&before, "g");
+        for to in [g.center(), [g.x + 5.0, g.y + 5.0], [g.right() + 400.0, g.y - 400.0]] {
+            let after = gesture(&before, "a", Gesture::Move(to));
+            assert_eq!([members(&after, "g"), members(&after, "h")], [vec!["a", "b"], vec!["c"]], "{to:?}");
+            assert_eq!(rect(&after, "a").center(), to);
+        }
+    }
+
+    #[test]
+    fn a_box_that_missed_can_still_join_and_links_to_a_group_are_kept() {
+        let before = grouped();
+        let (g, h) = (rect(&before, "g"), rect(&before, "h"));
+        // a missed h and lies beyond it: its own group now covers h, and the next drop inside h still joins.
+        let missed = gesture(&before, "a", Gesture::Move([h.center()[0], h.bottom() + 300.0]));
+        assert_eq!(members(&missed, "g"), ["a", "b"]);
+        assert!(rect(&missed, "g").contains(h.center()));
+        let joined = gesture(&missed, "a", Gesture::Move(h.center()));
+        assert_eq!([members(&joined, "g"), members(&joined, "h")], [vec!["b"], vec!["c", "a"]]);
+        // A smaller group inside the painted area of its own group is a place to go to as well.
+        let wide = gesture(&before, "b", Gesture::Move([0.0, 1200.0]));
+        assert!(rect(&wide, "g").contains(h.center()));
+        assert_eq!(members(&gesture(&wide, "b", Gesture::Move(h.center())), "h"), ["c", "b"]);
+        // The last member leaves a group that a link holds on to: the group and the link stay.
+        let link = json!({"kind": "link", "id": "dh", "from": "d", "to": "h"});
+        let linked = before.apply(&[link]).unwrap().stage;
+        let after = gesture(&linked, "c", Gesture::Move(g.center()));
+        assert_eq!(members(&after, "g"), ["a", "b", "c"]);
+        let surface = after.current().unwrap();
+        assert!(surface.thing("h").is_some() && surface.thing("dh").is_some());
+    }
+
+    #[test]
+    fn only_an_embed_takes_a_new_size_from_a_pointer() {
+        let before = grouped();
+        let surface = before.current().unwrap();
+        for id in ["a", "g", "ab"] {
+            assert!(Board.gesture(surface, id, Gesture::Resize([300.0, 300.0])).is_empty(), "{id}");
+        }
+        let after = gesture(&before, "e", Gesture::Resize([801.4, 20.0]));
+        let (was, now) = (rect(&before, "e"), rect(&after, "e"));
+        assert_eq!([now.w, now.h], [801.0, 140.0]);
+        assert_eq!(now.center(), was.center());
+        // Pulled out and back to the size it has, it is what it was: no size is written where none was.
+        let back = Board.gesture(surface, "e", Gesture::Resize([was.w, was.h]));
+        assert_eq!(before.apply(&back).unwrap().stage.current().unwrap().thing("e"), surface.thing("e"));
+        // Also when the size it has is not a whole number: back at the same whole size, what was written stays.
+        let odd = before.apply(&[json!({"op": "set", "id": "e", "size": [640.5, 360.5]})]).unwrap().stage;
+        let surface = odd.current().unwrap();
+        let back = Board.gesture(surface, "e", Gesture::Resize([641.0, 361.0]));
+        assert_eq!(odd.apply(&back).unwrap().stage.current().unwrap().thing("e"), surface.thing("e"));
     }
 }

@@ -77,11 +77,13 @@ export function told(message, settings) {
   return { now: now.label, note: lines.join(' ') };
 }
 
-/** One short line for when the sheet shows the section folded: "Sol, low". */
+/** One short line for when the sheet shows the section folded: "Sol, fast · max thinking". */
 export function summary(message = state) {
   const chosen = message?.now || (away(message) ? message?.next : null);
   if (!chosen) return '';
-  return [[chosen.name, chosen.serving === 'standard' ? '' : named(SERVINGS, [chosen.serving])[0].label.toLowerCase()].filter(Boolean).join(' '), chosen.effort].filter(Boolean).join(', ');
+  const serving = chosen.serving && chosen.serving !== 'standard' ? named(SERVINGS, [chosen.serving])[0].label.toLowerCase() : '';
+  const effort = chosen.effort === 'off' ? 'no thinking' : chosen.effort ? `${chosen.effort} thinking` : '';
+  return [[chosen.name, serving].filter(Boolean).join(', '), effort].filter(Boolean).join(' · ');
 }
 
 export const models = {
@@ -109,6 +111,8 @@ export const models = {
     }
     state = message;
     refresh();
+    // The line of the folded section follows too.
+    desk?.refresh?.();
     for (const follow of followers) follow(state);
     if (message.note) link?.notice(message.note, 2500);
     return true;

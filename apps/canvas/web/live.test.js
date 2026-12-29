@@ -142,6 +142,35 @@ test('after "stop" the voice is silent until it says something new', async () =>
   expect(live.levels().voice).toBeGreaterThan(0);
 });
 
+test('a muted voice stays silent through new lines and new calls, and the call and the microphone stay', async () => {
+  live.mute(true);
+  await talking();
+  expect([audios.at(-1).muted, live.state, tracks.at(-1).stopped]).toEqual([true, 'on', false]);
+  // After "stop" the next line would be heard again.
+  live.says('live-1-2');
+  hear({ is: 'quiet' });
+  live.says('live-1-4');
+  expect(audios.at(-1).muted).toBe(true);
+  // The voice is still seen to speak.
+  expect(live.levels().voice).toBeGreaterThan(0);
+  expect(sent.filter(({ type }) => type !== 'call')).toEqual([]);
+
+  live.hangUp();
+  await talking();
+  expect(audios.at(-1).muted).toBe(true);
+  live.mute(false);
+  expect([audios.at(-1).muted, live.state]).toEqual([false, 'on']);
+
+  // Unmuting does not bring back what "stop" has silenced.
+  live.says('live-2-2');
+  hear({ is: 'quiet' });
+  live.mute(true);
+  live.mute(false);
+  expect(audios.at(-1).muted).toBe(true);
+  live.says('live-2-4');
+  expect(audios.at(-1).muted).toBe(false);
+});
+
 test('without an assistant no microphone opens, however it is asked for', async () => {
   live.lost();
   await calls();

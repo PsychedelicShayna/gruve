@@ -5,10 +5,14 @@ mod assistant;
 mod embed;
 mod geometry;
 mod hub;
+mod interact;
+mod laser;
+mod library;
 mod modules;
 mod names;
 mod news;
 mod path;
+mod permissions;
 mod scene;
 mod schema;
 mod server;
@@ -26,6 +30,7 @@ use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
 use assistant::{Assistant, Launch};
+use permissions::{Authority, Decision, Kind};
 use settings::{Settings, Values};
 use voice::Voice;
 
@@ -35,12 +40,16 @@ gruve-canvas: a viewport a voice assistant can paint on while you talk to it
 usage: gruve-canvas [options]
 
   --port N             listen on 127.0.0.1:N (default 8790)
-  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json), its pictures in PATH.assets
-  --no-file            do not save anything
+  --file PATH          keep the canvas here (default $XDG_DATA_HOME/gruve/canvas.json), its pictures in PATH.assets;
+                       further canvases are kept in the folder `canvases` beside it
+  --no-file            do not save anything, and have one canvas only
   --assistant PROGRAM  NeoPi or OMP (default: the first of npi-nightly, npi, neopi and omp on PATH)
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
+  --grant KIND=LEVEL   what the assistant may do: allow, ask or deny for paint, canvases, external, shell and messages
+                       (default: it paints on this canvas and nothing else). Kept in
+                       $XDG_CONFIG_HOME/gruve/canvas-permissions.json, and nowhere with --no-file
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments, or `off`
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
 
@@ -51,6 +60,17 @@ With --no-file that file is neither read nor written.
 
 /// Where the canvas listens when nothing says otherwise.
 const DEFAULT_PORT: u16 = 8790;
+
+/// Takes every `--grant KIND=LEVEL` out of the command line. These are no settings: the policy keeps them itself.
+fn grants(args: &mut Vec<String>) -> anyhow::Result<Vec<(Kind, Decision)>> {
+    let mut grants = vec![];
+    while let Some(i) = args.iter().position(|arg| arg == "--grant") {
+        let value = args.get(i + 1).context("--grant needs a value")?;
+        grants.push(permissions::grant(value)?);
+        args.drain(i..i + 2);
+    }
+    Ok(grants)
+}
 
 /// What the command line sets, by the names the settings have. `None` when help was asked for.
 fn options(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<Values>> {
@@ -104,19 +124,36 @@ fn data_dir() -> Option<PathBuf> {
     set("XDG_DATA_HOME").or_else(|| Some(set("HOME")?.join(".local/share")))
 }
 
+/// Where programs keep this person's settings.
+fn config_dir() -> Option<PathBuf> {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("XDG_CONFIG_HOME").or_else(|| Some(set("HOME")?.join(".config")))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let Some(given) = options(std::env::args().skip(1))? else {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let grants = grants(&mut args)?;
+    let Some(given) = options(args.into_iter())? else {
         print!("{USAGE}");
         return Ok(());
     };
     let path = |value: Value| value.as_str().map(PathBuf::from);
     // Where the canvas is kept is known before any setting is read: with `--no-file` not even those are.
     let file = given.get("file").map_or_else(default_file, |file| path(file.clone()));
+    // `--file` was given, so that file is the canvas to begin with.
+    let named = given.get("file").is_some_and(|file| !file.is_null());
     let kept = file.as_ref().and_then(|_| settings::default_path());
-    assets::keep_beside(file.as_deref());
-    let hub = Arc::new(hub::Hub::open(file)?);
+    // Before the canvas is opened, so that a canvas file that is in the way of the policy is not even read.
+    let permissions = permissions::place(file.as_deref(), config_dir())?;
+    let library = Arc::new(library::Library::beside(file)?.named(named));
+    // The file that was named, or else the canvas that was changed last. Home offers the others.
+    let opened = library.resume()?;
+    let hub = Arc::new(hub::Hub::with(library, opened));
+    // Pictures are kept beside the file of the canvas that is open, whichever that comes to be.
+    hub.keeps_pictures(assets::store());
     let settings = Arc::new(Settings::open(hub.clone(), kept, &given));
+    let authority = Authority::open(permissions, hub.clone());
     let port = settings.get("port").as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(DEFAULT_PORT);
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = match tokio::net::TcpListener::bind(address).await {
@@ -132,6 +169,8 @@ async fn main() -> anyhow::Result<()> {
         }
         Err(problem) => return Err(problem).with_context(|| format!("cannot listen on {address}")),
     };
+    // Only now, because these are kept: a canvas that could not start must not have changed what is allowed.
+    grants.into_iter().for_each(|(kind, level)| authority.set(kind, level));
     let instructions = assistant::instructions();
     let launch = path(settings.get("assistant")).map(|program| Launch {
         program,
@@ -140,10 +179,11 @@ async fn main() -> anyhow::Result<()> {
         instructions,
     });
     let voice = voice_command(&settings, &given)?.map(|command| Arc::new(Voice::start(hub.clone(), command)));
-    let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), launch));
+    let assistant = launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), authority.clone(), launch));
     assistant::models::start(hub.clone(), settings.clone(), assistant.clone());
     let web = path(settings.get("web"));
-    let app = Arc::new(server::App { hub, assistant, voice, web, settings, pages: server::Pages::default() });
+    let pages = server::Pages::default();
+    let app = Arc::new(server::App { hub, assistant, voice, authority, web, settings, pages });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);
     let stop = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -171,5 +211,15 @@ mod tests {
         assert!(options(std::iter::empty()).unwrap().unwrap().is_empty());
         assert!(options(["--port".to_owned(), "many".to_owned()].into_iter()).is_err());
         assert!(options(["--help".to_owned()].into_iter()).unwrap().is_none());
+    }
+
+    #[test]
+    fn grants_are_taken_out_of_the_command_line_before_the_settings_are_read() {
+        let mut args = ["--grant", "paint=ask", "--port", "9100", "--grant", "shell=deny"].map(str::to_owned).to_vec();
+        let grants = grants(&mut args).unwrap();
+        assert_eq!(grants, [(Kind::Paint, Decision::Ask), (Kind::Shell, Decision::Deny)]);
+        assert_eq!(args, ["--port", "9100"]);
+        assert!(super::grants(&mut vec!["--grant".to_owned()]).is_err());
+        assert!(super::grants(&mut vec!["--grant".to_owned(), "paint=perhaps".to_owned()]).is_err());
     }
 }

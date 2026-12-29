@@ -53,7 +53,7 @@ test('the rows offer what the account has, and the filled ones are what runs', (
   // Without a running model, what the next start uses is what is filled.
   const saved = { now: null, next: choice('sonnet', 'Sonnet 5.6', 'standard', 'medium', 'claude') };
   expect(rows(message({ ...saved, away: true })).chosen.entry).toBe('sonnet');
-  expect(summary(message({ ...saved, away: true }))).toBe('Sonnet 5.6, medium');
+  expect(summary(message({ ...saved, away: true }))).toBe('Sonnet 5.6 · medium thinking');
   expect(told(message({ ...saved, away: true }), settings()).now).toBe('No assistant is running');
   // While the assistant is still asked, what is saved is not what runs, and nothing can be chosen yet.
   const asking = rows(message({ ...saved, known: false }));
@@ -93,9 +93,9 @@ test('the first row says what runs, and the line under it what a choice is worth
 });
 
 test('the folded section says the choice in a word or two', () => {
-  expect(summary(message())).toBe('Sol fast, low');
-  expect(summary(message({ now: choice('luna', 'Luna', 'standard', 'off') }))).toBe('Luna, off');
-  expect(summary(message({ now: choice('astra', 'Astra', 'fast-900k', null) }))).toBe('Astra fast 900k');
+  expect(summary(message())).toBe('Sol, fast · low thinking');
+  expect(summary(message({ now: choice('luna', 'Luna', 'standard', 'off') }))).toBe('Luna · no thinking');
+  expect(summary(message({ now: choice('astra', 'Astra', 'fast-900k', null) }))).toBe('Astra, fast 900k');
   expect(summary(message({ now: null }))).toBe('');
   expect(summary(null)).toBe('');
 });
@@ -109,7 +109,7 @@ test('a click only wishes, and the filled choice moves when the server says so',
   expect(row('Now').read()).toBe('Sol · low thinking');
   expect(row('OpenAI').options.map(one => one.value)).toEqual(['astra', 'sol', 'luna']);
   expect([row('OpenAI').read(), row('Claude').read(), row('Speed').read(), row('Thinking').read()]).toEqual(['sol', 'sol', 'fast', 'low']);
-  expect(section.summary()).toBe('Sol fast, low');
+  expect(section.summary()).toBe('Sol, fast · low thinking');
 
   row('Claude').write('sonnet');
   row('Thinking').write('high');
