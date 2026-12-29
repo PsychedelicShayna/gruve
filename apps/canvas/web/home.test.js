@@ -122,6 +122,7 @@ function page() {
       removeAttribute(name) { delete self.attributes[name]; if (name === 'data-layer') delete self.dataset.layer; },
       addEventListener(type, listener) { self.heard[type] = listener; },
       click() { return self.heard.click?.(); },
+      scrollIntoView() { self.broughtIntoView = true; },
       all(test) { return self.children.flatMap(node => [...(test(node) ? [node] : []), ...node.all(test)]); },
       querySelector(wanted) { return self.all(node => node.tag === wanted)[0] ?? null; },
     };
@@ -282,6 +283,8 @@ test('a click chooses a tile, its chips put it into a group or take it out, and 
   expect(asked.at(-1)).toEqual(['POST', '/groups', JSON.stringify({ do: 'add', group: 'g-2', canvas: 'c' })]);
   // It stands in both groups now, and stays chosen where it was.
   expect(made.tiles().map(tile => [tile.attributes['aria-label'], tile.classList.contains('picked')])).toEqual([['Open 3, Travel', true], ['Open 1, Sign-up', false], ['Open 3, Travel', false], ['Open 2, Budget 2027', false], ['Form, cannot be opened', false]]);
+  // The tiles were built anew, and the chosen one may stand elsewhere now: it is kept where the person can see it.
+  expect(made.tiles().map(tile => Boolean(tile.broughtIntoView))).toEqual([true, false, false, false, false]);
   made.chips()[1].click();
   await settle();
   expect(asked.at(-1)).toEqual(['POST', '/groups', JSON.stringify({ do: 'remove', group: 'g-1', canvas: 'c' })]);

@@ -166,11 +166,15 @@ function pick(place) {
   shown[place]?.button.scrollIntoView?.({ block: 'nearest' });
 }
 
-/** The groups have changed: the same canvases under their groups as they are now. The numbers stay. */
+/**
+ * The groups have changed: the same canvases under their groups as they are now. The numbers stay. The chosen tile
+ * may stand under another group now, so it is kept where the person can see it, beside its chips.
+ */
 function regroup(next) {
   loads++;
   grouping = next;
   render();
+  shown[at()]?.button.scrollIntoView?.({ block: 'nearest' });
 }
 
 function section(group) {
