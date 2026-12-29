@@ -7,7 +7,7 @@
 //   { type: 'early', is: 'armed', request, revision, text, pointed, view }
 //     when the fuse begins to burn on these words. Only in 'ready'.
 //   { type: 'early', is: 'withdrawn', request, revision, by }
-//     at once when something stops that fuse: by 'edit', 'key', 'composition' or 'tab'. Only in 'ready'.
+//     at once when something stops that fuse: by 'edit', 'key', 'composition', 'tab' or 'gesture'. Only in 'ready'.
 // And in 'ready' the words themselves go out as `{ type: 'say', ..., early: { request, revision } }` if they are the
 // ones that were armed last. After that nothing more is reported about this request.
 //

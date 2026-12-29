@@ -21,8 +21,10 @@ pub enum Stopped {
     Key,
     /// An input method was composing.
     Composition,
-    /// The person turned to another surface.
+    /// The person turned to another surface, or to another canvas.
     Tab,
+    /// The person began to drag or to draw something.
+    Gesture,
     #[serde(other)]
     Other,
 }

@@ -3050,3 +3050,45 @@ async fn an_early_turn_is_dropped_when_another_canvas_is_opened_before_the_final
     canvas.delivered_once("Put hello on a board").await;
     assert!(canvas.hub.stage().surfaces.is_empty());
 }
+
+/// A canvas with a card on it, and a stroke of the laser pointer that points at the card.
+fn card_and_stroke(hub: &Hub) -> impl Fn() + '_ {
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+    hub.edit(&[json!({"kind": "card", "id": "a", "title": "Form", "at": [0, 0]})]).unwrap();
+    let stroke = json!({"id": "1", "surface": "s", "color": "leaf", "zoom": 1, "points": [[0, 0]]});
+    move || crate::laser::hear(hub, serde_json::from_value(stroke.clone()).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn words_that_come_with_a_stroke_of_the_laser_pointer_are_not_begun_on_early() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    let hub = canvas.hub.clone();
+    card_and_stroke(&hub)();
+    canvas.seen();
+    canvas.arm(1, "Make this red");
+    // Telling the assistant would end the glow of the stroke before the person has sent a word.
+    canvas.actor.hears_no_more().await;
+    assert_eq!(canvas.seen(), Vec::<String>::new());
+    canvas.send(1, "Make this red");
+    let message = canvas.delivered_once("Make this red").await;
+    assert!(message.contains("with the laser pointer"), "{message}");
+}
+
+#[tokio::test]
+async fn a_stroke_of_the_laser_pointer_in_between_drops_what_was_prepared() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    let hub = canvas.hub.clone();
+    let draw = card_and_stroke(&hub);
+    canvas.arm(1, "Make this red");
+    let early = canvas.actor.receive().await;
+    assert!(!early["message"].as_str().unwrap().contains("laser"), "{early}");
+    canvas.actor.send(paint_call("one", RED)).await;
+    settle().await;
+    draw();
+    canvas.seen();
+    canvas.send(1, "Make this red");
+    canvas.dropped(&early, &["one"]).await;
+    let message = canvas.delivered_once("Make this red").await;
+    assert!(message.contains("with the laser pointer"), "{message}");
+    assert!(canvas.hub.stage().current().unwrap().things[0].props.get("color").is_none());
+}

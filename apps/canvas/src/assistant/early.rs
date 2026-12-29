@@ -174,7 +174,7 @@ pub struct Context {
     /// The final words come from the viewport that reported the early ones.
     pub same_page: bool,
     /// Since the early turn began, the canvas has news for the assistant (`Hub::has_news`), the person sees another
-    /// part of it, or another document was opened.
+    /// part of it or drew on it with the laser pointer, or another document was opened.
     pub news: bool,
     /// The assistant took back a held call (`host_tool_cancel`).
     pub cancelled: bool,
@@ -368,7 +368,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let text = armed.text.trim();
         let free = self.open == 0 && !self.spoken && self.gate.turn.is_none() && self.engaged.is_none();
         let wanted = self.early.mode == Eager::Ready && !text.is_empty() && instant::find(text).is_none();
-        if !wanted || !free || !matches!(self.phone, Phone::Free) || self.neopi.is_none() {
+        // A stroke of the laser pointer stops glowing when the assistant is told of it, and a person would see that.
+        let drawn = self.hub.marks.waiting(&armed.view);
+        if !wanted || !free || drawn || !matches!(self.phone, Phone::Free) || self.neopi.is_none() {
             return;
         }
         let message = format!("{}The person says: {text}", self.context(&armed.view, &armed.pointed));
@@ -494,7 +496,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         let moved = !self.hub.sight.news(&self.hub.picture(), view).is_empty();
         let context = Context {
             same_page: ear.is_some_and(|ear| Arc::ptr_eq(ear, &turn.ear)),
-            news: elsewhere || moved || self.hub.has_news(view),
+            news: elsewhere || moved || self.hub.marks.waiting(view) || self.hub.has_news(view),
             cancelled: turn.cancelled,
         };
         match decide(&turn.armed, &last, &context) {
