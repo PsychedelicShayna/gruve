@@ -2,7 +2,10 @@
 // one made of paths cannot drift apart. Only what the painter uses of a canvas is here: a new call has to be added.
 
 const round = value => +value.toFixed(3);
-export const escape = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// XML has no place for most control characters, such as the ones a terminal colours its lines with: one of them and no
+// reader opens the file.
+const UNWRITABLE = /[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
+export const escape = text => String(text).replace(UNWRITABLE, '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 /** `rgba(1,2,3,.5)` or `#rrggbb` as a colour and an opacity, which every reader of SVG understands. */
 export function paint(style) {
@@ -130,7 +133,7 @@ export class Vector {
 
   placed() {
     const [s, x, y] = this.matrix;
-    const moved = x || y ? `translate(${round(x)} ${round(y)})` : '', scaled = s !== 1 ? `scale(${+s.toFixed(5)})` : '';
+    const moved = x || y ? `translate(${round(x)} ${round(y)})` : '', scaled = s !== 1 ? `scale(${+s.toPrecision(6)})` : '';
     const alpha = this.globalAlpha < 1 ? ` opacity="${round(this.globalAlpha)}"` : '';
     return `${alpha}${moved || scaled ? ` transform="${[moved, scaled].filter(Boolean).join(' ')}"` : ''}`;
   }
