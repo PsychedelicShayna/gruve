@@ -207,6 +207,62 @@ async fn words_become_speech_and_paint() {
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
 }
 
+/// The batch the board's guide gives for it is what the assistant copies.
+#[tokio::test]
+async fn one_call_makes_a_chart_and_shows_it_on_a_board() {
+    let (hub, assistant, mut actor, mut viewport) = start();
+    actor.greet().await;
+    assistant.say(say("Put our spending on the plan"));
+    let prompt = actor.receive().await;
+    let guide = crate::modules::guide();
+    let (_, batch) = guide.split_once("One batch can make both: ").expect("the guide shows how");
+    let (batch, _) = batch.split_once("]. ").unwrap();
+    let edits: Value = serde_json::from_str(&format!("{batch}]")).unwrap();
+    let call = json!({"type": "host_tool_call", "id": "c", "toolName": "canvas_paint", "arguments": {"edits": edits}});
+    actor.send(call).await;
+    let answer = actor.receive().await;
+    assert_eq!(answer["result"]["content"][0]["text"], "Done. New: #1 costs on `spend`, #1 spend-chart on `plan`.");
+    assert_eq!(hub.stage().shown, ["plan"]);
+    let stage = see(&mut viewport, "stage").await;
+    assert_eq!(stage["shown"][0]["embeds"]["spend-chart"], "spend");
+
+    // What it reads back has the chart's numbers, although only the board is in view.
+    actor.send(json!({"type": "host_tool_call", "id": "l", "toolName": "canvas_look", "arguments": {}})).await;
+    let seen = actor.receive().await["result"]["content"][0]["text"].as_str().unwrap().to_owned();
+    assert!(seen.contains("Inside `plan` as #1: Surface `spend`: chart \"Spending\""), "{seen}");
+    assert!(seen.contains("\"Rent\":900") && !seen.contains("Not in view"), "{seen}");
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+}
+
+#[tokio::test]
+async fn the_assistant_hears_once_what_the_person_does_not_have_on_the_screen() {
+    let (hub, assistant, mut actor, _viewport) = start();
+    actor.greet().await;
+    let card = |id: &str, x: i32| json!({"kind": "card", "id": id, "title": id, "at": [x, 0]});
+    hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"}), card("a", 0), card("b", 2000)]).unwrap();
+    // Their page looks at the first card, and the second is far to the right of it.
+    let (page, _own) = Page::new();
+    let frame = json!({"x": -400, "y": -300, "w": 800, "h": 600});
+    let report = json!({"surface": "s", "zoom": 1, "size": {"w": 800, "h": 600}, "frame": frame});
+    hub.sight.keep(&page, serde_json::from_value(report).unwrap());
+
+    assistant.say(say("what is missing here"));
+    let prompt = actor.receive().await;
+    let message = prompt["message"].as_str().unwrap();
+    let seen = "\nThe person sees `s`.\nOn `s` the person sees #1 in full, and not #2.\n[/canvas]\n";
+    assert!(message.contains(seen), "{message}");
+    actor.finish(&prompt).await;
+
+    assistant.say(say("and now"));
+    let prompt = actor.receive().await;
+    let message = prompt["message"].as_str().unwrap();
+    assert!(!message.contains("On `s`"), "{message}");
+    actor.finish(&prompt).await;
+    // When it looks, it reads the same.
+    assert!(hub.look().ends_with("\nOn `s` the person sees #1 in full, and not #2."));
+}
+
 #[tokio::test]
 async fn the_assistant_hears_what_the_person_did_and_pointed_at() {
     let (hub, assistant, mut actor, _viewport) = start();
