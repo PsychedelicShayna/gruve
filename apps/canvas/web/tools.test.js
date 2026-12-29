@@ -199,3 +199,20 @@ test('the pointer shows what can be taken, and that it is held', () => {
   tools.up(at(120, 100));
   expect(cursors()).toEqual([['grabbing', true], ['grabbing', false]]);
 });
+
+test('a tool may ask for another one when its gesture ends, and one that fails does not keep the pointer', () => {
+  const { tools, log, at } = page(), heard = [];
+  tools.register('move', {});
+  tools.register('once', { up: () => tools.activate(), cancel: () => heard.push('cancel') });
+  tools.register('broken', { up() { throw new Error('broken'); } });
+  tools.activate('once');
+  tools.down(at(100, 100));
+  tools.up(at(100, 100));
+  expect([tools.active, heard]).toEqual(['move', []]);
+  expect(log).toEqual([['capture', 1], ['release', 1], ['settled']]);
+  tools.activate('broken');
+  tools.down(at(100, 100));
+  expect(() => tools.up(at(100, 100))).toThrow('broken');
+  tools.down(at(100, 100));
+  expect(log.filter(([what]) => what === 'capture').length).toBe(3);
+});

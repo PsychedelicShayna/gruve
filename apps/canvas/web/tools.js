@@ -73,8 +73,8 @@ export class Tools {
   }
 
   /** The point of a gesture that goes on: it stays with the view it began in, also outside of it. */
-  along(event) {
-    const { view } = this.held.start, screen = [event.clientX, event.clientY];
+  along(event, held = this.held) {
+    const { view } = held.start, screen = [event.clientX, event.clientY];
     return { view, node: view.hit(...screen) ?? null, screen, world: view.toSurface(...screen), button: event.button, event };
   }
 
@@ -106,10 +106,12 @@ export class Tools {
   end(event, how) {
     const { held } = this;
     if (event.pointerId !== held?.pointer) return;
-    held.tool[how]?.(this.along(event), held);
+    // The gesture is over before the tool hears of it, so a tool may ask for another one from there.
     this.held = null;
-    this.release(held.pointer);
-    this.settled();
+    try { held.tool[how]?.(this.along(event, held), held); } finally {
+      this.release(held.pointer);
+      this.settled();
+    }
   }
 
   /** Ends the gesture that is going on without its release, for a tool that is left in the middle of it. */
