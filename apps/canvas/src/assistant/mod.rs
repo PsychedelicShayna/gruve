@@ -1,5 +1,6 @@
 //! The conversation: what a person says goes to the assistant, and what the assistant says and paints comes back.
 
+pub mod chat_tools;
 mod chunks;
 mod draft;
 pub mod export;
@@ -62,9 +63,9 @@ pub struct Pointed {
 
 #[derive(Debug)]
 enum Ask {
-    /// What was said, the surfaces in view at that moment, who is told when the voice has fallen silent for it, and
-    /// the opening of the document it was said to, from `Hub::turn`.
-    Say(Utterance, Vec<String>, Option<Arc<Ear>>, u64),
+    /// What was said, the surfaces in view at that moment, who is told when the voice has fallen silent for it, the
+    /// opening of the document it was said to, from `Hub::turn`, and the chat pages as they were then.
+    Say(Utterance, Vec<String>, Option<Arc<Ear>>, u64, chat_tools::Seen),
     Stop(Option<Arc<Ear>>),
     /// A viewport wants to open its microphone for a live conversation.
     Ring(Caller),
@@ -160,6 +161,9 @@ impl Assistant {
         quiet: Duration,
     ) -> Self {
         let (asks, heard) = mpsc::unbounded_channel();
+        // chats (tools): its tools are in the registry only where a feed was started, after the ones that are always
+        // there. Without a feed the registry is what it is without this line.
+        let tools: Vec<ToolSpec> = tools.into_iter().chain(chat_tools::specs(&hub.feeds())).collect();
         authority.serves(tools.iter().filter_map(|tool| (tool.needs)(&Value::Null).0.kind()));
         let host = Host { hub: hub.clone(), authority: authority.clone() };
         tokio::spawn(Conversation::new(host, voice.clone(), tools, connect, quiet).run(heard));
@@ -194,7 +198,9 @@ impl Assistant {
         self.hub.tell(json!({"type": "heard", "text": utterance.text.trim(), "taken": taken}));
         let view = utterance.view.take().unwrap_or_else(|| self.hub.view());
         // The receiver only goes away with the process.
-        let _ = self.asks.send(Ask::Say(utterance, view, ear, self.hub.turn()));
+        // chats (tools): the chat pages as they are now, when the words arrive, and not when the assistant is awake.
+        let seen = chat_tools::note(&self.hub, &view, &utterance.pointed, Some(utterance.text.trim()));
+        let _ = self.asks.send(Ask::Say(utterance, view, ear, self.hub.turn(), seen));
     }
 
     pub fn stop(&self, ear: Option<Arc<Ear>>) {
@@ -446,6 +452,8 @@ struct Conversation<C> {
     quiet: Duration,
     /// When to ask for the models, while that is still to do.
     models: Option<tokio::time::Instant>,
+    /// chats (tools): the chat pages the person saw when they last spoke.
+    seen: chat_tools::Seen,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
@@ -484,6 +492,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             woke: Instant::now(),
             quiet,
             models: None,
+            seen: chat_tools::Seen::default(),
         }
     }
 
@@ -492,7 +501,12 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         loop {
             tokio::select! {
                 ask = asks.recv() => match ask {
-                    Some(Ask::Say(utterance, view, ear, turn)) => self.say(utterance, view, ear, turn).await,
+                    Some(Ask::Say(utterance, view, ear, turn, seen)) => {
+                        // chats (tools): a call of the answer that is still open may be about the earlier words.
+                        let seen = if self.open > 0 { seen.since(&self.seen) } else { seen };
+                        self.say(utterance, view, ear, turn).await;
+                        self.seen = seen;
+                    }
                     Some(Ask::Stop(ear)) => self.stop(ear),
                     Some(Ask::Ring(caller)) => self.ring(caller),
                     Some(Ask::Call(offer, pointed, caller)) => self.call_up(offer, pointed, caller).await,
@@ -696,6 +710,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         news.extend(self.hub.sight.news(&stage, view));
         news.extend(crate::laser::tell(&self.hub, &stage, view));
         for Pointed { surface, id, part } in pointed {
+            // chats (module): a row of a chat is a message, and no part of the thing it is painted for.
+            if let Some(row) = modules::chat::pointing(&stage, &self.hub.feeds(), surface, id, part.as_deref()) {
+                news.push(row);
+                continue;
+            }
             let thing = stage.surface(surface).and_then(|s| s.thing(id));
             let known = |thing: &&Thing| match part {
                 Some(part) => thing.props.get("values").is_some_and(|values| values.get(part).is_some()),
@@ -1101,6 +1120,18 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     }
                     None => Ok(context.unwrap_or_else(|| self.hub.look())),
                 }
+            }
+            // chats (tools): refused there unless a feed was started. A call that answers words said to a canvas that
+            // was put away is for none of this one's chats, like a late paint call.
+            _ if chat_tools::is(tool) && turn != self.hub.turn() => {
+                let nothing = if tool == chat_tools::PAGE { "Nothing turned" } else { "Nothing copied" };
+                Err(format!("{nothing}: {}", chat_tools::ELSEWHERE))
+            }
+            _ if chat_tools::is(tool) => {
+                if tool == chat_tools::COPY {
+                    chat_tools::may_paint(self.host.authority.authorize(Operation::Paint, ""))?;
+                }
+                chat_tools::call(&self.hub, &self.seen, tool, arguments)
             }
             _ => Err(format!("there is no tool `{tool}`")),
         }

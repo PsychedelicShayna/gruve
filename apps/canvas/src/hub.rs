@@ -15,9 +15,10 @@ use tokio::sync::broadcast;
 use crate::assets::{self, Assets};
 use crate::assistant::Session;
 use crate::embed;
+use crate::feeds::Feeds;
 use crate::interact;
 use crate::library::{self, Library, Opened};
-use crate::modules::Gesture;
+use crate::modules::{self, Gesture};
 use crate::names::Names;
 use crate::navigation::Trail;
 use crate::news;
@@ -95,6 +96,8 @@ struct State {
     session: Session,
     /// The places the person was at, over all documents, to go back to.
     trail: Trail,
+    /// chats (store): what the sources printed. Shown, and neither saved nor part of the history. Empty without `--feed`.
+    feeds: Arc<Feeds>,
 }
 
 /// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
@@ -178,7 +181,9 @@ impl State {
                 names.insert(thing.id.clone(), stage.surface(source).map_or("", embed::title).into());
                 embeds.insert(thing.id.clone(), source.into());
             }
-            let scene = embed::scene(stage, s);
+            // chats (module): a chat is painted with the store in hand; it holds one feed and no embed.
+            let scene =
+                if s.module == modules::chat::NAME { modules::paint(s, &self.feeds) } else { embed::scene(stage, s) };
             let handles = interact::handles(s);
             json!({
                 "id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds,
@@ -226,6 +231,7 @@ impl State {
     /// another surface since the assistant began to write them.
     fn imagine(&self, stage: &Stage, call: u64, edits: &[Value]) -> Result<Applied, String> {
         let mut applied = stage.apply_after(&self.names, &self.names.complete(stage, call, edits))?;
+        modules::chat::admit(&self.feeds, stage, &applied.stage)?; // chats (module)
         if call <= self.turned {
             let still_there = |id: &&String| applied.stage.surface(id).is_some();
             let chosen = self.turned_to.as_ref().filter(|ids| ids.iter().all(|id| still_there(&id)));
@@ -332,6 +338,9 @@ impl Hub {
             session: old.session,
             // The way back leads to the document that is put away.
             trail: old.trail,
+            // chats (store): the sources go on, whatever document is open. Their pages were of the surfaces that are
+            // put away, and a surface of the next document may have the name of one of them.
+            feeds: old.feeds,
             ..State::of(opened)
         };
         // Its pictures are beside its own file. What the pages showed of the other document says nothing about this one.
@@ -339,6 +348,7 @@ impl Hub {
             pictures.turn_to(state.file.as_deref().map(assets::folder_of));
         }
         self.sight.forget();
+        state.feeds.put_away(); // chats (store)
         // What was drawn with the laser pointer was drawn on the canvas that is put away, and is gone with it.
         crate::laser::wipe(self);
         self.tell_stage(&mut state);
@@ -384,6 +394,18 @@ impl Hub {
 
     pub fn said(&self) -> Vec<Arc<str>> {
         self.state().said.iter().map(|(_, message)| message.clone()).collect()
+    }
+
+    /// chats (store): the feeds of this canvas.
+    pub fn feeds(&self) -> Arc<Feeds> {
+        self.state().feeds.clone()
+    }
+
+    /// chats (store): paints again for every viewport, because a feed has something new to show. Nothing on the canvas
+    /// has changed, so nothing is saved and nothing becomes a step in the history or news for the assistant.
+    pub fn refresh(&self) {
+        let state = self.state();
+        let _ = self.viewports.send(state.message());
     }
 
     /// Sends something that is not part of the canvas to every viewport.
@@ -585,10 +607,23 @@ impl Hub {
         }
     }
 
+    /// chats (tools): applies a batch that answers words said to the opening `turn` of a document, from `Hub::turn`,
+    /// and nothing if another document was opened since. `Err(None)` then.
+    pub fn edit_for(&self, turn: u64, edits: &[Value]) -> Result<String, Option<String>> {
+        let state = &mut *self.state();
+        if state.turn != turn {
+            return Err(None);
+        }
+        let applied = state.stage.apply_after(&state.names, edits).map_err(Some)?;
+        modules::chat::admit(&state.feeds, &state.stage, &applied.stage).map_err(Some)?;
+        Ok(self.apply(state, applied))
+    }
+
     /// Applies a batch from anyone else.
     pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
         let state = &mut *self.state();
         let applied = state.stage.apply_after(&state.names, edits)?;
+        modules::chat::admit(&state.feeds, &state.stage, &applied.stage)?; // chats (module)
         Ok(self.apply(state, applied))
     }
 

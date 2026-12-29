@@ -136,6 +136,23 @@ NeoPi's own settings can still switch tools on that `--no-tools` leaves in, such
 
 ![A windmill with a see-through tower](docs/space.png)
 
+## Chats: an experiment, off by default
+
+A chat shows what other people or programs wrote, beside your boards: a group chat, or the answers of another agent. It is switched on only by starting the canvas with a feed, and without one nothing of it exists: no tool, no word to the assistant, and a chat cannot be opened.
+
+```sh
+# from apps/canvas, where the programs are
+gruve-canvas --feed 'demo=bun feeds/played.js feeds/fixtures/standup.jsonl' --grant messages=ask
+```
+
+`--feed 'NAME=PROGRAM ARGUMENTS'` starts a program that prints one message per line and shows them as the feed `NAME`; give it more than once for more feeds. With a feed the canvas is kept in a folder of its own, `feeds/canvas.json` beside your everyday file, with its own other canvases, so no chat comes to be painted on an everyday one. Say "open the demo chat beside the board" and a page of six rows appears, each with its number written large on it. The page never moves by itself: a line at its top says how much is kept and how many are newer. "Latest", "earlier" and "open row three" turn it. "Put two and four on the board" copies those rows to the kanban in view as tasks, each with a line that says who wrote it and when; you can also click a row and say "put this on the board". The assistant says what happened in a sentence, also when nothing was copied and why.
+
+Copying is decided like everything else the assistant does: it takes the grant for `messages`, which is off out of the box, and painting has to be allowed. With `messages=ask` you are asked for each copy until you say always. Turning a page shows the assistant nothing and needs no grant.
+
+Nothing of a feed is saved, undone or told to the assistant, which learns only that a chat is there and which row you point at. That changes for a row when you copy it: a copied row is a task like any other, saved with the canvas and read by the assistant from then on.
+
+The programs are in [`feeds/`](feeds/README.md): a played file, the answers of one NeoPi session, a Telegram bot and an IRC channel, each a single file that needs only [bun](https://bun.sh) and one small helper they share, and how to write one of your own.
+
 ## In the viewport
 
 Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans. What you have clicked can be taken: with several things clicked, dragging one of them moves them all; a clicked group moves with everything in it, and a clicked kanban column goes to the slot you drop it in, with its tasks. A card, note or frame dropped inside a group joins it. A clicked box or oval of a sketch, or a frame on a board, shows a dot at its lower right corner, and dragging the dot changes the size. Each of these is one step for `Ctrl+Z`. Scrolling zooms, and a double click brings everything into view, or opens what an embed shows. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant. On a board, `Alt+L` or the word "connect" lets you draw a link yourself: drag from one thing to another, or click the first and then the second. `Escape`, `Alt+L` again or "connect off" leaves, and that `Escape` does nothing else.
