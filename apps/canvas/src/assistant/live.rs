@@ -279,11 +279,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     self.handed.drain(..old);
                 }
                 match instant::find(text).filter(|_| done) {
-                    Some(Action::Stop) => {
-                        // What was said before is not handed on any more.
-                        self.handed.clear();
-                        self.stop(None)
-                    }
+                    Some(Action::Stop) => self.stop(None),
                     // The viewport may have hung up itself and called again, and that call is not meant. "Mute" can mean
                     // the voice or the microphone, and this makes both silent.
                     Some(Action::HangUp | Action::Viewport("silent")) => {

@@ -935,6 +935,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
     fn stop(&mut self, ear: Option<Arc<Ear>>) {
         // First, because the assistant may take its time. From here on nothing it still says counts.
         self.stopped = self.open;
+        // The numbers said before are not handed on any more, however the stop came.
+        self.handed.clear();
         self.hush();
         self.phone.quiet();
         self.answer(ear);
