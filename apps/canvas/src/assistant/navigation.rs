@@ -16,6 +16,10 @@ const AFTER: &str = "Nothing more is painted in this answer: `canvas_paint` is r
                      because their words were said to the canvas that was put away. Tell them in one sentence that \
                      it is open.";
 
+/// The answer to an opening that comes too late.
+pub const OVERTAKEN: &str = "The person has opened a canvas themselves since they said that, so nothing was opened. \
+                             Wait for what they say next.";
+
 pub fn list() -> ToolSpec {
     ToolSpec {
         name: LIST,

@@ -356,6 +356,9 @@ struct Conversation<C> {
     /// The opening of the document, from `Hub::turn`, that the words were said to which the assistant answers now. What
     /// it paints is for that one, also if another was opened since.
     bound: u64,
+    /// The opening that the assistant's own `canvas_open` led to. From there it may open another one in the same
+    /// answer, but not from an opening that the person made since they spoke.
+    led: Option<u64>,
     /// Prompts that have not been answered yet. The assistant is busy while there are any.
     open: usize,
     /// How many prompts there were.
@@ -410,6 +413,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             mood: Mood::Away,
             asked: 0,
             bound: 0,
+            led: None,
             open: 0,
             prompts: 0,
             unheard: vec![],
@@ -866,6 +870,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
 
     /// Only for a call that is allowed.
     fn carry_out(&mut self, id: String, tool: &str, arguments: Value, begun: (u64, u64)) {
+        let opens = tool == navigation::OPEN;
+        let now = self.hub.turn();
+        if opens && begun.1 != now && self.led != Some(now) {
+            return self.reply(id, Err(navigation::OVERTAKEN.into()));
+        }
         let run = self.tools.iter().find(|spec| spec.name == tool).and_then(|spec| match spec.run {
             Run::Inside => None,
             Run::Host(run) => Some(run),
@@ -884,6 +893,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             let _ = late.send((number, Err("The tool took too long. Nothing came of it.".into())));
         });
         run(&self.host, arguments, Finish::new(self.runs, self.finished.0.clone(), cancelled));
+        if opens {
+            self.led = Some(self.hub.turn());
+        }
     }
 
     /// A tool has its answer, or has run out of time. If nobody waits for it any more, it is thrown away. Either way

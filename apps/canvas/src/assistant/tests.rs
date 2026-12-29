@@ -2338,6 +2338,22 @@ async fn an_assistant_that_may_lists_the_canvases_and_opens_one_but_paints_no_mo
 }
 
 #[tokio::test]
+async fn an_opening_that_comes_after_the_person_opened_a_canvas_themselves_opens_nothing() {
+    let (hub, _trip, folder) = two_canvases("overtaken");
+    let (hub, _authority, assistant, mut actor, _viewport, _) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    assistant.say(say("open the budget"));
+    actor.receive().await;
+    // They do not wait for it, and go somewhere else.
+    let plan = hub.library().create(&hub).unwrap();
+    actor.call("late", "canvas_open", json!({"canvas": "main"})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert_eq!((text.as_str(), is_error), (super::navigation::OVERTAKEN, true));
+    assert_eq!(hub.doc().0, plan);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
 async fn the_person_is_asked_before_the_assistant_opens_a_canvas_and_a_no_leaves_it() {
     let (hub, trip, folder) = two_canvases("asked");
     let (hub, authority, assistant, mut actor, mut viewport, _) =
