@@ -155,6 +155,14 @@ controls.section({
       told.classList.toggle('controls-error', Boolean(problem));
       told.classList.toggle('controls-note', !problem);
     };
+    // The settings as they are now, and what that means for the area. What was typed and is not saved stays,
+    // whatever news comes. A line that was added by voice shows at once otherwise.
+    const take = given => {
+      if (given === state) return;
+      state = given;
+      const text = draft.news(given.values.instructions ?? '', area.value);
+      if (text !== null) area.value = text;
+    };
     const commit = again => {
       const text = draft.commit(area.value);
       if (text === null) return;
@@ -175,7 +183,11 @@ controls.section({
       const late = refused => refused.stale && again !== true;
       configure({ instructions: text }, state?.revision).then(() => settle(true, ''), refused => {
         settle(false, late(refused) ? '' : refused.text);
-        if (late(refused)) commit(true);
+        if (!late(refused)) return;
+        // A closed sheet is not shown the news, and Escape saves by closing it: so the news is taken from where
+        // it is kept.
+        if (controls.settings) take(controls.settings);
+        commit(true);
       });
     };
     // Enter is a new line here. What is typed is kept when the focus leaves, which Escape and a click elsewhere make
@@ -193,12 +205,8 @@ controls.section({
       }
     };
     return given => {
-      state = given;
+      take(given);
       for (const [, row] of rows) row.show(given);
-      // What was typed and is not saved stays, whatever news comes. A line that was added by voice shows at once
-      // otherwise.
-      const text = draft.news(given.values.instructions ?? '', area.value);
-      if (text !== null) area.value = text;
       tell();
       describeAll();
       if (performance.now() - fetched < 3000 && fetched) return;
