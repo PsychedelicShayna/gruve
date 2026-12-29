@@ -165,6 +165,31 @@ test('words can answer only the question that was shown when they began', () => 
   asking.words('');
 });
 
+test('words that came back, words from before a lost connection and spaces answer nothing', () => {
+  // Words the server gave back were said before this question, and so was whatever is added to them.
+  ask(8);
+  asking.returned();
+  asking.words('always use blue');
+  expect(asking.question).toBeUndefined();
+  asking.words('');
+  // A server that starts again counts from one: the 1 a draft began under is not the 1 that is asked then.
+  ask(1);
+  asking.words('yes');
+  expect(asking.question).toBe(1);
+  asking.hear({ type: 'ask', done: true });
+  ask(1);
+  asking.words('yes please');
+  expect(asking.question).toBeUndefined();
+  asking.words('');
+  // Spaces that were there before the question are no words, and sending them empties the composer without a word.
+  asking.hear({ type: 'ask', id: 1, done: true }, send);
+  asking.words(' ');
+  ask(2);
+  asking.words(' yes');
+  expect(asking.question).toBe(2);
+  asking.words('');
+});
+
 test('the question says where it begins, so that the sheet stands above it and not on it', () => {
   expect(root.has('--floor')).toBe(false);
   ask(7);

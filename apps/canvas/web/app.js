@@ -72,6 +72,7 @@ function connect() {
 /** Several that come back one after the other are said again together. */
 function takeBack({ text, pointed: at, view }) {
   if (!talk.takeBack(text, returned.text)) return;
+  asking.returned();
   returned.add({ text, pointed: at, view });
   views.forEach(view => view.pointed.clear());
   for (const { surface, id, part } of returned.pointed) views.get(surface)?.pointAt(id, part);

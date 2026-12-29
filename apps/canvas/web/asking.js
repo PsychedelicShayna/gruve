@@ -26,9 +26,16 @@ export const asking = {
    * when the first of them came, and not what is there when they are sent.
    */
   words(text) {
-    if (text === '') begun = undefined;
+    // Spaces alone are no words: sending them empties the composer without a word about it.
+    if (!text.trim()) begun = undefined;
     else if (begun === undefined) begun = current?.id ?? null;
   },
+
+  /**
+   * The words in the composer came back from the server. They were said before whatever is shown now, so neither they
+   * nor what is added to them answers a question.
+   */
+  returned() { begun = null; },
 
   /** The question the words in the composer can answer, if one was shown when they began. */
   get question() { return begun ?? undefined; },
@@ -39,6 +46,9 @@ export const asking = {
     if (by) send = by;
     // Without a number, whatever is shown goes: the connection is lost, and it tells again what is open when it is back.
     if (message.done) { if (message.id === undefined || message.id === current?.id) clear(); } else show(message);
+    // A server that starts again counts its questions from the beginning, so the number that words began under may
+    // then be another question's. The words stay, and answer nothing.
+    if (message.done && message.id === undefined && begun !== undefined) begun = null;
   },
 
   /**
