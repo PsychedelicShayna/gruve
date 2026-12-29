@@ -11,7 +11,7 @@
  */
 const WORDS = { ask: 'Ask', allow: 'Allow', deny: 'Never' };
 
-let policy = null, send = () => false, draw = null, failure = '';
+let policy = null, send = () => false, draw = null, failure = '', desk = null;
 
 /** The buttons of a part, which is a row or has rows. */
 const buttons = part => [...part.children].flatMap(row => [row, ...row.children]).filter(node => node.tagName === 'BUTTON');
@@ -37,6 +37,7 @@ export const permissions = {
     if (by) send = by;
     [policy, failure] = [message, ''];
     draw?.();
+    desk?.refresh?.();
   },
 
   /**
@@ -46,9 +47,25 @@ export const permissions = {
   lost() {
     policy = null;
     draw?.();
+    desk?.refresh?.();
+  },
+
+  /**
+   * The one line of the folded part: how the assistant stands to what it may do, and how many answers are kept. It says
+   * nothing before the server has.
+   */
+  summary() {
+    if (!policy) return '';
+    const levels = (policy.kinds || []).map(line => line.level), count = level => levels.filter(one => one === level).length;
+    const [asks, allows, never] = [count('ask'), count('allow'), count('deny')];
+    const stand = !levels.length ? '' : asks === levels.length ? 'asks first' : allows === levels.length ? 'allows everything' : never === levels.length ? 'allows nothing'
+      : [allows && `${allows} allowed`, asks && `${asks} asked`, never && `${never} never`].filter(Boolean).join(', ');
+    const kept = (policy.remembered || []).length;
+    return [policy.damaged ? 'cannot be read' : '', stand, kept ? `${kept} remembered` : ''].filter(Boolean).join(' · ');
   },
 
   mount(body, sheet) {
+    desk = sheet;
     const damaged = h('div', 'controls-row permissions-damaged'), kinds = h('div'), kept = h('div'), failed = h('p', 'controls-error');
     failed.setAttribute('role', 'alert');
     body.append(damaged, kinds, kept, failed);
@@ -119,5 +136,5 @@ export const permissions = {
   },
 };
 
-/** For `controls.section`. */
-permissions.section = { id: 'permissions', title: 'Permissions', order: 500, mount: permissions.mount };
+/** For `controls.section`. It stands above Runtime, which is the last part. */
+permissions.section = { id: 'permissions', title: 'Permissions', order: 500, summary: () => permissions.summary(), mount: permissions.mount };

@@ -994,6 +994,24 @@ mod tests {
         for text in ["yes and make it red", "no more cards", "I said yes", "always use blue", "", "please", "yeah no"] {
             assert_eq!(Answer::said(text), None, "{text}");
         }
+        // The words that act at once without the assistant are theirs, also under a question: none of them answers it.
+        for text in [
+            "home",
+            "laser",
+            "laser off",
+            "numbers",
+            "no numbers",
+            "hide the numbers",
+            "use sol",
+            "switch to opus",
+            "think harder",
+            "fast mode",
+            "fast mode off",
+            "which model",
+            "settings",
+        ] {
+            assert_eq!(Answer::said(text), None, "{text}");
+        }
         // A page that sends anything but the four words has said no.
         for word in ["yes", "allow", "", "Once", "always "] {
             assert_eq!(Answer::sent(word), Answer::No, "{word}");
