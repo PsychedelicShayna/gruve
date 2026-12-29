@@ -64,6 +64,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/live", get(live))
         .route("/edit", post(edit))
         .route("/look", get(look))
+        .route("/session", get(async |State(app): State<Arc<App>>| Json(app.hub.session())))
         .route("/say", post(say))
         .route("/guide", get(async || modules::guide()))
         .fallback(get(file))

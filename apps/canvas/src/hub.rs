@@ -11,6 +11,7 @@ use anyhow::{Context, anyhow};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
+use crate::assistant::Session;
 use crate::embed;
 use crate::modules::Gesture;
 use crate::names::Names;
@@ -61,6 +62,8 @@ struct State {
     said: Vec<(String, Arc<str>)>,
     /// A viewport has a live conversation, or is about to.
     talking: bool,
+    /// What the assistant told about its session.
+    session: Session,
 }
 
 /// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
@@ -268,6 +271,15 @@ impl Hub {
 
     pub fn talking(&self) -> bool {
         self.state().talking
+    }
+
+    /// The assistant's model, how long it thinks and what else it offers. Empty while it is away or has not told yet.
+    pub fn session(&self) -> Session {
+        self.state().session.clone()
+    }
+
+    pub fn learn(&self, change: impl FnOnce(&mut Session)) {
+        change(&mut self.state().session);
     }
 
     pub fn set_mood(&self, mood: &'static str) {
