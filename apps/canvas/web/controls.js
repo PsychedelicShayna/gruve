@@ -158,6 +158,8 @@ function unfold(id) {
   const from = sections.find(one => one.element && one.id !== unfolded && one.body.contains(document.activeElement));
   fold();
   from?.head.focus({ preventScroll: true });
+  // A part that folds says how it stands now, after what was changed in it.
+  if (opened) lines();
   reveal();
 }
 

@@ -642,3 +642,43 @@ test('the line of the Canvas part says what its rows say, and one bad line leave
   controls.row({ id: 'late', label: 'Late', order: 950, run() {} });
   expect(canvas.line.textContent.endsWith('Lantern · Late')).toBe(true);
 });
+
+test('a part that folds says in its line what was changed in it', () => {
+  let mode = 'quiet';
+  controls.section({ id: 'mood', title: 'Mood', order: 8, summary: () => mode, mount() {} });
+  controls.open({ section: 'mood' });
+  const mood = part('mood');
+  expect(mood.line.textContent).toBe('quiet');
+  // Changed by the part itself, which tells nobody: the line is asked again when the part folds.
+  mode = 'loud';
+  mood.head.tell('click');
+  expect([mood.head.getAttribute('aria-expanded'), mood.line.textContent]).toEqual(['false', 'loud']);
+});
+
+test('the laser and Home are rows of the Canvas part, which makes way for them and says whether the pointer is on', async () => {
+  const { canvasRows } = await import('./canvas-rows.js');
+  const did = [];
+  let pointing = false;
+  // The pointer as `laser.js` gives it to a dock: what its button does and how it stands.
+  const laser = { button: { run: () => { did.push(['laser', controls.isOpen]); pointing = !pointing; }, state: () => ({ on: pointing, label: pointing ? 'Put the laser pointer away' : 'Laser pointer' }) } };
+  const home = { show: () => did.push(['home', controls.isOpen]) };
+  const made = canvasRows({ tools: { active: null, toggle() {} }, pictures: { close() {}, choose() {} }, laser, home });
+  expect(made.map(row => row.id)).toEqual(['connect', 'export', 'laser', 'home']);
+  // The names of the other tests' rows are taken, so these two come under their own.
+  for (const row of made.slice(2)) controls.row({ ...row, id: `real-${row.id}` });
+  controls.open({ section: 'canvas' });
+  const canvas = part('canvas'), row = id => canvas.body.children.find(one => one.getAttribute('data-row') === `real-${id}`);
+  expect(row('laser').children.map(text => text.textContent)).toEqual(['Laser', 'Point at something · Alt+P or say "laser"']);
+  expect(row('home').children.map(text => text.textContent)).toEqual(['Home', 'Every canvas you have · the Home key or say "home"']);
+  // The sheet closes first, and then the pointer is on.
+  row('laser').tell('click');
+  expect([did, controls.isOpen, pointing]).toEqual([[['laser', false]], false, true]);
+  controls.open({ section: 'canvas' });
+  expect([row('laser').getAttribute('aria-pressed'), row('laser').children.map(text => text.textContent), canvas.line.textContent]).toEqual(['true', ['Laser', 'On · Alt+P or say "laser off"'], 'Laser on']);
+  row('laser').tell('click');
+  expect(pointing).toBe(false);
+  // Home lies under the sheet, so the sheet is gone before it opens.
+  controls.open({ section: 'canvas' });
+  row('home').tell('click');
+  expect([did.at(-1), controls.isOpen, document.activeElement]).toEqual([['home', false], false, words]);
+});
