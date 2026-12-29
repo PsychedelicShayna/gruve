@@ -1139,7 +1139,9 @@ mod tests {
         let (app, host, folder) = grouped("no-groups", false).await;
         assert_eq!(ask(&host, "GET", "/groups", None, "").await.0, 404);
         let create = json!({"do": "create", "name": "Budget"}).to_string();
-        assert_eq!(ask(&host, "POST", "/groups", None, &create).await.0, 404);
+        // What any path without a route answers to a POST, so that nothing tells the experiment from its absence.
+        assert_eq!(ask(&host, "POST", "/groups", None, &create).await.0, 405);
+        assert_eq!(ask(&host, "POST", "/nothing", None, &create).await.0, 405);
         for words in ["New canvas group Budget.", "Add this canvas to group Budget."] {
             assert!(!assistant::at_once(&app.hub, words, &[]), "{words}");
         }
