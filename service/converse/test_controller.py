@@ -76,6 +76,26 @@ class ModelControl(unittest.TestCase):
         self.ns["worker_command"](self.agent,"a")
         self.assertEqual(fn.call_args.args[3],"cancel_subagent")
 
+    def test_roles_show_the_running_selector_including_unresolved_entries(self):
+        self.ns["request"].return_value = {"success": True, "data": {"roles": [
+            dict(id="scout", configured="stale", resolved=dict(provider="test", modelId="local", thinkingLevel="auto"),
+                 effort={"mode": "auto", "allowed": ["low", "medium", "high"]}),
+            dict(id="tiny", configured="absent"),
+        ]}}
+        rows = self.ns["role_assignments"](self.agent)
+        self.assertIn(("Scout", "test/local", "auto · low, medium, high"), rows)
+        self.assertIn(("Tiny", "Unresolved", "—"), rows)
+        self.assertEqual(len(rows), 8)
+
+    def test_operator_mcp_configuration_follows_the_voice_project(self):
+        project = self.profile.with_suffix("")
+        (project / ".omp").mkdir(parents=True)
+        (project / ".omp/config.yml").write_text("modelRoles: {}")
+        with patch("subprocess.run") as launch:
+            launch.return_value.stdout = b'{"url":"http://localhost:9012/mcp"}'
+            self.assertEqual(self.ns["prepare_t3"](), project)
+            self.assertTrue((project / ".omp/mcp.json").is_file())
+
     def test_mcp_workspace_keeps_the_url_only(self):
         root = str(self.home / "runtime")
         with patch.dict("os.environ",XDG_RUNTIME_DIR=root), patch("subprocess.run") as launch:

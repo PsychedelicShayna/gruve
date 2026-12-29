@@ -23,7 +23,9 @@ PICKS = {
     "Astra 6.3": "openai-codex/gpt-6.3-astra",
     "Luna · Fast": "openai-codex/gpt-6-luna-fast",
 }
-LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
+ROLES = {"default": "Default", "scout": "Scout", "smol": "Small", "slow": "Slow",
+         "vision": "Vision", "chronicler": "Chronicler", "plan": "Plan", "tiny": "Tiny"}
 
 
 def request(*args):
@@ -34,8 +36,8 @@ def request(*args):
 
 
 def catalogue():
-    # The model catalogue lists positive levels. The RPC also supports off.
-    return {m["selector"]: tuple(dict.fromkeys(("off", *(m.get("thinking") or [])))) for m in request("models", "--no-extensions")["models"]
+    # Never put a no-reasoning mode at the top of an editable selection.
+    return {m["selector"]: tuple(x for x in (m.get("thinking") or ()) if x != "off") for m in request("models", "--no-extensions")["models"]
             if m.get("kind") == "chat" and m.get("selector")}
 
 
@@ -49,7 +51,9 @@ def prepare_t3():
     if (parts.scheme not in ("http", "https") or parts.hostname not in ("localhost", "127.0.0.1", "::1")
             or parts.path != "/mcp" or parts.username is not None or parts.query or parts.fragment):
         raise ValueError("Expected the local T3 Code MCP URL.")
-    base = Path(os.environ["XDG_RUNTIME_DIR"]) / "gruve/profiles/codex/converse-empty"
+    project = PROFILE.with_suffix("")
+    base = (project if (project / ".omp/config.yml").is_file() else
+            Path(os.environ["XDG_RUNTIME_DIR"]) / "gruve/profiles/codex/converse-empty")
     config = base / ".omp/mcp.json"
     if config.resolve() != config or (config.exists() and not config.is_file()):
         raise RuntimeError("Unexpected voice workspace link.")
@@ -144,6 +148,30 @@ def agents(live):
             for a in by_id.values()]
 
 
+def role_assignments(live):
+    """Show the model that the actual RPC owner resolves for each voice role."""
+    if not live:
+        raise RuntimeError("Start Number One to inspect its running roles.")
+    try:
+        data = rpc(live, "get_models_configuration")
+    except RuntimeError:
+        data = rpc(live, "get_roles")
+    rows = {row["id"]: row for row in data["roles"]}
+    result = []
+    for key, title in ROLES.items():
+        row = rows.get(key, {})
+        chosen = row.get("resolved") or {}
+        model = chosen.get("modelId")
+        if model and chosen.get("provider"):
+            model = chosen["provider"] + "/" + model
+        level = chosen.get("thinkingLevel") or "—"
+        effort = row.get("effort") or {}
+        if level == "auto" and effort.get("mode") == "auto" and effort.get("allowed"):
+            level += " · " + ", ".join(effort["allowed"])
+        result.append((title, model or "Unresolved", level))
+    return result
+
+
 def same_session(expected):
     live = current()
     if not live or not expected or (live["id"], live["session"]) != (expected["id"], expected["session"]):
@@ -199,9 +227,10 @@ def switch(live, model, effort):
 
 
 def apply(model, level, remember=True, expected=None):
-    if level not in LEVELS or not re.fullmatch(r"[\w.-]+/[\w./:+-]+", model):
+    if (level not in LEVELS and level != "off") or not re.fullmatch(r"[\w.-]+/[\w./:+-]+", model):
         raise ValueError("Use provider/model and a valid effort.")
-    if level not in catalogue().get(model, ()):
+    levels = catalogue().get(model)
+    if levels is None or (level != "off" and level not in levels):
         raise ValueError("Choose an available model and effort.")
     if PROFILE.is_symlink():
         raise RuntimeError("The profile is linked. Edit the original settings instead.")
@@ -243,7 +272,7 @@ def gui():
     from concurrent.futures import ThreadPoolExecutor
     from PySide6.QtCore import QThread, Qt, QTimer
     from PySide6.QtNetwork import QLocalSocket
-    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                    QPushButton, QVBoxLayout, QWidget, QMessageBox, QInputDialog)
 
     class Job(QThread):
@@ -290,7 +319,14 @@ def gui():
                 return x
 
             layout.addWidget(label("GRUVE    /    NUMBER ONE"))
-            layout.addWidget(label("Voice assistant", "heading"))
+            header = QHBoxLayout()
+            header.addWidget(label("Voice assistant", "heading"), 1)
+            self.roles = QPushButton("Roles…")
+            self.roles.setToolTip("See the actual model and reasoning level for each voice role")
+            self.roles.clicked.connect(self.show_roles)
+            self.roles.setEnabled(False)
+            header.addWidget(self.roles)
+            layout.addLayout(header)
             card = QFrame()
             card.setObjectName("card")
             inside = QVBoxLayout(card)
@@ -405,11 +441,44 @@ def gui():
             except (TypeError, ValueError, KeyError):
                 self.unavailable()
 
-        def work(self, callback):
+        def show_roles(self):
+            live = self.state["live"]
+            self.note.setText("Reading the active NeoPi role assignments…")
+            self.work(lambda: role_assignments(same_session(live)), self.present_roles)
+
+        def present_roles(self, rows):
+            self.note.setText("These controls apply only to Number One.")
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Number One · Roles")
+            layout = QVBoxLayout(dialog)
+            layout.setContentsMargins(22, 20, 22, 18)
+            layout.setSpacing(16)
+            title = QLabel("Running voice roles")
+            title.setObjectName("heading")
+            layout.addWidget(title)
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(24)
+            grid.setVerticalSpacing(12)
+            layout.addLayout(grid)
+            for index, values in enumerate([("Role", "Model", "Reasoning"), *rows]):
+                for column, value in enumerate(values):
+                    field = QLabel(value if column != 2 or not index else value.capitalize())
+                    field.setTextFormat(Qt.PlainText)
+                    field.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                    field.setObjectName("copy" if not index else "active" if not column else "role")
+                    grid.addWidget(field, index, column)
+            back = QPushButton("Back")
+            back.clicked.connect(dialog.accept)
+            layout.addWidget(back, 0, Qt.AlignRight)
+            dialog.exec()
+            dialog.deleteLater()
+
+        def work(self, callback, done=None):
             if self.job:
                 return
             self.setEnabled(False)
             self.job = Job(callback, self)
+            self.job.done = done
             self.job.finished.connect(self.finished)
             self.job.start()
 
@@ -419,6 +488,9 @@ def gui():
             self.setEnabled(True)
             if job.error:
                 self.note.setText(job.error)
+            elif job.done:
+                job.done(job.result)
+                return
             else:
                 self.state, self.models, notice, roster, connected = job.result
                 self.connect.setText("T3 connected" if connected else "Connect T3…")
@@ -437,6 +509,7 @@ def gui():
                 if not roster:
                     self.workers.addItem("No agents in this session")
                 self.fresh.setEnabled(bool(self.state["live"]))
+                self.roles.setEnabled(bool(self.state["live"]))
                 self.choose_agent()
                 self.note.setText(notice)
             self.commit.setEnabled(bool(self.state))
@@ -482,7 +555,7 @@ def gui():
             previous = self.effort.currentText()
             self.effort.clear()
             self.effort.addItems(self.models.get(name, ()))
-            self.effort.setCurrentText(previous or "low")
+            self.effort.setCurrentText(previous if previous in self.models.get(name, ()) else "low")
 
         def reload(self):
             def load():
@@ -526,6 +599,7 @@ def main():
     action.add_argument("--status", action="store_true")
     action.add_argument("--list", action="store_true")
     action.add_argument("--agents", action="store_true")
+    action.add_argument("--roles", action="store_true", help="List the running voice session's resolved roles")
     action.add_argument("--cancel", metavar="AGENT_ID")
     action.add_argument("--fresh", action="store_true")
     action.add_argument("--prepare-t3", action="store_true", help=argparse.SUPPRESS)
@@ -545,6 +619,9 @@ def main():
         prepare_t3()
     elif args.connect_t3:
         print(connect_t3())
+    elif args.roles:
+        for name, model, effort in role_assignments(current()):
+            print(f"{name:<12} {model:<44} {effort}")
     elif args.agents:
         roster = agents(current())
         if not roster:
