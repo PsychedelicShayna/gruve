@@ -3206,6 +3206,55 @@ async fn an_early_turn_is_dropped_when_another_canvas_is_opened_before_the_final
     assert!(canvas.hub.stage().surfaces.is_empty());
 }
 
+#[tokio::test]
+async fn a_call_of_an_early_turn_is_held_whatever_its_tool_and_refused_when_other_words_come() {
+    // Opening and listing canvases, exporting, the tools of a chat, and one that this canvas does not have. Some are
+    // denied as things stand, one is asked about, and none of that is said or shown for words that are not final.
+    let calls = [
+        ("canvas_list", json!({})),
+        ("canvas_open", json!({"canvas": "main"})),
+        ("canvas_export", json!({"things": ["#1"], "to": "clipboard"})),
+        ("chat_page", json!({"chat": "team", "to": "next"})),
+        ("chat_copy", json!({"chat": "team", "rows": [1]})),
+        ("canvas_transfer", json!({})),
+    ];
+    for (tool, arguments) in calls {
+        let mut canvas = prepare(READY, early::PATIENCE).await;
+        let opening = canvas.hub.turn();
+        canvas.arm(1, "Open the budget");
+        let early = canvas.actor.receive().await;
+        canvas.actor.call("one", tool, arguments).await;
+        settle().await;
+        assert_eq!(canvas.seen(), Vec::<String>::new(), "{tool}");
+        assert_eq!(canvas.hub.turn(), opening, "{tool}");
+        // Not answered either, not even with a refusal.
+        canvas.actor.hears_no_more().await;
+
+        canvas.send(1, "Open the budget of last year");
+        canvas.dropped(&early, &["one"]).await;
+        canvas.delivered_once("Open the budget of last year").await;
+        assert_eq!(canvas.hub.turn(), opening, "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn opening_a_canvas_for_an_early_turn_is_asked_about_only_after_the_final_words() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.assistant.authority.set(Kind::Canvases, Decision::Ask);
+    assert_eq!(canvas.actor.receive().await["type"], "set_host_tools");
+    settle().await;
+    canvas.seen();
+    canvas.arm(1, "Open the budget");
+    let _early = canvas.actor.receive().await;
+    canvas.actor.call("one", "canvas_open", json!({"canvas": "main"})).await;
+    settle().await;
+    assert_eq!(canvas.seen(), Vec::<String>::new());
+
+    canvas.send(1, "Open the budget");
+    assert_eq!(see(&mut canvas.viewport, "ask").await["kind"], "canvases");
+    canvas.actor.hears_no_more().await;
+}
+
 /// A canvas with a card on it, and a stroke of the laser pointer that points at the card.
 fn card_and_stroke(hub: &Hub) -> impl Fn() + '_ {
     hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
