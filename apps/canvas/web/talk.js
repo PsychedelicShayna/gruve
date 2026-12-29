@@ -61,6 +61,11 @@ export const talk = {
     if (fuse) burn();
   },
 
+  /** Keeps dictated words from being sent by themselves, as any key in them does. */
+  hold() {
+    snuff();
+  },
+
   /** How much of the window's bottom the conversation takes. Short replies do not change it, so the picture keeps still. */
   height() {
     return Math.max(222, innerHeight - $('heard').getBoundingClientRect().top + 24);

@@ -1,7 +1,7 @@
 // The settings sheet on a page that only pretends to be one.
 import { beforeEach, expect, test } from 'bun:test';
 
-let timers = [];
+let timers = [], layers = [];
 const listeners = {}, stored = new Map();
 function element(tag = '') {
   const on = {}, classes = new Set(), attributes = new Map();
@@ -10,16 +10,18 @@ function element(tag = '') {
     classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c), toggle: (c, to) => (to ?? !classes.has(c) ? classes.add(c) : classes.delete(c)) },
     setAttribute: (name, value) => { attributes.set(name, value); if (name === 'class') value.split(' ').forEach(c => classes.add(c)); },
     getAttribute: name => attributes.get(name) ?? null,
+    removeAttribute: name => attributes.delete(name),
+    get parentNode() { return node.parent; },
     addEventListener: (name, act) => { (on[name] ??= []).push(act); },
     tell: (name, event = {}) => (on[name] || []).forEach(act => act({ target: node, preventDefault() {}, stopPropagation() {}, ...event })),
     append(...more) { for (const child of more) { child.parent = node; node.children.push(child); } },
     replaceChildren(...more) { node.children = []; node.append(...more); },
     insertBefore(child) { node.append(child); },
     contains: other => { for (let at = other; at; at = at.parent) if (at === node) return true; return false; },
-    closest: selector => { for (let at = node; at; at = at.parent) if (selector === '[data-keeps-focus]' && at.getAttribute?.('data-keeps-focus') !== null) return at; return null; },
+    closest: selector => { for (let at = node; at; at = at.parent) if (selector === '[hidden]' ? at.hidden : selector === '[data-keeps-focus]' && at.getAttribute?.('data-keeps-focus') !== null) return at; return null; },
     querySelectorAll: () => all(node).filter(n => ['BUTTON', 'INPUT'].includes(n.tagName) && !n.disabled && n.getAttribute('tabindex') !== '-1'),
     focus() { document.activeElement = node; },
-    blur() { document.activeElement = document.body; },
+    blur() { document.activeElement = document.body; node.tell('blur'); },
   };
   return node;
 }
@@ -29,15 +31,15 @@ const $ = id => (elements[id] ??= element('div'));
 const find = (root, test) => all(root).find(test);
 
 Object.assign(globalThis, {
-  document: { getElementById: $, createElement: element, createElementNS: (_, tag) => element(tag), body: element('body'), activeElement: null, visibilityState: 'visible' },
+  document: { querySelectorAll: () => layers, getElementById: $, createElement: element, createElementNS: (_, tag) => element(tag), body: element('body'), activeElement: null, visibilityState: 'visible' },
   localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) },
   addEventListener: (name, act) => { listeners[name] = act; },
   setTimeout: act => timers.push(act),
 });
 
 const { controls, note, when } = await import('./controls.js');
-let sent = [], accepts = true, noticed = [];
-controls.start({ send: message => accepts && Boolean(sent.push(message)), notice: text => noticed.push(text) });
+let sent = [], accepts = true, noticed = [], held = 0;
+controls.start({ send: message => accepts && Boolean(sent.push(message)), notice: text => noticed.push(text), hold: () => held++ });
 const [dock, sheet] = document.body.children, [scroller] = sheet.children;
 const words = $('words');
 const key = event => { let stopped = false; listeners.keydown({ preventDefault() {}, stopImmediatePropagation() { stopped = true; }, ...event }); return stopped; };
@@ -52,7 +54,7 @@ const settings = (more = {}) => ({
 
 beforeEach(() => {
   controls.close();
-  [sent, accepts, noticed, timers] = [[], true, [], []];
+  [sent, accepts, noticed, timers, layers, held] = [[], true, [], [], [], 0];
   document.activeElement = words;
   controls.hear(settings());
 });
@@ -197,4 +199,111 @@ test('what only this browser cares about stays in it', () => {
   expect([controls.prefs.get('theme', 'dark'), stored.get('theme'), seen]).toEqual(['light', 'light', ['light']]);
   controls.prefs.set('theme', null);
   expect(controls.prefs.get('theme')).toBe(null);
+});
+
+test('what is being typed stays through news, and a click elsewhere asks for it', async () => {
+  let rows;
+  controls.section({ id: 'typed', title: 'Typed', order: 2, mount(body, { field }) {
+    rows = [field({ kind: 'text', label: 'Port', key: 'port' }), field({ kind: 'toggle', label: 'Quiet', key: 'quiet' }), field({ kind: 'choice', label: 'Pace', key: 'pace' })];
+    body.append(...rows);
+    return state => rows.forEach(row => row.show(state));
+  } });
+  controls.open();
+  const part = (row, name) => find(row, node => node.classList.contains(name));
+  const input = part(rows[0], 'controls-text'), quiet = part(rows[1], 'controls-switch');
+  input.tell('pointerdown');
+  input.focus();
+  input.value = '90';
+  // News of something else, from this page or another, leaves the unfinished number alone.
+  controls.hear(settings({ values: { port: 8790, thinking: 'high', quiet: true } }));
+  expect(input.value).toBe('90');
+  // A field that nothing was typed in follows the news.
+  input.value = '8790';
+  controls.hear(settings({ values: { port: 9000, thinking: 'low', quiet: false } }));
+  expect(input.value).toBe('9000');
+  // A click on another control ends the typing: the number is asked for, once, and the field is left.
+  input.value = '9100';
+  listeners.pointerdown({ target: quiet });
+  expect([sent.length, sent[0].patch, document.activeElement === input]).toEqual([1, { port: '9100' }, false]);
+  input.tell('change');
+  expect(sent.length).toBe(1);
+  controls.hear(settings({ reply: sent[0].id, values: { port: 9100, thinking: 'low', quiet: false } }));
+  await null; await null; await null;
+  // Enter gives the focus back to whoever came with the pointer, and leaves it to whoever came with Tab.
+  input.tell('pointerdown');
+  input.focus();
+  input.value = '9200';
+  input.tell('keydown', { key: 'Enter' });
+  expect([sent[1].patch, document.activeElement === input]).toEqual([{ port: '9200' }, false]);
+  controls.hear(settings({ reply: sent[1].id, values: { port: 9200, thinking: 'low', quiet: false } }));
+  await null; await null; await null;
+  input.focus();
+  input.value = '9300';
+  input.tell('keydown', { key: 'Enter' });
+  expect([sent[2].patch, document.activeElement]).toEqual([{ port: '9300' }, input]);
+  // A click in the field itself is not one elsewhere.
+  input.value = '9400';
+  listeners.pointerdown({ target: input });
+  expect(document.activeElement).toBe(input);
+
+  // A setting that changes at once shows what runs, also when the next start would use something else.
+  const given = settings({ values: { port: 8790, thinking: 'low', quiet: true, pace: 'brisk' } });
+  given.capabilities.options.quiet = option('live', { from: 'command-line', next: false });
+  given.capabilities.options.pace = option('live', { from: 'command-line', next: 'calm', choices: ['calm', 'brisk'] });
+  controls.hear(given);
+  const pills = part(rows[2], 'controls-pills').children;
+  expect([quiet.getAttribute('aria-checked'), pills.map(pill => pill.getAttribute('aria-checked'))]).toEqual(['true', ['false', 'true']]);
+  quiet.tell('click');
+  expect(sent.at(-1).patch).toEqual({ quiet: false });
+
+  // After the arrows have gone to another choice, Tab still goes on from that group and not from the top.
+  const order = sheet.querySelectorAll();
+  const stop = order.find(node => node.parentNode === pills[0].parentNode);
+  pills[0].focus();
+  expect(order.includes(pills[0])).toBe(false);
+  expect(key({ key: 'Tab' })).toBe(true);
+  expect(document.activeElement).toBe(order[(order.indexOf(stop) + 1) % order.length]);
+  pills[0].focus();
+  key({ key: 'Tab', shiftKey: true });
+  expect(document.activeElement).toBe(order[order.indexOf(stop) - 1]);
+});
+
+test('an older picture of the settings does not replace a newer one, and whoever asked is still answered', async () => {
+  controls.hear(settings({ run: 1, revision: 1 }));
+  const asked = controls.configure({ port: 9001 });
+  controls.hear(settings({ run: 1, revision: 3, values: { port: 9002, thinking: 'low', quiet: false } }));
+  controls.hear(settings({ run: 1, revision: 2, reply: sent[0].id, values: { port: 9001, thinking: 'low', quiet: false } }));
+  expect((await asked).values.port).toBe(9002);
+  expect(controls.settings.values.port).toBe(9002);
+  // A canvas that was started again counts from the beginning.
+  controls.hear(settings({ run: 2, revision: 0 }));
+  expect(controls.settings.values.port).toBe(8790);
+  // A follower that fails does not keep the answer from whoever asked.
+  const end = controls.watch(() => { throw new Error('follower'); });
+  const again = controls.configure({ port: 9003 });
+  expect(() => controls.hear(settings({ run: 2, revision: 1, reply: sent[1].id }))).toThrow('follower');
+  end();
+  expect((await again).revision).toBe(1);
+});
+
+test('Escape is left to what lies over the sheet, and a key of the sheet holds dictated words back', () => {
+  controls.open();
+  layers = [{ getAttribute: () => '40' }, sheet];
+  expect([key({ key: 'Escape', target: words }), controls.isOpen, held]).toEqual([false, true, 0]);
+  layers = [sheet];
+  expect(sheet.getAttribute('data-layer')).toBe(30);
+  expect([key({ key: 'Escape', target: words }), controls.isOpen, held]).toEqual([true, false, 1]);
+  expect(sheet.getAttribute('data-layer')).toBe(null);
+  expect([key({ key: ',', ctrlKey: true, target: words }), held]).toEqual([true, 2]);
+  // What is being composed is not a key of the sheet's.
+  expect(key({ key: ',', ctrlKey: true, isComposing: true })).toBe(false);
+  controls.close();
+  // With nothing that can be changed, the sheet itself takes the focus, and Tab stays in it.
+  const fixed = settings();
+  fixed.capabilities.saves = false;
+  for (const name of Object.keys(fixed.capabilities.options)) fixed.capabilities.options[name] = option('fixed');
+  controls.hear(fixed);
+  key({ key: ',', ctrlKey: true });
+  expect(document.activeElement).toBe(scroller);
+  expect([key({ key: 'Tab' }), document.activeElement]).toEqual([true, scroller]);
 });

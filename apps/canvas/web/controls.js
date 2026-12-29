@@ -8,7 +8,8 @@
 //   controls.configure(patch)                               asks the server, and resolves with the new settings
 //   controls.prefs                                          what only this browser cares about
 // The sheet never takes the focus from the words unless the person asks for the keyboard with Ctrl+comma, so dictation
-// goes on while it is open.
+// goes on while it is open. A section may put inputs, areas for text, selects and links of its own into its body; the
+// sheet lets the pointer and Tab reach those. What `prefs` keeps is text: compare with `=== 'on'`, never by truth.
 
 const $ = id => document.getElementById(id);
 const sections = [], actions = [], followers = new Set(), pending = new Map(), prefWatchers = new Map();
@@ -54,16 +55,21 @@ export function note(option, value, saves) {
 export const when = option => (option?.applies === 'next-start' ? 'next start' : '');
 
 /** What the person has chosen, which for a setting of the next start is not what runs. */
-const chosen = (option, value) => (option && 'next' in option ? option.next : value);
+const chosen = (option, value) => (option?.applies === 'next-start' && 'next' in option ? option.next : value);
+
+/** What takes the focus for good when it is clicked, and keeps the keys that are pressed in it. */
+const edits = node => ['INPUT', 'TEXTAREA', 'SELECT', 'A'].includes(node?.tagName);
+/** The sheet's place among what lies over the canvas: Escape closes only the topmost. */
+const LAYER = 30;
 
 function build() {
   if (dock) return;
   dock = h('div', { id: 'dock' });
   // The sheet keeps its round corners while what is in it scrolls.
-  scroller = h('div', { class: 'controls-scroll' });
+  scroller = h('div', { class: 'controls-scroll', tabindex: -1 });
   sheet = h('aside', { id: 'controls', role: 'dialog', 'aria-label': 'Settings', 'data-keeps-focus': true }, scroller);
   // A click never takes the focus from the words, in which dictated ones would be lost. A field for text is asked for.
-  for (const part of [dock, sheet]) part.addEventListener('mousedown', event => { if (event.target.tagName !== 'INPUT') event.preventDefault(); });
+  for (const part of [dock, sheet]) part.addEventListener('mousedown', event => { if (!edits(event.target)) event.preventDefault(); });
   // Keys that are pressed inside mean the sheet, and not the canvas behind it. The microphone's key still works.
   sheet.addEventListener('keydown', event => { if (!(event.ctrlKey && event.code === 'Space')) event.stopPropagation(); });
   // A focus that leaves for nowhere goes back to the words.
@@ -101,23 +107,41 @@ function show() {
   for (const section of sections) section.update?.(state);
 }
 
-const focusable = () => [...sheet.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), input:not([disabled])')];
+const focusable = () => [...sheet.querySelectorAll('button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href]')].filter(node => !node.closest?.('[hidden]'));
+
+/** Dictated words are not sent while the person presses a key of the sheet's in them, as with every other key there. */
+const hold = event => { if (event.target === $('words')) link?.hold?.(); };
+
+/** A click anywhere but in a field ends what is typed there: it is asked for, and the words have the focus again. */
+function onPointer(event) {
+  const field = document.activeElement;
+  if (sheet.contains(field) && edits(field) && !(sheet.contains(event.target) && edits(event.target))) field.blur();
+}
 
 function onKey(event) {
+  if (event.isComposing) return;
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === ',') {
+    hold(event);
     swallow(event);
     if (!event.repeat) opened ? controls.close() : controls.open({ focus: true });
     return;
   }
-  if (!opened || event.isComposing) return;
+  if (!opened) return;
   if (event.key === 'Escape') {
+    // Something that lies over the sheet, such as a question, closes first.
+    if ([...document.querySelectorAll('[data-layer]')].some(node => Number(node.getAttribute('data-layer')) > LAYER)) return;
+    hold(event);
     swallow(event);
     controls.close();
   } else if (event.key === 'Tab' && sheet.contains(document.activeElement)) {
     // Elsewhere Tab changes the surface. In here it goes round the controls.
     swallow(event);
-    const all = focusable(), at = all.indexOf(document.activeElement);
-    all[(at + (event.shiftKey ? all.length - 1 : 1)) % all.length]?.focus();
+    const all = focusable(), active = document.activeElement;
+    let at = all.indexOf(active);
+    // The arrows may have left the focus on a choice that is not the group's stop: the group is its place then.
+    if (at < 0 && active.getAttribute('role') === 'radio') at = all.findIndex(node => node.parentNode === active.parentNode);
+    if (at < 0 && event.shiftKey) at = 0;
+    (all[(at + (event.shiftKey ? all.length - 1 : 1)) % all.length] || scroller).focus();
   }
 }
 
@@ -131,11 +155,15 @@ export const controls = {
   get settings() { return state; },
   get isOpen() { return opened; },
 
-  /** For the page itself: `send(message)` returns whether it is on its way, `notice(text, duration)` shows a line. */
+  /**
+   * For the page itself: `send(message)` returns whether it is on its way, `notice(text, duration)` shows a line, and
+   * `hold()` keeps dictated words from being sent by themselves.
+   */
   start(given) {
     link = given;
     build();
     addEventListener('keydown', onKey, true);
+    addEventListener('pointerdown', onPointer, true);
   },
 
   /** What the server says. Returns whether the message was about settings. */
@@ -147,10 +175,15 @@ export const controls = {
       waiting?.reject(message.error);
       return true;
     }
-    state = { values: message.values, capabilities: message.capabilities };
+    // Answers and news come by two ways, so an older picture can arrive after a newer one of the same run.
+    const { run, revision } = message;
+    const stale = state && run === state.run && revision < state.revision;
+    if (!stale) state = { values: message.values, capabilities: message.capabilities, run, revision };
+    // Whoever asked is answered whatever a section or a follower does with the news.
+    waiting?.resolve(state);
+    if (stale) return true;
     show();
     for (const follow of followers) follow(state);
-    waiting?.resolve(state);
     return true;
   },
 
@@ -209,14 +242,17 @@ export const controls = {
     mountAll();
     show();
     sheet.classList.add('on');
+    sheet.setAttribute('data-layer', LAYER);
     this.refresh();
-    if (focus) focusable()[0]?.focus({ preventScroll: true });
+    // With nothing to change, the sheet itself has the focus, so that Tab is not the canvas's and the arrows scroll.
+    if (focus) (focusable()[0] || scroller).focus({ preventScroll: true });
   },
 
   close() {
     if (!opened) return;
     opened = false;
     sheet.classList.remove('on');
+    sheet.removeAttribute('data-layer');
     this.refresh();
     if (sheet.contains(document.activeElement)) document.activeElement.blur?.();
     toWords();
@@ -250,11 +286,11 @@ export const controls = {
     const chip = h('button', { type: 'button', class: 'controls-chip', hidden: true, tabindex: -1, title: 'Copy the command line' });
     const applies = h('small');
     const row = h('div', { class: 'controls-row', 'data-key': key || label }, h('span', { class: 'controls-label' }, h('span', { text: label }), applies));
-    let command = '', current, offered = '', disabled = false, control;
+    let command = '', current, offered = '', disabled = false, control, shown = '', asking, pointed = false;
     const set = value => {
       error.textContent = '';
       if (!key) { write(value); return row.show(state); }
-      controls.configure({ [key]: value }).then(() => {}, problem => {
+      return controls.configure({ [key]: value }).then(() => {}, problem => {
         error.textContent = problem.text;
         if (state) row.show(state);
       });
@@ -277,9 +313,22 @@ export const controls = {
       control = h('button', { type: 'button', class: 'controls-switch', role: 'switch', 'aria-label': label, onclick: () => set(!current) }, h('i'));
     } else if (kind === 'text') {
       control = h('input', { class: 'controls-text', autocomplete: 'off', spellcheck: 'false', 'aria-label': label, placeholder });
-      const commit = () => { if (control.value.trim() !== (current ?? '').toString()) set(control.value.trim() || null); };
+      // Enter, a change and leaving the field all ask for what is typed, and the same text is asked for once.
+      const commit = () => {
+        const text = control.value.trim();
+        if (text === (current ?? '').toString() || text === asking) return;
+        asking = text;
+        Promise.resolve(set(text || null)).then(() => { asking = undefined; });
+      };
       control.addEventListener('change', commit);
-      control.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) commit(); });
+      control.addEventListener('blur', () => { commit(); pointed = false; });
+      control.addEventListener('pointerdown', () => { pointed = true; });
+      control.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        commit();
+        // Whoever came with the pointer goes on talking, and whoever came with Tab goes on with Tab.
+        if (pointed) control.blur();
+      });
     } else {
       control = h('span', { class: 'controls-value' });
     }
@@ -321,7 +370,10 @@ export const controls = {
         control.setAttribute('aria-checked', String(Boolean(current)));
         control.disabled = disabled;
       } else if (kind === 'text') {
-        if (document.activeElement !== control || error.textContent === '') control.value = current ?? '';
+        // What is being typed stays, whatever news comes in the meantime.
+        const text = (current ?? '').toString(), typing = document.activeElement === control && (control.value !== shown || error.textContent !== '');
+        if (!typing) control.value = text;
+        shown = text;
         control.disabled = disabled;
       } else {
         control.textContent = current === null || current === undefined || current === '' ? empty : String(current);

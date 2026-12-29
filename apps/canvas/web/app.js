@@ -348,7 +348,7 @@ addEventListener('keydown', event => {
   }
 });
 
-controls.start({ send, notice });
+controls.start({ send, notice, hold: () => talk.hold() });
 
 addEventListener('resize', arrange);
 // Text is laid out for these fonts, so the first picture waits for them.
