@@ -40,6 +40,37 @@ It needs a NeoPi with `live_connect` and an account that has a live voice. That 
 
 Clicking something and saying "this" works here, too. The words then reach the assistant without what you point at and what changed. So it is told when it looks at the canvas, or, if it tries to change something without looking, its first attempt is refused with that information.
 
+## What the assistant may do
+
+Out of the box the assistant looks at this canvas and paints on it, and nothing else. What more it may do is yours to set, one level for each kind of thing:
+
+| Kind | What it covers |
+| --- | --- |
+| `paint` | changing this canvas |
+| `canvases` | reading and opening other canvases |
+| `external` | data from outside, and the web |
+| `shell` | commands and files |
+| `messages` | messages to other agent sessions |
+
+A level is `allow`, `ask` or `deny`. `--grant KIND=LEVEL` sets one at the start, and it is kept beside the canvas file, in `canvas-permissions.json`. A file that cannot be read grants nothing beyond painting.
+
+```sh
+gruve-canvas --grant paint=ask
+```
+
+With `ask`, one line appears above the words: *May the assistant paint on the canvas?* Say or type **yes**, **always**, **no** or **never** as your only words, or press Enter for yes, Shift and Enter for always, Escape for no. "Always" and "never" are remembered for exactly that thing. No answer within a minute is a no. Until you have answered, nothing is done and nothing is shown, not even a draft.
+
+**Where it is decided.** One function on the server, `authorize` in [`permissions.rs`](src/permissions.rs), decides about every call of a tool before anything is carried out ([`assistant/tools.rs`](src/assistant/tools.rs)). A page only shows the question and carries the answer back. Denying wins: a kind that is switched off is refused whatever was remembered, its tools are not even offered to the assistant, and a call that comes anyway is refused all the same.
+
+**What NeoPi has to do with it.** Nothing, on purpose. NeoPi can restrict its own tools (`--tools a,b`), but a session started that way refuses the tools of its host, and painting is one. So NeoPi is always started without any tool of its own (`--no-tools`), whatever you grant, and everything the assistant can do is a tool that the canvas carries out after asking `authorize`. A grant never becomes a NeoPi flag.
+
+**What this cannot promise.**
+- So far only `paint` has tools. The other kinds are in the policy so that tools for them can be added; granting them changes nothing yet.
+- `shell` can never be granted in part. Nothing confines a command once it runs: it can read files, reach the web and other sessions, and talk to the canvas itself. Allowing it means allowing everything.
+- Looking at this canvas has no switch, because the canvas is part of every message the assistant gets.
+- The canvas trusts every program on this machine that can reach its port. Such a program can answer the question as you would.
+- In a live conversation the spoken answer goes to the live voice, not to the question. Use a key there.
+
 ## Design
 
 **Surfaces and things.** The canvas holds surfaces. A surface is painted by one module and holds *things*: a card, a link, a series of numbers. Everything about addressing, checking, undo, storage and animation works on things and is shared by all modules.
@@ -54,7 +85,7 @@ Clicking something and saying "this" works here, too. The words then reach the a
 
 **Things stay where they are.** New things are fitted in around the old ones. Only a person, or a request to tidy up, moves what has been placed.
 
-**The assistant is a separate process.** NeoPi runs without its coding tools and speaks RPC over its standard input and output ([`assistant/`](src/assistant)). The canvas gives it two tools: `canvas_paint` takes edits, and `canvas_look` returns the canvas in words.
+**The assistant is a separate process.** NeoPi runs without its coding tools and speaks RPC over its standard input and output ([`assistant/`](src/assistant)). The canvas gives it its tools from a small list ([`assistant/tools.rs`](src/assistant/tools.rs)): `canvas_paint` takes edits, and `canvas_look` returns the canvas in words.
 
 **You see it paint.** Tool calls arrive piece by piece, and each edit shows as soon as it has been written. Until the call is complete this is only a draft: it is not saved, cannot be undone, and disappears if the call turns out to be wrong or you say stop.
 
