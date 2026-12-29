@@ -30,7 +30,6 @@ pub enum Run {
     /// Painting and looking, which need what the conversation knows.
     Inside,
     /// Anything else. It answers through `Finish`, now or later.
-    #[allow(dead_code, reason = "the first tool of this kind comes with another lane")]
     Host(fn(&Host, Value, Finish)),
 }
 
@@ -75,12 +74,24 @@ pub struct Finish {
     call: Option<u64>,
     finished: mpsc::UnboundedSender<Finished>,
     cancelled: Arc<AtomicBool>,
+    turn: Option<u64>,
 }
 
-#[allow(dead_code, reason = "the first tool that answers this way comes with another lane")]
 impl Finish {
     pub(super) fn new(call: u64, finished: mpsc::UnboundedSender<Finished>, cancelled: Arc<AtomicBool>) -> Self {
-        Self { call: Some(call), finished, cancelled }
+        Self { call: Some(call), finished, cancelled, turn: None }
+    }
+
+    /// Says which opening of a document the words that this call answers were said to.
+    pub(super) fn said_to(mut self, turn: u64) -> Self {
+        self.turn = Some(turn);
+        self
+    }
+
+    /// The opening of a document, from `Hub::turn`, that the words were said to. A tool that acts on the open canvas
+    /// must refuse when another one was opened since, because the call is about the one the person spoke of.
+    pub fn turn(&self) -> Option<u64> {
+        self.turn
     }
 
     pub fn done(mut self, result: Result<Reply, String>) {
@@ -107,7 +118,7 @@ impl Drop for Finish {
 
 /// Every tool there is. Which of them the assistant is offered depends on what the person has granted.
 pub fn all() -> Vec<ToolSpec> {
-    vec![paint(), look()]
+    vec![paint(), look(), super::export::tool()]
 }
 
 fn paint() -> ToolSpec {

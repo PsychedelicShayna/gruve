@@ -31,6 +31,8 @@ pub struct Hub {
     library: Arc<Library>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// The pictures of chosen things that windows are making.
+    pub exports: crate::assistant::export::Exports,
     /// Where wishes for another model go in. Whoever carries them out follows the session from here.
     pub models: crate::assistant::models::Door,
     /// What the person drew with the laser pointer and the assistant has not heard of. No part of the canvas either.
@@ -266,6 +268,7 @@ impl Hub {
             viewports: broadcast::channel(64).0,
             library,
             sight: Default::default(),
+            exports: Default::default(),
             models: Default::default(),
             marks: Default::default(),
             pictures: OnceLock::new(),

@@ -35,10 +35,12 @@ pub enum Kind {
     Shell,
     /// Messages to other agent sessions.
     Messages,
+    /// Pictures of this canvas for the person: a file in their downloads, or their clipboard.
+    Export,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages];
+    pub const ALL: [Kind; 6] = [Kind::Paint, Kind::Canvases, Kind::External, Kind::Shell, Kind::Messages, Kind::Export];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -47,6 +49,17 @@ impl Kind {
             Kind::External => "external",
             Kind::Shell => "shell",
             Kind::Messages => "messages",
+            Kind::Export => "export",
+        }
+    }
+
+    /// The level out of the box. Only painting is allowed without a word, and only a picture for the person is asked
+    /// about: it changes nothing on the canvas, and nothing reaches their clipboard or downloads without a yes.
+    fn unset(self) -> Decision {
+        match self {
+            Kind::Paint => Decision::Allow,
+            Kind::Export => Decision::Ask,
+            _ => Decision::Deny,
         }
     }
 
@@ -58,6 +71,7 @@ impl Kind {
             Kind::External => "Fetch from outside and the web",
             Kind::Shell => "Run commands and use files",
             Kind::Messages => "Message other sessions",
+            Kind::Export => "Save or copy pictures of this canvas",
         }
     }
 
@@ -85,11 +99,13 @@ pub enum Operation {
     ReadFile,
     WriteFile,
     Message,
+    /// Putting a picture of this canvas into the person's downloads or onto their clipboard.
+    Export,
 }
 
 impl Operation {
     #[allow(dead_code, reason = "for whoever lists them, such as the menu")]
-    pub const ALL: [Operation; 9] = [
+    pub const ALL: [Operation; 10] = [
         Operation::Look,
         Operation::Paint,
         Operation::ReadCanvas,
@@ -99,6 +115,7 @@ impl Operation {
         Operation::ReadFile,
         Operation::WriteFile,
         Operation::Message,
+        Operation::Export,
     ];
 
     /// The grant it takes. `None` is always allowed.
@@ -110,6 +127,7 @@ impl Operation {
             Operation::Fetch => Kind::External,
             Operation::Run | Operation::ReadFile | Operation::WriteFile => Kind::Shell,
             Operation::Message => Kind::Messages,
+            Operation::Export => Kind::Export,
         })
     }
 
@@ -131,6 +149,7 @@ impl Operation {
             Operation::ReadFile => ("read a file", "read the file"),
             Operation::WriteFile => ("write a file", "write the file"),
             Operation::Message => ("send a message to another session", "send a message to"),
+            Operation::Export => ("export a picture of the canvas", "put a picture of the canvas into"),
         };
         let resource = shown(resource);
         if resource.is_empty() { all.to_owned() } else { format!("{one} \u{201c}{resource}\u{201d}") }
@@ -191,7 +210,9 @@ struct Remembered {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Policy {
     version: u32,
-    /// By the name of the kind. One that is missing is denied, and one that is not known means nothing.
+    /// By the name of the kind. One that is missing is at its level out of the box, as in a file written before the
+    /// kind existed, except that nothing is allowed without a word by not being there: that is a no. One that is not
+    /// known means nothing.
     #[serde(deserialize_with = "once_each")]
     grants: BTreeMap<String, Decision>,
     #[serde(default)]
@@ -223,15 +244,18 @@ fn once_each<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Deci
 
 impl Default for Policy {
     fn default() -> Self {
-        let level = |kind| if kind == Kind::Paint { Decision::Allow } else { Decision::Deny };
-        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), level(kind))).collect();
+        let grants = Kind::ALL.into_iter().map(|kind| (kind.name().to_owned(), kind.unset())).collect();
         Self { version: 1, grants, remembered: vec![] }
     }
 }
 
 impl Policy {
     fn level(&self, kind: Kind) -> Decision {
-        self.grants.get(kind.name()).copied().unwrap_or(Decision::Deny)
+        let missing = || match kind.unset() {
+            Decision::Allow => Decision::Deny,
+            unset => unset,
+        };
+        self.grants.get(kind.name()).copied().unwrap_or_else(missing)
     }
 
     /// If there is a yes and a no for the same thing, it is a no, in whichever order they are.
@@ -823,6 +847,8 @@ mod tests {
         for operation in Operation::ALL {
             let expected = match operation {
                 Operation::Look | Operation::Paint => Decision::Allow,
+                // A picture for the person is asked about, and never made without a yes.
+                Operation::Export => Decision::Ask,
                 _ => Decision::Deny,
             };
             for resource in ["", "budget", "https://example.com/", "rm -rf /"] {
@@ -874,12 +900,40 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_that_a_file_from_before_it_existed_does_not_mention_is_at_its_level_out_of_the_box() {
+        let file = scratch("before-export");
+        let old = r#"{"version":1,"grants":{"paint":"allow","canvases":"ask","external":"deny","shell":"deny","messages":"deny"}}"#;
+        std::fs::write(&file, old).unwrap();
+        let (authority, _viewport) = authority_with(Some(file.clone()), PATIENCE);
+        // The file is read as it is, with nothing wrong with it, and what it says holds.
+        let greeting: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
+        assert_eq!(greeting["damaged"], Value::Null);
+        assert_eq!(authority.authorize(Operation::ReadCanvas, "budget"), Decision::Ask);
+        assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Deny);
+        // The new kind is asked about, not denied: its tool is offered, and the page shows that level.
+        assert_eq!(authority.authorize(Operation::Export, "the clipboard"), Decision::Ask);
+        assert!(authority.offers(Operation::Export));
+        assert_eq!(greeting["grants"]["export"], "ask");
+        authority.serves([Kind::Export]);
+        let line: Value = serde_json::from_str(&authority.greeting()[0]).unwrap();
+        assert_eq!(line["kinds"][0]["kind"], "export");
+        assert_eq!(line["kinds"][0]["level"], "ask");
+        // Setting it is kept beside what the file already said.
+        authority.set(Kind::Export, Decision::Deny);
+        assert_eq!(authority.authorize(Operation::Export, "the clipboard"), Decision::Deny);
+        let kept: Policy = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((kept.level(Kind::Export), kept.level(Kind::Canvases)), (Decision::Deny, Decision::Ask));
+    }
+
+    #[test]
     fn a_file_that_is_wrong_grants_nothing() {
-        // A level that is not known is a no, a kind that is missing is a no, and a kind that is not known means nothing.
+        // A level that is not known is a no, a kind that is missing is a no or at most a question, and a kind that is
+        // not known means nothing.
         let policy: Policy =
             serde_json::from_str(r#"{"version":1,"grants":{"canvases":"yes","everything":"allow"}}"#).unwrap();
         for operation in Operation::ALL.into_iter().filter(|operation| *operation != Operation::Look) {
-            assert_eq!(policy.authorize(operation, "x"), Decision::Deny, "{operation:?}");
+            let expected = if operation == Operation::Export { Decision::Ask } else { Decision::Deny };
+            assert_eq!(policy.authorize(operation, "x"), expected, "{operation:?}");
         }
         let files = [
             ("broken", "{"),

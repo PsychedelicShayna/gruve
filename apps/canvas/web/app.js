@@ -27,6 +27,7 @@ import { laser } from './laser.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
 import { home } from './home.js';
+import { selectionExport } from './selection-export.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -64,6 +65,7 @@ function connect() {
     // Words come back together with what they pointed at, unless the person is already saying something else.
     if (message.type === 'unsaid') takeBack(message);
     asking.hear(message, send);
+    selectionExport.hear(message);
     permissions.hear(message, send);
     talk.hear(message);
     numbers.hear(message);
@@ -122,8 +124,8 @@ const DO = {
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
   if (message.type === 'say' && home.said(message.text)) return 'here';
-  // Which canvas this is about, in case another one is opened before it arrives.
-  socket.send(JSON.stringify({ ...message, doc }));
+  // Which canvas this is about, in case another one is opened before it arrives. An answer to an order names its own.
+  socket.send(JSON.stringify({ doc, ...message }));
   return true;
 }
 /** Tells the server what is on the screen, whenever that has come to rest. */
@@ -415,5 +417,6 @@ models.start({ send, notice });
 
 addEventListener('resize', arrange);
 pictures.start({ notice });
+selectionExport.start({ send, notice, wake, tools, views: () => views });
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);
