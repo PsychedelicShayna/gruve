@@ -7,7 +7,7 @@
 .dock-button svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 /* The sheet is no window of its own: the picture stays, and so does the focus in the words. */
-#controls { position: fixed; left: 26px; bottom: 96px; width: min(560px, calc(100vw - 52px)); max-height: calc(100vh - 112px); display: flex; overflow: hidden; border-radius: 22px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }
+#controls { position: fixed; left: 26px; bottom: 96px; width: min(560px, calc(100vw - 52px)); max-height: calc(100vh - 112px); z-index: 30; display: flex; overflow: hidden; border-radius: 22px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px #0005; opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity .25s, transform .25s, visibility 0s .25s; }
 #controls.on { opacity: 1; visibility: visible; transform: none; transition: opacity .25s, transform .25s; }
 .controls-scroll { position: relative; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent; padding: 8px 10px; }
 
@@ -61,3 +61,11 @@
 .controls-chip:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink); }
 #controls :is(button, input):focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 #controls :is(button, input):disabled { opacity: .45; cursor: default; }
+
+/* What lies over the canvas is painted in the order in which Escape closes it: a higher layer lies on a lower one,
+   whatever came into the page last. The canvas carries the layer of its tools and stays where it is. A notice is
+   above all of them. */
+[data-layer="20"]:not(canvas) { z-index: 20 !important; }
+[data-layer="30"]:not(canvas) { z-index: 30 !important; }
+[data-layer="40"]:not(canvas) { z-index: 40 !important; }
+#notice { z-index: 50; }
