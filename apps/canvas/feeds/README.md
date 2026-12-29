@@ -165,4 +165,4 @@ channel, and arguments that cannot be meant end with 2 and a sentence in the log
 change something. A server that cannot be reached, closes, or says nothing for five minutes ends with 1, and the
 canvas starts the source again after a pause, with a gap on the page where messages may be missing. A nick that is in
 use ends with 1 as well: after a dropped connection the server holds the old one under that nick for some minutes. If
-somebody else has the nick, the log says so once a minute until you pick another.
+somebody else has the nick, the log goes on saying so, in the end once a minute, until you pick another.
