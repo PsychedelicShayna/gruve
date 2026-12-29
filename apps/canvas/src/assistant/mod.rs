@@ -241,8 +241,10 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             true
         }
         Action::Go(to) => {
-            if let Err(problem) = crate::navigation::go(hub, to) {
-                hub.tell(json!({"type": "problem", "text": problem}));
+            match crate::navigation::go(hub, to) {
+                // Home would hide where this led.
+                Ok(()) => hub.tell(json!({"type": "do", "what": "no-home"})),
+                Err(problem) => hub.tell(json!({"type": "problem", "text": problem})),
             }
             true
         }
