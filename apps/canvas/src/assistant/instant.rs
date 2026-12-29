@@ -16,6 +16,9 @@ pub enum Action {
     Library(crate::library::Ask),
     /// Goes back, forward, or to a surface by its number.
     Go(crate::navigation::Go),
+    /// groups (store): one of the two sentences about groups of canvases. The name they say is read when they are
+    /// carried out, and they act at once only where that experiment is on.
+    Groups(crate::groups::Ask),
 }
 
 pub fn find(text: &str) -> Option<Action> {
@@ -29,6 +32,10 @@ pub fn find(text: &str) -> Option<Action> {
     }
     if let Some(go) = crate::navigation::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
         return Some(Action::Go(go));
+    }
+    // groups (store): which group is meant is found where the hub is, in `at_once`.
+    if let Some(ask) = crate::groups::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
+        return Some(Action::Groups(ask));
     }
     Some(match words.join(" ").as_str() {
         "home" => Action::Viewport("home"),
