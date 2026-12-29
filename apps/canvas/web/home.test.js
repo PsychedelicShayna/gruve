@@ -4,7 +4,7 @@ import { expect, test } from 'bun:test';
 // What the modules use of a browser.
 globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
-const { chosen, hint, line, pressed, spoken, when } = await import('./home.js');
+const { chosen, hint, home, line, pressed, spoken, when } = await import('./home.js');
 const { framing } = await import('./preview.js');
 
 const at = (...date) => new Date(...date).getTime();
@@ -98,4 +98,32 @@ test('Home goes away when another canvas is opened, or the open one is gone on w
   expect(chosen({ doc: 'other', rev: 5 }, { ...page, unasked: false })).toBe(true);
   // The first picture a page gets chooses nothing.
   expect(chosen({ doc: 'main', rev: 1 }, { on: true, unasked: true })).toBe(false);
+});
+
+test('a list that arrives after Home was closed or another canvas came does not bring it back', async () => {
+  const element = () => ({ dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, append() {}, before() {}, setAttribute() {}, removeAttribute() {}, addEventListener() {}, replaceChildren() {} });
+  Object.assign(document, { createElement: element, getElementById: element, querySelectorAll: () => [] });
+  globalThis.addEventListener = () => {};
+  const waiting = [];
+  globalThis.fetch = () => new Promise(resolve => waiting.push(() => resolve({ ok: true, json: async () => ({ canvases: [], create: false, home: true }) })));
+  const arrive = async () => { waiting.shift()(); await new Promise(resolve => setTimeout(resolve)); };
+  // The list that is asked for at the start is still on its way when someone opens another canvas.
+  home.start({ notice() {} });
+  home.stage({ doc: 'b', rev: 1 });
+  home.stage({ doc: 'a', rev: 1 });
+  await arrive();
+  expect(home.on).toBe(false);
+  // Asked for and closed again before it came.
+  home.show();
+  home.hide();
+  await arrive();
+  expect(home.on).toBe(false);
+  home.show();
+  home.stage({ doc: 'b', rev: 1 });
+  await arrive();
+  expect(home.on).toBe(false);
+  home.show();
+  await arrive();
+  expect(home.on).toBe(true);
+  home.hide();
 });

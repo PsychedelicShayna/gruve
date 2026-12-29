@@ -70,6 +70,8 @@ const layers = () => [...document.querySelectorAll('[data-layer]')].filter(eleme
 let listed = { canvases: [], create: false };
 /** The canvas this page shows, and whether Home came up by itself and nobody has chosen yet. */
 let doc, rev, unasked = false;
+/** Counts what was asked of Home, so that a list which arrives after Home was closed does not bring it back. */
+let asked = 0;
 
 async function ask(path, method = 'GET', body) {
   const reply = await fetch(path, { method, body });
@@ -165,7 +167,8 @@ export const home = {
       const other = () => { if (home.on && layers().some(element => Number(element.dataset.layer) === LAYER)) home.hide(); };
       new MutationObserver(other).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-layer'] });
     }
-    ask('/canvases').then(list => { if (list.home) { unasked = true; home.show(list); } }).catch(() => {});
+    const first = asked;
+    ask('/canvases').then(list => { if (list.home && first === asked) { unasked = true; home.show(list); } }).catch(() => {});
   },
 
   /** "open three" while Home shows: the third of the list as it stands there. Returns whether the words were that. */
@@ -180,11 +183,15 @@ export const home = {
 
   /** Shows the canvases there are now. */
   async show(list) {
+    const mine = ++asked;
     try {
-      listed = list || await ask('/canvases');
+      list ||= await ask('/canvases');
     } catch (error) {
       return notice(error.message || 'The canvases could not be listed.', 7000);
     }
+    // Closed, or another canvas opened, while the list was on its way: it is not wanted any more.
+    if (mine !== asked) return;
+    listed = list;
     home.on = true;
     render();
     layer.dataset.layer = LAYER;
@@ -193,6 +200,7 @@ export const home = {
   },
 
   hide() {
+    asked++;
     home.on = false;
     layer?.classList.remove('on');
     layer?.removeAttribute('data-layer');
