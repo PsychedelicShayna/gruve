@@ -30,6 +30,7 @@ test('the words give way to their neighbours and are not sized against the windo
 });
 
 test('the room beside a button lets the pointer through to the canvas', () => {
+  expect(rule('#talk')).toContain('pointer-events: none');
   expect(rule('#composer')).not.toContain('pointer-events');
   expect(rule('#composer .side')).not.toContain('pointer-events');
   expect(rule('#composer .side > *')).toContain('pointer-events: auto');
