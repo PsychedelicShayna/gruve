@@ -146,5 +146,8 @@ mod tests {
         for kind in ALL.iter().flat_map(|m| m.kinds()) {
             assert!(guide.contains(&format!("- {}: {}", kind.name, kind.about)));
         }
+        // chats: what only a tool of the experiment writes is in no guide, with or without a feed.
+        let task = kanban::Kanban.kinds().iter().find(|kind| kind.name == "task").unwrap();
+        assert!(task.fields.iter().any(|field| field.name == "source") && !task.guide().contains("source"));
     }
 }

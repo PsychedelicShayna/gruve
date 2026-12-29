@@ -50,7 +50,8 @@ const KINDS: &[Kind] = &[
             Field::new("who", Type::Text),
             Field::new("due", Type::Text).about("in words, such as Friday"),
             // chats (tools): set by `chat_copy`, and painted as one quiet line under the text.
-            Field::new("source", Type::Text).about("whose words it was copied from, and when"),
+            // Whose words it was copied from, and when. Only `chat_copy` writes it, so no guide names it.
+            Field::new("source", Type::Text).unsaid(),
             Field::new("color", Type::Color),
             Field::new("at", Type::Place).about("above or below another task; at the end if left out"),
         ],
