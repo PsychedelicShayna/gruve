@@ -25,7 +25,7 @@ function pointedNodes(view) {
  */
 export function grip(view) {
   const nodes = pointedNodes(view);
-  if (view.pointed?.size !== 1 || nodes.length !== 1) return null;
+  if (nodes.length !== 1) return null;
   const [node] = nodes;
   if (node.part != null || view.handles?.[node.thing] !== 'size') return null;
   const [ax, ay, w, h] = node.area, [fx, fy, fw, fh] = view.frame, { x, y, zoom } = view.camera;
@@ -33,9 +33,13 @@ export function grip(view) {
   return { node, at: [(corner[0] - x) * zoom + fx + fw / 2 + RING, (corner[1] - y) * zoom + fy + fh / 2 + RING] };
 }
 
-const near = (view, [sx, sy]) => {
+/** On the thing itself only the dot that is drawn takes the grip, so that a small thing can still be clicked and moved. */
+const DOT = 12;
+
+const near = (view, [sx, sy], node) => {
   const found = view && grip(view);
-  return found && Math.hypot(sx - found.at[0], sy - found.at[1]) <= REACH ? found : null;
+  const reach = found && node?.key === found.node.key ? DOT : REACH;
+  return found && Math.hypot(sx - found.at[0], sy - found.at[1]) <= reach ? found : null;
 };
 
 /** Whether a drag that begins on this node takes more than the default tool would: a group, a column, or several things. */
@@ -53,8 +57,8 @@ export function handleTool(base, { send, views = () => [], cursor = () => {}, wa
   const carried = ({ view, node, grip: [gx, gy], with: others }, [x, y], live) =>
     send({ type: 'move', surface: view.id, id: node.thing, to: [x - gx, y - gy], live, with: others });
   /** The corner follows the pointer and the middle stays, so the thing is twice as wide as the pointer is far from it. */
-  const sized = ({ view, node, centre, slack }, [x, y], live) => {
-    const side = i => Math.max(LEAST, Math.round(2 * Math.abs([x, y][i] - slack[i] - centre[i])));
+  const sized = ({ view, node, centre, slack, least }, [x, y], live) => {
+    const side = i => Math.max(least[i], Math.round(2 * Math.abs([x, y][i] - slack[i] - centre[i])));
     return send({ type: 'size', surface: view.id, id: node.thing, size: [side(0), side(1)], live });
   };
   const act = (own, world, live) => (own.kind === 'size' ? sized : carried)(own, world, live);
@@ -64,13 +68,15 @@ export function handleTool(base, { send, views = () => [], cursor = () => {}, wa
       base.down?.(point, gesture);
       const { view, node, world, screen, button } = point;
       if (button !== 0) return;
-      const held = near(view, screen);
+      const held = near(view, screen, node);
       if (held) {
         const [ax, ay, w, h] = held.node.area, { at } = held.node;
         const centre = [at[0] + ax + w / 2, at[1] + ay + h / 2];
         // Where the press was beside the corner of the thing itself, so that the corner does not jump to the pointer.
         const slack = [world[0] - (at[0] + ax + w), world[1] - (at[1] + ay + h)];
-        gesture.data.own = { kind: 'size', view, node: held.node, centre, slack };
+        // A side that is already thinner than the least, such as a line of a plan, may stay as thin as it is.
+        const least = [w, h].map(side => Math.min(LEAST, Math.round(side)));
+        gesture.data.own = { kind: 'size', view, node: held.node, centre, slack, least };
       } else if (taken(view, node)) {
         const others = pointedNodes(view).filter(other => other.key !== node.key && other.thing && other.part == null);
         gesture.data.own = { kind: 'move', view, node, grip: [world[0] - node.at[0], world[1] - node.at[1]], with: [...new Set(others.map(other => other.thing))] };
@@ -90,6 +96,7 @@ export function handleTool(base, { send, views = () => [], cursor = () => {}, wa
       if (!own || (!gesture.moved && own.kind === 'move')) return base.up?.(point, gesture);
       if (gesture.moved) act(own, point.world, false);
       cursor('grabbing', false);
+      cursor('size', false);
     },
     cancel(point, gesture) {
       const { own } = gesture.data;
@@ -98,9 +105,10 @@ export function handleTool(base, { send, views = () => [], cursor = () => {}, wa
       const at = point?.world ?? own.at;
       if (gesture.moved && at) act(own, at, false);
       cursor('grabbing', false);
+      cursor('size', false);
     },
     hover(point) {
-      const held = Boolean(near(point.view, point.screen));
+      const held = Boolean(near(point.view, point.screen, point.node));
       cursor('size', held);
       if (held) return cursor('grab', false);
       base.hover?.(point);

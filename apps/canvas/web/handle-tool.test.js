@@ -173,3 +173,28 @@ test('the pointer shows what a drag would take', () => {
   one.tools.move(one.at(200, 40));
   expect([...one.cursors]).toEqual([]);
 });
+
+test('on the thing itself only the dot takes the grip, so a small thing can still be clicked and moved', () => {
+  const one = page('box');
+  // 17 px from the grip, but on the box: its body.
+  one.drag([655, 235], [675, 235]);
+  expect(one.sent.at(-1)).toEqual({ type: 'move', surface: 's', id: 'box', to: [620, 200], live: false });
+  one.sent.length = 0;
+  one.tools.down(one.at(655, 235));
+  one.tools.up(one.at(655, 235));
+  expect([one.sent, one.clicks]).toEqual([[], ['box']]);
+  // Beside the box the reach is as generous as before, and on the dot the grip wins also over the box.
+  one.drag([667 + REACH - 2, 247], [667 + REACH + 18, 247]);
+  expect(one.sent.at(-1).type).toBe('size');
+  one.drag([660, 240], [680, 240]);
+  expect(one.sent.at(-1).type).toBe('size');
+});
+
+test('a side that is thinner than the least stays as thin while the other is pulled', () => {
+  const one = page('box');
+  one.view.actors.get('box').node.area = [-60, -5, 120, 10];
+  one.drag([670, 212], [710, 212]);
+  expect(one.sent.at(-1)).toEqual({ type: 'size', surface: 's', id: 'box', size: [200, 10], live: false });
+  one.drag([670, 212], [710, 300]);
+  expect(one.sent.at(-1).size).toEqual([200, 186]);
+});
