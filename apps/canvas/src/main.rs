@@ -3,11 +3,16 @@
 mod assets;
 mod assistant;
 mod embed;
+mod feeds;
 mod geometry;
 mod hub;
+mod interact;
+mod laser;
 mod library;
+mod measure;
 mod modules;
 mod names;
+mod navigation;
 mod news;
 mod path;
 mod permissions;
@@ -45,11 +50,12 @@ usage: gruve-canvas [options]
   --no-assistant       start without one; the canvas can still be used by hand
   --model NAME         the assistant's model (default: the one NeoPi is set to)
   --thinking LEVEL     how long it may think before it answers (default low)
-  --grant KIND=LEVEL   what the assistant may do: allow, ask or deny for paint, canvases, external, shell and messages
-                       (default: it paints on this canvas and nothing else). Kept in
+  --grant KIND=LEVEL   what the assistant may do: allow, ask or deny for paint, canvases, external, shell, messages
+                       and pictures (default: it paints on this canvas and asks before it takes a picture of it). Kept in
                        $XDG_CONFIG_HOME/gruve/canvas-permissions.json, and nowhere with --no-file
   --voice ENGINE       say aloud what the assistant says: `phonon`, or a program and its arguments, or `off`
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
+  --feed NAME=PROGRAM  an experiment: show the messages that PROGRAM prints as the feed NAME (feeds/README.md)
 
 The page's settings show all of these. What is changed there for the next start is kept in
 $XDG_CONFIG_HOME/gruve/canvas-settings.json, and an option given here comes before it for this run.
@@ -116,6 +122,15 @@ fn default_file() -> Option<PathBuf> {
     Some(data_dir()?.join("gruve/canvas.json"))
 }
 
+/// chats (store): a canvas with feeds can come to hold what a version without them cannot open, so it keeps away from
+/// the everyday file unless a file was named. It counts as given, so the settings show where the canvas really is.
+/// The file has a folder of its own, because the other documents of a canvas are kept beside its file: so Home offers
+/// none of the everyday ones here, and no chat can come to be painted on them.
+fn keep_apart(given: &mut Values) {
+    let file = data_dir().map(|data| data.join("gruve/feeds/canvas.json"));
+    given.entry("file").or_insert_with(|| json!(file));
+}
+
 /// Where programs keep their data for this person.
 fn data_dir() -> Option<PathBuf> {
     let set = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
@@ -130,12 +145,16 @@ fn config_dir() -> Option<PathBuf> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // chats (store): a feed is no setting. It is given when the canvas starts, and is neither shown nor kept.
+    let (sources, mut args) = feeds::arguments(std::env::args().skip(1))?;
     let grants = grants(&mut args)?;
-    let Some(given) = options(args.into_iter())? else {
+    let Some(mut given) = options(args.into_iter())? else {
         print!("{USAGE}");
         return Ok(());
     };
+    if !sources.is_empty() {
+        keep_apart(&mut given);
+    }
     let path = |value: Value| value.as_str().map(PathBuf::from);
     // Where the canvas is kept is known before any setting is read: with `--no-file` not even those are.
     let file = given.get("file").map_or_else(default_file, |file| path(file.clone()));
@@ -170,7 +189,8 @@ async fn main() -> anyhow::Result<()> {
     };
     // Only now, because these are kept: a canvas that could not start must not have changed what is allowed.
     grants.into_iter().for_each(|(kind, level)| authority.set(kind, level));
-    let instructions = assistant::instructions();
+    feeds::start(&hub, sources); // chats (store)
+    let instructions = assistant::instructions() + &assistant::chat_tools::guide(&hub.feeds()); // chats (tools)
     let launch = path(settings.get("assistant")).map(|program| Launch {
         program,
         model: settings.get("model").as_str().map(str::to_owned),
@@ -181,12 +201,23 @@ async fn main() -> anyhow::Result<()> {
     let voice = voice_command(&settings, &given)?.map(|command| Arc::new(Voice::start(hub.clone(), command)));
     let assistant =
         launch.map(|launch| Assistant::start(hub.clone(), voice.clone(), authority.clone(), settings.clone(), launch));
+    assistant::models::start(hub.clone(), settings.clone(), assistant.clone());
     let web = path(settings.get("web"));
     let pages = server::Pages::default();
     let app = Arc::new(server::App { hub, assistant, voice, authority, web, settings, pages });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);
+    // chats: ending by a signal goes the same way as ctrl-c, so that the programs of the feeds end with the canvas.
     let stop = async {
-        let _ = tokio::signal::ctrl_c().await;
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut ended), Ok(mut hung)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = ended.recv() => {}
+            _ = hung.recv() => {}
+        }
     };
     // Open viewports keep their connection forever, so stop without waiting for them.
     tokio::select! {
@@ -211,6 +242,34 @@ mod tests {
         assert!(options(std::iter::empty()).unwrap().unwrap().is_empty());
         assert!(options(["--port".to_owned(), "many".to_owned()].into_iter()).is_err());
         assert!(options(["--help".to_owned()].into_iter()).unwrap().is_none());
+    }
+
+    /// chats (store): the experiment is off unless a feed is named, and then the everyday canvas is not the default.
+    #[test]
+    fn a_feed_keeps_the_canvas_away_from_the_everyday_file() {
+        let args = ["--feed", "team=bun played.js day.jsonl", "--port", "9100"];
+        let (sources, rest) = feeds::arguments(args.into_iter().map(str::to_owned)).unwrap();
+        assert_eq!(
+            (sources[0].name.as_str(), rest.as_slice()),
+            ("team", &["--port".to_owned(), "9100".to_owned()][..])
+        );
+        // A feed is no setting: what is left is all that the settings come to know.
+        let mut given = options(rest.into_iter()).unwrap().unwrap();
+        assert_eq!(Value::Object(given.clone()), json!({"port": 9100}));
+        keep_apart(&mut given);
+        assert_eq!(given["file"], json!(data_dir().map(|data| data.join("gruve/feeds/canvas.json"))));
+        assert_ne!(given["file"], json!(default_file().expect("a home")));
+        // A file that was asked for, or none, is left alone.
+        for mut asked in [
+            Values::from_iter([("file".to_owned(), json!("elsewhere.json"))]),
+            Values::from_iter([("file".to_owned(), Value::Null)]),
+        ] {
+            let before = asked.clone();
+            keep_apart(&mut asked);
+            assert_eq!(asked, before);
+        }
+        assert!(feeds::arguments(["--feed".to_owned()].into_iter()).is_err());
+        assert!(feeds::arguments(["--feed".to_owned(), "team".to_owned()].into_iter()).is_err());
     }
 
     #[test]

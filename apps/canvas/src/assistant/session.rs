@@ -51,6 +51,8 @@ pub struct Session {
     pub model: Option<Model>,
     /// How long that may think: `off`, `low` and so on.
     pub thinking: Option<String>,
+    /// Its fast mode is on, which serves a model faster that has no faster one of its own name.
+    pub fast: bool,
     /// The levels of thinking this model can be set to.
     pub levels: Vec<String>,
     /// The models that could be chosen, as the account allows.
@@ -106,6 +108,7 @@ impl Session {
                 let text = |field: &str| data[field].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
                 (self.id, self.file) = (text("sessionId"), text("sessionFile"));
                 self.usage = Usage::read(&data["contextUsage"]);
+                self.fast = data["fastModeActive"] == true;
             }
             LEVELS => {
                 let levels = data["levels"].as_array().into_iter().flatten();
@@ -120,7 +123,7 @@ impl Session {
     /// the change. The models stay, because nothing that is set changes them.
     pub fn doubt(&mut self, command: &str) {
         match command {
-            STATE => (self.model, self.thinking) = (None, None),
+            STATE => (self.model, self.thinking, self.fast) = (None, None, false),
             LEVELS => self.levels.clear(),
             _ => {}
         }

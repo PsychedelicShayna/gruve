@@ -4,7 +4,7 @@ const RATE = 24000;
 const PAUSE = 0.32;
 const LEAD = 0.15;
 
-let context, out, meter, levels;
+let context, out, meter, levels, gate;
 let sentences = [], cursor = 0;
 /** Letters per second, learned from every finished sentence. */
 let pace = 17;
@@ -32,7 +32,11 @@ function open() {
     context = new AudioContext({ sampleRate: RATE });
     meter = Object.assign(context.createAnalyser(), { fftSize: 512, smoothingTimeConstant: 0 });
     levels = new Float32Array(meter.fftSize);
-    meter.connect(context.destination);
+    // The meter stands before the gate: a muted voice still moves, and its words keep their time.
+    gate = context.createGain();
+    gate.gain.value = voice.muted ? 0 : 1;
+    meter.connect(gate);
+    gate.connect(context.destination);
     renew();
   }
   if (context.state === 'suspended' && !asked) context.resume();
@@ -61,6 +65,21 @@ export const voice = {
     for (const name of ['keydown', 'pointerdown']) addEventListener(name, open, { capture: true });
   },
 
+  /** The person does not want to hear it in this window. It goes on speaking all the same, only nobody hears it. */
+  muted: false,
+
+  mute(on) {
+    this.muted = on;
+    gate?.gain.setTargetAtTime(on ? 0 : 1, context.currentTime, 0.015);
+  },
+
+  /** Whether the server has a voice at all. `changed()` when that is no longer as it was. */
+  get there() {
+    return there;
+  },
+
+  changed() {},
+
   turn(on) {
     this.off = !on;
     localStorage.setItem('voice', on ? 'on' : 'off');
@@ -68,7 +87,7 @@ export const voice = {
   },
 
   hear({ is, line, from, to, goes }) {
-    if (is === 'there') { this.lost(); there = true; }
+    if (is === 'there') { this.lost(); there = true; this.changed(); }
     if (is === 'hush') return this.hush();
     if (is === 'answer') return this.answered(goes);
     if (is === 'silent') coming = false;
@@ -78,7 +97,8 @@ export const voice = {
       if (!context) open();
       // Sound that waits for permission would come out much later, when nobody expects it.
       const silent = context.state !== 'running' && !asked;
-      if (silent) handlers.blocked();
+      // Whoever has muted it expects no sound, and needs no advice on how to get some.
+      if (silent && !this.muted) handlers.blocked();
       sentences.push({ line, from, to, silent, start: null, loud: 0, pieces: [], length: 0, sound: 0, said: 0, whole: false });
     }
     if (is === 'ends' && sentences.length) {
@@ -140,7 +160,9 @@ export const voice = {
 
   /** The server is gone, and with it all that it was going to say or answer. */
   lost() {
+    const was = there;
     [there, asked, stopped] = [false, 0, 0];
+    if (was) this.changed();
     this.hush();
     context?.resume();
   },

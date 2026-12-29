@@ -263,6 +263,12 @@ impl Settings {
         self.state().running.get(key).cloned().unwrap_or_default()
     }
 
+    /// What the next start uses if its command line does not say otherwise: what is saved, or else the default.
+    pub fn next(&self, key: &str) -> Value {
+        let saved = self.state().saved.get(key).cloned();
+        saved.or_else(|| Some((self.spec(key)?.default)())).unwrap_or_default()
+    }
+
     /// The running values, and every change of one that applies live.
     #[allow(dead_code, reason = "for the parts whose settings change while the canvas runs")]
     pub fn watch(&self) -> watch::Receiver<Arc<Values>> {

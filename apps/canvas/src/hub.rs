@@ -6,6 +6,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 use anyhow::{Context, anyhow};
 use serde_json::{Map, Value, json};
@@ -14,9 +15,12 @@ use tokio::sync::broadcast;
 use crate::assets::{self, Assets};
 use crate::assistant::Session;
 use crate::embed;
+use crate::feeds::Feeds;
+use crate::interact;
 use crate::library::{self, Library, Opened};
-use crate::modules::Gesture;
+use crate::modules::{self, Gesture};
 use crate::names::Names;
+use crate::navigation::Trail;
 use crate::news;
 use crate::stage::{Applied, Stage};
 
@@ -30,6 +34,12 @@ pub struct Hub {
     library: Arc<Library>,
     /// What the pages show of the canvas. It is no part of it, so it is neither saved nor undone.
     pub sight: crate::viewport::Sight,
+    /// The pictures of chosen things that windows are making.
+    pub exports: crate::assistant::export::Exports,
+    /// Where wishes for another model go in. Whoever carries them out follows the session from here.
+    pub models: crate::assistant::models::Door,
+    /// What the person drew with the laser pointer and the assistant has not heard of. No part of the canvas either.
+    pub marks: crate::laser::Marks,
     /// Where pictures are kept, once someone said so. They follow the document that is open.
     pictures: OnceLock<&'static Assets>,
 }
@@ -84,6 +94,10 @@ struct State {
     talking: bool,
     /// What the assistant told about its session.
     session: Session,
+    /// The places the person was at, over all documents, to go back to.
+    trail: Trail,
+    /// chats (store): what the sources printed. Shown, and neither saved nor part of the history. Empty without `--feed`.
+    feeds: Arc<Feeds>,
 }
 
 /// What drags one thing, from the moment a pointer takes it until it is released. It is over early if someone undoes the
@@ -104,8 +118,8 @@ struct Drag {
     hand: Hand,
     /// Each step starts from here again, so that many small ones end where a big one does.
     from: Stage,
-    /// Its thing had been moved by hand before.
-    again: bool,
+    /// Those of its things that had been moved by hand before.
+    again: Vec<(String, String)>,
 }
 
 /// A call that the assistant writes, as far as it is known. Every edit names its surface.
@@ -167,8 +181,14 @@ impl State {
                 names.insert(thing.id.clone(), stage.surface(source).map_or("", embed::title).into());
                 embeds.insert(thing.id.clone(), source.into());
             }
-            let scene = embed::scene(stage, s);
-            json!({"id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds})
+            // chats (module): a chat is painted with the store in hand; it holds one feed and no embed.
+            let scene =
+                if s.module == modules::chat::NAME { modules::paint(s, &self.feeds) } else { embed::scene(stage, s) };
+            let handles = interact::handles(s);
+            json!({
+                "id": s.id, "module": s.module, "title": s.title, "scene": scene, "names": names, "embeds": embeds,
+                "handles": handles,
+            })
         });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
@@ -179,6 +199,7 @@ impl State {
             "live": self.dragging.is_some(),
             "shown": shown.collect::<Vec<_>>(),
             "surfaces": all.collect::<Vec<_>>(),
+            "trail": self.trail.told_over(&self.doc, &self.stage, stage),
         })
         .to_string()
         .into()
@@ -210,6 +231,7 @@ impl State {
     /// another surface since the assistant began to write them.
     fn imagine(&self, stage: &Stage, call: u64, edits: &[Value]) -> Result<Applied, String> {
         let mut applied = stage.apply_after(&self.names, &self.names.complete(stage, call, edits))?;
+        modules::chat::admit(&self.feeds, stage, &applied.stage)?; // chats (module)
         if call <= self.turned {
             let still_there = |id: &&String| applied.stage.surface(id).is_some();
             let chosen = self.turned_to.as_ref().filter(|ids| ids.iter().all(|id| still_there(&id)));
@@ -251,12 +273,18 @@ impl Hub {
 
     /// Begins with a document of `library` that was prepared completely.
     pub fn with(library: Arc<Library>, opened: Opened) -> Self {
-        let state = Mutex::new(State { mood: "away", ..State::of(opened) });
+        let mut state = State { mood: "away", ..State::of(opened) };
+        // Where the person begins is the first place they can come back to.
+        state.trail.saw(&state.doc, &state.stage, Instant::now());
+        let state = Mutex::new(state);
         Self {
             state,
             viewports: broadcast::channel(64).0,
             library,
             sight: Default::default(),
+            exports: Default::default(),
+            models: Default::default(),
+            marks: Default::default(),
             pictures: OnceLock::new(),
         }
     }
@@ -308,13 +336,22 @@ impl Hub {
             opened: Some(title),
             // The assistant is the same one, whatever it looks at.
             session: old.session,
+            // The way back leads to the document that is put away.
+            trail: old.trail,
+            // chats (store): the sources go on, whatever document is open. Their pages were of the surfaces that are
+            // put away, and a surface of the next document may have the name of one of them.
+            feeds: old.feeds,
             ..State::of(opened)
         };
         // Its pictures are beside its own file. What the pages showed of the other document says nothing about this one.
         if let Some(pictures) = self.pictures.get() {
             pictures.turn_to(state.file.as_deref().map(assets::folder_of));
         }
+        self.sight.put_away();
         self.sight.forget();
+        state.feeds.put_away(); // chats (store)
+        // What was drawn with the laser pointer was drawn on the canvas that is put away, and is gone with it.
+        crate::laser::wipe(self);
         self.tell_stage(&mut state);
         Ok(())
     }
@@ -322,6 +359,8 @@ impl Hub {
     /// Sends the picture to every viewport, with a number that no earlier one had.
     fn tell_stage(&self, state: &mut State) {
         state.rev += 1;
+        // Every change of what is kept in view comes by here, whoever made it. A draft is not kept.
+        state.trail.saw(&state.doc, &state.stage, Instant::now());
         // Nobody watching is fine.
         let _ = self.viewports.send(state.message());
     }
@@ -358,6 +397,18 @@ impl Hub {
         self.state().said.iter().map(|(_, message)| message.clone()).collect()
     }
 
+    /// chats (store): the feeds of this canvas.
+    pub fn feeds(&self) -> Arc<Feeds> {
+        self.state().feeds.clone()
+    }
+
+    /// chats (store): paints again for every viewport, because a feed has something new to show. Nothing on the canvas
+    /// has changed, so nothing is saved and nothing becomes a step in the history or news for the assistant.
+    pub fn refresh(&self) {
+        let state = self.state();
+        let _ = self.viewports.send(state.message());
+    }
+
     /// Sends something that is not part of the canvas to every viewport.
     pub fn tell(&self, message: Value) {
         let _ = self.viewports.send(message.to_string().into());
@@ -378,6 +429,7 @@ impl Hub {
 
     pub fn learn(&self, change: impl FnOnce(&mut Session)) {
         change(&mut self.state().session);
+        self.models.changed();
     }
 
     pub fn set_mood(&self, mood: &'static str) {
@@ -387,6 +439,22 @@ impl Hub {
 
     pub fn stage(&self) -> Stage {
         self.state().stage.clone()
+    }
+
+    /// The stage and which opening of a document it is of, read at once: whoever reads them one after the other can get
+    /// the count of one canvas and the stage of the next.
+    pub fn stage_at(&self) -> (u64, Stage) {
+        let state = self.state();
+        (state.turn, state.stage.clone())
+    }
+
+    /// What a page says it shows of a surface of the document `doc`. A report that was on its way when another document
+    /// was opened says nothing about this one, so it is dropped. A page that names none means the open one.
+    pub fn sees(&self, page: &crate::assistant::Page, doc: Option<&str>, report: crate::viewport::Report) {
+        let state = self.state();
+        if doc.is_none_or(|doc| doc == state.doc) {
+            self.sight.keep(page, report);
+        }
     }
 
     /// What the person sees: the stage with the edits that are still being written.
@@ -493,6 +561,13 @@ impl Hub {
 
     /// For an assistant that has seen nothing yet, or may have missed something.
     pub fn forget_known(&self) {
+        self.marks.forget().into_iter().for_each(|again| self.tell(again));
+        self.describe_anew();
+    }
+
+    /// For an assistant that wants everything in view described and has missed nothing: a stroke of the laser pointer
+    /// is something that happened, and it stays told.
+    pub fn describe_anew(&self) {
         self.sight.forget();
         self.state().known = None;
     }
@@ -549,10 +624,23 @@ impl Hub {
         }
     }
 
+    /// chats (tools): applies a batch that answers words said to the opening `turn` of a document, from `Hub::turn`,
+    /// and nothing if another document was opened since. `Err(None)` then.
+    pub fn edit_for(&self, turn: u64, edits: &[Value]) -> Result<String, Option<String>> {
+        let state = &mut *self.state();
+        if state.turn != turn {
+            return Err(None);
+        }
+        let applied = state.stage.apply_after(&state.names, edits).map_err(Some)?;
+        modules::chat::admit(&state.feeds, &state.stage, &applied.stage).map_err(Some)?;
+        Ok(self.apply(state, applied))
+    }
+
     /// Applies a batch from anyone else.
     pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
         let state = &mut *self.state();
         let applied = state.stage.apply_after(&state.names, edits)?;
+        modules::chat::admit(&state.feeds, &state.stage, &applied.stage)?; // chats (module)
         Ok(self.apply(state, applied))
     }
 
@@ -573,6 +661,17 @@ impl Hub {
         let added: Vec<_> = applied.added.iter().map(name).collect();
         let done = if added.is_empty() { "Done.".into() } else { format!("Done. New: {}.", added.join(", ")) };
         saved.map_or_else(|problem| format!("{done} {problem}"), |()| done.clone())
+    }
+
+    /// Lets the trail be read or stepped along, with the document and the stage that are open.
+    pub fn trail<T>(&self, with: impl FnOnce(&mut Trail, &str, &Stage) -> T) -> T {
+        let state = &mut *self.state();
+        with(&mut state.trail, &state.doc, &state.stage)
+    }
+
+    /// Tells the viewports again, after the trail changed without the view.
+    pub fn retell(&self) {
+        self.tell_stage(&mut self.state());
     }
 
     /// Puts surfaces in view. Looking around is not a change, so it leaves undo and redo alone.
@@ -597,6 +696,19 @@ impl Hub {
 
     /// Applies what a person did with a pointer. While `live`, later steps replace earlier ones in the same undo step.
     pub fn gesture(&self, hand: &Hand, surface: &str, id: &str, gesture: Gesture, live: bool) -> Result<(), String> {
+        self.gesture_with(hand, surface, id, &[], gesture, live)
+    }
+
+    /// The same, for a move that takes the things in `with` along.
+    pub fn gesture_with(
+        &self,
+        hand: &Hand,
+        surface: &str,
+        id: &str,
+        with: &[String],
+        gesture: Gesture,
+        live: bool,
+    ) -> Result<(), String> {
         let mut state = self.state();
         if hand.over.load(Relaxed) {
             return Ok(());
@@ -607,11 +719,15 @@ impl Hub {
             let _ = self.publish(&mut state);
         }
         state.hand = Some(hand.clone());
-        let held = (surface.to_owned(), id.to_owned());
-        let (from, again) =
-            goes_on.map_or_else(|| (state.stage.clone(), state.held.contains(&held)), |drag| (drag.from, drag.again));
+        let (from, again) = goes_on.map_or_else(|| (state.stage.clone(), None), |drag| (drag.from, Some(drag.again)));
+        // Only what really goes along was moved by hand.
+        let along = from.surface(surface).map(|target| interact::along(target, id, with)).unwrap_or_default();
+        let held: Vec<(String, String)> =
+            [id].into_iter().chain(along).map(|id| (surface.to_owned(), id.to_owned())).collect();
+        let again =
+            again.unwrap_or_else(|| held.iter().filter(|one| state.held.contains(one)).cloned().collect::<Vec<_>>());
         let edits = from.surface(surface).ok_or_else(|| "that surface is gone".to_owned()).map(|target| {
-            let mut edits = target.module().gesture(target, id, gesture);
+            let mut edits = interact::edits(target, id, with, gesture);
             edits.iter_mut().for_each(|edit| edit["surface"] = json!(surface));
             edits
         });
@@ -622,9 +738,10 @@ impl Hub {
                 state.names.keep(&applied);
                 state.stage = applied.stage;
                 // Put back to where it was, it has not been moved, whatever moves around it later.
-                state.held.retain(|other| again || *other != held);
-                if !state.held.contains(&held) && !state.stage.looks_like(&from) {
-                    state.held.push(held);
+                state.held.retain(|other| again.contains(other) || !held.contains(other));
+                if !state.stage.looks_like(&from) {
+                    let new: Vec<_> = held.into_iter().filter(|one| !state.held.contains(one)).collect();
+                    state.held.extend(new);
                 }
             }
             Ok(())
@@ -1419,6 +1536,14 @@ mod tests {
     }
 
     #[test]
+    fn another_canvas_is_looked_at_by_the_model_that_was_running() {
+        let hub = hub();
+        hub.learn(|session| session.thinking = Some("high".into()));
+        hub.switch(another("Other")).unwrap();
+        assert_eq!(hub.session().thinking.as_deref(), Some("high"));
+    }
+
+    #[test]
     fn what_answers_words_for_another_canvas_is_not_painted_on_this_one() {
         let hub = hub();
         let said_to = |turn: u64, edits: &[Value]| Written { turn, ..written(hub.begin(), edits) };
@@ -1569,5 +1694,44 @@ mod tests {
         assert!(Hub::open(Some(path.clone())).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn several_things_moved_together_are_one_undo_step_and_all_were_held() {
+        let hub = hub();
+        hub.edit(&[note("s", "b"), note("s", "c"), note("s", "d")]).unwrap();
+        let at = |id: &str| hub.stage().current().unwrap().thing(id).unwrap().pos.unwrap();
+        let start = ["a", "b", "c", "d"].map(at);
+        // A name that means nothing here goes along with nothing, and was not held.
+        let (hand, with) = (Hand::default(), ["b".to_owned(), "nobody".to_owned(), "c".to_owned()]);
+        for step in 1..=4 {
+            let to = [start[0][0] + step as f32 * 25.0, start[0][1]];
+            hub.gesture_with(&hand, "s", "a", &with, Gesture::Move(to), step < 4).unwrap();
+        }
+        let now = ["a", "b", "c", "d"].map(at);
+        for i in 0..3 {
+            assert_eq!(now[i], [start[i][0] + 100.0, start[i][1]]);
+        }
+        assert_eq!(now[3], start[3]);
+        let held: Vec<String> = hub.state().held.iter().map(|(_, id)| id.clone()).collect();
+        assert_eq!(held, ["a", "b", "c"]);
+        assert!(hub.step(true));
+        assert_eq!(["a", "b", "c", "d"].map(at), start);
+    }
+
+    #[test]
+    fn a_whole_resize_is_one_undo_step_and_the_page_learns_what_has_a_handle() {
+        let hub = Hub::open(None).unwrap();
+        let open = json!({"op": "open", "surface": "s", "module": "sketch"});
+        hub.edit(&[open, json!({"kind": "box", "id": "a", "at": [0, 0], "size": [100, 80]})]).unwrap();
+        assert!(hub.watch().0[0].contains(r#""handles":{"a":"size"}"#));
+        let size = || hub.stage().current().unwrap().thing("a").unwrap().props["size"].clone();
+        let hand = Hand::default();
+        for wide in [120.0, 160.0, 200.0] {
+            hub.gesture(&hand, "s", "a", Gesture::Resize([wide, 90.0]), wide < 200.0).unwrap();
+        }
+        assert_eq!(size(), json!([200.0, 90.0]));
+        assert!(hub.step(true));
+        assert_eq!(size(), json!([100, 80]));
     }
 }

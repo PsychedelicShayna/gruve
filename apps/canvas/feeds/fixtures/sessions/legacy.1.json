@@ -1,0 +1,37 @@
+{
+ "version": 1,
+ "session": {
+  "path": "/sessions/budget.jsonl",
+  "id": "0a1b2c3d",
+  "cwd": "/work",
+  "title": "Budget"
+ },
+ "messages": [
+  {
+   "role": "user",
+   "text": "Status?",
+   "timestamp": null
+  },
+  {
+   "role": "assistant",
+   "text": "Confirm",
+   "timestamp": null
+  },
+  {
+   "role": "user",
+   "text": "Again?",
+   "timestamp": "not a time"
+  },
+  {
+   "role": "assistant",
+   "text": "Confirm",
+   "timestamp": "not a time"
+  },
+  {
+   "role": "assistant",
+   "text": "Budget is open",
+   "timestamp": "2026-01-27T08:20:00.000Z"
+  }
+ ],
+ "truncated": false
+}
