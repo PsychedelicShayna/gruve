@@ -58,7 +58,9 @@ setTheme('dark');
 let sent = [], escaped = [];
 voice.start({ began: () => talk.wake(), blocked() {}, hushed: () => talk.hushed() });
 let edits = 0, spoken = '';
-talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => text === 'open two' ? 'here' : sent.push(text), escape: busy => escaped.push(busy) });
+/** What the composer told about the fuse: `['armed', text, ms]` and `['snuffed', by]`. */
+const fuses = [];
+talk.start({ changed() {}, resized() {}, spoken: ({ text, to }) => { spoken = text.slice(0, to); }, edited: () => edits++, say: text => text === 'open two' ? 'here' : sent.push(text), escape: busy => escaped.push(busy), armed: (...told) => fuses.push(['armed', ...told]), snuffed: by => fuses.push(['snuffed', by]) });
 const words = $('words');
 
 /** Lets time pass, with timers and pictures. */
@@ -135,6 +137,37 @@ test('dictated words wait for a gesture to end, however long it takes', () => {
   talk.gesture(false);
   pass(3000);
   expect(sent).toEqual(['What is this and that']);
+});
+
+test('whoever asks hears when dictated words begin to wait and what stops that', () => {
+  const told = () => fuses.splice(0);
+  told();
+  type('Move this ');
+  expect(told()).toEqual([['armed', 'Move this', 620]]);
+  // More dictated words stop the wait and begin it again.
+  pass(200);
+  type('over there ');
+  expect(told()).toEqual([['snuffed', 'edit'], ['armed', 'Move this over there', 740]]);
+  // A gesture stops it, and it begins again when the gesture is over.
+  talk.gesture(true);
+  expect(told()).toEqual([['snuffed', 'gesture']]);
+  talk.gesture(false);
+  expect(told()).toEqual([['armed', 'Move this over there', 740]]);
+  // So do a key, Tab, and whatever holds the words back. Each is told once, and nothing when no fuse burns.
+  for (const [stop, by] of [[() => words.tell('keydown', { key: 'ArrowLeft' }), 'key'], [() => words.tell('keydown', { key: 'Tab' }), 'tab'], [() => talk.hold(), 'key'], [() => talk.wait(), 'tab']]) {
+    stop();
+    expect(told()).toEqual([['snuffed', by]]);
+    stop();
+    expect(told()).toEqual([]);
+    type('now ');
+    told();
+  }
+  // Enter sends the words as they are, which stops nothing. Neither does a fuse that burns down.
+  words.tell('keydown', { key: 'Enter' });
+  expect([told(), sent.length]).toEqual([[], 1]);
+  type('And this ');
+  pass(2000);
+  expect([told(), sent.length]).toEqual([[['armed', 'And this', 620]], 2]);
 });
 
 test('words light up when they are heard, not when they are written', () => {
