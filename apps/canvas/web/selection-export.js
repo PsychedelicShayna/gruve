@@ -100,6 +100,8 @@ async function picture(order) {
   const view = on.views().get(order.surface), scene = asTurned(shown.scene, view);
   const keys = nodeKeys(shown, order.keys);
   let options = { keys };
+  // A frame is a flat rectangle. A picture in some other shape than the one asked for would be no answer.
+  if (scene.space && order.frame) throw new Error('A scene in space has no flat picture to frame. Ask without a proportion or a margin.');
   // A scene in space has no flat size: its own renderer frames what is left of it.
   if (!scene.space) {
     const [, , w, h] = on.plan(scene, { keys }).crop, { width, padding } = sizeFor(w, h);
@@ -256,11 +258,13 @@ export const selectionExport = {
       on.notice(`Saved ${made.name}`, 2500);
       return;
     }
+    // Its turn is taken before the copy, like that of an order: a later picture that already waits is not replaced.
+    const turn = ++turns;
     try {
       await on.copy(made.blob);
       on.notice('Copied as a picture', 2500);
     } catch {
-      offer({ ...made, turn: ++turns });
+      if (!(ready?.turn > turn)) offer({ ...made, turn });
     }
   },
 
