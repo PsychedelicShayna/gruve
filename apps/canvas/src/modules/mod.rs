@@ -87,6 +87,11 @@ pub trait Module: Sync {
         to.map(|to| self.gesture(surface, id, Gesture::Move(to))).unwrap_or_default()
     }
 
+    /// The edits that move several things by this much; the first is the one that is dragged.
+    fn carry_all(&self, surface: &Surface, ids: &[&str], by: [f32; 2]) -> Vec<Value> {
+        ids.iter().flat_map(|id| self.carry(surface, id, by)).collect()
+    }
+
     /// Whether two things can be moved in one go. Where a place means an order, only things of one kind can.
     fn together(&self, _surface: &Surface, _id: &str, _other: &str) -> bool {
         true

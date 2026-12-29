@@ -171,8 +171,20 @@ impl Module for Kanban {
                     .into_iter()
                     .collect()
             }
-            // Columns are in the order of their middles, and a column is held by its corner.
-            Some("column") => vec![json!({"op": "set", "id": id, "at": [to[0] + WIDTH / 2.0, 0.0]})],
+            Some("column") => put_columns(surface, &[id], to[0]),
+            _ => vec![],
+        }
+    }
+
+    /// Several columns or tasks stay one run, in the order they had, and go where the one that is dragged is dropped.
+    fn carry_all(&self, surface: &Surface, ids: &[&str], by: [f32; 2]) -> Vec<Value> {
+        let Some(to) = ids.first().and_then(|id| self.anchor(surface, id)).map(|at| [at[0] + by[0], at[1] + by[1]])
+        else {
+            return vec![];
+        };
+        match surface.thing(ids[0]).map(|t| t.kind.as_str()) {
+            Some("column") => put_columns(surface, ids, to[0]),
+            Some("task") => put_tasks(surface, ids, to[0], by[1]),
             _ => vec![],
         }
     }
@@ -192,6 +204,54 @@ impl Module for Kanban {
     fn handle(&self, _surface: &Surface, thing: &Thing) -> Option<&'static str> {
         (thing.kind == "column").then_some("move")
     }
+}
+
+/// `count` places in a row between two others, or beside the one that is there.
+fn between(low: Option<f32>, high: Option<f32>, count: usize) -> impl Iterator<Item = f32> {
+    let pitch = WIDTH + COLUMN_GAP;
+    let (low, high) = match (low, high) {
+        (Some(low), Some(high)) => (low, high),
+        (Some(low), None) => (low, low + pitch),
+        (None, high) => (high.unwrap_or(pitch) - pitch, high.unwrap_or(pitch)),
+    };
+    (1..=count).map(move |i| low + (high - low) * i as f32 / (count + 1) as f32)
+}
+
+/// The edits that put columns, the dragged one first, where its left edge is dropped at `x`: it takes the slot that is
+/// nearest, so half a column of way is enough, and the others that go along stay beside it in their order.
+fn put_columns(surface: &Surface, ids: &[&str], x: f32) -> Vec<Value> {
+    let mut columns: Vec<(&Thing, f32)> =
+        surface.things.iter().filter(|t| t.kind == "column").filter_map(|c| Some((c, c.pos?[0]))).collect();
+    columns.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (run, rest): (Vec<_>, Vec<_>) = columns.into_iter().partition(|(c, _)| ids.contains(&c.id.as_str()));
+    let Some(dragged) = run.iter().position(|(c, _)| ids.first().is_some_and(|id| c.id == *id)) else { return vec![] };
+    let slot = (x / (WIDTH + COLUMN_GAP)).round() as isize - dragged as isize;
+    let first = slot.clamp(0, rest.len() as isize) as usize;
+    let side = |i: Option<usize>| i.and_then(|i| rest.get(i)).map(|(_, x)| *x);
+    let places = between(side(first.checked_sub(1)), side(Some(first)), run.len());
+    run.iter().zip(places).map(|((c, _), x)| json!({"op": "set", "id": c.id, "at": [x, 0.0]})).collect()
+}
+
+/// The edits that put tasks into the column nearest to `x` as one run, in the order they had. They pass another task
+/// when the first of them that reaches it, going `down` by this much, is beyond its middle.
+fn put_tasks(surface: &Surface, ids: &[&str], x: f32, down: f32) -> Vec<Value> {
+    let away = |c: &&Thing| c.pos.map_or(f32::MAX, |p| (p[0] - x).abs());
+    let columns = surface.things.iter().filter(|t| t.kind == "column");
+    let Some(column) = columns.min_by(|a, b| away(a).total_cmp(&away(b))) else { return vec![] };
+    let tasks = || surface.things.iter().filter(|t| t.kind == "task").filter_map(|t| Some((t, t.pos?)));
+    let mut run: Vec<_> = tasks().filter(|(t, _)| ids.contains(&t.id.as_str())).collect();
+    run.sort_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let heights = run.iter().map(|(_, pos)| pos[1]);
+    let front = down + if down < 0.0 { heights.fold(f32::MAX, f32::min) } else { heights.fold(f32::MIN, f32::max) };
+    let mut rest: Vec<f32> = tasks()
+        .filter(|(t, _)| t.text("column") == column.id && !ids.contains(&t.id.as_str()))
+        .map(|(_, pos)| pos[1])
+        .collect();
+    rest.sort_by(f32::total_cmp);
+    let first = rest.iter().filter(|y| **y < front).count();
+    let places = between(first.checked_sub(1).map(|i| rest[i]), rest.get(first).copied(), run.len());
+    let put = |(task, y): (&Thing, f32)| json!({"op": "set", "id": task.id, "column": column.id, "at": [x, y]});
+    run.iter().map(|(task, _)| *task).zip(places).map(put).collect()
 }
 
 fn place_of(thing: &Thing) -> Option<Place> {
@@ -770,9 +830,51 @@ mod tests {
         assert!(now.ends_with(first) && now.starts_with(last), "{now}");
         assert_ne!(now, before);
         assert_eq!([order(&moved, "todo"), order(&moved, "done")], tasks);
+        // Half a column of way is enough, in both directions, and less than that changes nothing.
+        let pitch = WIDTH + COLUMN_GAP;
+        let drop = |id: &str, by: f32| {
+            let edits = Kanban.gesture(surface, id, Gesture::Move([corner(id)[0] + by, 0.0]));
+            columns(&after(&stage, json!(edits)))
+        };
+        let swapped = format!("{last} {first}");
+        assert_eq!(
+            [drop(first, pitch), drop(first, pitch * 0.6), drop(last, -pitch), drop(last, -pitch * 0.6)],
+            [swapped.clone(), swapped.clone(), swapped.clone(), swapped]
+        );
+        assert_eq!([drop(first, pitch * 0.4), drop(last, -pitch * 0.4)], [before.clone(), before.clone()]);
         // Let go where it was, nothing changes.
         let edits = Kanban.gesture(surface, first, Gesture::Move(corner(first)));
         assert_eq!(columns(&after(&stage, json!(edits))), before);
         assert!(Kanban.gesture(surface, first, Gesture::Resize([10.0, 10.0])).is_empty());
+    }
+
+    #[test]
+    fn several_that_are_carried_stay_one_run_among_the_others() {
+        let stage = after(&plan(), json!([{"kind": "task", "id": "e", "column": "todo", "title": "E"}]));
+        let surface = stage.current().unwrap();
+        let y = |id: &str| surface.thing(id).unwrap().pos.unwrap()[1];
+        let row = y("b") - y("a");
+        let carried = |ids: &[&str], by: [f32; 2]| after(&stage, json!(Kanban.carry_all(surface, ids, by)));
+        // a and b dragged to just below c: not one of them on each side of e.
+        assert_eq!(order(&carried(&["a", "b"], [0.0, row * 1.2]), "todo"), "cabe");
+        assert_eq!(order(&carried(&["b", "a"], [0.0, row * 1.2]), "todo"), "cabe");
+        // c and e, which are not neighbours, dragged to the top by the lower one.
+        assert_eq!(order(&carried(&["e", "c"], [0.0, -row * 3.5]), "todo"), "ceab");
+        // Into another column, above and below what is there.
+        let across = surface.thing("done").unwrap().pos.unwrap()[0] - surface.thing("todo").unwrap().pos.unwrap()[0];
+        let over = carried(&["b", "c"], [across, -row * 2.0]);
+        assert_eq!([order(&over, "todo"), order(&over, "done")], ["ae", "bcd"]);
+        assert_eq!(order(&carried(&["b", "c"], [across, row * 4.0]), "done"), "dbc");
+        // Columns: two neighbours go past a third together.
+        let stage = after(&stage, json!([{"kind": "column", "id": "later", "title": "Later"}]));
+        let surface = stage.current().unwrap();
+        let pitch = WIDTH + COLUMN_GAP;
+        let carried = |ids: &[&str], by: f32| columns(&after(&stage, json!(Kanban.carry_all(surface, ids, [by, 0.0]))));
+        assert_eq!(columns(&stage), "todo done later");
+        assert_eq!(carried(&["todo", "done"], pitch * 0.6), "later todo done");
+        assert_eq!(carried(&["done", "todo"], pitch * 0.6), "later todo done");
+        assert_eq!(carried(&["todo", "done"], pitch * 0.4), "todo done later");
+        // Two that were apart come together where the dragged one is dropped.
+        assert_eq!(carried(&["later", "todo"], -pitch), "todo later done");
     }
 }

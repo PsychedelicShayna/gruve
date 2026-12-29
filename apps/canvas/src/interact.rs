@@ -12,13 +12,7 @@ use crate::stage::{Surface, Thing};
 /// the same way. Names that mean nothing here are left out, and so is what cannot go together with `id`.
 pub fn edits(surface: &Surface, id: &str, with: &[String], gesture: Gesture) -> Vec<Value> {
     let module = surface.module();
-    let mut others: Vec<&str> = Vec::new();
-    for other in with.iter().map(String::as_str) {
-        let known = other != id && surface.thing(other).is_some() && module.together(surface, id, other);
-        if known && !others.contains(&other) {
-            others.push(other);
-        }
-    }
+    let others = along(surface, id, with);
     let Gesture::Move(to) = gesture else { return module.gesture(surface, id, gesture) };
     if others.is_empty() {
         return module.gesture(surface, id, gesture);
@@ -26,7 +20,21 @@ pub fn edits(surface: &Surface, id: &str, with: &[String], gesture: Gesture) -> 
     let Some(from) = module.anchor(surface, id) else { return vec![] };
     // A whole number, so that things which only move by whole numbers go exactly as far as the rest.
     let by = [(to[0] - from[0]).round(), (to[1] - from[1]).round()];
-    [id].into_iter().chain(others).flat_map(|thing| module.carry(surface, thing, by)).collect()
+    let all: Vec<&str> = [id].into_iter().chain(others).collect();
+    module.carry_all(surface, &all, by)
+}
+
+/// Those of `with` that go along when `id` moves: known here, with a place of their own, and of a kind that can.
+pub fn along<'a>(surface: &Surface, id: &str, with: &'a [String]) -> Vec<&'a str> {
+    let module = surface.module();
+    let mut others: Vec<&str> = Vec::new();
+    for other in with.iter().map(String::as_str) {
+        let known = other != id && module.anchor(surface, other).is_some() && module.together(surface, id, other);
+        if known && !others.contains(&other) {
+            others.push(other);
+        }
+    }
+    others
 }
 
 /// What a pointer can do with each thing of a surface once it is pointed at. Things without a handle are left out.
@@ -104,6 +112,12 @@ mod tests {
         let after = moved(&before, "a", &["nobody", "a", "c", "c", "ab"], [10.0, 0.0]);
         assert_eq!([way(&before, &after, "a"), way(&before, &after, "c")], [[10.0, 0.0]; 2]);
         assert_eq!(way(&before, &after, "b"), [0.0, 0.0]);
+        // A link that is pointed at cannot go along, so a card dragged with it is dropped like one alone.
+        let surface = before.current().unwrap();
+        let inside = surface.module().anchor(surface, "g").unwrap();
+        let alone = edits(surface, "d", &["ab".into()], Gesture::Move(inside));
+        assert_eq!(alone, surface.module().gesture(surface, "d", Gesture::Move(inside)));
+        assert!(alone.len() > 1);
         // With nothing else that can go along, it is the drag of one thing.
         let surface = before.current().unwrap();
         let alone = edits(surface, "a", &["nobody".into()], Gesture::Move([5.0, 5.0]));

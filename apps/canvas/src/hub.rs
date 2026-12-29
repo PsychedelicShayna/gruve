@@ -490,15 +490,13 @@ impl Hub {
             let _ = self.publish(&mut state);
         }
         state.hand = Some(hand.clone());
-        let held: Vec<(String, String)> = [id]
-            .into_iter()
-            .chain(with.iter().map(String::as_str))
-            .map(|id| (surface.to_owned(), id.to_owned()))
-            .collect();
-        let (from, again) = goes_on.map_or_else(
-            || (state.stage.clone(), held.iter().filter(|one| state.held.contains(one)).cloned().collect()),
-            |drag| (drag.from, drag.again),
-        );
+        let (from, again) = goes_on.map_or_else(|| (state.stage.clone(), None), |drag| (drag.from, Some(drag.again)));
+        // Only what really goes along was moved by hand.
+        let along = from.surface(surface).map(|target| interact::along(target, id, with)).unwrap_or_default();
+        let held: Vec<(String, String)> =
+            [id].into_iter().chain(along).map(|id| (surface.to_owned(), id.to_owned())).collect();
+        let again =
+            again.unwrap_or_else(|| held.iter().filter(|one| state.held.contains(one)).cloned().collect::<Vec<_>>());
         let edits = from.surface(surface).ok_or_else(|| "that surface is gone".to_owned()).map(|target| {
             let mut edits = interact::edits(target, id, with, gesture);
             edits.iter_mut().for_each(|edit| edit["surface"] = json!(surface));
@@ -1350,7 +1348,8 @@ mod tests {
         hub.edit(&[note("s", "b"), note("s", "c"), note("s", "d")]).unwrap();
         let at = |id: &str| hub.stage().current().unwrap().thing(id).unwrap().pos.unwrap();
         let start = ["a", "b", "c", "d"].map(at);
-        let (hand, with) = (Hand::default(), ["b".to_owned(), "c".to_owned()]);
+        // A name that means nothing here goes along with nothing, and was not held.
+        let (hand, with) = (Hand::default(), ["b".to_owned(), "nobody".to_owned(), "c".to_owned()]);
         for step in 1..=4 {
             let to = [start[0][0] + step as f32 * 25.0, start[0][1]];
             hub.gesture_with(&hand, "s", "a", &with, Gesture::Move(to), step < 4).unwrap();
