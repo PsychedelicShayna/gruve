@@ -274,7 +274,9 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     // be meant. How the other voice reads aloud stays as it is.
                     Some(Action::Viewport("aloud")) => caller.page.tell(&json!({"type": "do", "what": "hear"})),
                     // They are talking already.
-                    Some(Action::Call) | None => {}
+                    Some(Action::Call) => {}
+                    // Part cover (browser lane): page words said in the live conversation of this window.
+                    None => drop(done && crate::browser::words::heard_live(&self.hub, text, Some(&caller.page))),
                     Some(_) => drop(at_once(&self.hub, text, &[])),
                 }
             }
@@ -312,7 +314,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.put_off();
         let mut words = text.split("\n\n").peekable();
         // groups (store): its sentences count as done only where they act at once.
-        let done = |said: &str| instant::find(said).is_some_and(|action| super::acts(&self.hub, &action));
+        // Part cover (browser lane): page words that were carried out are done as well.
+        let done = |said: &str| {
+            instant::find(said).is_some_and(|action| super::acts(&self.hub, &action))
+                || crate::browser::words::acted(&self.hub, said)
+        };
         if idle && words.peek().is_some() && words.all(done) {
             // That has been done already, and there is nothing to say about it.
             self.stopped = self.open;

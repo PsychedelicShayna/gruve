@@ -137,7 +137,8 @@ pub fn guide() -> String {
         if !module.options().is_empty() {
             text += &format!("Options for `open`: {}\n", crate::schema::describe(module.options()));
         }
-        for kind in module.kinds() {
+        // Browser lane: a canvas without pages does not speak of them.
+        for kind in module.kinds().iter().filter(|kind| crate::browser::tile::told(kind)) {
             text += &format!("- {}\n", kind.guide());
         }
     }
@@ -181,7 +182,7 @@ mod tests {
     #[test]
     fn the_guide_names_every_kind() {
         let guide = guide();
-        for kind in ALL.iter().flat_map(|m| m.kinds()) {
+        for kind in ALL.iter().flat_map(|m| m.kinds()).filter(|kind| crate::browser::tile::told(kind)) {
             assert!(guide.contains(&format!("- {}: {}", kind.name, kind.about)));
         }
         // chats: what only a tool of the experiment writes is in no guide, with or without a feed.

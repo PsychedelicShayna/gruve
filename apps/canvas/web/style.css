@@ -12,6 +12,22 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #canvas.link { cursor: crosshair; }
 #canvas.laser { cursor: crosshair; }
 
+/* Browser lane: page tiles are drawn over the canvas, each in an element that follows its frame. The board keeps the pointer. */
+#pages { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+#pages .page { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#pages .page span { position: absolute; right: 20px; top: 14px; max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 420 15px/1.4 Figtree, system-ui, sans-serif; color: var(--soft); }
+#pages .page canvas { position: absolute; left: 20px; top: 44px; width: calc(100% - 40px); height: calc(100% - 64px); object-fit: cover; object-position: left top; border-radius: 6px; }
+#pages .page canvas[hidden] { display: none; }
+/* Part hands (browser lane): the page that fills the window while it is used goes here. */
+#pages .hands { position: absolute; inset: 0; pointer-events: auto; background: var(--canvas); touch-action: none; cursor: default; }
+#pages .hands[hidden] { display: none; }
+#pages .hands canvas { position: absolute; border-radius: 6px; }
+/* What belongs to the board steps back while a page has the window: the title, the welcome, and the shade under the conversation, whose words get a ground of their own where they lie over the page. */
+#pages:has(.hands:not([hidden])) ~ :is(#titles, #welcome) { visibility: hidden; }
+#pages:has(.hands:not([hidden])) ~ #talk { background: none; }
+#pages:has(.hands:not([hidden])) ~ #talk p.on { padding: 0 14px; border-radius: 12px; background: var(--canvas); }
+#pages .hands textarea { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
+
 #titles h1 { position: fixed; left: 0; top: 0; padding: 26px 34px 0; max-width: 60vw; font: 420 27px/1.2 Newsreader, serif; letter-spacing: -.01em; color: var(--ink); pointer-events: none; text-wrap: balance; }
 #titles h1.small { font-size: 20px; padding: 18px 24px 0; }
 /* The kind of surface, said quietly beside its title. */

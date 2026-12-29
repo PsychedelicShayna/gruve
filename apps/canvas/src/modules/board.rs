@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 
 use super::layered::{self, Flow};
 use super::{Gesture, Module, picture};
+use crate::browser::tile;
 use crate::embed;
 use crate::scene::{Align, Enter, Node, Rect, Scene, Shape};
 use crate::schema::{Field, Kind, Place, Type};
@@ -71,6 +72,8 @@ const KINDS: &[Kind] = &[
         fields: &[Field::new("title", Type::Text), Field::new("of", Type::Refs).required(), COLOR],
     },
     embed::KIND,
+    // Browser lane: a page tile. Only a canvas that was started with pages names it or makes one.
+    tile::KIND,
 ];
 
 pub struct Board;
@@ -260,7 +263,7 @@ fn is_link(thing: &Thing) -> bool {
 
 /// Whether a thing takes up room of its own.
 fn is_box(thing: &Thing) -> bool {
-    matches!(thing.kind.as_str(), "card" | "note" | "heading" | picture::NAME | "embed")
+    matches!(thing.kind.as_str(), "card" | "note" | "heading" | picture::NAME | "embed" | "page")
 }
 
 /// Titles and texts broken into lines, and the size they need.
@@ -285,6 +288,7 @@ fn measure(thing: &Thing) -> (Vec<String>, Vec<String>, [f32; 2]) {
             (title, vec![], size)
         }
         "embed" => (vec![], vec![], embed::size(thing)),
+        "page" => (vec![], vec![], tile::size(thing)),
         _ => {
             let body = text::wrap(thing.text("text"), NOTE, 176.0);
             let size = [212.0, (height(&body, NOTE) + 2.0 * PAD).max(120.0).ceil()];
@@ -799,6 +803,8 @@ fn boxed(thing: &Thing, area: Rect) -> Node {
                 lift: false,
             },
         ],
+        // Browser lane: only the frame and the name. The window draws the page over it.
+        "page" => tile::shapes(thing, r),
         _ => {
             let hue = color(thing, "amber");
             let sheet = Shape::Rect { rect: r, r: 5.0, fill: Some(hue.into()), stroke: None, width: 0.0, lift: true };

@@ -100,7 +100,8 @@ impl Surface {
     pub(crate) fn kind(&self, name: &str) -> Result<&'static Kind, String> {
         let kinds = self.module().kinds();
         kinds.iter().find(|k| k.name == name).ok_or_else(|| {
-            let known: Vec<_> = kinds.iter().map(|k| k.name).collect();
+            // Browser lane: a canvas without pages does not name their kind.
+            let known: Vec<_> = kinds.iter().filter(|k| crate::browser::tile::told(k)).map(|k| k.name).collect();
             format!("a {} has no kind `{name}`; it has {}", self.module, known.join(", "))
         })
     }
@@ -534,6 +535,8 @@ fn put(surface: &mut Surface, mut edit: Map<String, Value>, names: &mut Naming) 
         (None, None) => return Err("`put` needs a `kind`".into()),
     };
     let kind = surface.kind(&kind)?;
+    // Browser lane: a page tile can only be made by a canvas that was started with pages.
+    crate::browser::tile::admit(kind, existing.is_some_and(|i| surface.things[i].kind == kind.name))?;
     let known = id.as_ref().and_then(|id| names.number(&surface.id, id));
     let next = surface.next_n.max(names.past.next(&surface.id)).max(names.new.next(&surface.id));
     // Not a name that something else had.

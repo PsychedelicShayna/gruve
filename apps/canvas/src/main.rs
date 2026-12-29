@@ -2,6 +2,7 @@
 
 mod assets;
 mod assistant;
+mod browser;
 mod embed;
 mod feeds;
 mod geometry;
@@ -63,6 +64,8 @@ usage: gruve-canvas [options]
                        changed or erased before they are sent, and an answer that is dropped still uses quota
   --web DIR            serve the viewport's files from DIR, to work on them without rebuilding
   --feed NAME=PROGRAM  an experiment: show the messages that PROGRAM prints as the feed NAME (feeds/README.md)
+  --browser PROGRAM    an experiment: a private browser for pages on a board; needs --page, and --file or --no-file
+  --page NAME=URL      a page for that browser, at most two; more origins it may go to follow after commas
   --groups             an experiment: named groups of canvases in Home and the switcher, and tools for the assistant
                        to read other canvases and carry things between them (needs the grant for canvases)
 
@@ -167,6 +170,8 @@ async fn main() -> anyhow::Result<()> {
     // chats (store): a feed is no setting. It is given when the canvas starts, and is neither shown nor kept.
     let (sources, mut args) = feeds::arguments(std::env::args().skip(1))?;
     let grants = grants(&mut args)?;
+    // Browser lane: the switch for pages is no setting either. It is given when the canvas starts, and never kept.
+    let (program, sites) = browser::arguments(&mut args)?;
     let grouped = groups::flag(&mut args); // groups (store): the switch of the experiment
     let eager = eager(&mut args)?;
     let Some(mut given) = options(args.into_iter())? else {
@@ -182,6 +187,8 @@ async fn main() -> anyhow::Result<()> {
     // `--file` was given, so that file is the canvas to begin with.
     let named = given.get("file").is_some_and(|file| !file.is_null());
     let kept = file.as_ref().and_then(|_| settings::default_path());
+    // Browser lane: checked before anything is opened, turned on before the guide is written.
+    let pages = browser::setup(program, sites, file == default_file())?;
     // Before the canvas is opened, so that a canvas file that is in the way of the policy is not even read.
     let permissions = permissions::place(file.as_deref(), config_dir())?;
     let canvas = file.clone();
@@ -191,6 +198,10 @@ async fn main() -> anyhow::Result<()> {
     let hub = Arc::new(hub::Hub::with(library, opened));
     // Pictures are kept beside the file of the canvas that is open, whichever that comes to be.
     hub.keeps_pictures(assets::store());
+    let browser = hub.browser.clone();
+    if let Some(setup) = pages {
+        browser.start(setup)?;
+    }
     let settings = Arc::new(Settings::open(hub.clone(), kept, &given));
     let authority = Authority::open(permissions, hub.clone());
     let port = settings.get("port").as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(DEFAULT_PORT);
@@ -229,7 +240,7 @@ async fn main() -> anyhow::Result<()> {
     let web = path(settings.get("web"));
     let pages = server::Pages::default();
     let app = Arc::new(server::App { hub, assistant, voice, authority, web, settings, pages, early });
-    println!("GRUVE Canvas: http://{}", listener.local_addr()?);
+    println!("GRUVE Canvas: http://{}{}", listener.local_addr()?, browser.mark());
     // chats: ending by a signal goes the same way as ctrl-c, so that the programs of the feeds end with the canvas.
     let stop = async {
         use tokio::signal::unix::{SignalKind, signal};
@@ -244,10 +255,13 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     // Open viewports keep their connection forever, so stop without waiting for them.
-    tokio::select! {
+    let ended = tokio::select! {
         result = axum::serve(listener, server::router(app)) => result.context("the server stopped"),
         () = stop => Ok(()),
-    }
+    };
+    // Part keep (browser lane): the shutdown phase. No browser process and no profile folder stay behind.
+    browser.end().await;
+    ended
 }
 
 #[cfg(test)]

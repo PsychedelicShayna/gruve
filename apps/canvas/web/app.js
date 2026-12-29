@@ -34,6 +34,7 @@ import { home } from './home.js';
 import { groups } from './groups.js';
 import { navigation } from './navigation.js';
 import { selectionExport } from './selection-export.js';
+import { pages } from './page-tile.js';
 import { frame } from './frame.js';
 
 const $ = id => document.getElementById(id);
@@ -71,6 +72,8 @@ function connect() {
     if (message.type === 'problem') notice(message.text, 7000);
     if (message.type === 'do') DO[message.what]?.(message);
     if (message.type === 'laser') laser.hear(message);
+    // Part cover (browser lane): words about pages that were said in this window.
+    if (message.type === 'page-word') pages.word(message);
     if (message.type === 'groups') groups.hear(message); // groups (home)
     // The assistant has them now. Words that act by themselves leave them.
     if (message.taken) unpoint();
@@ -184,6 +187,8 @@ function update(message) {
     views.get(id).update(scene, now, message.live);
     Object.assign(views.get(id), { names, module, embeds, handles });
   }
+  // Browser lane: which things of a surface are page tiles.
+  for (const surface of message.shown) views.get(surface.id).pages = surface.pages;
   // A row of a chat is no name: what its part says is the id of a message, which nobody says.
   listener.among(message.shown.flatMap(({ id, module }) => module === 'chat' ? [] : views.get(id).things()));
   $('titles').replaceChildren(...message.shown.map(surface => heading(surface)));
@@ -248,6 +253,8 @@ function draw() {
   if (shown.length > 1) divide();
   tools.draw(ctx, { pixels });
   moving = laser.draw(ctx, clock) || moving;
+  // Browser lane: the pages are drawn in elements over the canvas, which follow their tiles.
+  pages.place(shown.map(id => views.get(id)), clock);
   sight.seen(shown.map(id => views.get(id)));
   drawing = moving;
   if (moving) requestAnimationFrame(draw);
@@ -293,6 +300,8 @@ canvas.addEventListener('pointermove', event => tools.move(event));
 canvas.addEventListener('pointerup', event => tools.up(event));
 canvas.addEventListener('pointercancel', event => tools.cancel(event));
 canvas.addEventListener('contextmenu', event => tools.context(event));
+// Browser lane: started before the keys below, so that Escape covers a page before it leaves a tool.
+pages.start({ host: $('pages'), wake, notice, talk });
 // Escape leaves a tool and does nothing else then, unless something is open over the canvas, which it closes first.
 addEventListener('keydown', event => {
   const above = () => [...document.querySelectorAll('[data-layer]')].some(open => Number(open.dataset.layer) > LAYER);
@@ -332,6 +341,8 @@ canvas.addEventListener('wheel', event => {
 
 canvas.addEventListener('dblclick', event => {
   const view = viewAt(event.clientX, event.clientY), source = sourceAt(view, event.clientX, event.clientY);
+  // Part hands (browser lane): on a page tile it opens the page for the hands.
+  if (pages.opened(view, event.clientX, event.clientY)) return;
   // On an embed it opens what the embed shows, like Tab would. Anywhere else it brings everything into view.
   if (source) { if (send({ type: 'show', surfaces: [source] })) edited(''); }
   else view?.fit();
