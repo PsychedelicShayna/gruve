@@ -5,6 +5,7 @@
 
 mod board;
 mod chart;
+pub mod chat;
 mod kanban;
 mod layered;
 mod sketch;
@@ -77,7 +78,15 @@ pub trait Module: Sync {
 pub const ALL: &[&dyn Module] = &[&board::Board, &chart::Chart, &kanban::Kanban, &sketch::Sketch, &space::InSpace];
 
 pub fn find(name: &str) -> Option<&'static dyn Module> {
-    ALL.iter().copied().find(|m| m.name() == name)
+    // chats (module): found by name, so that a canvas that holds a chat opens, but not in `ALL` and so not in the guide.
+    let chat = || (name == chat::NAME).then_some(&chat::Chat as &dyn Module);
+    ALL.iter().copied().find(|m| m.name() == name).or_else(chat)
+}
+
+/// Paints a surface for a viewport.
+// chats (module): a feed's page is not part of its surface, so a chat is painted with the store in hand.
+pub fn paint(surface: &Surface, feeds: &crate::feeds::Feeds) -> Scene {
+    if surface.module == chat::NAME { chat::paint(surface, feeds) } else { surface.module().paint(surface) }
 }
 
 /// How to write edits, for the assistant. It is generated from what the modules declare.

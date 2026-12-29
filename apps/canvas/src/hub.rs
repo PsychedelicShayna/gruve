@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
 use crate::feeds::Feeds;
-use crate::modules::Gesture;
+use crate::modules::{self, Gesture};
 use crate::names::Names;
 use crate::news;
 use crate::stage::{Applied, Stage};
@@ -131,7 +131,7 @@ impl State {
             // mostly a verb, which turns up in sentences about anything.
             let things = s.things.iter().filter(|t| !t.is_link());
             let names: Map<_, _> = things.map(|t| (t.id.clone(), t.name().into())).collect();
-            json!({"id": s.id, "module": s.module, "title": s.title, "scene": s.module().paint(s), "names": names})
+            json!({"id": s.id, "module": s.module, "title": s.title, "scene": modules::paint(s, &self.feeds), "names": names})
         });
         let all = stage.surfaces.iter().map(|s| json!({"id": s.id, "title": s.title, "module": s.module}));
         json!({
@@ -171,6 +171,7 @@ impl State {
     /// another surface since the assistant began to write them.
     fn imagine(&self, stage: &Stage, call: u64, edits: &[Value]) -> Result<Applied, String> {
         let mut applied = stage.apply_after(&self.names, &self.names.complete(stage, call, edits))?;
+        modules::chat::admit(&self.feeds, stage, &applied.stage)?; // chats (module)
         if call <= self.turned {
             let still_there = |id: &&String| applied.stage.surface(id).is_some();
             let chosen = self.turned_to.as_ref().filter(|ids| ids.iter().all(|id| still_there(&id)));
@@ -426,6 +427,7 @@ impl Hub {
     pub fn edit(&self, edits: &[Value]) -> Result<String, String> {
         let state = &mut *self.state();
         let applied = state.stage.apply_after(&state.names, edits)?;
+        modules::chat::admit(&state.feeds, &state.stage, &applied.stage)?; // chats (module)
         Ok(self.apply(state, applied))
     }
 
