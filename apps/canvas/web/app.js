@@ -83,6 +83,7 @@ const DO = {
 /** Returns whether there is a connection to send it on. */
 function send(message) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
+  if (message.type === 'say' && home.said(message.text)) return true;
   // Which canvas this is about, in case another one is opened before it arrives.
   socket.send(JSON.stringify({ ...message, doc }));
   return true;
@@ -105,7 +106,7 @@ function update(message) {
     views.clear();
     // A drag or dictated words that were under way were for the canvas that is gone, and the words stay to be sent.
     if (held) { canvas.releasePointerCapture?.(held.pointer); canvas.classList.remove('grabbing'); held = null; }
-    if (doc !== undefined) talk.wait();
+    if (doc !== undefined) { talk.wait(); returned.moved(); }
   }
   doc = message.doc;
   home.stage(message);
@@ -356,7 +357,7 @@ addEventListener('keydown', event => {
   }
 });
 
-home.start({ notice });
+home.start({ notice, wait: talk.wait });
 addEventListener('resize', arrange);
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);

@@ -4,7 +4,7 @@ import { expect, test } from 'bun:test';
 // What the modules use of a browser.
 globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} } };
-const { chosen, hint, line, pressed, when } = await import('./home.js');
+const { chosen, hint, line, pressed, spoken, when } = await import('./home.js');
 const { framing } = await import('./preview.js');
 
 const at = (...date) => new Date(...date).getTime();
@@ -35,14 +35,37 @@ test('a digit opens the canvas with that number only while nothing is typed', ()
   // A number that nothing has opens nothing, and is not typed into the words either.
   expect(pressed({ key: '3' }, state)).toBe('nothing');
   expect(pressed({ key: '0' }, state)).toBeUndefined();
+  // Only from the empty words: not from another field, not while a word is being composed, not under a question.
+  expect(pressed({ key: '2' }, { ...state, focused: false })).toBeUndefined();
+  expect(pressed({ key: '2', isComposing: true }, state)).toBeUndefined();
+  expect(pressed({ key: '2' }, { ...state, above: true })).toBeUndefined();
+  expect(pressed({ key: 'Escape' }, { ...state, above: true })).toBeUndefined();
+});
+
+test('a number alone is said to Home, and everything else to the assistant', () => {
+  expect(spoken('Open three.')).toBe(3);
+  expect(spoken('open 12, please')).toBe(12);
+  for (const text of ['open three more cards', 'three', 'open', 'open 0', 'open 100', 'open canvas three', '3 cards']) expect(spoken(text)).toBeUndefined();
+});
+
+test('undo does not reach the canvas behind Home', () => {
+  const state = { on: true, typed: '', canvases };
+  expect(pressed({ key: 'z', ctrlKey: true }, state)).toBe('nothing');
+  expect(pressed({ key: 'Z', ctrlKey: true, shiftKey: true }, state)).toBe('nothing');
+  // In the words it undoes what was typed.
+  expect(pressed({ key: 'z', ctrlKey: true }, { ...state, typed: 'add' })).toBeUndefined();
+  expect(pressed({ key: 'z', ctrlKey: true }, { ...state, on: false })).toBeUndefined();
 });
 
 test('the Home key shows it, and Escape and Tab stay with it while it is there', () => {
   const off = { on: false, typed: '', canvases };
   expect(pressed({ key: 'Home' }, off)).toBe('show');
-  // In words, the key moves the caret, unless Ctrl says otherwise.
+  expect(pressed({ key: 'Home', ctrlKey: true }, off)).toBe('show');
+  // In words the key moves the caret and selects, with Ctrl too.
   expect(pressed({ key: 'Home' }, { ...off, typed: 'add a card' })).toBeUndefined();
-  expect(pressed({ key: 'Home', ctrlKey: true }, { ...off, typed: 'add a card' })).toBe('show');
+  expect(pressed({ key: 'Home', ctrlKey: true }, { ...off, typed: 'add a card' })).toBeUndefined();
+  expect(pressed({ key: 'Home', ctrlKey: true, shiftKey: true }, off)).toBeUndefined();
+  expect(pressed({ key: 'Home' }, { ...off, focused: false })).toBeUndefined();
   expect(pressed({ key: 'Escape' }, off)).toBeUndefined();
   expect(pressed({ key: 'Tab' }, off)).toBeUndefined();
   const on = { ...off, on: true };

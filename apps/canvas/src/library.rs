@@ -264,6 +264,15 @@ impl Library {
         Ok(title(&hub.stage()).to_owned())
     }
 
+    /// The person goes on with the document that is open, which is their choice of it. Nothing is opened for this: if
+    /// another one was opened in the meantime, that was the choice.
+    pub fn stay(&self, hub: &Hub, id: &str) {
+        let _turn = self.turning.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if hub.doc().0 == id {
+            self.chosen.store(true, Relaxed);
+        }
+    }
+
     /// Makes a new, empty document and opens it. It gets its file with its first change. An open document that is
     /// still empty and unsaved is that new one already.
     pub fn create(&self, hub: &Hub) -> Result<String, Problem> {
@@ -374,7 +383,12 @@ async fn create(State(app): State<Arc<App>>) -> Response {
     }
 }
 
-async fn open(State(app): State<Arc<App>>, Named(id): Named<String>) -> Response {
+/// With `stay` as its body, this only says that the person goes on with that document, and opens nothing.
+async fn open(State(app): State<Arc<App>>, Named(id): Named<String>, body: String) -> Response {
+    if body == "stay" {
+        app.hub.library().stay(&app.hub, &id);
+        return Json(json!({"id": app.hub.doc().0})).into_response();
+    }
     match app.hub.library().open(&app.hub, &id) {
         Ok(title) => Json(json!({"id": id, "title": title})).into_response(),
         Err(problem) => (problem.status(), problem.text()).into_response(),

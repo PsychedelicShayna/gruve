@@ -25,16 +25,32 @@ export function line({ changed, kinds = [], problem }, active, now) {
 
 /**
  * What a key means to Home: `show`, `hide`, `{ open: id }`, `nothing` for a key that must not reach the canvas behind
- * it, or undefined for a key that is not Home's. `typed` is what stands in the words, because a digit there is a word.
+ * it, or undefined for a key that is not Home's. `typed` is what stands in the words, because a digit there is a word,
+ * and `focused` whether the caret is there: a key that chooses does so only from the empty words. `above` says that
+ * something lies over Home (a question, the settings), which gets the keys first.
  */
-export function pressed({ key, ctrlKey, metaKey, altKey }, { on, typed, canvases }) {
-  if (key === 'Home' && (ctrlKey || typed === '')) return on ? 'nothing' : 'show';
+export function pressed({ key, ctrlKey, metaKey, altKey, shiftKey, isComposing }, { on, typed, canvases, focused = true, above = false }) {
+  if (isComposing || above) return undefined;
+  const empty = focused && typed === '';
+  const others = metaKey || altKey || shiftKey;
+  if (key === 'Home' && empty && !others) return on ? 'nothing' : 'show';
   if (!on) return undefined;
   if (key === 'Escape') return 'hide';
   if (key === 'Tab') return 'nothing';
-  if (typed !== '' || ctrlKey || metaKey || altKey || !/^[1-9]$/.test(key)) return undefined;
+  // Undoing would change the canvas behind Home, where nobody sees it.
+  if ((ctrlKey || metaKey) && !altKey && key.toLowerCase() === 'z' && typed === '') return 'nothing';
+  if (!empty || ctrlKey || others || !/^[1-9]$/.test(key)) return undefined;
   const meant = canvases.find(canvas => canvas.n === Number(key) && !canvas.problem);
   return meant ? { open: meant.id } : 'nothing';
+}
+
+const SPOKEN = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(' ');
+/** The number in "open three", if that is all that was said. It means a canvas only while Home shows the numbers. */
+export function spoken(text) {
+  const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(word => word && word !== 'please');
+  if (words.length !== 2 || words[0] !== 'open') return undefined;
+  const n = SPOKEN.indexOf(words[1]) + 1 || (/^[1-9]\d?$/.test(words[1]) ? Number(words[1]) : 0);
+  return n || undefined;
 }
 
 const NUMBERS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
@@ -46,14 +62,17 @@ export const hint = (canvases, create) => {
 };
 
 const make = (tag, className, text) => Object.assign(document.createElement(tag), { className: className || '', textContent: text || '' });
-let layer, tiles, said, notice = () => {};
+let layer, tiles, said, notice = () => {}, wait = () => {};
+/** Home is one of the lists that lie over the canvas one at a time, under the settings and under a question. */
+const LAYER = 20;
+const layers = () => [...document.querySelectorAll('[data-layer]')].filter(element => element !== layer);
 /** The list as the server gave it out last. Numbers mean places in this one. */
 let listed = { canvases: [], create: false };
 /** The canvas this page shows, and whether Home came up by itself and nobody has chosen yet. */
 let doc, rev, unasked = false;
 
-async function ask(path, method = 'GET') {
-  const reply = await fetch(path, { method });
+async function ask(path, method = 'GET', body) {
+  const reply = await fetch(path, { method, body });
   if (!reply.ok) throw new Error(await reply.text());
   return reply.json();
 }
@@ -109,9 +128,13 @@ export const chosen = (message, { doc, rev, on, unasked }) =>
 export const home = {
   on: false,
 
-  /** `notice(text, duration)` tells the person what went wrong. Home shows by itself if there is a choice to make. */
+  /**
+   * `notice(text, duration)` tells the person what went wrong, and `wait()` keeps dictated words from being sent by
+   * themselves. Home shows by itself if there is a choice to make.
+   */
   start(given) {
     notice = given.notice;
+    wait = given.wait || wait;
     layer = make('div');
     layer.id = 'home';
     layer.setAttribute('aria-label', 'Canvases');
@@ -125,15 +148,34 @@ export const home = {
     document.getElementById('talk').before(layer);
     // Before anything else hears the key: Escape here must not stop the assistant as well.
     addEventListener('keydown', event => {
-      const meant = pressed(event, { on: home.on, typed: document.getElementById('words').value, canvases: listed.canvases });
+      const words = document.getElementById('words');
+      const above = layers().some(element => Number(element.dataset.layer) > LAYER);
+      const meant = pressed(event, { on: home.on, typed: words.value, canvases: listed.canvases, focused: document.activeElement === words, above });
       if (meant === undefined) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      // The key was for Home, so words that were dictated before it are not sent behind its back.
+      wait();
       if (meant === 'show') home.show();
       if (meant === 'hide') home.leave();
       if (meant.open) home.open(meant.open);
     }, { capture: true });
+    // Another list of this kind takes the place of Home.
+    if (typeof MutationObserver !== 'undefined') {
+      const other = () => { if (home.on && layers().some(element => Number(element.dataset.layer) === LAYER)) home.hide(); };
+      new MutationObserver(other).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-layer'] });
+    }
     ask('/canvases').then(list => { if (list.home) { unasked = true; home.show(list); } }).catch(() => {});
+  },
+
+  /** "open three" while Home shows: the third of the list as it stands there. Returns whether the words were that. */
+  said(text) {
+    const n = home.on ? spoken(text) : undefined;
+    if (!n) return false;
+    const meant = listed.canvases.find(canvas => canvas.n === n && !canvas.problem);
+    if (meant) home.open(meant.id);
+    else notice(`There is no canvas ${n}.`, 7000);
+    return true;
   },
 
   /** Shows the canvases there are now. */
@@ -145,6 +187,7 @@ export const home = {
     }
     home.on = true;
     render();
+    layer.dataset.layer = LAYER;
     layer.classList.add('on');
     layer.scrollTop = 0;
   },
@@ -152,12 +195,14 @@ export const home = {
   hide() {
     home.on = false;
     layer?.classList.remove('on');
+    layer?.removeAttribute('data-layer');
   },
 
   /** The person closes Home. If it came by itself, that is their choice of the canvas that is open. */
   leave() {
     home.hide();
-    if (unasked && doc) ask(`/canvases/${doc}/open`, 'POST').catch(() => {});
+    // This opens nothing: if another canvas was opened in the meantime, that one stays.
+    if (unasked && doc) ask(`/canvases/${doc}/open`, 'POST', 'stay').catch(() => {});
     unasked = false;
   },
 
