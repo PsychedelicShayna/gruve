@@ -1201,6 +1201,8 @@ async fn live_commands_are_carried_out_once() {
     while told(&mut own).await["type"] != "do" {}
     crate::windows::listed(&caller, json!({"type": "listed", "list": null})).unwrap();
     assistant.stop(None);
+    // The stop and the words come by two ways, and the stop has to be there first: the window hears of it.
+    while told(&mut own).await["is"] != "quiet" {}
     actor.delegate("Open six.").await;
     while see(&mut viewport, "mood").await["mood"] != "thinking" {}
     actor.end().await;
