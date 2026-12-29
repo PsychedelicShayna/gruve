@@ -430,9 +430,20 @@ impl Authority {
 
     /// Puts the question to the person, for this one call. Without a question to put, the verdict is `Policy` at once.
     /// No answer in time is a no.
+    #[cfg(test)]
     pub fn ask(&self, operation: Operation, resource: &str) -> oneshot::Receiver<Verdict> {
+        self.ask_since(self.stops(), operation, resource)
+    }
+
+    /// The same, for a call that came when the person had said stop `stops` times. A stop since then is found here,
+    /// together with putting the question, so none can fall between the two: the call is stopped and nothing is shown.
+    pub fn ask_since(&self, stops: u64, operation: Operation, resource: &str) -> oneshot::Receiver<Verdict> {
         let (waiting, answered) = oneshot::channel();
         let mut state = self.state();
+        if state.stops != stops {
+            let _ = waiting.send(Verdict::Stopped);
+            return answered;
+        }
         if state.policy.authorize(operation, resource) != Decision::Ask {
             let _ = waiting.send(Verdict::Policy);
             return answered;
@@ -479,10 +490,17 @@ impl Authority {
     /// Answers the question that is shown, if it is this one and somebody still waits for the answer. Returns whether
     /// it did. An answer that comes after the asker has let go is not remembered either.
     fn answer(&self, id: u64, answer: Answer) -> bool {
+        self.answer_at(id, answer, Instant::now())
+    }
+
+    /// Whatever comes when the question has been shown for as long as it may wait is a no, also when the timer that
+    /// ends the question has not come round to it yet.
+    fn answer_at(&self, id: u64, answer: Answer, now: Instant) -> bool {
         let mut state = self.state();
-        if state.questions.front().is_none_or(|first| first.id != id || first.since.is_none()) {
+        let Some(since) = state.questions.front().filter(|first| first.id == id).and_then(|first| first.since) else {
             return false;
-        }
+        };
+        let answer = if now.duration_since(since) >= self.patience { Answer::No } else { answer };
         let question = state.questions.pop_front().expect("it is there");
         let waited_for = !question.waiting.is_closed();
         if waited_for && answer.is_kept() {
@@ -1068,6 +1086,38 @@ mod tests {
         authority.request(Request::Answer { id: 2, answer: "always".into() });
         assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Ask);
         assert_eq!(authority.authorize(Operation::Run, "pwd"), Decision::Ask);
+    }
+
+    #[tokio::test]
+    async fn a_question_for_a_call_from_before_a_stop_is_never_put() {
+        let (authority, mut viewport) = fresh();
+        authority.set(Kind::Shell, Decision::Ask);
+        told(&mut viewport);
+        let before = authority.stops();
+        authority.stop();
+        let mut stopped = authority.ask_since(before, Operation::Run, "ls");
+        assert_eq!(stopped.try_recv(), Ok(Verdict::Stopped));
+        assert!(told(&mut viewport).is_empty());
+        // There is nothing to answer, so nothing can be remembered for it.
+        authority.request(Request::Answer { id: 1, answer: "always".into() });
+        assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Ask);
+        // A call that comes after the stop is asked about as ever.
+        let mut asked = authority.ask_since(authority.stops(), Operation::Run, "ls");
+        assert_eq!(asked.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(told(&mut viewport).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_past_the_minute_is_a_no_even_before_the_timer() {
+        let (authority, _viewport) = fresh();
+        authority.set(Kind::Shell, Decision::Ask);
+        let (mut late, mut timely) = (authority.ask(Operation::Run, "ls"), authority.ask(Operation::Run, "pwd"));
+        assert!(authority.answer_at(1, Answer::Always, Instant::now() + PATIENCE));
+        assert_eq!(late.try_recv(), Ok(Verdict::No));
+        assert_eq!(authority.authorize(Operation::Run, "ls"), Decision::Ask);
+        assert!(authority.answer_at(2, Answer::Always, Instant::now() + PATIENCE / 2));
+        assert_eq!(timely.try_recv(), Ok(Verdict::Yes));
+        assert_eq!(authority.authorize(Operation::Run, "pwd"), Decision::Allow);
     }
 
     #[tokio::test]

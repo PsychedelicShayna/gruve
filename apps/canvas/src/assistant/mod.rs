@@ -650,7 +650,7 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             Decision::Deny => self.reply(id, Err(refusal(operation))),
             Decision::Ask => {
                 let stops = self.host.authority.stops();
-                let allowed = self.host.authority.ask(operation, &resource);
+                let allowed = self.host.authority.ask_since(stops, operation, &resource);
                 self.pending.push(Asked { id, tool, arguments, begun, blind, stops, allowed });
             }
         }
