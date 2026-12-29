@@ -258,6 +258,11 @@ impl Assets {
         Some(picture)
     }
 
+    /// Whether the pictures are files. If not, they are meant to be gone with the canvas.
+    pub fn saved(&self) -> bool {
+        self.folder.is_some()
+    }
+
     /// A picture's bytes, and what they are according to themselves.
     pub fn get(&self, hash: &str) -> Option<(Format, Arc<[u8]>)> {
         if !is_hash(hash) {
@@ -334,8 +339,9 @@ async fn download(Named(hash): Named<String>) -> Response {
     let Some((format, bytes)) = store().get(&hash) else { return StatusCode::NOT_FOUND.into_response() };
     let headers = [
         (header::CONTENT_TYPE, format.mime()),
-        // The bytes behind a hash never change. A browser must also not take them for anything but a picture.
-        (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
+        // The bytes behind a hash never change, so a browser can keep them, unless nothing of this canvas is to be kept.
+        // It must also not take them for anything but a picture.
+        (header::CACHE_CONTROL, if store().saved() { "private, max-age=31536000, immutable" } else { "no-store" }),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
     ];
