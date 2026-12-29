@@ -3564,7 +3564,7 @@ async fn a_surface_is_brought_from_another_canvas_and_a_move_takes_it_away_there
     let two = json!({"from": "main", "surface": "s", "things": ["#1", "l1"], "move": true});
     let (text, failed) = actor.call_tool(canvases::TRANSFER, two).await;
     assert!(!failed && text.starts_with("Moved. `form`, `l1` from the surface `s` of `main` are on this"), "{text}");
-    assert!(text.contains("A copy of `confirm` came along") && text.ends_with("It is gone from `main`."), "{text}");
+    assert!(text.contains("A copy of `confirm` came along") && text.contains("It is gone from `main`"), "{text}");
     assert_eq!(things_of(&hub, &hub.doc().0, "s-3"), ["form", "confirm", "l1"]);
     assert_eq!(things_of(&hub, "main", "s"), ["confirm"]);
     // All of it came in one step, which undo takes back here. The other canvas is not this one's to undo.

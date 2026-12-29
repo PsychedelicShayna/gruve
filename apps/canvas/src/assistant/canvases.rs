@@ -77,7 +77,8 @@ pub fn transfer() -> ToolSpec {
         name: TRANSFER,
         description: "Copy or move a surface, or some things of it, between the open canvas and another one. Give \
                       `from` to bring something here, or `to` to send something there, never both. It arrives as a \
-                      new surface.",
+                      new surface. A move takes nothing away that was not named: if a link or a task would go with \
+                      what is moved, the call is refused and says what to name as well.",
         parameters: json!({
             "type": "object",
             "properties": {
@@ -320,7 +321,11 @@ fn carried_over(host: &Host, arguments: &Value, turn: Option<u64>) -> Result<Str
             (Err(why), None) => format!("Copied. {came} {why}"),
             (Err(why), Some(_)) => format!("Copied, not moved. {came} {why} So it stays on `{other}` as well."),
             (Ok(()), Some(rest)) => match crate::hub::keep(&there_file, there.tag.as_deref(), &rest) {
-                Ok(()) => format!("Moved. {came} It is gone from `{other}`."),
+                // Undo is this canvas's own: it takes away what came and puts nothing back into the other file.
+                Ok(()) => format!(
+                    "Moved. {came} It is gone from `{other}`, so an undo here would not bring it back there: move it \
+                     back instead, if the person wants that."
+                ),
                 Err(error) => format!(
                     "Copied, not moved. {came} It stays on `{other}` as well, because that canvas could not be saved: \
                      {error:#}."
