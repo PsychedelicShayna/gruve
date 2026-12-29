@@ -33,7 +33,7 @@ pub enum Kind {
     External,
     /// Commands and files. Nothing confines a command once it runs, so this amounts to everything.
     Shell,
-    /// Messages to other agent sessions.
+    /// Messages to other agent sessions, and what others wrote in a chat that is shown beside the canvas.
     Messages,
     /// Pictures of this canvas for the person: a file in their downloads, or their clipboard.
     Export,
@@ -99,13 +99,15 @@ pub enum Operation {
     ReadFile,
     WriteFile,
     Message,
+    /// chats: making rows of a chat page into things of this canvas, where the assistant reads them from then on.
+    CopyMessages,
     /// Putting a picture of this canvas into the person's downloads or onto their clipboard.
     Export,
 }
 
 impl Operation {
     #[allow(dead_code, reason = "for whoever lists them, such as the menu")]
-    pub const ALL: [Operation; 10] = [
+    pub const ALL: [Operation; 11] = [
         Operation::Look,
         Operation::Paint,
         Operation::ReadCanvas,
@@ -115,6 +117,7 @@ impl Operation {
         Operation::ReadFile,
         Operation::WriteFile,
         Operation::Message,
+        Operation::CopyMessages,
         Operation::Export,
     ];
 
@@ -126,7 +129,7 @@ impl Operation {
             Operation::ReadCanvas | Operation::OpenCanvas => Kind::Canvases,
             Operation::Fetch => Kind::External,
             Operation::Run | Operation::ReadFile | Operation::WriteFile => Kind::Shell,
-            Operation::Message => Kind::Messages,
+            Operation::Message | Operation::CopyMessages => Kind::Messages,
             Operation::Export => Kind::Export,
         })
     }
@@ -149,6 +152,7 @@ impl Operation {
             Operation::ReadFile => ("read a file", "read the file"),
             Operation::WriteFile => ("write a file", "write the file"),
             Operation::Message => ("send a message to another session", "send a message to"),
+            Operation::CopyMessages => ("copy messages of a chat to the canvas", "copy messages of the chat"),
             Operation::Export => ("export a picture of the canvas", "put a picture of the canvas into"),
         };
         let resource = shown(resource);

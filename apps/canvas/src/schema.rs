@@ -50,11 +50,18 @@ pub struct Field {
     pub required: bool,
     /// Shown to the assistant where the name does not explain itself.
     pub about: &'static str,
+    /// Taken like any other, and left out of the guide: a tool fills it, never the assistant by itself.
+    pub unsaid: bool,
 }
 
 impl Field {
     pub const fn new(name: &'static str, kind: Type) -> Self {
-        Self { name, kind, required: false, about: "" }
+        Self { name, kind, required: false, about: "", unsaid: false }
+    }
+
+    pub const fn unsaid(mut self) -> Self {
+        self.unsaid = true;
+        self
     }
 
     pub const fn required(mut self) -> Self {
@@ -99,7 +106,7 @@ impl Kind {
 
 /// The fields in one line, for the assistant's guide.
 pub fn describe(fields: &[Field]) -> String {
-    fields.iter().map(Field::guide).collect::<Vec<_>>().join(", ")
+    fields.iter().filter(|field| !field.unsaid).map(Field::guide).collect::<Vec<_>>().join(", ")
 }
 
 /// Checks `given` against `fields` and merges it into `into`. `null` removes a field.

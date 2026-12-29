@@ -2725,3 +2725,446 @@ async fn without_an_assistant_a_wish_is_kept_for_the_next_start() {
     assert_eq!(settings.next("model"), "openai-codex/gpt-6.3-astra-fast");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+// chats (tools): whole conversations about chats go below this line, and nothing else does.
+
+/// Words of somebody else that are found nowhere but in the feed until they are copied.
+const THEIRS: &str = "zebra-4417";
+
+type Chats = (Arc<Hub>, Assistant, Actor, Receiver<Arc<str>>, std::path::PathBuf);
+type ChatsUnder = (Arc<Hub>, Arc<Authority>, Assistant, Actor, Receiver<Arc<str>>, std::path::PathBuf);
+
+/// A canvas that is saved in a file of its own, with the kanban `today` and a chat of the feed `team` in view. Row 2
+/// of the chat holds [`THEIRS`].
+fn chats(name: &str) -> Chats {
+    // Copying takes the grant for messages, which nobody has out of the box.
+    let (hub, _authority, assistant, actor, viewport, file) = chats_under(name, &[(Kind::Messages, Decision::Allow)]);
+    (hub, assistant, actor, viewport, file)
+}
+
+/// The same under these grants, with the tools the canvas really has.
+fn chats_under(name: &str, grants: &[(Kind, Decision)]) -> ChatsUnder {
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-chats-{name}-{}", std::process::id()));
+    let file = folder.join("canvas.json");
+    let hub = Arc::new(Hub::open(Some(file.clone())).unwrap());
+    let second = format!("Order the {THEIRS} parts. Sam has the list.");
+    feed(&hub, "team", &["Form", &second, "Confirm", "Budget"]);
+    hub.edit(&[
+        json!({"op": "open", "surface": "today", "module": "kanban", "title": "Today"}),
+        json!({"kind": "column", "id": "todo", "title": "To do"}),
+        json!({"op": "open", "surface": "team", "module": "chat", "title": "Team"}),
+        json!({"kind": "feed", "id": "feed", "source": "team"}),
+        json!({"op": "show", "surfaces": ["today", "team"]}),
+    ])
+    .unwrap();
+    let (neopi, actor) = connection();
+    let connection = Mutex::new(Some(neopi));
+    let viewport = hub.watch().1;
+    let connect = move || connection.lock().unwrap().take().ok_or_else(|| anyhow::anyhow!("it is gone"));
+    let authority = Authority::quick(hub.clone());
+    grants.iter().for_each(|(kind, level)| authority.set(*kind, *level));
+    let assistant = Assistant::over(hub.clone(), None, authority.clone(), tools::all(), connect, QUIET);
+    (hub, authority, assistant, actor, viewport, file)
+}
+
+/// Starts a feed that nothing prints, and puts these messages into it.
+fn feed(hub: &Hub, name: &str, texts: &[&str]) {
+    hub.feeds().add(name);
+    for (i, text) in texts.iter().enumerate() {
+        let at = format!("2026-01-27T09:{i:02}:00+01:00");
+        let line = json!({"id": format!("m{}", i + 1), "from": "Sam", "text": text, "at": at}).to_string();
+        hub.feeds().take(name, crate::feeds::parse(&line).unwrap());
+    }
+}
+
+impl Actor {
+    /// The person says something, and the assistant answers with one call of a chat tool. Returns what it was told with
+    /// the words, and what the call answered.
+    async fn asked(
+        &mut self,
+        assistant: &Assistant,
+        viewport: &mut Receiver<Arc<str>>,
+        words: Utterance,
+        between: impl FnOnce(),
+        call: (&str, Value),
+    ) -> (String, String, bool) {
+        assistant.say(words);
+        let prompt = self.receive().await;
+        between();
+        let (said, failed) = self.call_tool(call.0, call.1).await;
+        self.finish(&prompt).await;
+        // Idle after these words, and not from before them: words during an open answer are another case.
+        while see(viewport, "mood").await["mood"] != "thinking" {}
+        while see(viewport, "mood").await["mood"] != "idle" {}
+        (prompt["message"].as_str().unwrap().to_owned(), said, failed)
+    }
+}
+
+const FIRST_COPY: &str = "One added to Today. What is copied is saved with the canvas, and I can read it now.";
+
+#[tokio::test]
+async fn a_row_of_a_chat_is_nowhere_until_it_is_copied_and_one_undo_takes_it_back() {
+    let (hub, assistant, mut actor, mut viewport, file) = chats("copy");
+    let saved = || std::fs::read_to_string(&file).unwrap();
+    // The tools are offered because a feed was started.
+    let offered = actor.offered().await;
+    // After the tools that are always there, whatever those come to be.
+    assert_eq!(offered[..2], [PAINT, LOOK]);
+    assert_eq!(offered[offered.len() - 2..], [chat_tools::PAGE, chat_tools::COPY]);
+
+    let copy = || (chat_tools::COPY, json!({"rows": [2], "surface": "today"}));
+    let (told, said, failed) = actor
+        .asked(
+            &assistant,
+            &mut viewport,
+            say("put two on the board"),
+            || {
+                // Up to the call, the words of the row are in the feed and nowhere else.
+                assert!(!saved().contains(THEIRS) && !hub.look().contains(THEIRS));
+            },
+            copy(),
+        )
+        .await;
+    assert!(told.contains("The person sees `today`, `team`.") && !told.contains(THEIRS), "{told}");
+    assert_eq!((said.as_str(), failed), (FIRST_COPY, false));
+    // From then on it is a task like any other: saved, read, and told with the next words.
+    assert!(saved().contains(THEIRS) && hub.look().contains(THEIRS));
+    let (told, said, failed) = actor.asked(&assistant, &mut viewport, say("and two again"), || {}, copy()).await;
+    assert!(told.contains(THEIRS) && told.contains("source:\"Sam in team, Tue 09:01\""), "{told}");
+    assert_eq!((said.as_str(), failed), ("Nothing copied: it is already on Today.", false));
+
+    // The second copy was no step, so one undo takes the task back and leaves the board as it was.
+    assert!(at_once(&hub, "undo", &[]));
+    assert!(!saved().contains(THEIRS) && !hub.look().contains(THEIRS));
+    assert_eq!(hub.stage().surface("today").unwrap().things.len(), 1);
+    assert_eq!(hub.stage().surfaces.len(), 2);
+}
+
+#[tokio::test]
+async fn a_copy_that_cannot_be_meant_is_refused_in_a_sentence_and_changes_nothing() {
+    let (hub, assistant, mut actor, mut viewport, _file) = chats("refusals");
+    feed(&hub, "agent", &["Call the printer"]);
+    hub.edit(&[
+        json!({"op": "open", "surface": "session", "module": "chat", "title": "Session"}),
+        json!({"kind": "feed", "id": "feed", "source": "agent"}),
+        json!({"op": "open", "surface": "week", "module": "kanban", "title": "Week"}),
+        json!({"op": "show", "surfaces": ["today", "team"]}),
+    ])
+    .unwrap();
+    actor.greet().await;
+    let before = hub.stage();
+    let changed = "Nothing copied: the page changed after you spoke. Say the rows again as they are now.";
+    let withdraw = || hub.feeds().take("team", crate::feeds::Line::Gone("m2".into()));
+    let turn = || drop(hub.feeds().turn("team", "team", crate::feeds::Turn::Open(1), None));
+    let both = || hub.edit(&[json!({"op": "show", "surfaces": ["today", "team", "session"]})]).map(drop).unwrap();
+    type Between<'a> = Box<dyn FnOnce() + 'a>;
+    let cases: [(&str, Between, Value, &str); 6] = [
+        // The row is withdrawn after the words, and then before them.
+        ("put two on the board", Box::new(withdraw), json!({"rows": [2]}), changed),
+        ("put two on the board", Box::new(|| {}), json!({"rows": [2, 3]}), "Nothing copied: row two was withdrawn."),
+        // Somebody turns the page between the words and the call.
+        ("put three on the board", Box::new(turn), json!({"rows": [3]}), changed),
+        (
+            "put it on the week",
+            Box::new(|| {}),
+            json!({"rows": [1], "surface": "week"}),
+            "Nothing copied: `Week` has no column yet.",
+        ),
+        (
+            "put it in review",
+            Box::new(|| {}),
+            json!({"rows": [1], "column": "review"}),
+            "Nothing copied: `Today` has no column `review`.",
+        ),
+        // A second chat comes into view while the assistant thinks: that is not what the person saw either.
+        (
+            "put one on the board",
+            Box::new(both),
+            json!({"rows": [1], "chat": "session"}),
+            "Nothing copied: the chat `session` was not in view when you spoke.",
+        ),
+    ];
+    for (words, between, arguments, sentence) in cases {
+        let (told, said, failed) =
+            actor.asked(&assistant, &mut viewport, say(words), between, (chat_tools::COPY, arguments)).await;
+        assert_eq!((said.as_str(), failed), (sentence, true), "{words}");
+        assert!(!told.contains("Call the printer") && !told.contains(THEIRS), "{told}");
+    }
+    // Both chats have a row one, so the number alone means neither.
+    let two = "Nothing copied: two chats are in view, `team` and `session`. Say which one, or point at a row.";
+    let call = (chat_tools::COPY, json!({"rows": [1], "surface": "today"}));
+    let (_, said, failed) = actor.asked(&assistant, &mut viewport, say("put one on the board"), || {}, call).await;
+    assert_eq!((said.as_str(), failed), (two, true));
+    assert!(hub.stage().surfaces.iter().zip(&before.surfaces).all(|(now, then)| now == then));
+
+    // Pointing at the row says which chat is meant, and which row.
+    let pointed = vec![Pointed { surface: "session".into(), id: "feed".into(), part: Some("m1".into()) }];
+    let words = Utterance { pointed, ..say("put this on the board") };
+    let call = (chat_tools::COPY, json!({"surface": "today"}));
+    let (told, said, failed) = actor.asked(&assistant, &mut viewport, words, || {}, call).await;
+    assert_eq!((said.as_str(), failed), (FIRST_COPY, false));
+    assert!(!told.contains("Call the printer"), "{told}");
+    assert_eq!(hub.stage().surface("today").unwrap().thing("agent.m1").unwrap().text("title"), "Call the printer");
+}
+
+#[tokio::test]
+async fn a_copy_that_could_not_be_saved_says_so() {
+    let (hub, assistant, mut actor, mut viewport, file) = chats("unsaved");
+    actor.greet().await;
+    // A folder in the place of the file makes saving fail, whoever runs the test.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(&file).unwrap();
+    let call = (chat_tools::COPY, json!({"rows": [2]}));
+    let (_, said, failed) = actor.asked(&assistant, &mut viewport, say("put two on the board"), || {}, call).await;
+    assert_eq!((said.as_str(), failed), ("One added to Today, but the canvas could not be saved.", false));
+    assert!(hub.look().contains(THEIRS));
+}
+
+#[tokio::test]
+async fn live_words_turn_a_page_and_copy_a_row_of_what_was_seen() {
+    let (hub, assistant, mut actor, mut viewport, file) = chats("live");
+    actor.greet().await;
+    let _call = call_up(&assistant, &mut actor).await;
+    actor.delegate("Put two on the board").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    // Looking is how it learns what live words are about, and with that the pages are noted.
+    let (seen, failed) = actor.call_tool(LOOK, json!({})).await;
+    assert!(!failed && seen.contains("`team`") && !seen.contains(THEIRS), "{seen}");
+    assert!(!std::fs::read_to_string(&file).unwrap().contains(THEIRS));
+    let (said, failed) = actor.call_tool(chat_tools::COPY, json!({"rows": [2]})).await;
+    assert_eq!((said.as_str(), failed), (FIRST_COPY, false));
+    assert!(std::fs::read_to_string(&file).unwrap().contains(THEIRS) && hub.look().contains(THEIRS));
+    // A turn in the same answer shows a page the person has not spoken about yet.
+    let (said, failed) = actor.call_tool(chat_tools::PAGE, json!({"to": "open", "row": 3})).await;
+    assert_eq!((said.as_str(), failed), ("Row three is open.", false));
+    let (said, failed) = actor.call_tool(chat_tools::COPY, json!({"rows": [3]})).await;
+    assert!(failed && said.starts_with("Nothing copied: the page changed after you spoke."), "{said}");
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    assert_eq!(hub.stage().surface("today").unwrap().things.len(), 2);
+}
+
+#[tokio::test]
+async fn a_row_pointed_at_in_a_live_conversation_is_the_one_meant() {
+    let (hub, assistant, mut actor, mut viewport, _file) = chats("live-pointed");
+    actor.greet().await;
+    let (caller, mut own) = call_up(&assistant, &mut actor).await;
+    let pointed = vec![Pointed { surface: "team".into(), id: "feed".into(), part: Some("m2".into()) }];
+    assistant.point(pointed, caller);
+    // The point has to arrive first, as in the test of pointing above.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    actor.delegate("Put this on the board").await;
+    assert_eq!(told(&mut own).await["is"], "taken");
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    let (said, failed) = actor.call_tool(chat_tools::COPY, json!({})).await;
+    assert_eq!((said.as_str(), failed), (FIRST_COPY, false));
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    assert!(hub.stage().surface("today").unwrap().thing("team.m2").is_some());
+}
+
+#[tokio::test]
+async fn live_words_about_a_chat_need_no_look_first() {
+    let (hub, assistant, mut actor, mut viewport, _file) = chats("live-at-once");
+    actor.greet().await;
+    let _call = call_up(&assistant, &mut actor).await;
+    actor.delegate("Put two on the board").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    // The pages are noted when the words arrive, and not only when it looks or paints.
+    let (said, failed) = actor.call_tool(chat_tools::COPY, json!({"rows": [2]})).await;
+    assert_eq!((said.as_str(), failed), (FIRST_COPY, false));
+    actor.end().await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    assert_eq!(hub.stage().surface("today").unwrap().things.len(), 2);
+}
+
+/// Whether the person was asked anything up to now.
+async fn was_asked(hub: &Hub, viewport: &mut Receiver<Arc<str>>) -> bool {
+    hub.tell(json!({"type": "until-here"}));
+    let mut asked = false;
+    loop {
+        let message = viewport.recv().await.unwrap();
+        if message.contains("until-here") {
+            return asked;
+        }
+        asked |= message.contains("\"type\":\"ask\"");
+    }
+}
+
+const NOT_GRANTED: &str = "Not allowed: the person has not granted messages. Nothing was done. Say so in one sentence and do not try another way.";
+
+#[tokio::test]
+async fn out_of_the_box_no_row_is_copied_and_a_page_turns_without_a_question() {
+    // Not even painting is allowed here: turning a page is as free as reading the canvas.
+    let (hub, _authority, assistant, mut actor, mut viewport, _file) =
+        chats_under("denied", &[(Kind::Paint, Decision::Deny)]);
+    // Messages are denied out of the box, so the copy is not even offered, and refused all the same.
+    let offered = actor.offered().await;
+    assert!(offered.iter().any(|tool| tool == chat_tools::PAGE), "{offered:?}");
+    assert!(!offered.iter().any(|tool| tool == chat_tools::COPY), "{offered:?}");
+    assistant.say(say("put two on the board"));
+    let prompt = actor.receive().await;
+    let (said, failed) = actor.call_tool(chat_tools::COPY, json!({"rows": [2], "surface": "today"})).await;
+    assert_eq!((said.as_str(), failed), (NOT_GRANTED, true));
+    assert!(!hub.look().contains(THEIRS) && hub.stage().surface("today").unwrap().things.len() == 1);
+    let (said, failed) = actor.call_tool(chat_tools::PAGE, json!({"to": "open", "row": 2})).await;
+    assert_eq!((said.as_str(), failed), ("Row two is open.", false));
+    assert!(hub.feeds().page("team", "team").open);
+    actor.finish(&prompt).await;
+    assert!(!was_asked(&hub, &mut viewport).await);
+}
+
+#[tokio::test]
+async fn a_copy_is_asked_about_once_for_each_call_until_the_person_says_always() {
+    let (hub, authority, assistant, mut actor, mut viewport, _file) =
+        chats_under("asked", &[(Kind::Messages, Decision::Ask)]);
+    let offered = actor.offered().await;
+    assert!(offered.iter().any(|tool| tool == chat_tools::COPY), "{offered:?}");
+    let answer = |id: u64, answer: &str| authority.request(permissions::Request::Answer { id, answer: answer.into() });
+    let copy = |row: u32| json!({"rows": [row], "surface": "today"});
+    assistant.say(say("put two on the board"));
+    let prompt = actor.receive().await;
+    actor.call("one", chat_tools::COPY, copy(2)).await;
+    let question = "May the assistant copy messages of a chat to the canvas?";
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask, json!({"type": "ask", "id": 1, "kind": "messages", "text": question}));
+    // Until the answer, the words of the row are in the feed and nowhere else.
+    assert!(!hub.look().contains(THEIRS));
+    answer(1, "once");
+    assert_eq!(actor.answer_after_offers().await, ("one".into(), FIRST_COPY.into(), false));
+    assert!(hub.look().contains(THEIRS));
+    assert_eq!(see(&mut viewport, "ask").await, json!({"type": "ask", "id": 1, "done": true}));
+    // A yes was for that call. The next one is asked about again, and "always" is kept for all that follow.
+    actor.call("two", chat_tools::COPY, copy(3)).await;
+    assert_eq!(see(&mut viewport, "ask").await["id"], 2);
+    answer(2, "always");
+    assert_eq!(actor.answer_after_offers().await, ("two".into(), "One added to Today.".into(), false));
+    assert_eq!(see(&mut viewport, "ask").await, json!({"type": "ask", "id": 2, "done": true}));
+    assert_eq!(authority.authorize(Operation::CopyMessages, ""), Decision::Allow);
+    actor.call("three", chat_tools::COPY, copy(4)).await;
+    assert_eq!(actor.answer_after_offers().await, ("three".into(), "One added to Today.".into(), false));
+    // A no leaves the row where it is, and switching messages off refuses whatever was remembered.
+    authority.set(Kind::Messages, Decision::Deny);
+    actor.call("four", chat_tools::COPY, copy(1)).await;
+    assert_eq!(actor.answer_after_offers().await, ("four".into(), NOT_GRANTED.into(), true));
+    actor.finish(&prompt).await;
+    assert!(!was_asked(&hub, &mut viewport).await);
+    assert_eq!(hub.stage().surface("today").unwrap().things.len(), 4);
+}
+
+#[tokio::test]
+async fn a_copy_paints_so_it_needs_painting_to_be_allowed_as_well() {
+    let (hub, _authority, assistant, mut actor, mut viewport, _file) =
+        chats_under("no-paint", &[(Kind::Messages, Decision::Allow), (Kind::Paint, Decision::Ask)]);
+    actor.offered().await;
+    assistant.say(say("put two on the board"));
+    let prompt = actor.receive().await;
+    let (said, failed) = actor.call_tool(chat_tools::COPY, json!({"rows": [2], "surface": "today"})).await;
+    let why = "Nothing copied: painting on this canvas is not simply allowed, and a copy paints tasks.";
+    assert_eq!((said.as_str(), failed), (why, true));
+    assert!(!hub.look().contains(THEIRS));
+    actor.finish(&prompt).await;
+    assert!(!was_asked(&hub, &mut viewport).await);
+}
+
+/// What `canvas()` of these tests holds, for a canvas that is opened in its place.
+fn the_same_surfaces() -> [Value; 5] {
+    [
+        json!({"op": "open", "surface": "today", "module": "kanban", "title": "Today"}),
+        json!({"kind": "column", "id": "todo", "title": "To do"}),
+        json!({"op": "open", "surface": "team", "module": "chat", "title": "Team"}),
+        json!({"kind": "feed", "id": "feed", "source": "team"}),
+        json!({"op": "show", "surfaces": ["today", "team"]}),
+    ]
+}
+
+#[tokio::test]
+async fn a_call_about_a_chat_is_for_the_canvas_its_words_were_said_to() {
+    let (hub, assistant, mut actor, mut viewport, _file) = chats("switch");
+    actor.greet().await;
+    hub.feeds().turn("team", "team", crate::feeds::Turn::Open(2), None).unwrap();
+    assistant.say(say("put this one on the board"));
+    let prompt = actor.receive().await;
+    // Not the idle of its start: the answer to these words has to be over before the next ones are said.
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    // The person opens another canvas, which happens to call its surfaces the same. The feeds are still there, and
+    // the page that was open on the canvas they left is not.
+    let other =
+        crate::library::Opened { id: "other".into(), stage: Default::default(), file: None, lock: None, tag: None };
+    hub.switch(other).unwrap();
+    hub.edit(&the_same_surfaces()).unwrap();
+    let page = hub.feeds().page("team", "team");
+    assert!(hub.feeds().on() && !page.open && page.rows.len() == 4);
+    // The answer to the older words comes late, and is for none of this canvas's chats.
+    for (tool, arguments, nothing) in [
+        (chat_tools::COPY, json!({"rows": [1], "surface": "today"}), "Nothing copied"),
+        (chat_tools::PAGE, json!({"to": "open", "row": 1}), "Nothing turned"),
+    ] {
+        let (said, failed) = actor.call_tool(tool, arguments).await;
+        assert_eq!((said, failed), (format!("{nothing}: {}", chat_tools::ELSEWHERE), true));
+    }
+    assert!(!hub.feeds().page("team", "team").open);
+    assert_eq!(hub.stage().surface("today").unwrap().things.len(), 1);
+    actor.finish(&prompt).await;
+    while see(&mut viewport, "mood").await["mood"] != "idle" {}
+    // Words that are said to the canvas that is open are carried out on it.
+    let call = (chat_tools::COPY, json!({"rows": [2]}));
+    let (_, said, failed) = actor.asked(&assistant, &mut viewport, say("put two on the board"), || {}, call).await;
+    assert_eq!((said.as_str(), failed), (FIRST_COPY, false));
+}
+
+#[tokio::test]
+async fn nothing_of_a_row_reaches_the_assistant_by_looking_pointing_the_laser_or_the_view() {
+    let (hub, assistant, mut actor, _viewport, _file) = chats("paths");
+    actor.greet().await;
+    let line =
+        json!({"id": "okapi-9", "from": "Quagga", "text": format!("Call {THEIRS}"), "at": "2026-01-27T10:00:00+01:00"});
+    hub.feeds().take("team", crate::feeds::parse(&line.to_string()).unwrap());
+    let row = hub.feeds().page("team", "team").rows.into_iter().find(|row| row.id == "okapi-9").unwrap();
+    assert_eq!((row.n, row.from.as_str()), (5, "Quagga"));
+    let silent = |words: &str, by: &str| {
+        for theirs in [THEIRS, "Quagga", "okapi-9", "Sam", "Budget"] {
+            assert!(!words.contains(theirs), "{by} tells `{theirs}`: {words}");
+        }
+    };
+    // The page shows it, so the test looks at the right canvas.
+    assert!(hub.watch().0[0].contains(THEIRS));
+
+    // What a page reports of its camera, with half of the rows out of view.
+    let report = json!({"surface": "team", "frame": {"x": 0, "y": 0, "w": 720, "h": 300}, "zoom": 1.0, "size": {"w": 720, "h": 300}});
+    hub.sight.keep(&Page::new().0, serde_json::from_value(report).unwrap());
+    // Strokes of the laser pointer over row five: one under its words, one around it, and a point on its sender.
+    let strokes = [
+        ("rose", json!([[70, 630], [300, 632], [640, 630]])),
+        ("leaf", json!([[20, 530], [700, 530], [700, 640], [20, 640], [20, 535]])),
+        ("sky", json!([[90, 545]])),
+    ];
+    // Each has a colour of its own, or it would take the place of the one before it.
+    for (color, points) in strokes {
+        let stroke = json!({"id": color, "surface": "team", "color": color, "zoom": 1.0, "points": points});
+        crate::laser::hear(&hub, serde_json::from_value(stroke).unwrap()).unwrap();
+    }
+    let (stage, view) = (hub.stage(), hub.view());
+    // `GET /look` is made of these three, and `canvas_look` of the first two.
+    let marks = hub.marks.look(&stage, &view);
+    assert!(marks.contains("`team`"), "the strokes are told: {marks}");
+    silent(&(stage.describe() + &hub.sight.look(&stage, &view) + &marks), "GET /look");
+    silent(&stage.told(stage.surface("team").unwrap()), "a look at the surface");
+    silent(&hub.news(&view).join("\n"), "the news");
+
+    // With words: the news, the view, the strokes and what is pointed at, all in the one block the assistant reads.
+    let pointed = vec![Pointed { surface: "team".into(), id: "feed".into(), part: Some("okapi-9".into()) }];
+    assistant.say(Utterance { pointed, ..say("who wrote this") });
+    let prompt = actor.receive().await;
+    let told = prompt["message"].as_str().unwrap();
+    assert!(told.contains("The person points at row 5 of the chat `team`."), "{told}");
+    assert!(told.contains("pink: ") && told.contains("blue: "), "the strokes come with the words: {told}");
+    silent(told, "the words");
+    let (seen, failed) = actor.call_tool(LOOK, json!({})).await;
+    assert!(!failed && seen.contains("`team`"), "{seen}");
+    silent(&seen, "canvas_look");
+    let (seen, failed) = actor.call_tool(LOOK, json!({"surface": "team"})).await;
+    assert!(!failed);
+    silent(&seen, "canvas_look at the chat");
+    actor.finish(&prompt).await;
+}
