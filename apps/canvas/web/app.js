@@ -378,7 +378,7 @@ talk.start({
     return 'here';
   },
   edited(text) {
-    if (!text) early.cleared();
+    if (!text.trim()) early.cleared();
     edited(text);
   },
   /** Escape stops the assistant, or else takes back what was drawn with the laser pointer or pointed at. */
