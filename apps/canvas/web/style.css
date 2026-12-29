@@ -27,7 +27,13 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #said .ahead { opacity: .42; }
 @media (max-height: 760px) { #heard { --lines: 1; } #said { --lines: 2; } }
 #wave { width: min(560px, 80vw); height: 54px; }
-#words { width: min(900px, 92vw); height: 40px; border: 0; outline: 0; background: none; color: var(--ink); font: 500 22px Figtree, sans-serif; text-align: center; caret-color: transparent; pointer-events: auto; }
+/* The words share one row with what stands beside them. The sides take the room their buttons need and the words take
+   the rest, so nothing lies on typed text at any window size. Buttons stand on the row's floor and may rise above it. */
+#composer { justify-self: stretch; min-width: 0; height: 40px; display: flex; align-items: flex-end; gap: 12px; }
+#composer .side { flex: 1 1 0; display: flex; align-items: flex-end; gap: 10px; pointer-events: auto; }
+#composer .side:empty { pointer-events: none; }
+#composer .side.after { justify-content: flex-end; }
+#words { flex: 0 1 900px; min-width: 0; height: 40px; border: 0; outline: 0; background: none; color: var(--ink); font: 500 22px Figtree, sans-serif; text-align: center; caret-color: transparent; pointer-events: auto; }
 #talk.typing #words { caret-color: var(--ink); }
 #fuse { width: 220px; height: 2px; border-radius: 1px; background: var(--ink); opacity: 0; }
 #talk.sending #fuse { animation: burn var(--burn) linear; }
@@ -35,7 +41,7 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #talk.typing p.on { opacity: .25; }
 
 /* Large, because it is there for people whose hands hurt. It is filled for as long as the microphone is open. */
-#call { --loud: 0; position: fixed; right: 26px; bottom: 24px; min-width: 64px; height: 64px; padding: 0 19px; display: flex; align-items: center; gap: 10px; border: 0; border-radius: 32px; background: var(--panel); color: var(--soft); font: 500 17px Figtree, sans-serif; cursor: pointer; transition: background .25s, color .25s; }
+#call { --loud: 0; flex: none; min-width: 64px; height: 64px; padding: 0 19px; display: flex; align-items: center; gap: 10px; border: 0; border-radius: 32px; background: var(--panel); color: var(--soft); font: 500 17px Figtree, sans-serif; cursor: pointer; transition: background .25s, color .25s; }
 #call[hidden] { display: none; }
 #call:hover, #call:focus-visible { color: var(--ink); }
 #call:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
