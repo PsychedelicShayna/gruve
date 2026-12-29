@@ -10,6 +10,9 @@ use super::instant::{self, Action};
 use super::neopi::{Live, NeoPi};
 use super::{Conversation, Mood, Pointed, at_once};
 
+/// How many bare numbers of a live call are kept while the live voice has not handed them on.
+const HANDED: usize = 8;
+
 /// The way back to one viewport.
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -168,6 +171,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         match neopi.call(&offer) {
             Ok(call) => {
                 self.calls += 1;
+                // The numbers of another call are not said in this one.
+                self.handed.clear();
                 self.phone = Phone::Busy {
                     caller: by,
                     call,
@@ -265,12 +270,20 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
                     self.hub.tell(json!({"type": "heard", "text": text, "live": format!("{nth}-{turn}")}));
                 }
                 // A bare number is for the window that owns this call, while that shows a list the number can mean.
-                // They stay handed until the live voice hands them on, whatever else is said before that.
-                if done && crate::windows::hand(text, &caller.page) {
-                    self.handed.extend(crate::windows::bare_open(text));
+                // Each one is kept with what became of it until the live voice hands it on, whatever else is said
+                // before that: the same number said again without a list is for the assistant.
+                if done && let Some(n) = crate::windows::bare_open(text) {
+                    self.handed.push((n, crate::windows::hand(text, &caller.page)));
+                    // The live voice does not hand on everything, and what it left out long ago is not meant.
+                    let old = self.handed.len().saturating_sub(HANDED);
+                    self.handed.drain(..old);
                 }
                 match instant::find(text).filter(|_| done) {
-                    Some(Action::Stop) => self.stop(None),
+                    Some(Action::Stop) => {
+                        // What was said before is not handed on any more.
+                        self.handed.clear();
+                        self.stop(None)
+                    }
                     // The viewport may have hung up itself and called again, and that call is not meant. "Mute" can mean
                     // the voice or the microphone, and this makes both silent.
                     Some(Action::HangUp | Action::Viewport("silent")) => {
@@ -318,13 +331,17 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
         self.spoken = true;
         self.put_off();
-        let mut words = text.split("\n\n").peekable();
-        // A bare number that the window of this call was handed is done, too.
-        let handed = std::mem::take(&mut self.handed);
-        let done = |said: &str| {
-            instant::find(said).is_some() || crate::windows::bare_open(said).is_some_and(|n| handed.contains(&n))
-        };
-        if idle && words.peek().is_some() && words.all(done) {
+        // A bare number that the window of this call was handed is done, too. Each one said is handed on once, so
+        // only the oldest of that number is meant, and the others stay for the words that follow.
+        let done: Vec<bool> = text
+            .split("\n\n")
+            .map(|said| {
+                let number = crate::windows::bare_open(said);
+                let at = number.and_then(|n| self.handed.iter().position(|(said, _)| *said == n));
+                at.is_some_and(|at| self.handed.remove(at).1) || instant::find(said).is_some()
+            })
+            .collect();
+        if idle && done.iter().all(|done| *done) {
             // That has been done already, and there is nothing to say about it.
             self.stopped = self.open;
             if let Some(neopi) = &mut self.neopi {

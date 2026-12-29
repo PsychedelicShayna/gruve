@@ -552,8 +552,9 @@ struct Conversation<C> {
     keeping: Option<Keeping>,
     /// chats (tools): the chat pages the person saw when they last spoke.
     seen: chat_tools::Seen,
-    /// The number in live words that were handed to the window of the call, until the live voice hands them on.
-    handed: Vec<usize>,
+    /// Every bare number said in this live call that the live voice has not handed on yet, in the order they were
+    /// said, and whether the window of the call was handed it.
+    handed: Vec<(usize, bool)>,
 }
 
 impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {

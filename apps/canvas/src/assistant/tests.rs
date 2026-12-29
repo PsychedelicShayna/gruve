@@ -1155,12 +1155,26 @@ async fn live_commands_are_carried_out_once() {
     while see(&mut viewport, "mood").await["mood"] != "idle" {}
 
     // A number that the window was handed stays done when other words are said before the live voice hands it over.
-    for words in ["Open one.", "Show the numbers"] {
-        actor.transcript("user", 5, words, true).await;
+    // Another number than before the stop: what was handed then is forgotten with it.
+    for (turn, words) in [(5, "Open two."), (6, "Show the numbers"), (7, "Open three.")] {
+        actor.transcript("user", turn, words, true).await;
         while told(&mut own).await["type"] != "do" {}
     }
+    // The list closes, and the same number said again is for the assistant: no window was handed that one.
+    crate::windows::listed(&caller, json!({"type": "listed", "list": null})).unwrap();
+    actor.transcript("user", 8, "Open two.", true).await;
+    // Every number is handed on by itself, and each one that a window was handed is done.
+    for words in ["Open two.", "Open three."] {
+        actor.delegate(words).await;
+        assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+        actor.end().await;
+    }
+    actor.delegate("Open two.").await;
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
+    actor.end().await;
+    // A number that was said before the stop is not done either when the live voice hands it on after all.
     actor.delegate("Open one.").await;
-    assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
+    while see(&mut viewport, "mood").await["mood"] != "thinking" {}
     actor.end().await;
 }
 
