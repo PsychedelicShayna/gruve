@@ -314,6 +314,23 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
     }
     // The viewport has gone quiet for whatever was asked. This was nothing that ends what is being said.
     let goes_on = || app.voice.iter().for_each(|voice| voice.answer(ear, true));
+    // A page says which document it shows. What it sends about one that was put away since must not land on another.
+    let meant = serde_json::from_str::<Value>(text).ok().and_then(|all| all["doc"].as_str().map(str::to_owned));
+    let acts = matches!(
+        message,
+        FromViewport::Say(_)
+            | FromViewport::Move { .. }
+            | FromViewport::Undo
+            | FromViewport::Redo
+            | FromViewport::Show { .. }
+    );
+    if acts && meant.is_some_and(|doc| doc != app.hub.doc().0) {
+        if let FromViewport::Say(utterance) = &message {
+            goes_on();
+            assistant::give_back(&app.hub, utterance);
+        }
+        return Err("Another canvas was opened in the meantime, so that was not done.".into());
+    }
     match message {
         FromViewport::Say(utterance) if assistant::at_once(&app.hub, &utterance.text, slice::from_ref(back)) => {
             goes_on()
@@ -428,6 +445,36 @@ mod tests {
             let told = (told(&mut own), told(&mut others));
             assert_eq!(told, (vec![json!("hang-up")], vec![json!("call"), json!("hang-up")]), "{end}");
         }
+    }
+
+    #[test]
+    fn what_a_page_sends_for_a_canvas_that_was_put_away_does_not_land() {
+        let app = App {
+            hub: Arc::new(Hub::open(None).unwrap()),
+            assistant: None,
+            voice: None,
+            web: None,
+            pages: Pages::default(),
+        };
+        app.hub.edit(&[json!({"op": "open", "surface": "s", "module": "board"})]).unwrap();
+        app.hub.edit(&[json!({"kind": "note", "id": "a", "text": "a", "at": [0, 0]})]).unwrap();
+        let (page, _own) = Page::new();
+        let mut later = app.hub.watch().1;
+        let send = |message: Value| handle(&app, &message.to_string(), &mut None, &Arc::default(), &page);
+        let at = || app.hub.stage().current().unwrap().things[0].pos;
+        let drag =
+            |doc: &str| json!({"type": "move", "doc": doc, "surface": "s", "id": "a", "to": [90, 0], "live": false});
+        send(drag("gone")).unwrap_err();
+        assert_eq!(at(), Some([0.0, 0.0]));
+        // Words are kept for the person, who may want to say them to this canvas.
+        send(json!({"type": "say", "doc": "gone", "text": "make it red"})).unwrap_err();
+        let back: Value = serde_json::from_str(&later.try_recv().unwrap()).unwrap();
+        assert_eq!((&back["type"], &back["text"]), (&json!("unsaid"), &json!("make it red")));
+        send(drag("main")).unwrap();
+        assert_eq!(at(), Some([90.0, 0.0]));
+        // A page that says nothing about it means the canvas that is open, as before there was more than one.
+        send(json!({"type": "undo"})).unwrap();
+        assert_eq!(at(), Some([0.0, 0.0]));
     }
 
     #[test]
