@@ -4,6 +4,7 @@ mod chunks;
 mod draft;
 mod instant;
 mod live;
+mod navigation;
 mod neopi;
 mod session;
 pub mod tools;

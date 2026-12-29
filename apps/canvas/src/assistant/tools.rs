@@ -30,7 +30,6 @@ pub enum Run {
     /// Painting and looking, which need what the conversation knows.
     Inside,
     /// Anything else. It answers through `Finish`, now or later.
-    #[allow(dead_code, reason = "the first tool of this kind comes with another lane")]
     Host(fn(&Host, Value, Finish)),
 }
 
@@ -77,7 +76,6 @@ pub struct Finish {
     cancelled: Arc<AtomicBool>,
 }
 
-#[allow(dead_code, reason = "the first tool that answers this way comes with another lane")]
 impl Finish {
     pub(super) fn new(call: u64, finished: mpsc::UnboundedSender<Finished>, cancelled: Arc<AtomicBool>) -> Self {
         Self { call: Some(call), finished, cancelled }
@@ -107,7 +105,7 @@ impl Drop for Finish {
 
 /// Every tool there is. Which of them the assistant is offered depends on what the person has granted.
 pub fn all() -> Vec<ToolSpec> {
-    vec![paint(), look()]
+    vec![paint(), look(), super::navigation::list(), super::navigation::open()]
 }
 
 fn paint() -> ToolSpec {

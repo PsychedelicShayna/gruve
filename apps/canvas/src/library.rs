@@ -223,6 +223,18 @@ impl Library {
 
     /// What Home shows: every document, the one changed last first, each with the number it is called by.
     pub fn list(&self, hub: &Hub) -> Value {
+        let (list, openable) = self.found(hub);
+        *self.listed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = openable;
+        list
+    }
+
+    /// The same list for whoever only reads it, such as the assistant: the numbers a person goes by stay as they are.
+    pub fn read(&self, hub: &Hub) -> Value {
+        self.found(hub).0
+    }
+
+    /// Every document, and those of them that can be opened, in the order of their numbers.
+    fn found(&self, hub: &Hub) -> (Value, Vec<String>) {
         let (active, _) = hub.doc();
         let mut found: Vec<(String, u64, Result<Stage, String>)> = Vec::new();
         for (id, path, time) in self.files() {
@@ -240,8 +252,7 @@ impl Library {
         let entries = found.iter().enumerate().map(|(i, (id, time, stage))| entry(id, i + 1, *time, stage));
         let canvases: Vec<Value> = entries.collect();
         let home = openable.len() > 1 && !self.chosen.load(Relaxed);
-        *self.listed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = openable;
-        json!({"active": active, "home": home, "create": self.main.is_some(), "canvases": canvases})
+        (json!({"active": active, "home": home, "create": self.main.is_some(), "canvases": canvases}), openable)
     }
 
     /// The document a spoken number means: the one that stood there in the list that was given out last.

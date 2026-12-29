@@ -1456,7 +1456,14 @@ fn probes() -> Vec<ToolSpec> {
 async fn start_under(
     grants: &[(Kind, Decision)],
 ) -> (Arc<Hub>, Arc<Authority>, Assistant, Actor, Receiver<Arc<str>>, Vec<String>) {
-    let hub = Arc::new(Hub::open(None).unwrap());
+    start_under_on(Arc::new(Hub::open(None).unwrap()), grants).await
+}
+
+/// The same, on a canvas that is there already.
+async fn start_under_on(
+    hub: Arc<Hub>,
+    grants: &[(Kind, Decision)],
+) -> (Arc<Hub>, Arc<Authority>, Assistant, Actor, Receiver<Arc<str>>, Vec<String>) {
     let authority = Authority::quick(hub.clone());
     grants.iter().for_each(|(kind, level)| authority.set(*kind, *level));
     let (neopi, mut actor) = connection();
@@ -1902,7 +1909,7 @@ async fn a_call_the_assistant_gave_up_is_neither_asked_about_nor_answered() {
 async fn a_tool_can_answer_later_and_with_a_picture() {
     let (_hub, _authority, assistant, mut actor, _viewport, offered) =
         start_under(&[(Kind::Canvases, Decision::Allow)]).await;
-    assert_eq!(offered, ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(offered, ["canvas_paint", "canvas_look", "canvas_list", "canvas_open", "read_canvas"]);
     assistant.say(say("look at the budget"));
     actor.receive().await;
 
@@ -1942,7 +1949,10 @@ async fn the_assistant_has_a_tool_only_as_long_as_its_kind_is_granted() {
     actor.receive().await;
 
     authority.set(Kind::Canvases, Decision::Ask);
-    assert_eq!(names(&actor.receive().await), ["canvas_paint", "canvas_look", "read_canvas"]);
+    assert_eq!(
+        names(&actor.receive().await),
+        ["canvas_paint", "canvas_look", "canvas_list", "canvas_open", "read_canvas"]
+    );
     // An answer that is remembered changes the policy, but not what is offered.
     actor.call("one", "read_canvas", json!({"mark": "granted", "name": "budget"})).await;
     let ask = see(&mut viewport, "ask").await;
@@ -2230,4 +2240,124 @@ async fn an_answer_too_long_for_one_line_comes_in_pieces() {
     actor.update(0, json!({"type": "text_end", "content": "Hello."})).await;
     assert_eq!(see(&mut viewport, "say").await["text"], "Hello.");
     actor.finish(&prompt).await;
+}
+
+/// A canvas with two documents, "Budget" in `main` and "Trip", which is the open one. Returns the name of "Trip".
+fn two_canvases(name: &str) -> (Arc<Hub>, String, std::path::PathBuf) {
+    let folder = std::env::temp_dir().join(format!("gruve-canvas-navigation-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let library = Arc::new(crate::library::Library::beside(Some(folder.join("canvas.json"))).unwrap());
+    let opened = library.resume().unwrap();
+    let hub = Arc::new(Hub::with(library, opened));
+    let board = |title: &str| json!({"op": "open", "surface": "s", "module": "board", "title": title});
+    hub.edit(&[board("Budget"), json!({"kind": "note", "id": "rent", "text": "Rent"})]).unwrap();
+    let trip = hub.library().create(&hub).unwrap();
+    hub.edit(&[board("Trip")]).unwrap();
+    (hub, trip, folder)
+}
+
+#[tokio::test]
+async fn the_other_canvases_are_out_of_reach_until_they_are_granted() {
+    let (hub, trip, folder) = two_canvases("denied");
+    let (hub, _authority, assistant, mut actor, _viewport, offered) = start_under_on(hub, &[]).await;
+    assert_eq!(offered, ["canvas_paint", "canvas_look"]);
+    assistant.say(say("open the budget"));
+    actor.receive().await;
+    for (tool, arguments) in [("canvas_list", json!({})), ("canvas_open", json!({"canvas": "main"}))] {
+        actor.call(tool, tool, arguments).await;
+        let (_, text, is_error) = actor.answer().await;
+        assert!(is_error && text.starts_with("Not allowed: the person has not granted canvases."), "{text}");
+        assert!(!text.contains("Budget"), "{text}");
+        assert_eq!(hub.doc().0, trip);
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn an_assistant_that_may_lists_the_canvases_and_opens_one_but_paints_no_more_in_that_answer() {
+    let (hub, trip, folder) = two_canvases("allowed");
+    let (hub, _authority, assistant, mut actor, _viewport, offered) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Allow)]).await;
+    assert_eq!(&offered[..4], ["canvas_paint", "canvas_look", "canvas_list", "canvas_open"]);
+    assistant.say(say("open the budget and add a note"));
+    let first = actor.receive().await;
+
+    // A number that a person was given for a canvas stays what it means, whatever the assistant lists.
+    let numbered = hub.library().numbered(&hub, 2);
+    actor.call("list", "canvas_list", json!({})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], format!("- `{trip}` \"Trip\": board; 1 surfaces, 0 things; open now"));
+    assert_eq!(lines[1], "- `main` \"Budget\": board; 1 surfaces, 1 things");
+    assert_eq!(hub.library().numbered(&hub, 2), numbered);
+
+    // A name that is no canvas opens nothing.
+    for wrong in [json!({"canvas": "nothing"}), json!({"canvas": "../canvas"}), json!({})] {
+        actor.call("wrong", "canvas_open", wrong).await;
+        let (_, text, is_error) = actor.answer().await;
+        assert!(is_error && text.contains("canvas_list"), "{text}");
+        assert_eq!(hub.doc().0, trip);
+    }
+
+    // It writes a note for the canvas that is open, opens the other one, and then finishes the note. That note is for
+    // neither: not for the one that was put away, and not for the one that came.
+    actor.update(0, json!({"type": "toolcall_start", "block": {"name": "canvas_paint"}})).await;
+    actor.call("open", "canvas_open", json!({"canvas": "main"})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error && text.starts_with("Opened \"Budget\". Nothing more is painted in this answer"), "{text}");
+    assert!(text.contains("Rent"), "{text}");
+    assert_eq!(hub.doc().0, "main");
+    for call in ["begun-before", "begun-after"] {
+        actor.call(call, "canvas_paint", paint(call)).await;
+        let (_, text, is_error) = actor.answer().await;
+        assert!(is_error && text.contains("nothing was painted"), "{text}");
+        assert_eq!(notes(&hub), 1, "{call}");
+    }
+    // Looking is still possible, and so is going on to yet another canvas.
+    actor.call("look", "canvas_look", json!({})).await;
+    assert!(!actor.answer().await.2);
+    actor.call("again", "canvas_open", json!({"canvas": "main"})).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error && text.starts_with("That canvas is open already."), "{text}");
+    actor.finish(&first).await;
+
+    // What the person says next is said to the canvas that is open now, and is painted there.
+    assistant.say(say("add a note"));
+    actor.receive().await;
+    // It may still have been busy when they were said. Then it answers them from where it has read them.
+    actor.send(json!({"type": "message_start", "message": {"role": "user"}})).await;
+    actor.call("next", "canvas_paint", paint("next")).await;
+    let (_, text, is_error) = actor.answer().await;
+    assert!(!is_error, "{text}");
+    assert_eq!((hub.doc().0.as_str(), notes(&hub)), ("main", 2));
+    // The canvas that was left is as it was.
+    hub.library().open(&hub, &trip).unwrap();
+    assert_eq!(notes(&hub), 0);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn the_person_is_asked_before_the_assistant_opens_a_canvas_and_a_no_leaves_it() {
+    let (hub, trip, folder) = two_canvases("asked");
+    let (hub, authority, assistant, mut actor, mut viewport, _) =
+        start_under_on(hub, &[(Kind::Canvases, Decision::Ask)]).await;
+    assistant.say(say("open the budget"));
+    actor.receive().await;
+    actor.call("open", "canvas_open", json!({"canvas": "main"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    assert_eq!(ask["kind"], "canvases");
+    assert_eq!(hub.doc().0, trip);
+    authority.request(permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: "no".into() });
+    let (_, text, is_error) = actor.answer().await;
+    assert_eq!((text.as_str(), is_error), (DECLINED, true));
+    assert_eq!(hub.doc().0, trip);
+    assert_eq!(see(&mut viewport, "ask").await["done"], true);
+    // And a yes opens it.
+    actor.call("again", "canvas_open", json!({"canvas": "main"})).await;
+    let ask = see(&mut viewport, "ask").await;
+    authority.request(permissions::Request::Answer { id: ask["id"].as_u64().unwrap(), answer: "once".into() });
+    assert!(!actor.answer().await.2);
+    assert_eq!(hub.doc().0, "main");
+    std::fs::remove_dir_all(folder).unwrap();
 }
