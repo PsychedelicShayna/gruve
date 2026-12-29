@@ -44,6 +44,8 @@ const STALL: Duration = Duration::from_secs(2);
 const QUALITY: u32 = 72;
 /// The most one turn of the wheel moves a page, in its points.
 const WHEEL: f64 = 4000.0;
+/// The most a browser is believed to draw around a page, in points.
+const AROUND: u64 = 400;
 /// The most keys that are remembered as held.
 const KEYS: usize = 32;
 
@@ -177,6 +179,7 @@ async fn open(browser: &Browser, viewer: &Viewer, lease: &Lease, room: [f32; 2])
         return Err(gone());
     }
     let size = laid(room);
+    let window = fitted(&tab, size).await;
     tab.call("Emulation.setDeviceMetricsOverride", metrics(size)).await?;
     // Listening before the stream starts, so that its first picture is not missed.
     let events = tab.session().events();
@@ -199,13 +202,31 @@ async fn open(browser: &Browser, viewer: &Viewer, lease: &Lease, room: [f32; 2])
         }
     };
     if !ours {
-        settle(browser, &tab, page).await;
+        settle(browser, &tab, page, window).await;
         return Err(gone());
     }
     viewer.tell(&json!({"type": "lease", "page": page, "lease": lease.id, "size": size}));
-    tokio::spawn(carry(browser.handle(), tab.clone(), lease.clone(), queue));
+    tokio::spawn(carry(browser.handle(), tab.clone(), lease.clone(), queue, window));
     tokio::spawn(stream_to(browser.handle(), tab, lease.clone(), viewer.clone(), generation, size, events, acked));
     Ok(())
+}
+
+/// Makes the browser's own window fit a page of this size, and returns how to undo that. The stream shows what the
+/// window has room for, whatever the page is laid out as, so a window of another height would cut the pictures or
+/// pad them from the first navigation on. The window is higher than its page by what the browser draws around it,
+/// which is found by asking how much room the page has when nothing is laid over it. `None` if the browser does not
+/// say: then the pictures say their own size, and a point still means the right point.
+async fn fitted(tab: &Tab, size: [u32; 2]) -> Option<Value> {
+    let window = tab.call("Browser.getWindowForTarget", json!({})).await.ok()?;
+    let id = window["windowId"].as_u64()?;
+    let outer = [window["bounds"]["width"].as_u64()?, window["bounds"]["height"].as_u64()?];
+    tab.call("Emulation.clearDeviceMetricsOverride", json!({})).await.ok()?;
+    let inner = tab.call("Page.getLayoutMetrics", json!({})).await.ok()?;
+    // Only the height: the page is as wide in hands as always, and what is missing at its side is its own scrollbar.
+    let around = outer[1].saturating_sub(inner["cssLayoutViewport"]["clientHeight"].as_u64()?).min(AROUND);
+    let bounds = json!({"width": outer[0], "height": u64::from(size[1]) + around});
+    tab.call("Browser.setWindowBounds", json!({"windowId": id, "bounds": bounds})).await.ok()?;
+    Some(json!({"windowId": id, "bounds": {"width": outer[0], "height": outer[1]}}))
 }
 
 /// What the act of navigating does, after it was allowed. The lease has to be the one that is out, and `viewer`'s.
@@ -500,7 +521,13 @@ impl Down {
 
 /// Carries the input of one lease to the page, in order, and when the lease is over lets go of everything in the page
 /// and leaves it as it was found.
-async fn carry(browser: Arc<Browser>, tab: Tab, lease: Lease, mut queue: mpsc::UnboundedReceiver<Input>) {
+async fn carry(
+    browser: Arc<Browser>,
+    tab: Tab,
+    lease: Lease,
+    mut queue: mpsc::UnboundedReceiver<Input>,
+    window: Option<Value>,
+) {
     let (mut down, mut ahead) = (Down::default(), None);
     loop {
         let next = match ahead.take() {
@@ -523,12 +550,16 @@ async fn carry(browser: Arc<Browser>, tab: Tab, lease: Lease, mut queue: mpsc::U
         let (method, event) = down.hear(&input);
         let _ = tab.call_within(method, event, INPUT).await;
     }
-    settle(&browser, &tab, &lease.page).await;
+    settle(&browser, &tab, &lease.page, window).await;
 }
 
 /// Leaves a page as it is outside of hands: no stream, its own size, and a still of how it is now unless it is covered.
-async fn settle(browser: &Browser, tab: &Tab, page: &str) {
+/// `window` is what [`fitted`] returned.
+async fn settle(browser: &Browser, tab: &Tab, page: &str, window: Option<Value>) {
     let _ = tab.call_within("Page.stopScreencast", json!({}), INPUT).await;
+    if let Some(as_before) = window {
+        let _ = tab.call_within("Browser.setWindowBounds", as_before, INPUT).await;
+    }
     let _ = tab.call_within("Emulation.setDeviceMetricsOverride", metrics(SIZE), INPUT).await;
     // A browser that is gone is not started again for a picture.
     if !tab.session().is_closed() {
@@ -930,9 +961,10 @@ mod tests {
         assert_eq!(methods(&answers(&mut peer, 1).await), ["Page.captureScreenshot"]);
         // Another window may have the hands now.
         let (other, _others) = window(&browser);
-        let (taken, asked) = tokio::join!(browser.hands(Who::Viewer(&other), "docs", ROOM), answers(&mut peer, 2));
+        let (taken, asked) = tokio::join!(browser.hands(Who::Viewer(&other), "docs", ROOM), answers(&mut peer, 3));
         assert_eq!(taken.map(|lease| (lease.id, lease.viewer)), Ok((2, other.id())));
-        assert_eq!(methods(&asked), ["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+        let expected = ["Browser.getWindowForTarget", "Emulation.setDeviceMetricsOverride", "Page.startScreencast"];
+        assert_eq!(methods(&asked), expected);
     }
 
     #[tokio::test]
@@ -973,6 +1005,39 @@ mod tests {
         );
         assert!(told(&mut own).iter().all(|said| said["lease"].is_null()), "a lease was given");
         assert!(quiet(&mut peer).await, "the page was laid out or streamed for nobody");
+    }
+
+    #[tokio::test]
+    async fn the_browsers_own_window_is_made_to_fit_the_page_and_put_back() {
+        let (browser, mut peer) = on();
+        let (viewer, _own) = window(&browser);
+        // A window of 960 by 600 that has room for 457 points of a page: 143 are the browser's own.
+        let plays = async {
+            answers_until(&mut peer, "Page.navigate").await;
+            peer.event(Some("tab"), "Page.loadEventFired", json!({})).await;
+            let (id, _) = peer.expect("Browser.getWindowForTarget").await;
+            peer.reply(id, json!({"windowId": 5, "bounds": {"left": 10, "top": 10, "width": 960, "height": 600}}))
+                .await;
+            let (id, _) = peer.expect("Emulation.clearDeviceMetricsOverride").await;
+            peer.reply(id, json!({})).await;
+            let (id, _) = peer.expect("Page.getLayoutMetrics").await;
+            peer.reply(id, json!({"cssLayoutViewport": {"clientWidth": 945, "clientHeight": 457}})).await;
+            answers(&mut peer, 3).await
+        };
+        let (lease, asked) = tokio::join!(browser.hands(Who::Viewer(&viewer), "docs", ROOM), plays);
+        assert_eq!(
+            methods(&asked),
+            ["Browser.setWindowBounds", "Emulation.setDeviceMetricsOverride", "Page.startScreencast"]
+        );
+        assert_eq!(asked[0].1, json!({"windowId": 5, "bounds": {"width": 960, "height": 643}}));
+        assert_eq!(asked[1].1["height"], 500);
+        release(&browser, Some(&lease.unwrap().page));
+        let asked = answers(&mut peer, 3).await;
+        assert_eq!(
+            methods(&asked),
+            ["Page.stopScreencast", "Browser.setWindowBounds", "Emulation.setDeviceMetricsOverride"]
+        );
+        assert_eq!(asked[1].1, json!({"windowId": 5, "bounds": {"width": 960, "height": 600}}));
     }
 
     /// Plays the browser while a page is sent back: its history, and then `more` commands.
