@@ -48,6 +48,8 @@ html, body { height: 100%; overflow: hidden; background: var(--canvas); color: v
 #call svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 #call svg rect { fill: currentColor; stroke: none; }
 #call span:empty { display: none; }
+/* In a narrow window the fill alone says that the microphone is open, and the words keep their room. */
+@media (max-width: 560px) { #call span { display: none; } }
 #call.on, #call.calling { background: var(--rose); color: var(--canvas); }
 #call.on { box-shadow: 0 0 0 calc(3px + var(--loud) * 16px) color-mix(in srgb, var(--rose) 28%, transparent); }
 #call.calling { animation: calling 1.2s ease-in-out infinite alternate; }
