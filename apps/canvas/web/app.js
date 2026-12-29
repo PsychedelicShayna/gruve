@@ -33,6 +33,7 @@ import { sourceAt } from './embed.js';
 import { home } from './home.js';
 import { navigation } from './navigation.js';
 import { selectionExport } from './selection-export.js';
+import { frame } from './frame.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
@@ -75,6 +76,7 @@ function connect() {
     if (message.type === 'unsaid') takeBack(message);
     asking.hear(message, send);
     selectionExport.hear(message);
+    frame.hear(message);
     permissions.hear(message, send);
     talk.hear(message);
     numbers.hear(message);
@@ -446,5 +448,6 @@ models.start({ send, notice });
 addEventListener('resize', arrange);
 pictures.start({ notice });
 selectionExport.start({ send, notice, wake, tools, views: () => views });
+controls.row(frame.start({ send, notice, tools, laser }));
 // Text is laid out for these fonts, so the first picture waits for them.
 Promise.all([document.fonts.load('400 16px Figtree'), document.fonts.load('400 16px Newsreader'), document.fonts.load('400 16px "Patrick Hand"')]).finally(connect);

@@ -145,6 +145,8 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "embed.js" "text/javascript; charset=utf-8"
     "handle-tool.js" "text/javascript; charset=utf-8"
     "export.js" "text/javascript; charset=utf-8"
+    "frame.css" "text/css; charset=utf-8"
+    "frame.js" "text/javascript; charset=utf-8"
     "eyes.js" "text/javascript; charset=utf-8"
     "images.js" "text/javascript; charset=utf-8"
     "home.css" "text/css; charset=utf-8"
@@ -276,6 +278,9 @@ enum FromViewport {
         surface: String,
         things: Vec<String>,
         to: To,
+        /// Its frame view asks once more because the canvas changed under it.
+        #[serde(default)]
+        again: bool,
     },
     /// What came of a picture it was asked for, and which telling of the canvas it painted.
     Exported {
@@ -448,6 +453,13 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         app.hub.exports.done(back, id, meant.as_deref(), rev, if ok { Ok(text) } else { Err(text) });
         return Ok(());
     }
+    if let FromViewport::Export { surface, things, to, again: true } = &message {
+        // An open frame view asks again by itself whenever the canvas changes: that is not the person using this
+        // window either, so the voice and the assistant's pictures stay with the one they do use.
+        let meant = Meant { doc: meant.as_deref(), turn: None };
+        drop(app.hub.exports.order(&app.hub, Some(surface), things, *to, Some(back), meant)?);
+        return Ok(());
+    }
     if matches!(message, FromViewport::Say(_) | FromViewport::Call { .. }) {
         // Their words are about what this viewport shows.
         app.hub.sight.speaks(back);
@@ -527,7 +539,7 @@ fn handle(app: &App, text: &str, held: &mut Held, ear: &Arc<Ear>, back: &Page) -
         FromViewport::Early(_) => {} // Answered above.
         FromViewport::Permit(request) => app.authority.request(request),
         // The person asked with their own hand, so nothing is asked of them. The window that asked paints.
-        FromViewport::Export { surface, things, to } => {
+        FromViewport::Export { surface, things, to, .. } => {
             let meant = Meant { doc: meant.as_deref(), turn: None };
             drop(app.hub.exports.order(&app.hub, Some(&surface), &things, to, Some(back), meant)?);
         }
@@ -695,6 +707,20 @@ mod tests {
             .unwrap();
         drop(app.hub.exports.order(&app.hub, None, &["#2".into()], To::Clipboard, None, Meant::default()).unwrap());
         assert_eq!((told(&mut own).map(|order| order["id"].clone()), told(&mut other_own)), (Some(json!(3)), None));
+        // Neither does a frame view that asks again because the canvas changed under it: it is told, and the next
+        // picture of the assistant still goes to the window that the person uses.
+        send(
+            &other,
+            json!({"type": "export", "surface": "k", "things": ["todo"], "to": "frame", "again": true, "doc": doc}),
+        )
+        .unwrap();
+        assert_eq!(told(&mut other_own).map(|order| order["to"].clone()), Some(json!("frame")));
+        drop(app.hub.exports.order(&app.hub, None, &["#2".into()], To::Clipboard, None, Meant::default()).unwrap());
+        assert_eq!((told(&mut own).map(|order| order["id"].clone()), told(&mut other_own)), (Some(json!(5)), None));
+        // Asked by the person's hand, it is the window in use.
+        send(&other, json!({"type": "export", "surface": "k", "things": ["todo"], "to": "frame", "doc": doc})).unwrap();
+        drop(app.hub.exports.order(&app.hub, None, &["#2".into()], To::Clipboard, None, Meant::default()).unwrap());
+        assert_eq!(told(&mut own), None);
     }
 
     #[test]
