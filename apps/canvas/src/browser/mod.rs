@@ -22,8 +22,10 @@ pub mod life;
 pub mod tile;
 pub mod words;
 
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -282,6 +284,10 @@ pub struct Page {
     tab: Option<Tab>,
     /// The browser's own name for that tab, by which it is closed.
     target: Option<String>,
+    /// The latest live pictures the tab's watcher came by, by the browser's number for each, with the document the
+    /// page showed then. The watcher hears of pictures and of new documents in one order, so this says for certain
+    /// which document a picture is of.
+    pub(crate) cast: VecDeque<(u64, u64)>,
 }
 
 impl Page {
@@ -297,6 +303,8 @@ struct State {
     viewers: Vec<Viewer>,
     last_viewer: u64,
     frames: u64,
+    /// Every tab the canvas made itself, by the browser's name for it. Such a tab is never taken for a popup.
+    made: HashSet<String>,
 }
 
 /// The pages of this canvas and the browser that shows them. One exists in every hub; without [`Browser::start`] it is
@@ -310,6 +318,8 @@ pub struct Browser {
     changes: broadcast::Sender<Change>,
     /// One tab is opened at a time.
     opening: tokio::sync::Mutex<()>,
+    /// The canvas has asked the browser for a tab and does not know its name yet.
+    creating: AtomicBool,
     pub life: life::Life,
     pub hands: hands::Hands,
     pub heard: words::Heard,
@@ -324,6 +334,7 @@ impl Browser {
             state: Mutex::default(),
             changes: broadcast::channel(BEHIND).0,
             opening: tokio::sync::Mutex::default(),
+            creating: AtomicBool::new(false),
             life: life::Life::default(),
             hands: hands::Hands::default(),
             heard: words::Heard::default(),
@@ -345,6 +356,7 @@ impl Browser {
             hands: None,
             tab: None,
             target: None,
+            cast: VecDeque::new(),
         });
         self.state().pages = pages.collect();
         ensure!(self.setup.set(setup).is_ok() && self.code.set(code).is_ok(), "the pages were started twice");
@@ -374,9 +386,10 @@ impl Browser {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Whether the canvas is making a tab of its own right now.
-    pub(crate) fn making(&self) -> bool {
-        self.opening.try_lock().is_err()
+    /// Whether the tab the browser calls `target` is one the canvas made itself. While the canvas waits for the name of
+    /// a tab it asked for, any new tab may be that one: that is the one command, not the loading that follows it.
+    pub(crate) fn made(&self, target: &str) -> bool {
+        self.creating.load(Ordering::SeqCst) || self.state().made.contains(target)
     }
 
     /// Looks at one page.
@@ -393,6 +406,13 @@ impl Browser {
         let result = state.pages.iter_mut().find(|p| p.site.name == page).map(change).ok_or_else(off)?;
         let _ = self.changes.send(Change::State(told(&state)));
         Ok(result)
+    }
+
+    /// Changes what only the canvas itself looks at in one page. No window hears of it.
+    pub(crate) fn quietly(&self, page: &str, change: impl FnOnce(&mut Page)) {
+        if let Some(page) = self.state().pages.iter_mut().find(|p| p.site.name == page) {
+            change(page);
+        }
     }
 
     /// Changes every page, and tells once.
@@ -462,17 +482,15 @@ impl Browser {
     pub async fn reveal(&self, who: Who<'_>, page: &str, since: Option<u64>) -> Result<(), Refusal> {
         self.may(Act::Reveal, who)?;
         let generation = self.uncover(who, page, since)?;
-        // The pages are tabs of one window, and the browser takes no picture of a tab behind another.
-        let shown = self.shoot(page, generation, true).await;
-        if let Err(refusal) = &shown
-            && !matches!(refusal, Refusal::Covered)
-        {
-            let why = refusal.to_string();
-            if matches!(refusal, Refusal::Browser(_)) {
-                // A tab that does not answer is not asked again: the next reveal opens a new one.
-                self.retire(page);
-            }
-            self.change(page, |p| p.stage = Stage::Stopped(why))?;
+        let tab = self.tab(page).await?;
+        let shown = self.shoot(page, &tab, generation).await;
+        if let Some(used) = self.hands.front().filter(|used| used.id() != tab.id()) {
+            // A page that is being used draws its live pictures only in front, so it comes back there.
+            let _ = used.call_within("Page.bringToFront", json!({}), Duration::from_secs(3)).await;
+        }
+        if let Err(refusal @ Refusal::Browser(_)) = &shown {
+            // A tab that does not answer is not asked again: the next reveal opens a new one.
+            self.retire(page, &tab, &refusal.to_string());
         }
         shown
     }
@@ -497,12 +515,20 @@ impl Browser {
         Ok(generation)
     }
 
-    /// Gives up the tab of a page that cannot be trusted or does not answer any more: the hands are taken away, the
-    /// tab is closed, and the next reveal opens a new one behind a new rule.
-    pub(crate) fn retire(&self, page: &str) {
-        let Ok((tab, target)) = self.change(page, |p| (p.tab.take(), p.target.take())) else { return };
-        hands::release(self, Some(page));
-        if let (Some(tab), Some(target)) = (tab, target) {
+    /// Gives up `tab` if it is still the tab of `page`, because it cannot be trusted or does not answer any more: the
+    /// page stops and says `why`, the hands are taken away from that tab, it is closed, and the next reveal opens a new
+    /// one behind a new rule. A tab the page has left already is not the page's business: nothing happens then, so
+    /// that a late failure of an old tab never touches the one that replaced it.
+    pub(crate) fn retire(&self, page: &str, tab: &Tab, why: &str) {
+        let given_up = self.change(page, |p| {
+            p.has(tab).then(|| {
+                (p.stage, p.tab) = (Stage::Stopped(why.to_owned()), None);
+                p.target.take()
+            })
+        });
+        let Ok(Some(target)) = given_up else { return };
+        hands::release_tab(self, tab);
+        if let Some(target) = target {
             close(tab.session().clone(), json!(target));
         }
     }
@@ -534,18 +560,17 @@ impl Browser {
         cover::cover(self, page)
     }
 
-    /// Takes a still of a page that is not covered, and shows it to the windows.
-    pub async fn still(&self, page: &str) -> Result<(), Refusal> {
-        let generation = self.see(page, |p| (!p.cover.covered).then_some(p.cover.generation))?;
-        self.shoot(page, generation.ok_or(Refusal::Covered)?, false).await
+    /// Takes a still of a page that is not covered, from `tab` if that is still the page's tab, and shows it to the
+    /// windows. It never opens a tab: a page whose tab was given up stays as it is until somebody asks for it.
+    pub async fn still(&self, page: &str, tab: &Tab) -> Result<(), Refusal> {
+        let generation = self.see(page, |p| (p.has(tab) && !p.cover.covered).then_some(p.cover.generation))?;
+        self.shoot(page, tab, generation.ok_or(Refusal::Covered)?).await
     }
 
-    /// Takes a still for the cover generation `generation`, with the page's tab brought to the `front` first or not.
-    async fn shoot(&self, page: &str, generation: u64, front: bool) -> Result<(), Refusal> {
-        let tab = self.tab(page).await?;
-        if front {
-            tab.call("Page.bringToFront", json!({})).await?;
-        }
+    /// Takes a still for the cover generation `generation`. The pages are tabs of one window, and the browser takes no
+    /// picture of a tab behind another, so the tab comes to the front first.
+    async fn shoot(&self, page: &str, tab: &Tab, generation: u64) -> Result<(), Refusal> {
+        tab.call("Page.bringToFront", json!({})).await?;
         let shot = tab.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 82})).await?;
         let bytes = shot["data"].as_str().and_then(unbase64).ok_or(Refusal::Browser("it sent no picture".into()))?;
         let document = self.see(page, |p| p.document)?;
@@ -590,13 +615,36 @@ impl Browser {
             return Ok(tab);
         }
         let setup = self.setup.get().ok_or(Refusal::Off)?;
-        self.change(page, |p| (p.stage, p.tab) = (Stage::Loading, None))?;
+        self.change(page, |p| (p.stage, p.tab, p.target) = (Stage::Loading, None, None))?;
+        let made = self.make(page, &site, setup).await;
+        if let Err(refusal) = &made {
+            // Said here, while no other tab can be opened: a failure that is told later never stops a newer tab.
+            let why = refusal.to_string();
+            self.change(page, |p| p.stage = Stage::Stopped(why))?;
+        }
+        made
+    }
+
+    /// Asks the browser for a new tab and makes it the page's own.
+    async fn make(&self, page: &str, site: &Site, setup: &Setup) -> Result<Tab, Refusal> {
         let session = self.life.session(self, setup).await.map_err(Refusal::Browser)?;
-        let target = session.call("Target.createTarget", json!({"url": "about:blank"})).await?;
-        let target = target["targetId"].clone();
-        let loaded = self.load(page, &site, &session, &target).await;
+        let target = {
+            let _asked = Creating::begin(&self.creating);
+            let target = session.call("Target.createTarget", json!({"url": "about:blank"})).await?;
+            if let Some(name) = target["targetId"].as_str() {
+                // Before the wait is over, so that there is no moment at which the tab is nobody's.
+                self.state().made.insert(name.to_owned());
+            }
+            target["targetId"].clone()
+        };
+        let loaded = self.load(page, site, &session, &target).await;
         if loaded.is_err() {
-            // What could not be loaded is not left behind as a tab nobody knows of.
+            // What could not be loaded is not left behind as a tab nobody knows of, nor as the page's.
+            let _ = self.change(page, |p| {
+                if target.as_str().is_some_and(|name| p.target.as_deref() == Some(name)) {
+                    (p.tab, p.target) = (None, None);
+                }
+            });
             close(session, target);
         }
         loaded
@@ -607,6 +655,9 @@ impl Browser {
         let attach = json!({"targetId": target, "flatten": true});
         let attached = session.call("Target.attachToTarget", attach).await?;
         let tab = session.tab(attached["sessionId"].as_str().ok_or(Refusal::Browser("it gave no tab".into()))?);
+        // The page's own from here on, before anything watches it: whatever gives the tab up while it loads finds it.
+        let name = target.as_str().map(str::to_owned);
+        self.change(page, |p| (p.tab, p.target) = (Some(tab.clone()), name))?;
         let metrics = json!({"width": SIZE[0], "height": SIZE[1], "deviceScaleFactor": DENSITY, "mobile": false});
         tab.call("Emulation.setDeviceMetricsOverride", metrics).await?;
         // Part keep: the page goes nowhere before this has said where it may go.
@@ -621,11 +672,15 @@ impl Browser {
         let _ = cdp::until(&mut events, LOAD, |event| tab.has(event) && event.method == "Page.loadEventFired").await;
         // The count is above what any earlier tab of this page had, whatever the browser told of its documents. Part
         // keep counts on from here, one for every new document of the page.
-        let target = target.as_str().map(str::to_owned);
-        self.change(page, |p| {
-            (p.stage, p.tab, p.target, p.document) = (Stage::Open, Some(tab.clone()), target, p.document + 1);
+        let ours = self.change(page, |p| {
+            let ours = p.has(&tab);
+            if ours {
+                (p.stage, p.document) = (Stage::Open, p.document + 1);
+            }
+            ours
         })?;
-        Ok(tab)
+        // A tab that was given up while it loaded is not shown as open.
+        ours.then_some(tab).ok_or(Refusal::Browser("it stopped working while it loaded".into()))
     }
 
     /// Ends the browser program and removes what it kept. The canvas calls this before it leaves.
@@ -635,6 +690,22 @@ impl Browser {
             (page.still, page.tab, page.target, page.stage, page.hands) = (None, None, None, Stage::Asleep, None);
         });
         self.life.end().await;
+    }
+}
+
+/// Says for as long as it lives that the canvas waits for the name of a tab it asked for, however that wait ends.
+struct Creating<'a>(&'a AtomicBool);
+
+impl<'a> Creating<'a> {
+    fn begin(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for Creating<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 

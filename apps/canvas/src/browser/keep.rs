@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use super::cdp::{Event, Problem, Session, Tab};
-use super::{Browser, Change, Site, Stage};
+use super::{Browser, Change, Site};
 
 /// The origin of an address, as `scheme://host` or `scheme://host:port` in small letters, or `None` if it is no address
 /// a page can open. A file has the origin `file://`, and so has every other file.
@@ -169,6 +169,10 @@ impl Titles {
                 _ = now_and_then.tick() => {}
                 () = session.closed() => return,
             }
+            // A tab the page has left is looked at no more.
+            if self.browser.see(&self.page, |page| page.has(&self.tab)) != Ok(true) {
+                return;
+            }
             self.look().await;
         }
     }
@@ -189,6 +193,9 @@ impl Titles {
         }
     }
 }
+
+/// How many live pictures back the watcher remembers the document of.
+const CAST: usize = 64;
 
 /// The task that keeps one tab on its way.
 struct Watch {
@@ -212,6 +219,8 @@ impl Watch {
                 Ok(event) if self.tab.has(&event) && event.method == "Inspector.targetCrashed" => {
                     return self.give_up("it stopped working");
                 }
+                // A tab the page has left is closed, and has nothing left to keep on its way.
+                Ok(_) if self.browser.see(&self.site.name, |page| page.has(&self.tab)) != Ok(true) => return,
                 Ok(event) => self.hear(&event),
                 // Something the browser told was lost, perhaps a request that waits for an answer or the news of
                 // where the top went. Nothing here can say any more where the page is or that it stays on its way.
@@ -228,6 +237,7 @@ impl Watch {
             match event.method.as_str() {
                 "Fetch.requestPaused" => self.paused(params),
                 "Page.frameNavigated" => self.arrived(&params["frame"]),
+                "Page.screencastFrame" => self.pictured(params["sessionId"].as_u64()),
                 "Page.javascriptDialogOpening" => {
                     // A question would hold the page for ever, because nobody sees it. Leaving is always allowed.
                     let accept = params["type"] == "beforeunload";
@@ -271,6 +281,18 @@ impl Watch {
         }
     }
 
+    /// A live picture came. Which document it is of is noted here, where pictures and new documents come in the order
+    /// the browser told them, for whoever sends the picture on.
+    fn pictured(&self, number: Option<u64>) {
+        let Some(number) = number else { return };
+        self.browser.quietly(&self.site.name, |page| {
+            if page.cast.len() >= CAST {
+                page.cast.pop_front();
+            }
+            page.cast.push_back((number, page.document));
+        });
+    }
+
     /// A frame shows a new document. For the top that is a new document of the page, and the place to look once more
     /// at where it is.
     fn arrived(&mut self, frame: &Value) {
@@ -301,8 +323,8 @@ impl Watch {
     }
 
     /// A new tab that a page opened is closed again. Without the tab's own name every opened tab is this one's to
-    /// close. A tab that names no opener is closed as well, unless the canvas is making one of its own right now:
-    /// a link can be opened in a tab of its own without the page asking for it.
+    /// close. A tab that names no opener is closed as well, unless it is one the canvas made itself: a link can be
+    /// opened in a tab of its own without the page asking for it.
     fn opened(&mut self, info: &Value) {
         let Some(opened) = info["targetId"].as_str() else { return };
         if info["type"] != "page" {
@@ -311,7 +333,7 @@ impl Watch {
         match info["openerId"].as_str() {
             Some(opener) if self.target.as_deref().is_some_and(|target| target != opener) => return,
             Some(_) => self.note(Some("a new window was closed".to_owned())),
-            None if self.browser.making() || self.target.as_deref() == Some(opened) => return,
+            None if self.browser.made(opened) || self.target.as_deref() == Some(opened) => return,
             None => {}
         }
         let (session, closes) = (self.tab.session().clone(), json!({"targetId": opened}));
@@ -322,12 +344,8 @@ impl Watch {
     /// opens a new tab behind a new rule. The rule is never let go of to get a tab going again, because that would
     /// let every waiting request through.
     fn give_up(&self, why: &str) {
-        // Only if the tab is still the page's own: one that was given up already is not given up again.
-        let ours = self.browser.see(&self.site.name, |page| page.has(&self.tab)).unwrap_or(false);
-        if ours {
-            self.browser.retire(&self.site.name);
-            let _ = self.browser.change(&self.site.name, |page| page.stage = Stage::Stopped(why.to_owned()));
-        }
+        // Only if the tab is still the page's own, which `retire` looks at and acts on in one step.
+        self.browser.retire(&self.site.name, &self.tab, why);
     }
 }
 
@@ -356,13 +374,15 @@ mod tests {
 
     use crate::browser::cdp::play::{Peer, played};
     use crate::browser::tests::on;
-    use crate::browser::{Frame, SIZE, launch};
+    use crate::browser::{Frame, SIZE, Stage, launch};
 
     /// A browser with the page `docs`, a tab of it that is kept on its way, and the program that a test plays.
     async fn kept() -> (Arc<Browser>, Peer) {
         let (browser, _) = on();
         let (session, mut peer) = played();
         let (tab, site) = (session.tab("tab"), browser.see("docs", |page| page.site.clone()).unwrap());
+        // As the spine does: the tab is the page's own before anything watches it.
+        browser.change("docs", |page| (page.tab, page.target) = (Some(tab.clone()), Some("top".into()))).unwrap();
         let (installed, ()) = tokio::join!(install(&browser, &tab, &site), installs(&mut peer));
         assert_eq!(installed, Ok(()));
         // The look at the title, which `install` starts by itself only for a real browser.
@@ -517,15 +537,28 @@ mod tests {
         heard(&mut peer).await;
         assert_eq!(note(&browser), None);
         // A tab that names no opener, as a link opened in a tab of its own, is closed too. The canvas's own tabs have
-        // none either, and are left alone while one is being made.
+        // none either, and are known by their names.
         peer.event(None, "Target.targetCreated", created("beside", None)).await;
         let (id, asked) = peer.expect("Target.closeTarget").await;
         assert_eq!(asked, json!({"targetId": "beside"}));
         peer.reply(id, json!({"success": true})).await;
+        // A tab the canvas made is left alone whenever a watcher comes by the news of it, also long after it was made.
+        browser.state().made.insert("second".into());
+        peer.event(None, "Target.targetCreated", created("second", None)).await;
+        heard(&mut peer).await;
+        // While the canvas waits for the name of a tab it asked for, a new tab may be that one.
         {
-            let _making = browser.opening.lock().await;
-            peer.event(None, "Target.targetCreated", created("second", None)).await;
+            let _asked = crate::browser::Creating::begin(&browser.creating);
+            peer.event(None, "Target.targetCreated", created("third", None)).await;
             heard(&mut peer).await;
+        }
+        // While a page of the canvas loads, which can take long, a tab from elsewhere is closed all the same.
+        {
+            let _loading = browser.opening.lock().await;
+            peer.event(None, "Target.targetCreated", created("stray", None)).await;
+            let (id, asked) = peer.expect("Target.closeTarget").await;
+            assert_eq!(asked, json!({"targetId": "stray"}));
+            peer.reply(id, json!({"success": true})).await;
         }
         peer.event(None, "Target.targetCreated", created("popup", Some("top"))).await;
         let (id, asked) = peer.expect("Target.closeTarget").await;
@@ -715,9 +748,9 @@ mod tests {
         let (browser, _) = on();
         let (session, mut peer) = played();
         let (tab, site) = (session.tab("tab"), browser.see("docs", |page| page.site.clone()).unwrap());
+        browser.change("docs", |page| (page.tab, page.target) = (Some(tab.clone()), Some("top".into()))).unwrap();
         let (installed, ()) = tokio::join!(install(&browser, &tab, &site), installs(&mut peer));
         assert_eq!(installed, Ok(()));
-        browser.change("docs", |page| (page.tab, page.target) = (Some(tab.clone()), Some("top".into()))).unwrap();
         peer.event(Some("tab"), "Inspector.targetCrashed", json!({})).await;
         let (id, asked) = peer.expect("Target.closeTarget").await;
         assert_eq!(asked, json!({"targetId": "top"}));

@@ -11,7 +11,8 @@
 //! kept. So a slow window sees fewer pictures and never old ones.
 //!
 //! What a window says here, as JSON:
-//! - `{"type":"hands","page":NAME,"room":[w,h]}` asks for the hands. `room` is the room the page gets in the window.
+//! - `{"type":"hands","page":NAME,"room":[w,h],"ask":A}` asks for the hands. `room` is the room the page gets in the
+//!   window, and `ask` the window's own number for the request, which a refusal of it says back.
 //! - `{"type":"release","lease":L}` lets go.
 //! - `{"type":"ack","frame":F}` says that the live picture `F` has arrived.
 //! - `{"type":"navigate","lease":L,"how":"back"|"reload"}`.
@@ -22,7 +23,7 @@
 //!   `mods` is a sum of 1 Alt, 2 Control, 4 Meta, 8 Shift.
 //!
 //! What only the holder hears: `{"type":"lease","page":NAME,"lease":L,"size":[w,h]}` when it has the hands, and
-//! `{"type":"lease","page":NAME,"lease":null,"why":TEXT}` when they are gone.
+//! `{"type":"lease","page":NAME,"lease":null,"ended":L,"why":TEXT}` when the lease `L` is over.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -33,7 +34,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
 use super::cdp::{Event, Tab};
-use super::{Act, Browser, DENSITY, Frame, Out, Refusal, SIZE, Stage, Viewer, Who, keep, unbase64};
+use super::{Act, Browser, DENSITY, Frame, Out, Refusal, SIZE, Viewer, Who, keep, unbase64};
 
 /// The least and the most a page is high while it is used, in its own points.
 const HIGH: [f32; 2] = [240.0, 1920.0];
@@ -112,6 +113,11 @@ impl Hands {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The tab that is being used, if a lease is out and streams.
+    pub(crate) fn front(&self) -> Option<Tab> {
+        self.state().held.as_ref().and_then(|held| held.live.as_ref()).map(|live| live.tab.clone())
+    }
+
     fn holds(&self, lease: u64) -> bool {
         self.state().held.as_ref().is_some_and(|held| held.lease.id == lease)
     }
@@ -132,7 +138,11 @@ pub async fn take(
     room: [f32; 2],
     since: Option<u64>,
 ) -> Result<Lease, Refusal> {
-    browser.see(page, |_| ())?;
+    // Before anything of another lease is touched: a request that a cover has overtaken changes nothing at all.
+    let generation = browser.see(page, |p| p.cover.generation)?;
+    if since.is_some_and(|since| since != generation) {
+        return Err(Refusal::Covered);
+    }
     let lease = loop {
         let mut state = browser.hands.state();
         match state.held.as_ref().map(|held| held.lease.clone()) {
@@ -155,11 +165,6 @@ pub async fn take(
         Ok(()) => Ok(lease),
         Err(refusal) => {
             end(browser, None, Some(lease.id), None);
-            if let Refusal::Browser(why) = &refusal {
-                // A tab that does not answer is not asked again: the next time a new one is opened.
-                browser.retire(page);
-                let _ = browser.change(page, |p| p.stage = Stage::Stopped(why.clone()));
-            }
             Err(refusal)
         }
     }
@@ -192,6 +197,26 @@ async fn open(
         _ => Refusal::NoLease,
     };
     let tab = browser.tab(page).await?;
+    let begun = begin(browser, viewer, lease, room, generation, &tab, gone).await;
+    if let Err(Refusal::Browser(why)) = &begun {
+        // A tab that does not answer is not asked again: the next time a new one is opened. Only this tab is given
+        // up, and only if it is the page's still.
+        browser.retire(page, &tab, why);
+    }
+    begun
+}
+
+/// Starts the stream and the input of a lease in the page's tab.
+async fn begin(
+    browser: &Browser,
+    viewer: &Viewer,
+    lease: &Lease,
+    room: [f32; 2],
+    generation: u64,
+    tab: &Tab,
+    gone: impl Fn() -> Refusal,
+) -> Result<(), Refusal> {
+    let (page, tab) = (lease.page.as_str(), tab.clone());
     // Waits for the lease before this one to have let go in the page and stopped its stream.
     let turn = browser.hands.turn.clone().lock_owned().await;
     if !browser.hands.holds(lease.id) {
@@ -204,6 +229,8 @@ async fn open(
     tab.call("Emulation.setDeviceMetricsOverride", metrics(size)).await?;
     // Listening before the stream starts, so that its first picture is not missed.
     let events = tab.session().events();
+    // The numbers of an earlier stream's pictures mean nothing for this one.
+    browser.quietly(page, |p| p.cast.clear());
     let most = [f64::from(size[0]) * DENSITY, f64::from(size[1]) * DENSITY];
     let stream =
         json!({"format": "jpeg", "quality": QUALITY, "maxWidth": most[0], "maxHeight": most[1], "everyNthFrame": 1});
@@ -302,9 +329,25 @@ fn end(browser: &Browser, page: Option<&str>, lease: Option<u64>, why: Option<&s
     };
     let Some(over) = over else { return };
     if let Some(viewer) = browser.viewer(over.lease.viewer) {
-        viewer.tell(&json!({"type": "lease", "page": over.lease.page, "lease": null, "why": why}));
+        // `ended` says which lease is over: a window that let go of one and asked again must not take this for the
+        // end of what it asked for since.
+        let (page, ended) = (&over.lease.page, over.lease.id);
+        viewer.tell(&json!({"type": "lease", "page": page, "lease": null, "ended": ended, "why": why}));
     }
     // Dropping what was held closes the queues: the task that carries input lets everything go and takes the still.
+}
+
+/// Takes the hands away if they are in this very tab. A lease that still waits for its page is left alone: it may
+/// wait for the tab that comes after this one.
+pub(crate) fn release_tab(browser: &Browser, tab: &Tab) {
+    let lease = {
+        let state = browser.hands.state();
+        let in_tab = |held: &&Held| held.live.as_ref().is_some_and(|live| live.tab.id() == tab.id());
+        state.held.as_ref().filter(in_tab).map(|held| held.lease.id)
+    };
+    if let Some(lease) = lease {
+        end(browser, None, Some(lease), None);
+    }
 }
 
 /// A window has gone. If it had the hands, they are released as above.
@@ -318,8 +361,11 @@ pub fn left(browser: &Browser, viewer: &Viewer) {
 /// `navigate`. It does not wait: the door reads the next message only after this returned, and that may be `cover`.
 pub fn heard(browser: &Browser, viewer: &Viewer, message: &Value) -> Result<(), Refusal> {
     let lease = message["lease"].as_u64();
-    let refused = |viewer: &Viewer, what: &str, page: &str, refusal: Refusal| {
-        viewer.tell(&json!({"type": "refused", "what": what, "page": page, "why": refusal.to_string()}));
+    // `ask` is the window's own number for a request for the hands, said back so that it knows which one was refused.
+    let ask = message["ask"].as_u64();
+    let refused = move |viewer: &Viewer, what: &str, page: &str, refusal: Refusal| {
+        let why = refusal.to_string();
+        viewer.tell(&json!({"type": "refused", "what": what, "page": page, "why": why, "ask": ask}));
     };
     match message["type"].as_str() {
         Some("hands") => {
@@ -597,9 +643,10 @@ async fn settle(browser: &Browser, tab: &Tab, page: &str, window: Option<Value>)
         let _ = tab.call_within("Browser.setWindowBounds", as_before, INPUT).await;
     }
     let _ = tab.call_within("Emulation.setDeviceMetricsOverride", metrics(SIZE), INPUT).await;
-    // A browser that is gone is not started again for a picture.
+    // From this very tab, and in front, where it draws: a tab that was given up meanwhile is not opened again for a
+    // picture, and neither is a browser that is gone.
     if !tab.session().is_closed() {
-        let _ = browser.still(page).await;
+        let _ = browser.still(page, tab).await;
     }
 }
 
@@ -637,9 +684,14 @@ async fn stream_to(
         tokio::select! {
             event = events.recv() => match event {
                 Ok(event) if tab.has(&event) && event.method == "Page.screencastFrame" => {
-                    let document = browser.see(&lease.page, |p| p.document).unwrap_or_default();
-                    if let Some((older, _)) = newest.replace((event, document)) {
-                        confirm(older.params["sessionId"].clone()).await;
+                    match document_of(&browser, &lease.page, &event) {
+                        Some(document) => {
+                            if let Some((older, _)) = newest.replace((event, document)) {
+                                confirm(older.params["sessionId"].clone()).await;
+                            }
+                        }
+                        // Too old to say what it shows.
+                        None => confirm(event.params["sessionId"].clone()).await,
                     }
                 }
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
@@ -678,6 +730,25 @@ async fn stream_to(
     }
 }
 
+/// The document a live picture is of. The tab's watcher hears of pictures and of new documents in one order and notes
+/// the document of each picture, so if it has come by this one, that is the answer. If it has not come that far, the
+/// page's count is no later than the picture. If it is so far ahead that it has forgotten the picture, nothing can be
+/// said, and the picture is not shown.
+fn document_of(browser: &Browser, page: &str, event: &Event) -> Option<u64> {
+    let number = event.params["sessionId"].as_u64();
+    browser
+        .see(page, |p| {
+            let noted = number.and_then(|number| p.cast.iter().find(|(noted, _)| *noted == number));
+            match (noted, number, p.cast.back()) {
+                (Some((_, document)), ..) => Some(*document),
+                (None, Some(number), Some((latest, _))) if *latest > number => None,
+                _ => Some(p.document),
+            }
+        })
+        .ok()
+        .flatten()
+}
+
 /// One picture of the stream as a frame that may be shown, or `None`: covered since, the lease over, or no picture.
 fn picture(
     browser: &Browser,
@@ -705,9 +776,9 @@ fn picture(
 
 #[cfg(test)]
 mod tests {
-    use super::super::Change;
     use super::super::cdp::play::Peer;
     use super::super::tests::{on, window};
+    use super::super::{Change, Stage};
     use super::*;
 
     const ROOM: [f32; 2] = [1920.0, 1000.0];
@@ -962,10 +1033,13 @@ mod tests {
         heard(&browser, &viewer, &json!({"type": "release", "lease": lease.id})).unwrap();
         // At once, before the browser has done anything: nobody has the hands, and the window knows.
         assert_eq!((browser.hands.out(), browser.see("docs", |p| p.hands)), (None, Ok(None)));
-        assert_eq!(told(&mut own), [json!({"type": "lease", "page": "docs", "lease": null, "why": null})]);
+        assert_eq!(
+            told(&mut own),
+            [json!({"type": "lease", "page": "docs", "lease": null, "ended": lease.id, "why": null})]
+        );
         lets_go(&mut peer).await;
         // The page is still revealed, so it shows how it was left.
-        assert_eq!(methods(&answers(&mut peer, 1).await), ["Page.captureScreenshot"]);
+        assert_eq!(methods(&answers(&mut peer, 2).await), ["Page.bringToFront", "Page.captureScreenshot"]);
         let still = async {
             loop {
                 if let Ok(Change::Frame(frame)) = changes.recv().await {
@@ -989,7 +1063,10 @@ mod tests {
             (browser.hands.out(), browser.see("docs", |p| (p.hands, p.cover.covered))),
             (None, Ok((None, true)))
         );
-        assert_eq!(told(&mut own), [json!({"type": "lease", "page": "docs", "lease": null, "why": null})]);
+        assert_eq!(
+            told(&mut own),
+            [json!({"type": "lease", "page": "docs", "lease": null, "ended": lease.id, "why": null})]
+        );
         lets_go(&mut peer).await;
         assert!(quiet(&mut peer).await, "a covered page was looked at");
         assert!(own.try_recv().is_err());
@@ -1009,7 +1086,7 @@ mod tests {
             (None, Ok((None, false)))
         );
         lets_go(&mut peer).await;
-        assert_eq!(methods(&answers(&mut peer, 1).await), ["Page.captureScreenshot"]);
+        assert_eq!(methods(&answers(&mut peer, 2).await), ["Page.bringToFront", "Page.captureScreenshot"]);
         // The other window may have the hands now.
         let (taken, asked) =
             tokio::join!(browser.hands(Who::Viewer(&other), "docs", ROOM, None), answers(&mut peer, 4));
@@ -1042,7 +1119,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_browser_that_dies_ends_the_lease_and_says_why() {
-        let (browser, _viewer, mut own, peer, _lease) = in_hands().await;
+        let (browser, _viewer, mut own, peer, lease) = in_hands().await;
         told(&mut own);
         drop(peer);
         let ended = async {
@@ -1056,7 +1133,8 @@ mod tests {
         };
         let ended = tokio::time::timeout(Duration::from_secs(5), ended).await.unwrap();
         let ended: Value = serde_json::from_str(&ended).unwrap();
-        assert_eq!(ended, json!({"type": "lease", "page": "docs", "lease": null, "why": "The browser is gone."}));
+        let gone = "The browser is gone.";
+        assert_eq!(ended, json!({"type": "lease", "page": "docs", "lease": null, "ended": lease.id, "why": gone}));
         assert_eq!(browser.hands.out(), None);
     }
 
@@ -1205,7 +1283,81 @@ mod tests {
         peer.reply(stops, json!({})).await;
         let asked = answers_until(&mut peer, "Page.startScreencast").await;
         // The old lease's still comes before anything of the new one.
-        assert_eq!(methods(&asked)[..2], ["Emulation.setDeviceMetricsOverride", "Page.captureScreenshot"]);
+        let first = ["Emulation.setDeviceMetricsOverride", "Page.bringToFront", "Page.captureScreenshot"];
+        assert_eq!(methods(&asked)[..3], first);
         assert!(again.await.unwrap().is_ok());
+    }
+
+    /// Answers whatever the browser is asked until it is asked nothing more, and returns what it was.
+    async fn answers_all(peer: &mut Peer) -> Asked {
+        let mut asked = Vec::new();
+        while let Ok(Some(command)) = tokio::time::timeout(Duration::from_millis(150), peer.next()).await {
+            peer.reply(command["id"].as_u64().unwrap(), json!({"data": "c3RpbGw="})).await;
+            asked.push((command["method"].as_str().unwrap().to_owned(), command["params"].clone()));
+        }
+        asked
+    }
+
+    #[tokio::test]
+    async fn a_tab_that_is_given_up_in_hands_is_not_opened_again_for_a_picture() {
+        let (browser, _viewer, mut own, mut peer, lease) = in_hands().await;
+        peer.event(Some("tab"), "Inspector.targetCrashed", json!({})).await;
+        let asked = answers_all(&mut peer).await;
+        let asked = methods(&asked);
+        // The tab is closed and left as it is. Nothing is made, loaded or pictured until somebody asks for the page.
+        assert!(asked.contains(&"Target.closeTarget"), "{asked:?}");
+        for never in ["Target.createTarget", "Page.navigate", "Page.captureScreenshot", "Page.bringToFront"] {
+            assert!(!asked.contains(&never), "{never} in {asked:?}");
+        }
+        assert_eq!(browser.see("docs", |p| p.stage.clone()), Ok(Stage::Stopped("it stopped working".into())));
+        assert_eq!(browser.hands.out(), None);
+        let ended = json!({"type": "lease", "page": "docs", "lease": null, "ended": lease.id, "why": null});
+        assert!(told(&mut own).contains(&ended));
+    }
+
+    #[tokio::test]
+    async fn a_tab_that_is_given_up_while_it_loads_is_never_shown_as_open() {
+        let (browser, mut peer) = on();
+        let plays = async {
+            answers_until(&mut peer, "Page.navigate").await;
+            peer.event(Some("tab"), "Inspector.targetCrashed", json!({})).await;
+            let (id, asked) = peer.expect("Target.closeTarget").await;
+            assert_eq!(asked, json!({"targetId": "target"}));
+            peer.reply(id, json!({"success": true})).await;
+            peer.event(Some("tab"), "Page.loadEventFired", json!({})).await;
+        };
+        let (tab, ()) = tokio::join!(browser.tab("docs"), plays);
+        assert_eq!(tab.err(), Some(Refusal::Browser("it stopped working while it loaded".into())));
+        let stopped = browser.see("docs", |p| (matches!(p.stage, Stage::Stopped(_)), p.tab.is_none())).unwrap();
+        assert_eq!(stopped, (true, true));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_a_cover_has_overtaken_leaves_the_hands_where_they_are() {
+        let (browser, viewer, _own, _peer, lease) = in_hands().await;
+        let generation = browser.see("docs", |p| p.cover.generation).unwrap();
+        // Asked in another cover generation than the page is in when the request is carried out.
+        let late = browser.hands(Who::Viewer(&viewer), "docs", ROOM, Some(generation + 1)).await;
+        assert_eq!(late, Err(Refusal::Covered));
+        assert_eq!(browser.hands.out(), Some(lease));
+    }
+
+    #[tokio::test]
+    async fn a_live_picture_is_of_the_document_its_watcher_noted_for_it() {
+        let (browser, _peer) = on();
+        let cast = |number: u64| Event {
+            tab: Some("tab".into()),
+            method: "Page.screencastFrame".into(),
+            params: json!({"sessionId": number}),
+        };
+        browser.quietly("docs", |p| (p.document, p.cast) = (4, [(1, 3), (2, 4)].into()));
+        // The page went on to its fourth document after the first picture, whoever reads of it first.
+        assert_eq!(document_of(&browser, "docs", &cast(1)), Some(3));
+        assert_eq!(document_of(&browser, "docs", &cast(2)), Some(4));
+        // A picture the watcher has not come by is no older than the page's count.
+        assert_eq!(document_of(&browser, "docs", &cast(3)), Some(4));
+        // One it has forgotten is of nobody knows what.
+        browser.quietly("docs", |p| p.cast = [(8, 4)].into());
+        assert_eq!(document_of(&browser, "docs", &cast(5)), None);
     }
 }
