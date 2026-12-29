@@ -1192,3 +1192,5 @@ fn only_the_window_where_it_was_said_opens_or_closes_its_microphone() {
     assert!(is_call("talk to me") && at_once(&hub, "talk to me", &[]));
     assert_eq!((broadcast()["type"].take(), broadcast()["type"].take()), (json!("heard"), json!("problem")));
 }
+
+// chats (tools): whole conversations about chats go below this line, and nothing else does.

@@ -131,3 +131,27 @@ async fn main() -> anyhow::Result<()> {
         () = stop => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(arguments: &[&str]) -> Options {
+        options(arguments.iter().map(|argument| argument.to_string())).unwrap().unwrap()
+    }
+
+    /// chats (store): the experiment is off unless a feed is named, and then the everyday canvas is not the default.
+    #[test]
+    fn a_feed_keeps_the_canvas_away_from_the_everyday_file() {
+        let plain = parsed(&[]);
+        assert!(plain.feeds.is_empty());
+        assert_eq!(plain.file, default_file());
+        let with = parsed(&["--feed", "team=bun played.js day.jsonl"]);
+        assert_eq!(with.feeds[0].name, "team");
+        assert_eq!(with.file, data_dir().map(|data| data.join("gruve/canvas-feeds.json")));
+        assert!(with.file.is_none() || with.file != default_file());
+        let named = parsed(&["--feed", "team=bun played.js", "--file", "elsewhere.json"]);
+        assert_eq!(named.file, Some("elsewhere.json".into()));
+        assert_eq!(parsed(&["--feed", "team=bun played.js", "--no-file"]).file, None);
+    }
+}
