@@ -10,7 +10,7 @@ mod session;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -175,7 +175,10 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             // reads aloud. Otherwise this comes before what follows, or a page that has just ended its call would take it
             // for that setting.
             let all = if what == "silent" && hub.talking() { "hang-up" } else { what };
-            hub.tell(json!({"type": "do", "what": all}));
+            // Every window gets its own copy, and those of one browser keep some choices in one place: `at` tells them
+            // that it is the same word, so that a copy that comes late does not count a second time.
+            let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+            hub.tell(json!({"type": "do", "what": all, "at": at}));
             if what == "silent" {
                 // It also closes a microphone, and that has to come after a call that is still on its way.
                 pages.iter().for_each(|page| page.tell(&json!({"type": "do", "what": "hang-up"})));

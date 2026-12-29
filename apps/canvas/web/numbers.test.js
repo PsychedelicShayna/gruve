@@ -37,6 +37,7 @@ beforeEach(() => {
   numbers.listen(false);
   numbers.typed(false);
   controls.prefs.set('numbers', null);
+  stored.delete('numbers.said');
   pass(HOLD * 2);
   [changes, noticed] = [0, []];
 });
@@ -120,6 +121,23 @@ test('"no numbers" keeps them away while the person speaks and types, until "num
   // Back to showing them by themselves, as the settings do it.
   controls.prefs.set('numbers', 'speaking');
   expect([numbers.shown, summary()]).toEqual([false, 'While speaking']);
+});
+
+test('a word that reaches a second window late does not undo what the settings chose since', () => {
+  // Two windows share what is kept. The first is told, and then the person chooses in the sheet.
+  numbers.say('always', 5000);
+  expect([numbers.mode, stored.get('numbers')]).toEqual(['always', 'always']);
+  controls.prefs.set('numbers', 'speaking');
+  // The copy of the second window, which was busy, arrives only now.
+  numbers.say('always', 5000);
+  expect([numbers.mode, stored.get('numbers')]).toEqual(['speaking', 'speaking']);
+  // It still says what was heard, as every window does.
+  expect(noticed).toEqual(['Numbers always on', 'Numbers always on']);
+  // An older word that comes after a newer one does not count either, and the next word does.
+  numbers.say('off', 4000);
+  expect(numbers.mode).toBe('speaking');
+  numbers.say('off', 6000);
+  expect([numbers.mode, stored.get('numbers')]).toEqual(['off', 'off']);
 });
 
 test('what another window of this browser chose counts here as well', () => {

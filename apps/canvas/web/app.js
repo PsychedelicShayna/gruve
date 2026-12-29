@@ -48,7 +48,7 @@ function connect() {
     if (message.type === 'stage') update(message);
     if (message.type === 'aim') { views.get(message.surface)?.aimed?.(message); wake(); }
     if (message.type === 'problem') notice(message.text, 7000);
-    if (message.type === 'do') DO[message.what]?.();
+    if (message.type === 'do') DO[message.what]?.(message);
     // The assistant has them now. Words that act by themselves leave them.
     if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
@@ -77,8 +77,8 @@ function takeBack({ text, pointed: at, view }) {
 
 /** What a viewport does by itself when it is told in a word. */
 const DO = {
-  numbers: () => numbers.say('always'),
-  'no-numbers': () => numbers.say('off'),
+  numbers: ({ at }) => numbers.say('always', at),
+  'no-numbers': ({ at }) => numbers.say('off', at),
   fit: () => { shown.forEach(id => views.get(id).fit()); wake(); },
   light: () => { localStorage.setItem('theme', 'light'); wear('light'); },
   aloud: () => { voice.turn(true); notice('Voice on', 1500); },

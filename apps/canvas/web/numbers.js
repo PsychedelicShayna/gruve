@@ -13,6 +13,8 @@ const ANSWERING = 0.02;
 const EVERY = 120;
 /** Under this name the choice is kept. */
 export const KEY = 'numbers';
+/** Under this name stands which word was last acted on, as the server numbers them. */
+const SAID = 'numbers.said';
 export const MODES = [
   { value: 'speaking', label: 'On', summary: 'While speaking' },
   { value: 'always', label: 'Always on', summary: 'Always' },
@@ -108,9 +110,16 @@ export const numbers = {
     asking = on ? clock.setInterval(() => { rule.level(handlers.levels(), time()); settle(); }, EVERY) : 0;
   },
 
-  /** The person asked for it in a word. That counts until they say otherwise, here or in the settings. */
-  say(mode) {
-    controls.prefs.set(KEY, mode);
+  /**
+   * The person asked for it in a word. That counts until they say otherwise, here or in the settings. `at` is the
+   * server's time of the word, the same in every window.
+   */
+  say(mode, at) {
+    // Every window of this browser is told, and they keep the choice in one place. Only the first one sets it, or one
+    // that is told late would undo what was chosen in the settings since.
+    const fresh = !(Number(controls.prefs.get(SAID)) >= at);
+    if (at !== undefined && fresh) controls.prefs.set(SAID, at);
+    if (fresh) controls.prefs.set(KEY, mode);
     handlers.notice(mode === 'always' ? 'Numbers always on' : mode === 'off' ? 'Numbers off' : 'Numbers while speaking', 1500);
   },
 };

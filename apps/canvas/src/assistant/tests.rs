@@ -975,7 +975,10 @@ async fn live_commands_are_carried_out_once() {
     while see(&mut viewport, "mood").await["mood"] != "thinking" {}
     actor.transcript("user", 2, "Show the numbers", true).await;
     actor.delegate("Show the numbers").await;
-    assert_eq!(see(&mut viewport, "do").await["what"], "numbers");
+    let told_to = see(&mut viewport, "do").await;
+    assert_eq!(told_to["what"], "numbers");
+    // The windows of one browser know by this that they were told the same thing.
+    assert!(told_to["at"].as_u64().unwrap() > 0);
     actor.transcript("user", 3, "Stop!", true).await;
     assert_eq!(told(&mut own).await["is"], "quiet");
     assert_eq!(actor.receive().await["type"], "abort_and_restore_queue");
