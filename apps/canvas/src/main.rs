@@ -159,8 +159,18 @@ async fn main() -> anyhow::Result<()> {
     let web = path(settings.get("web"));
     let app = Arc::new(server::App { hub, assistant, voice, web, settings, pages: server::Pages::default() });
     println!("GRUVE Canvas: http://{}", listener.local_addr()?);
+    // chats: ending by a signal goes the same way as ctrl-c, so that the programs of the feeds end with the canvas.
     let stop = async {
-        let _ = tokio::signal::ctrl_c().await;
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut ended), Ok(mut hung)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = ended.recv() => {}
+            _ = hung.recv() => {}
+        }
     };
     // Open viewports keep their connection forever, so stop without waiting for them.
     tokio::select! {
