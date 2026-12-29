@@ -1648,6 +1648,39 @@ async fn confirmed_words_come_back_if_the_assistant_is_lost_before_it_heard_them
 }
 
 #[tokio::test]
+async fn stopping_drops_an_early_turn_and_stops_a_confirmed_one_as_any_other() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    settle().await;
+    // Escape, while nothing is to be seen of it.
+    canvas.assistant.stop(Some(canvas.ear.clone()));
+    assert_eq!(canvas.actor.result().await.2, "The person said stop. Nothing was changed.");
+    canvas.dropped(&early, &[]).await;
+    assert!(canvas.seen().is_empty() && canvas.hub.stage().surfaces.is_empty());
+
+    canvas.arm(2, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.update(0, json!({"type": "toolcall_start", "block": {"name": PAINT}})).await;
+    canvas.actor.update(0, json!({"type": "toolcall_delta", "delta": &EDITS[..EDITS.len() - 2]})).await;
+    canvas.actor.look().await;
+    assert!(canvas.seen().is_empty());
+    canvas.send(2, "Put hello on a board");
+    assert_eq!(see(&mut canvas.viewport, "stage").await["shown"].as_array().unwrap().len(), 1);
+    // "Stop", once: it ends the answer and takes back the draft, as it does for words that were not prepared.
+    canvas.assistant.say(say("Stop!"));
+    assert_eq!(canvas.actor.receive().await["type"], "abort_and_restore_queue");
+    assert!(see(&mut canvas.viewport, "stage").await["shown"].as_array().unwrap().is_empty());
+    canvas.actor.send(paint("late", EDITS)).await;
+    assert_eq!(canvas.actor.result().await, ("late".into(), true, "The person said stop. Nothing was changed.".into()));
+    assert!(canvas.hub.stage().surfaces.is_empty());
+    canvas.actor.finish(&early).await;
+    while see(&mut canvas.viewport, "mood").await["mood"] != "idle" {}
+    canvas.actor.hears_nothing().await;
+}
+
+#[tokio::test]
 async fn words_from_elsewhere_drop_what_was_prepared_and_both_are_delivered_once() {
     let mut canvas = prepare(READY, early::PATIENCE).await;
     canvas.arm(1, "Put hello on a board");
@@ -1661,6 +1694,33 @@ async fn words_from_elsewhere_drop_what_was_prepared_and_both_are_delivered_once
     canvas.send(1, "Put hello on a board");
     canvas.delivered_once("Put hello on a board").await;
     assert!(canvas.hub.stage().surfaces.is_empty());
+}
+
+#[tokio::test]
+async fn an_early_turn_goes_with_its_viewport_and_with_a_live_conversation() {
+    let mut canvas = prepare(READY, early::PATIENCE).await;
+    canvas.arm(1, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("one", EDITS)).await;
+    // Another viewport that goes away takes nothing with it.
+    canvas.assistant.hang_up(Page::new().0, None);
+    settle().await;
+    canvas.actor.hears_nothing().await;
+    canvas.assistant.hang_up(canvas.page.clone(), None);
+    canvas.dropped(&early, &["one"]).await;
+
+    canvas.arm(2, "Put hello on a board");
+    let early = canvas.actor.receive().await;
+    canvas.actor.send(paint("two", EDITS)).await;
+    let (page, mut own) = Page::new();
+    ring(&canvas.assistant, &page, &mut own, 7).await;
+    canvas.assistant.call("the offer".into(), vec![], Caller { page, call: 7 });
+    canvas.dropped(&early, &["two"]).await;
+    assert_eq!(canvas.actor.receive().await["type"], "live_connect");
+    // While a microphone is open, nothing is prepared.
+    canvas.arm(3, "Put hello on a board");
+    canvas.actor.hears_nothing().await;
+    assert!(canvas.seen().is_empty() && canvas.hub.stage().surfaces.is_empty());
 }
 
 #[tokio::test]

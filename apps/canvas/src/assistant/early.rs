@@ -24,7 +24,7 @@ use super::instant;
 use super::live::Phone;
 use super::neopi::{Event, NeoPi};
 use super::tally::{Stopped, Tally, Timings};
-use super::{Assistant, Conversation, LOOK, Mood, Page, Pointed, Utterance};
+use super::{Ask, Assistant, Conversation, LOOK, Mood, Page, Pointed, Utterance};
 use crate::voice::Ear;
 
 /// How eager the canvas is, as `--eager` says.
@@ -156,6 +156,8 @@ pub enum Why {
     Failed,
     /// The viewport went away.
     Gone,
+    /// A live conversation began. Its voice hands over what the person says from then on.
+    Live,
 }
 
 /// The decision on an early turn once the final words are there.
@@ -328,6 +330,17 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         }
     }
 
+    /// Looks at what is asked for before it is done. A live conversation that begins takes the early turn with it,
+    /// because from then on its voice hands over what the person says. So does the viewport of the turn when it goes.
+    pub(super) fn notice(&mut self, ask: &Ask) {
+        let why = match (ask, &self.gate.turn) {
+            (Ask::Call(..), Some(_)) => Why::Live,
+            (Ask::HangUp(page, None), Some(turn)) if turn.page.is(page) => Why::Gone,
+            _ => return,
+        };
+        self.drop_early(why);
+    }
+
     /// Takes what the assistant does for an early turn and holds it back. Returns what is not for the gate.
     pub(super) fn withhold(&mut self, event: Event) -> Option<Event> {
         if self.gate.passing {
@@ -364,6 +377,11 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
             return Some(event).filter(|event| !matches!(event, Event::Cancelled { .. }));
         };
         match event {
+            // Words from a live conversation are in the same answer now, and nothing tells the two apart.
+            Event::Spoken { .. } => {
+                self.drop_early(Why::Live);
+                return Some(event);
+            }
             Event::Answered { prompt, ref problem, dropped } if prompt == Some(turn.prompt) => {
                 turn.done = true;
                 if problem.is_some() || dropped {

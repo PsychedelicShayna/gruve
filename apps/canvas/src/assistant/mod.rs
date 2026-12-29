@@ -309,7 +309,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.wake().await;
         loop {
             tokio::select! {
-                ask = asks.recv() => match ask {
+                // Part gate: a live conversation that begins, or a viewport that goes, takes an early turn with it.
+                ask = asks.recv() => match ask.inspect(|ask| self.notice(ask)) {
                     Some(Ask::Say(utterance, view, ear)) => self.say(utterance, view, ear).await,
                     Some(Ask::Stop(ear)) => self.stop(ear),
                     Some(Ask::Ring(caller)) => self.ring(caller),
@@ -439,6 +440,8 @@ impl<C: Fn() -> anyhow::Result<NeoPi>> Conversation<C> {
         self.hush();
         self.phone.quiet();
         self.answer(ear);
+        // Part gate: an early turn is stopped as well. Nothing of it was to be seen or heard.
+        self.drop_early(Why::Stopped);
         if self.open > 0
             && let Some(neopi) = &mut self.neopi
         {
