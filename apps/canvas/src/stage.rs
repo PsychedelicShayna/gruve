@@ -270,16 +270,9 @@ impl Stage {
             return "The canvas is empty.".into();
         }
         let mut parts: Vec<String> = Vec::new();
-        // What a surface in view shows of another one is in view as well, so it is described and not only named.
         let mut inside: Vec<&str> = Vec::new();
         for surface in self.in_view() {
-            parts.push(surface.describe());
-            for (thing, source) in embed::sources(surface) {
-                let seen = |s: &&Surface| self.shown.contains(&s.id) || inside.contains(&s.id.as_str());
-                let Some(source) = self.surface(source).filter(|s| !seen(s)) else { continue };
-                inside.push(&source.id);
-                parts.push(format!("Inside `{}` as #{}: {}", surface.id, thing.n, source.describe()));
-            }
+            self.tell(surface, &mut inside, &mut parts);
         }
         let hidden = self.surfaces.iter().filter(|s| !self.shown.contains(&s.id) && !inside.contains(&s.id.as_str()));
         let hidden: Vec<_> = hidden.map(|s| format!("`{}` ({} \"{}\")", s.id, s.module, s.title)).collect();
@@ -287,6 +280,26 @@ impl Stage {
             parts.push(format!("Not in view: {}", hidden.join(", ")));
         }
         parts.join("\n\n")
+    }
+
+    /// One surface in words, with what its embeds show. Whoever reads a board has to read this and not only the board:
+    /// a person who looks at it sees what is inside its embeds.
+    pub fn told(&self, surface: &Surface) -> String {
+        let mut parts = Vec::new();
+        self.tell(surface, &mut Vec::new(), &mut parts);
+        parts.join("\n\n")
+    }
+
+    /// Adds a surface to `parts`, and after it what it shows of other surfaces: that is seen as well, so it is described
+    /// and not only named. What is in view by itself or is already `inside` is left out.
+    fn tell<'a>(&'a self, surface: &'a Surface, inside: &mut Vec<&'a str>, parts: &mut Vec<String>) {
+        parts.push(surface.describe());
+        for (thing, source) in embed::sources(surface) {
+            let seen = |s: &&Surface| self.shown.contains(&s.id) || inside.contains(&s.id.as_str());
+            let Some(source) = self.surface(source).filter(|s| !seen(s)) else { continue };
+            inside.push(&source.id);
+            parts.push(format!("Inside `{}` as #{}: {}", surface.id, thing.n, source.describe()));
+        }
     }
 
     pub fn current(&self) -> Option<&Surface> {

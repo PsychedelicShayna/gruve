@@ -331,7 +331,7 @@ impl Hub {
             state.untold = now.surfaces.iter().map(|s| s.id.clone()).filter(hidden).collect();
         } else {
             let seen = now.in_view().filter(|s| state.untold.contains(&s.id));
-            news.extend(seen.map(|s| format!("As it is now: {}", s.describe())));
+            news.extend(seen.map(|s| format!("As it is now: {}", now.told(s))));
             state.untold.retain(hidden);
         }
         let drafted = state.draft.as_ref().map(|(_, draft)| draft);

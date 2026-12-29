@@ -384,5 +384,8 @@ mod tests {
         // In view by itself, it is described once.
         let both = stage.apply(&[json!({"op": "show", "surfaces": ["plan", "spend"]})]).unwrap().stage;
         assert!(!both.describe().contains("Inside"));
+        // A board that is read by itself comes with what it shows as well.
+        let alone = stage.told(stage.surface("plan").unwrap());
+        assert!(alone.starts_with("Surface `plan`") && alone.contains(inside), "{alone}");
     }
 }
