@@ -170,3 +170,32 @@ test('without a connection the request stays open until its words are on their w
   expect(send('Draw a chart')).toEqual({});
   expect(only('timings')).toEqual([{ type: 'early', is: 'timings', request: sent[0].request, bursts: [{ words: 3, gap: 0 }], fuse: 0, stopped: [], continued: 0 }]);
 });
+
+test('words that are given up do not count into the next request', () => {
+  arm('Draw a chart');
+  const { request } = sent[0];
+  time += 300;
+  // Escape, or erasing everything: the fuse stops, and the request ends without having been sent.
+  early.cleared();
+  expect(sent[1]).toEqual({ type: 'early', is: 'withdrawn', request, revision: 1, by: 'edit' });
+  early.snuffed('key');
+  time += 60000;
+  arm('Open the budget');
+  expect(sent[2]).toMatchObject({ is: 'armed', revision: 1 });
+  expect(sent[2].request).not.toBe(request);
+  time += fuse('Open the budget');
+  send('Open the budget');
+  expect(only('timings')).toEqual([{ type: 'early', is: 'timings', request: sent[2].request, bursts: [{ words: 3, gap: 0 }], fuse: 680, stopped: [], continued: 0 }]);
+});
+
+test('words that the viewport carries out itself are taken back from the canvas', () => {
+  arm('open three');
+  const { request } = sent[0];
+  time += fuse('open three');
+  const stamp = send('open three');
+  early.kept(stamp);
+  expect(sent.at(-1)).toEqual({ type: 'early', is: 'withdrawn', request, revision: 1, by: 'here' });
+  // Words that were not armed have nothing to take back.
+  early.kept({});
+  expect(sent).toHaveLength(3);
+});

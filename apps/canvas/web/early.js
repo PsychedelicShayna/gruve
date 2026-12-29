@@ -77,6 +77,20 @@ export const early = {
     if (told && this.mode === 'ready') given.send({ type: 'early', is: 'withdrawn', request: open.id, revision: open.revision, by });
   },
 
+  /** The composer is empty again without anything having been sent: the words of this request are given up. */
+  cleared() {
+    this.snuffed('edit');
+    open = null;
+  },
+
+  /**
+   * The words carrying `stamp` never left this viewport, which carried them out itself. The canvas, which may have
+   * begun on them, hears that they will not come.
+   */
+  kept(stamp) {
+    if (stamp.early && this.mode === 'ready') given.send({ type: 'early', is: 'withdrawn', ...stamp.early, by: 'here' });
+  },
+
   /**
    * The words go out now, as the messages `all` without their type. Returns what every one of them is to carry as
    * well: `{ early: { request, revision } }` if they are the words that were armed last, or nothing.

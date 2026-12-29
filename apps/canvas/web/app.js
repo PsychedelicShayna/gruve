@@ -373,9 +373,14 @@ talk.start({
     if (!all.every(words => sent.push(send({ type: 'say', ...words, ...stamp })) && sent.at(-1))) return false;
     returned.forget();
     // The server answers only what reached it.
-    return sent.every(how => how === 'here') ? 'here' : true;
+    if (!sent.every(how => how === 'here')) return true;
+    early.kept(stamp);
+    return 'here';
   },
-  edited,
+  edited(text) {
+    if (!text) early.cleared();
+    edited(text);
+  },
   /** Escape stops the assistant, or else takes back what was drawn with the laser pointer or pointed at. */
   escape(busy) {
     if (!busy && laser.wipe()) return;
