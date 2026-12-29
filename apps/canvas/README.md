@@ -178,6 +178,24 @@ What a page shows is never part of the canvas. It is drawn in an element above i
 
 Left out on purpose: sign-in and a kept profile, reading a page's text, anything a model does in a page, uploads and the clipboard. A site can tell that this browser is led by a program. Why it is built this way is in [the decision](../../docs/adr/0003-pages-in-a-private-browser.md).
 
+## Canvas groups: an experiment, off by default
+
+A group is a name for some of your canvases, such as *Budget* or *Travel*. A canvas can be in several groups, and a group changes no canvas: deleting one deletes nothing but the name. It is switched on only by starting the canvas with `--groups`, and without that nothing of it exists: no route, no tool, no sentence that acts at once, and Home and the switcher are as they always were.
+
+```sh
+gruve-canvas --groups --grant canvases=ask
+```
+
+**In Home** the canvases stand under their groups, in the order the groups were made, and those in no group under *Ungrouped*. A canvas keeps the number it has everywhere. A click on a tile, or an arrow key while nothing is typed, chooses it: a line of chips appears with *Open*, one chip for every group, filled when the canvas is in it, and *New group*. A chip puts the canvas into its group or takes it out. *New group* writes *new canvas group* into the words for you to finish with a name, and the chosen canvas goes into the group once it is there. `Enter`, *Open* or a second click opens the chosen canvas; a digit and *open three* open at once as before.
+
+**In the switcher** a line of names stands above the other canvases: *All*, then each group. A click, or the left and right arrows while nothing is typed, shows only the canvases of one group, numbered as shown.
+
+**Two sentences act at once**, when they are all you say: *add this canvas to group Budget* and *new canvas group Travel*. Everything else about groups is said to the assistant.
+
+**The assistant**, with the grant for `canvases` and only then, lists your canvases with their groups (`canvas_list`, also for one group), reads another canvas in words without opening it (`canvas_read`), keeps the groups (`canvas_organize`), and copies or moves a surface, or some things of one, between the open canvas and another (`canvas_transfer`). What crosses arrives as a new surface. A move copies first, checks that everything asked for arrived and that the other side is saved, and only then takes away the original; it is refused if taking away would remove something that did not cross. Bringing something to the open canvas also needs painting to be allowed. Being in a group grants nothing: each canvas is asked about by itself. A chat never crosses, and the assistant is told of one only that it is there. There is no undo across canvases: ask the assistant to move the thing back. So that an undo cannot leave something on neither canvas, what a move brought to the open canvas is not taken away by undo, and the steps before it can no longer be undone.
+
+The groups are kept in `canvases/_groups.json` beside your canvases, a name no canvas can have. Two canvases that run beside the same files change it one after the other. A file that cannot be read is left as it is, and nothing is changed until it is put right. With `--no-file` there are no groups. For scripts, `GET /groups` lists them and `POST /groups` takes one change, such as `{"do":"add","group":"Budget","canvas":"main"}`.
+
 ## In the viewport
 
 Click something and say "this". Everything has a number while you type, so you can also say it. Dragging moves things or pans. What you have clicked can be taken: with several things clicked, dragging one of them moves them all; a clicked group moves with everything in it, and a clicked kanban column goes to the slot you drop it in, with its tasks. A card, note or frame dropped inside a group joins it. A clicked box, oval or picture of a sketch, or a frame on a board, shows a dot at its lower right corner, and dragging the dot changes the size; a picture keeps its shape. Each of these is one step for `Ctrl+Z`. Scrolling zooms, and a double click brings everything into view, or opens what an embed shows. `Tab` goes to the next surface, `Ctrl+Z` undoes, `Escape` stops the assistant. On a board, `Alt+L` or the word "connect" lets you draw a link yourself: drag from one thing to another, or click the first and then the second. `Escape`, `Alt+L` again or "connect off" leaves, and that `Escape` does nothing else.

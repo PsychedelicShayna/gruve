@@ -6,6 +6,7 @@ mod browser;
 mod embed;
 mod feeds;
 mod geometry;
+mod groups;
 mod hub;
 mod interact;
 mod laser;
@@ -23,6 +24,7 @@ mod server;
 mod settings;
 mod stage;
 mod text;
+mod transfer;
 mod viewport;
 mod voice;
 
@@ -64,6 +66,8 @@ usage: gruve-canvas [options]
   --feed NAME=PROGRAM  an experiment: show the messages that PROGRAM prints as the feed NAME (feeds/README.md)
   --browser PROGRAM    an experiment: a private browser for pages on a board; needs --page, and --file or --no-file
   --page NAME=URL      a page for that browser, at most two; more origins it may go to follow after commas
+  --groups             an experiment: named groups of canvases in Home and the switcher, and tools for the assistant
+                       to read other canvases and carry things between them (needs the grant for canvases)
 
 The page's settings show these, except --eager. What is changed there for the next start is kept in
 $XDG_CONFIG_HOME/gruve/canvas-settings.json, and an option given here comes before it for this run.
@@ -168,6 +172,7 @@ async fn main() -> anyhow::Result<()> {
     let grants = grants(&mut args)?;
     // Browser lane: the switch for pages is no setting either. It is given when the canvas starts, and never kept.
     let (program, sites) = browser::arguments(&mut args)?;
+    let grouped = groups::flag(&mut args); // groups (store): the switch of the experiment
     let eager = eager(&mut args)?;
     let Some(mut given) = options(args.into_iter())? else {
         print!("{USAGE}");
@@ -187,7 +192,7 @@ async fn main() -> anyhow::Result<()> {
     // Before the canvas is opened, so that a canvas file that is in the way of the policy is not even read.
     let permissions = permissions::place(file.as_deref(), config_dir())?;
     let canvas = file.clone();
-    let library = Arc::new(library::Library::beside(file)?.named(named));
+    let library = Arc::new(library::Library::beside(file)?.named(named).grouped(grouped));
     // The file that was named, or else the canvas that was changed last. Home offers the others.
     let opened = library.resume()?;
     let hub = Arc::new(hub::Hub::with(library, opened));

@@ -1,5 +1,6 @@
 //! The conversation: what a person says goes to the assistant, and what the assistant says and paints comes back.
 
+mod canvases;
 pub mod chat_tools;
 mod chunks;
 mod draft;
@@ -211,6 +212,8 @@ impl Assistant {
         // chats (tools): its tools are in the registry only where a feed was started, after the ones that are always
         // there. Without a feed the registry is what it is without this line.
         let tools: Vec<ToolSpec> = tools.into_iter().chain(chat_tools::specs(&hub.feeds())).collect();
+        // groups (tools): with that experiment on, `canvas_list` knows groups and three tools follow. Else nothing.
+        let tools = canvases::with(tools, &hub);
         authority.serves(tools.iter().filter_map(|tool| (tool.needs)(&Value::Null).0.kind()));
         // Weak, so that the conversation ends when the assistant is dropped although it holds this itself.
         let host =
@@ -315,7 +318,8 @@ fn command(
 ///
 /// `pages` are the viewports that these words are for, if they are about talking live.
 pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
-    let Some(action) = instant::find(text).filter(|action| *action != Action::Stop) else { return false };
+    let instant = |action: &Action| *action != Action::Stop && acts(hub, action);
+    let Some(action) = instant::find(text).filter(instant) else { return false };
     hub.tell(json!({"type": "heard", "text": text.trim()}));
     let moved = match action {
         Action::Undo => hub.step(true),
@@ -371,6 +375,11 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
             }
             true
         }
+        // groups (store): it tells what came of it itself.
+        Action::Groups(ask) => {
+            crate::groups::at_once(hub, ask, text);
+            true
+        }
         Action::Stop => unreachable!("filtered above"),
     };
     if !moved {
@@ -382,6 +391,12 @@ pub fn at_once(hub: &Hub, text: &str, pages: &[Page]) -> bool {
 /// Whether these words open a microphone. That takes a viewport which does it.
 pub fn is_call(text: &str) -> bool {
     instant::find(text) == Some(Action::Call)
+}
+
+/// groups (store): whether words that `instant::find` knows act at once on this canvas. The sentences about groups of
+/// canvases do so only where that experiment is on, and are words for the assistant everywhere else, as they were.
+fn acts(hub: &Hub, action: &Action) -> bool {
+    !matches!(action, Action::Groups(_)) || crate::groups::on(hub)
 }
 
 /// Gives words back to the viewport that nobody could take, so that they need not be said again.

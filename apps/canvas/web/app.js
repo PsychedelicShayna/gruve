@@ -31,6 +31,7 @@ import { laser } from './laser.js';
 import { heading } from './surface-title.js';
 import { sourceAt } from './embed.js';
 import { home } from './home.js';
+import { groups } from './groups.js';
 import { navigation } from './navigation.js';
 import { selectionExport } from './selection-export.js';
 import { pages } from './page-tile.js';
@@ -73,6 +74,7 @@ function connect() {
     if (message.type === 'laser') laser.hear(message);
     // Part cover (browser lane): words about pages that were said in this window.
     if (message.type === 'page-word') pages.word(message);
+    if (message.type === 'groups') groups.hear(message); // groups (home)
     // The assistant has them now. Words that act by themselves leave them.
     if (message.taken) unpoint();
     // Words come back together with what they pointed at, unless the person is already saying something else.
@@ -450,7 +452,9 @@ addEventListener('keydown', event => {
 });
 
 mute.start();
-home.start({ notice, wait: talk.wait });
+groups.start({ notice }); // groups (home): before Home and the switcher, which ask it
+// groups (home): `fill(text)` puts words into the empty composer for the person to finish, and says whether it did.
+home.start({ notice, wait: talk.wait, fill: text => talk.takeBack(text) });
 navigation.start({ notice, wait: talk.wait, left: () => edited(''), open: id => home.open(id), home: () => home.show(), show: id => { if (send({ type: 'show', surfaces: [id] })) edited(''); } });
 controls.start({ send, notice, hold: () => talk.hold() });
 controls.section(permissions.section);

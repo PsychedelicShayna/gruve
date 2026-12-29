@@ -86,6 +86,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(pages)
         .merge(crate::library::routes())
         .merge(crate::navigation::routes())
+        .merge(crate::groups::routes()) // groups (store)
         .merge(crate::assets::routes())
         .merge(assistant::eyes::routes())
         .fallback(get(file))
@@ -158,6 +159,7 @@ const FILES: &[(&str, &str, &[u8])] = files! {
     "images.js" "text/javascript; charset=utf-8"
     "home.css" "text/css; charset=utf-8"
     "home.js" "text/javascript; charset=utf-8"
+    "groups.js" "text/javascript; charset=utf-8"
     "laser.js" "text/javascript; charset=utf-8"
     "navigation.css" "text/css; charset=utf-8"
     "navigation.js" "text/javascript; charset=utf-8"
@@ -1093,5 +1095,119 @@ mod tests {
         assert!(matches!(more, FromViewport::Move { with, live: false, .. } if with == ["b", "c"]));
         let size = read(r#"{"type":"size","surface":"s","id":"a","size":[300,200],"live":true}"#);
         assert!(matches!(size, FromViewport::Size { size: [300.0, 200.0], live: true, .. }));
+    }
+
+    /// groups (store): a canvas with a file of its own and that experiment switched as asked, behind the real routes on
+    /// a port of its own. Gives where it listens and the folder to take away again.
+    async fn grouped(name: &str, on: bool) -> (Arc<App>, String, PathBuf) {
+        use crate::library::Library;
+        let folder = std::env::temp_dir().join(format!("gruve-canvas-server-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let library = Arc::new(Library::beside(Some(folder.join("canvas.json"))).unwrap().grouped(on));
+        let opened = library.resume().unwrap();
+        let hub = Arc::new(Hub::with(library, opened));
+        hub.edit(&[json!({"op": "open", "surface": "s", "module": "board", "title": "Sign-up"})]).unwrap();
+        let authority = Authority::open(None, hub.clone());
+        let settings = Arc::new(Settings::open(hub.clone(), None, &Values::new()));
+        let (pages, early) = (Pages::default(), Arc::default());
+        let app = Arc::new(App { hub, assistant: None, voice: None, authority, web: None, settings, pages, early });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let routes = router(app.clone());
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        (app, host, folder)
+    }
+
+    /// One request as a browser makes it, and the status and the body of the answer.
+    async fn ask(host: &str, method: &str, path: &str, origin: Option<&str>, body: &str) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let origin = origin.map(|origin| format!("Origin: {origin}\r\n")).unwrap_or_default();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+        let status = head.split(' ').nth(1).and_then(|status| status.parse().ok()).unwrap_or(0);
+        (status, body.to_owned())
+    }
+
+    #[tokio::test]
+    async fn the_groups_of_canvases_are_read_and_changed_by_the_page_and_by_nobody_else() {
+        let (app, host, folder) = grouped("groups", true).await;
+        let read = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_else(|_| panic!("no JSON: {text}"));
+        let (status, body) = ask(&host, "GET", "/groups", None, "").await;
+        assert_eq!((status, read(&body)), (200, json!({"save": true, "problem": null, "groups": []})));
+
+        let (_, mut pages) = app.hub.watch();
+        let create = json!({"do": "create", "name": "Budget", "canvas": "main"}).to_string();
+        let (status, body) = ask(&host, "POST", "/groups", Some(&format!("http://{host}")), &create).await;
+        let told = read(&body);
+        let id = told["groups"][0]["id"].as_str().unwrap().to_owned();
+        let budget = json!({"id": id, "name": "Budget", "canvases": ["main"]});
+        assert_eq!((status, &told), (200, &json!({"save": true, "problem": null, "groups": [budget]})));
+        // Every window hears that there is something new to fetch.
+        let heard: Value = serde_json::from_str(&pages.try_recv().unwrap()).unwrap();
+        assert_eq!(heard, json!({"type": "groups", "changed": true, "made": id}));
+        let (status, body) = ask(&host, "GET", "/groups", None, "").await;
+        assert_eq!((status, read(&body)), (200, told.clone()));
+
+        // Each refusal has its own status and says in words what is wrong.
+        for (change, status) in [
+            (json!({"do": "create", "name": "budget"}), 409),
+            (json!({"do": "create", "name": "  "}), 422),
+            (json!({"do": "rename", "group": "Travel", "name": "Plans"}), 404),
+            (json!({"do": "add", "group": "Budget", "canvas": "m8x2k1"}), 404),
+            (json!({"do": "burn", "group": "Budget"}), 422),
+            (json!({"name": "Travel"}), 422),
+            (json!([{"do": "delete", "group": "Budget"}]), 422),
+        ] {
+            let (answered, body) = ask(&host, "POST", "/groups", None, &change.to_string()).await;
+            assert_eq!(answered, status, "{change}: {body}");
+            assert!(!body.is_empty() && serde_json::from_str::<Value>(&body).is_err(), "{change}: {body}");
+        }
+        let (status, _) = ask(&host, "POST", "/groups", None, "delete Budget").await;
+        assert_eq!(status, 422);
+        // Another website cannot make this browser read or change them.
+        let delete = json!({"do": "delete", "group": "Budget"}).to_string();
+        for origin in ["https://example.com", "null"] {
+            assert_eq!(ask(&host, "POST", "/groups", Some(origin), &delete).await.0, 403, "{origin}");
+            assert_eq!(ask(&host, "GET", "/groups", Some(origin), "").await.0, 403, "{origin}");
+        }
+        let (_, body) = ask(&host, "GET", "/groups", None, "").await;
+        assert_eq!(read(&body), told);
+
+        let (status, body) = ask(&host, "POST", "/groups", None, &delete).await;
+        assert_eq!((status, read(&body)["groups"].clone()), (200, json!([])));
+        // The page's part of it is among the files.
+        assert_eq!(ask(&host, "GET", "/groups.js", None, "").await.0, 200);
+
+        // Said in a sentence, it is done without the assistant.
+        assert!(assistant::at_once(&app.hub, "New canvas group Travel.", &[]));
+        assert!(assistant::at_once(&app.hub, "Add this canvas to group Travel, please.", &[]));
+        let (_, body) = ask(&host, "GET", "/groups", None, "").await;
+        let told = read(&body);
+        assert_eq!((&told["groups"][0]["name"], &told["groups"][0]["canvases"]), (&json!("Travel"), &json!(["main"])));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_the_experiment_there_are_no_groups_and_their_sentences_are_for_the_assistant() {
+        let (app, host, folder) = grouped("no-groups", false).await;
+        assert_eq!(ask(&host, "GET", "/groups", None, "").await.0, 404);
+        let create = json!({"do": "create", "name": "Budget"}).to_string();
+        // What any path without a route answers to a POST, so that nothing tells the experiment from its absence.
+        assert_eq!(ask(&host, "POST", "/groups", None, &create).await.0, 405);
+        assert_eq!(ask(&host, "POST", "/nothing", None, &create).await.0, 405);
+        for words in ["New canvas group Budget.", "Add this canvas to group Budget."] {
+            assert!(!assistant::at_once(&app.hub, words, &[]), "{words}");
+        }
+        // Nothing was made for them, and the library answers as it always did.
+        assert!(!folder.join("canvases").join(crate::groups::FILE).exists());
+        assert_eq!(ask(&host, "GET", "/canvases", None, "").await.0, 200);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

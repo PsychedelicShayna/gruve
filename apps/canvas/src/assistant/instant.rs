@@ -19,6 +19,9 @@ pub enum Action {
     Library(crate::library::Ask),
     /// Goes back, forward, or to a surface by its number.
     Go(crate::navigation::Go),
+    /// groups (store): one of the two sentences about groups of canvases. The name they say is read when they are
+    /// carried out, and they act at once only where that experiment is on.
+    Groups(crate::groups::Ask),
 }
 
 pub fn find(text: &str) -> Option<Action> {
@@ -32,6 +35,10 @@ pub fn find(text: &str) -> Option<Action> {
     }
     if let Some(go) = crate::navigation::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
         return Some(Action::Go(go));
+    }
+    // groups (store): which group is meant is found where the hub is, in `at_once`.
+    if let Some(ask) = crate::groups::asked(&words.iter().map(String::as_str).collect::<Vec<_>>()) {
+        return Some(Action::Groups(ask));
     }
     Some(match words.join(" ").as_str() {
         "home" => Action::Viewport("home"),
@@ -273,5 +280,40 @@ mod tests {
         ] {
             assert_eq!(find(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn the_two_sentences_about_groups_of_canvases_are_taken_and_looser_words_are_left() {
+        use crate::groups::Ask;
+        for text in [
+            "Add this canvas to group Budget.",
+            "add this canvas to group budget please",
+            "Please add this canvas to group Travel Plans!",
+        ] {
+            assert_eq!(find(text), Some(Action::Groups(Ask::Add)), "{text}");
+        }
+        for text in ["New canvas group Travel.", "new canvas group travel plans, please"] {
+            assert_eq!(find(text), Some(Action::Groups(Ask::New)), "{text}");
+        }
+        // A board has groups of cards, and those are for the assistant. So is everything that names no group.
+        for text in [
+            "new group Budget",
+            "group these cards",
+            "add a card to Budget",
+            "add this canvas to Budget",
+            "add this canvas to group",
+            "new canvas group",
+            "new canvas group, please",
+            "add canvas three to group Budget",
+            "rename canvas group Budget to Travel",
+            "delete canvas group Budget",
+            "show group Budget",
+            "groups",
+            "new canvas group one two three four five",
+        ] {
+            assert_eq!(find(text), None, "{text}");
+        }
+        // The words that open or make a canvas are still the library's.
+        assert_eq!(find("new canvas"), Some(Action::Library(crate::library::Ask::New)));
     }
 }
