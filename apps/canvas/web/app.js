@@ -10,6 +10,7 @@ import { Reporter } from './viewport.js';
 import { live } from './live.js';
 import { controls } from './controls.js';
 import './runtime.js';
+import './canvas-rows.js';
 import { pictures } from './export.js';
 import * as images from './images.js';
 import { LAYER, tools } from './tools.js';
@@ -219,7 +220,7 @@ Object.assign(tools, {
   settled: () => arrange(),
   wake: () => wake(),
   // The canvas says that a tool is on, so that Escape goes to whatever is open on top.
-  changed: () => (tools.special ? canvas.dataset.layer = LAYER : delete canvas.dataset.layer),
+  changed: () => { tools.special ? canvas.dataset.layer = LAYER : delete canvas.dataset.layer; controls.refresh(); },
 });
 tools.register('move', moveTool({ send, point: held => point(held), cursor, wake }));
 tools.register('connect', connectTool({ save: edit, say: notice, views: () => shown.map(id => views.get(id)), cursor, wake }));
