@@ -120,7 +120,10 @@ fn write_one_of_everything(journal: &mut Journal) -> Vec<Envelope> {
     written.retain(|envelope| {
         !matches!(
             envelope.event,
-            Event::SpeechLevel { .. } | Event::WakeRefused { .. } | Event::OrderDraft { .. }
+            Event::SpeechLevel { .. }
+                | Event::LiveAudio { .. }
+                | Event::WakeRefused { .. }
+                | Event::OrderDraft { .. }
         )
     });
     written

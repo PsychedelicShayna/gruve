@@ -65,3 +65,6 @@
 {"v":1,"seq":65,"mono_ms":6500,"audio":104000,"cause":64,"event":{"type":"window.step.offered","prompt":2}}
 {"v":1,"seq":66,"mono_ms":6600,"audio":105600,"cause":64,"event":{"type":"compact.done","result":"unneeded"}}
 {"v":1,"seq":67,"mono_ms":6700,"audio":107200,"cause":null,"event":{"type":"order.draft","from":101120,"text":"Focus the editor."}}
+{"v":1,"seq":68,"mono_ms":6800,"audio":108800,"cause":null,"event":{"type":"live.audio","indicator":{"label":"GPT Live · Miko · Listening","listening":true}}}
+{"v":1,"seq":69,"mono_ms":6900,"audio":110400,"cause":null,"event":{"type":"live.audio","indicator":null}}
+{"v":1,"seq":70,"mono_ms":7000,"audio":112000,"cause":null,"event":{"type":"agent.background","pending":true}}
