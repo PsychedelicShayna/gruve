@@ -71,6 +71,7 @@ struct Turn {
 
 #[derive(Default)]
 pub struct Listener {
+    /// NeoPi's run goes on without a turn, until a job wakes it.
     awaiting_jobs: bool,
     /// Sent, and neither accepted nor refused.
     sent: HashSet<PromptId>,
@@ -130,11 +131,13 @@ impl Listener {
             "agent_end" if frame["yielded"] == false => {}
             "agent_end" => {
                 self.read_judgement(&frame["messages"]);
+                // Work that is still awaited is told again after every turn. GRUVE forgets it when
+                // it stops a turn or opens a new session, and NeoPi can do both without a frame.
                 let pending = frame["awaitingAsyncWork"] == true;
-                if pending != self.awaiting_jobs {
-                    self.awaiting_jobs = pending;
+                if pending || self.awaiting_jobs {
                     events.push(Event::AgentBackground { pending });
                 }
+                self.awaiting_jobs = pending;
                 events.extend(self.end_turn());
             }
             "session_settled" if self.awaiting_jobs => {

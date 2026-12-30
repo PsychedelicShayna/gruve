@@ -551,6 +551,8 @@ impl Machine {
             && self.turn.agent == AgentState::Idle
             && self.turn.prompts.is_empty()
         {
+            // An order that was answered meanwhile can have closed the run.
+            self.open_run();
             self.begin_turn(true);
         } else {
             self.begin_turn_if_asked(true);
