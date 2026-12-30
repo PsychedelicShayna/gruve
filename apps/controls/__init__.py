@@ -27,6 +27,7 @@ def launch(args, home):
     from .session import Session
     from .theme import font
     from .ui import Shell
+    from .deep_links import navigate, serve_pages
 
     home.ensure()
     app = QApplication(["gruve-controls"])
@@ -41,16 +42,26 @@ def launch(args, home):
         dialog.open(Recognize)
     elif args.command == "filters":
         dialog.open(Pipelines)
+    elif getattr(args, "page", None):
+        navigate(dialog, args.page)
     x11 = app.platformName() == "xcb"
     with register(args.runtime, dialog.winId()) as running:
         if running is not None:
             session.close()
+            if running and getattr(args, "page", None):
+                from ...service.native import open_page
+                open_page(args.runtime, running, args.page)
+                return 0
             if running and x11 and _x11("getwindowpid", running[1]) == running[0]:
                 _x11("windowactivate", running[1])
             return 0
-        dialog.show()
-        session.start()
-        return app.exec()
+        pages = serve_pages(dialog,args.runtime)
+        try:
+            dialog.show()
+            session.start()
+            return app.exec()
+        finally:
+            pages.close()
 
 
 def _x11(*args):

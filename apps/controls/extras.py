@@ -244,7 +244,9 @@ class More(Page):
         self.run(lambda: sounds(["is-active"]), self.update_sounds,
                  failed=lambda _: self.sound.setText("Unavailable"))
         if os.access(BIN / "gruve-canvas", os.X_OK):
-            group.addWidget(Button("Open canvas", lambda: self.launch([str(BIN / "gruve-canvas")])))
+            from ...service.native import canvas
+            group.addWidget(Button("Open Voice Canvas", lambda: self.run(canvas,
+                lambda _: self.shell.notify("Voice Canvas is ready"), change="Voice Canvas")))
         recovery = panel(self.body)
         recovery.addWidget(caption("Recovery"))
         last = self.session.history.path.with_name("last-transcript.txt")

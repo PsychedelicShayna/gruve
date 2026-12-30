@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--config', type=Path)
     parser.add_argument('--state', type=Path)
     sub = parser.add_subparsers(dest='command', required=True)
+    sub.add_parser("control", help="Run a native GRUVE voice control using JSON on stdin")
     for name in ('daemon', 'start', 'stop', 'toggle', 'status', 'subscribe'):
         sub.add_parser(name)
     keys = sub.add_parser('keys', help='Check stored API keys without displaying them, or enter one privately')
@@ -37,6 +38,9 @@ def main():
                                ('filters', 'Select or edit the active pipeline')):
         picker = sub.add_parser(command, help=help_text)
         picker.add_argument('--classic', action='store_true', help='Use the classic rofi picker')
+        if command == "menu":
+            from .native import PAGES
+            picker.add_argument("--page", choices=PAGES, help="Open a native controls page")
     studio = sub.add_parser('studio', help='Edit a pipeline in Filter Studio')
     studio.add_argument('name')
     studio.add_argument('--python', action='store_true', help='Open the Python node editor')
@@ -98,12 +102,15 @@ def main():
         # An ambiguous profile must never disable the stop key. Socket
         # commands, including shutdown, need no persistent folders.
         args.runtime = args.runtime or runtime_folder(DICTATION)
-        if (args.command in ('daemon', 'menu', 'configure', 'filters', 'studio', 'input', 'preset')
+        if (args.command in ('daemon', 'menu', 'control', 'configure', 'filters', 'studio', 'input', 'preset')
                 or args.command == 'history' and args.operation in ('on', 'off', 'status')):
             args.config = args.config or config_path()
             home = Home(args.config.parent)
-        if args.command in ('daemon', 'menu', 'configure', 'filters', 'history'):
+        if args.command in ('daemon', 'menu', 'control', 'configure', 'filters', 'history'):
             args.state = args.state or state_folder()/'selection.json'
+        if args.command == 'control':
+            from .native import run
+            return run(args, home)
         if args.command in ('keys', 'daemon'):
             from ..core.paths import check_installation
             check_installation()
