@@ -178,12 +178,13 @@ private class VoiceTile(private val host: Host, shape: Shape) : SlotKey(host, sh
         onHold = ::hold
     }
 
+    override fun canHold() = host.editing || slot != null
+
     private fun hold() {
         val slot = slot; val place = place ?: return
         when {
             host.editing -> host.editBinding(place)
-            slot == null -> Unit
-            KeyRepeat.repeats(slot, host.remote.modifiers) -> host.press(slot)
+            slot != null && KeyRepeat.repeats(slot, host.remote.modifiers) -> host.press(slot)
             else -> host.startEditing(place)
         }
     }

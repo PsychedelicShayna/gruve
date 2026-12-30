@@ -159,6 +159,16 @@ class DeckViewTest : AndroidTestCase() {
         assertEquals("release ←", host.log.last())
     }
 
+    /** As a screen reader does it, because the timer of a finger needs a window. */
+    fun testHoldingOpensEditModeUnlessTheKeyRepeats() {
+        host.setDetent(Detent.OPEN)
+        assertFalse(key("←").performLongClick())
+        assertFalse(host.editing)
+        assertTrue(key("Esc").performLongClick())
+        assertTrue(host.editing)
+        assertEquals(Selection.Key(0, 0), host.edit.selection)
+    }
+
     fun testDraggedKeysTradePlaces() {
         host.setDetent(Detent.OPEN)
         host.startEditing(null)

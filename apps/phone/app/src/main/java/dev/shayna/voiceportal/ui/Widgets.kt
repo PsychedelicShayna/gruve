@@ -101,9 +101,13 @@ open class KeyButton(context: Context, val shape: Shape = Shape.KEY) : View(cont
 
     override fun drawableStateChanged() { super.drawableStateChanged(); invalidate() }
 
+    /** Asked when a hold is due. False lets it pass in silence, and the key goes on as if there were no [onHold]. */
+    protected open fun canHold() = true
+
     private val hold = Runnable {
-        if (touching && !held && isEnabled) {
-            held = true; counting = false
+        counting = false
+        if (touching && !held && isEnabled && canHold()) {
+            held = true
             thump()
             onHold?.invoke()
             invalidate()
@@ -155,7 +159,12 @@ open class KeyButton(context: Context, val shape: Shape = Shape.KEY) : View(cont
         onPress?.invoke(); onRelease?.invoke()
         return true
     }
-    override fun performLongClick(): Boolean = onHold?.let { if (isEnabled) it(); isEnabled } ?: false
+    override fun performLongClick(): Boolean {
+        val hold = onHold ?: return false
+        if (!isEnabled || !canHold()) return false
+        hold()
+        return true
+    }
 
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {

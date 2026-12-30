@@ -23,13 +23,21 @@ open class SlotKey(private val host: Host, shape: Shape = Shape.KEY) : KeyButton
         private set
     private var note = ""
     private var plain = Look.NORMAL
+    /** The modifiers that the touch-down went out with. It used the armed ones up, and they decide whether it repeats. */
+    private var latched = 0
+    /** What the touch-down made of the modifier that this key stands for. */
+    private var switched = ModifierLatch.State.OFF
 
     init {
         onPress = {
             val slot = slot
             when {
                 host.editing -> host.edit.selection = place
-                slot != null -> host.press(slot)
+                slot != null -> {
+                    latched = host.remote.modifiers
+                    host.press(slot)
+                    switched = state()
+                }
             }
         }
         onRelease = { slot?.let(host::release) }
@@ -52,7 +60,7 @@ open class SlotKey(private val host: Host, shape: Shape = Shape.KEY) : KeyButton
 
     /** Only what the modifiers change. */
     fun update() {
-        val state = mask()?.let(host.remote::modifier) ?: ModifierLatch.State.OFF
+        val state = state()
         look = when (state) {
             ModifierLatch.State.OFF -> if (slot == null) Look.NORMAL else plain
             ModifierLatch.State.ARMED -> Look.ARMED
@@ -66,17 +74,20 @@ open class SlotKey(private val host: Host, shape: Shape = Shape.KEY) : KeyButton
     }
 
     private fun mask() = (slot?.steps?.singleOrNull() as? BindingStep.Modifier)?.mask
+    private fun state() = mask()?.let(host.remote::modifier) ?: ModifierLatch.State.OFF
+
+    override fun canHold(): Boolean {
+        if (host.editing) return true
+        val slot = slot ?: return false
+        // If another finger used the modifier meanwhile, it was held down as on a real keyboard.
+        return !KeyRepeat.repeats(slot, latched) && state() == switched
+    }
 
     private fun held() {
         val slot = slot; val place = place ?: return
-        when {
-            host.editing -> host.editBinding(place)
-            slot == null || KeyRepeat.repeats(slot, host.remote.modifiers) -> Unit
-            else -> {
-                // The touch-down of this hold switched the modifier. Holding is not meant to do that.
-                if (mask() != null) host.press(slot)
-                host.startEditing(place)
-            }
-        }
+        if (host.editing) return host.editBinding(place)
+        // The touch-down of this hold switched the modifier. Holding is not meant to do that.
+        if (slot != null && mask() != null) host.press(slot)
+        host.startEditing(place)
     }
 }
