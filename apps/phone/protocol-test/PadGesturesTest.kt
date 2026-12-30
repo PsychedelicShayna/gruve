@@ -22,6 +22,7 @@ import dev.shayna.voiceportal.ui.PadTarget
 import dev.shayna.voiceportal.ui.PadTouch
 import dev.shayna.voiceportal.ui.pointerGain
 import kotlin.math.abs
+import kotlin.random.Random
 
 private fun <T> same(expected: T, actual: T) = check(expected == actual) { "expected $expected, got $actual" }
 private fun near(expected: Float, actual: Float) = check(abs(expected - actual) < .01f) { "expected $expected, got $actual" }
@@ -310,6 +311,37 @@ private fun withoutComputer() {
     same(listOf(Press(1), Release(1), NotLinked), pad.down(0, 30f, 30f).move(40f, 40f).up().said())
 }
 
+/** Hands do anything. Whatever that is, all that goes down comes up again, and only once. */
+private fun nothingStaysHeld() {
+    val random = Random(7)
+    repeat(20_000) {
+        val pad = Pad(TapMode.entries.random(random))
+        val down = LinkedHashSet<Int>()
+        repeat(random.nextInt(2, 14)) {
+            when (random.nextInt(12)) {
+                in 0..3 -> (0..4).firstOrNull { it !in down }?.let { down += it; pad.down(it, random.nextInt(360).toFloat(), random.nextInt(200).toFloat()) }
+                in 4..6 -> if (down.isNotEmpty()) pad.move(random.nextInt(-80, 80).toFloat(), random.nextInt(-80, 80).toFloat(), random.nextInt(8, 200), down.filter { random.nextBoolean() })
+                in 7..8 -> down.randomOrNull(random)?.let { down -= it; pad.up(it) }
+                9 -> pad.gestures.linked = random.nextInt(4) > 0
+                10 -> pad.rest(random.nextInt(600))
+                11 -> if (random.nextInt(4) == 0) pad.cancel()
+            }
+        }
+        val all = pad.up().rest(1_000).said()
+        val holding = ArrayList<PadEvent>()
+        for (event in all) when (event) {
+            is Down -> { check(holding.none { it is Down }) { "$all" }; holding += event }
+            is Up -> check(holding.remove(Down(event.button))) { "$all" }
+            // The computer ends the session when a button that is held is clicked.
+            is Click -> check(holding.none { it is Down }) { "$all" }
+            is Press -> holding += event
+            is Release -> check(holding.remove(Press(event.id))) { "$all" }
+            else -> Unit
+        }
+        check(holding.isEmpty() && pad.gestures.deadline == null && !pad.gestures.onStrip) { "$all" }
+    }
+}
+
 // ------------------------------------------------------------------ edit mode
 
 private const val WIDTH = 400
@@ -461,7 +493,7 @@ private fun holding() {
 }
 
 fun main() {
-    taps(); grab(); tapThenDrag(); pointer(); scrolling(); strip(); buttons(); manyFingers(); withoutComputer()
+    taps(); grab(); tapThenDrag(); pointer(); scrolling(); strip(); buttons(); manyFingers(); withoutComputer(); nothingStaysHeld()
     selecting(); moving(); resizing(); holding()
     println("trackpad gestures and arranging buttons: ok")
 }

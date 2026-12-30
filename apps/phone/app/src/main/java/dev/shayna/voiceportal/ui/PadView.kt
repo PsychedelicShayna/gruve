@@ -104,6 +104,7 @@ class PadView(private val host: Host) : View(host.context) {
     }
 
     private var waitingFor: Long? = null
+
     /** Runs when a finger has rested long enough to mean something. */
     private val rest = Runnable {
         waitingFor = null
@@ -113,6 +114,7 @@ class PadView(private val host: Host) : View(host.context) {
         arrange(editor.tick(now))
         schedule()
     }
+
     private fun schedule() {
         val next = listOfNotNull(gestures.deadline, editor.deadline).minOrNull()
         if (next == waitingFor) return
