@@ -122,6 +122,7 @@ fn write_one_of_everything(journal: &mut Journal) -> Vec<Envelope> {
             envelope.event,
             Event::SpeechLevel { .. }
                 | Event::LiveAudio { .. }
+                | Event::LiveCaption { .. }
                 | Event::WakeRefused { .. }
                 | Event::OrderDraft { .. }
         )

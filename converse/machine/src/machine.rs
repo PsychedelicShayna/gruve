@@ -516,6 +516,7 @@ impl Machine {
         Snapshot {
             seq: self.seq,
             live_audio: None,
+            live_captions: Vec::new(),
             ear: self.ear_state(),
             window_until_ms: None,
             utterances: utterances.collect(),

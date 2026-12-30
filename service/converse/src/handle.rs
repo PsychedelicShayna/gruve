@@ -22,6 +22,10 @@ pub enum Input {
         accepted: oneshot::Sender<Result<(), &'static str>>,
     },
     LiveChanged(crate::live::Update),
+    LiveControl(
+        crate::live::Control,
+        oneshot::Sender<Result<serde_json::Value, &'static str>>,
+    ),
     WatchLive(oneshot::Sender<Option<tokio::sync::watch::Receiver<crate::LiveStatus>>>),
     /// Something happened. The number it gets goes back.
     Event {
@@ -41,6 +45,7 @@ pub enum Input {
     },
     Subscribe {
         after: Option<u64>,
+        preview: bool,
         start: oneshot::Sender<Start>,
     },
     Agent(Report),
@@ -159,15 +164,19 @@ impl Handle {
         its_number.await.ok()
     }
 
-    async fn start_from(&self, after: Option<u64>) -> Option<Start> {
+    async fn start_from(&self, after: Option<u64>, preview: bool) -> Option<Start> {
         let (start, its_start) = oneshot::channel();
-        self.send(Input::Subscribe { after, start })?;
+        self.send(Input::Subscribe {
+            after,
+            preview,
+            start,
+        })?;
         its_start.await.ok()
     }
 
     /// For a subscriber that has missed something. After the end, only a snapshot is left.
-    async fn start_again(&self) -> Option<Start> {
-        if let Some(start) = self.start_from(None).await {
+    async fn start_again(&self, preview: bool) -> Option<Start> {
+        if let Some(start) = self.start_from(None, preview).await {
             return Some(start);
         }
         Some(Start {
@@ -200,10 +209,24 @@ impl Handle {
         reply.await.ok()?
     }
 
+    pub(crate) async fn control_live(
+        &self,
+        change: crate::live::Control,
+    ) -> Option<Result<serde_json::Value, &'static str>> {
+        let (tx, rx) = oneshot::channel();
+        self.send(Input::LiveControl(change, tx))?;
+        rx.await.ok()
+    }
+
     /// Follows the conversation. `after` is the last number that the subscriber has seen.
     pub async fn subscribe(&self, after: Option<u64>) -> Option<Subscription> {
-        let start = self.start_from(after).await?;
-        Some(Subscription::begin(self.clone(), start))
+        let start = self.start_from(after, false).await?;
+        Some(Subscription::begin(self.clone(), start, false))
+    }
+
+    pub(crate) async fn preview(&self) -> Option<Subscription> {
+        let start = self.start_from(None, true).await?;
+        Some(Subscription::begin(self.clone(), start, true))
     }
 
     /// Ends the conversation, and returns once it has ended. An order that is under way stays
@@ -219,6 +242,7 @@ impl Handle {
 /// the place of what it missed.
 pub struct Subscription {
     handle: Handle,
+    preview: bool,
     ready: VecDeque<Line>,
     live: broadcast::Receiver<Envelope>,
     /// It has missed events, and has no new snapshot yet.
@@ -226,7 +250,7 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    fn begin(handle: Handle, start: Start) -> Subscription {
+    fn begin(handle: Handle, start: Start, preview: bool) -> Subscription {
         let snapshot = Line::Snapshot {
             v: VERSION,
             snapshot: start.snapshot,
@@ -234,6 +258,7 @@ impl Subscription {
         let missed = start.missed.into_iter().map(Line::Event);
         Subscription {
             handle,
+            preview,
             ready: std::iter::once(snapshot).chain(missed).collect(),
             live: start.live,
             is_behind: false,
@@ -251,8 +276,8 @@ impl Subscription {
             }
         }
         if self.is_behind {
-            let start = self.handle.start_again().await?;
-            *self = Subscription::begin(self.handle.clone(), start);
+            let start = self.handle.start_again(self.preview).await?;
+            *self = Subscription::begin(self.handle.clone(), start, self.preview);
         }
         self.ready.pop_front()
     }

@@ -20,7 +20,14 @@ async fn connect(pi: &mut NeoPi, launch: &Launch) -> anyhow::Result<()> {
     let state = pi
         .greet(
             vec![hang_up_tool()],
-            &["agent_start", "agent_end", "agent_pause"],
+            &[
+                "agent_start",
+                "agent_end",
+                "agent_pause",
+                "message_start",
+                "message_update",
+                "message_end",
+            ],
         )
         .await?;
     let model = &state["model"];
@@ -43,7 +50,7 @@ async fn connect(pi: &mut NeoPi, launch: &Launch) -> anyhow::Result<()> {
 }
 
 pub(super) async fn run(launch: Launch, voice: String, commands: Requests, notify: Notify) {
-    let Ok(mut pi) = NeoPi::launch_with_tools(&launch, true) else {
+    let Ok(mut pi) = NeoPi::launch_live(&launch) else {
         notify.tell(Update::Offline("Cannot start NeoPi for Live."));
         return;
     };
@@ -81,6 +88,7 @@ struct Call<'a> {
     epoch: u64,
     phase: Phase,
     latest: String,
+    transcripts: super::captions::Transcripts,
     mute_request: Option<bool>,
     mute_serial: u64,
     deadline: Option<Instant>,
@@ -94,6 +102,7 @@ impl<'a> Call<'a> {
             epoch: 0,
             phase: Phase::Ready,
             latest: String::new(),
+            transcripts: Default::default(),
             deadline: None,
             failure: None,
             mute_request: None,
@@ -125,6 +134,7 @@ impl<'a> Call<'a> {
             return Ok(());
         }
         self.latest.clear();
+        self.transcripts = Default::default();
         self.mute_request = None;
         self.failure = problem;
         self.deadline = Some(Instant::now() + Duration::from_secs(6));
@@ -186,7 +196,34 @@ impl<'a> Call<'a> {
     }
 
     async fn frame(&mut self, pi: &mut NeoPi, voice: &str, frame: Value) -> anyhow::Result<()> {
-        match frame["type"].as_str().unwrap_or_default() {
+        let kind = frame["type"].as_str().unwrap_or_default();
+        if self.phase.active() && self.phase != Phase::Ending {
+            if kind == "message_start"
+                && self.notify.debug.load(std::sync::atomic::Ordering::Acquire)
+                && frame["message"]["role"] == "custom"
+                && frame["message"]["customType"] == "live-delegation"
+                && let Some(raw) = frame["message"]["content"].as_str()
+            {
+                self.notify
+                    .tell(Update::Handoff(self.epoch, raw.to_owned()));
+            }
+            let caption = match kind {
+                "live_transcript" => self.transcripts.speech(&frame),
+                "message_start" | "message_update" | "message_end" | "agent_end"
+                | "agent_pause" => self.transcripts.backend(&frame),
+                _ => None,
+            };
+            if let Some(caption) = caption {
+                if caption.source == gruve_events::LiveSource::User {
+                    self.latest.clear();
+                    if caption.settled {
+                        self.latest = normalized(frame["text"].as_str().unwrap_or_default());
+                    }
+                }
+                self.notify.tell(Update::Caption(self.epoch, caption));
+            }
+        }
+        match kind {
             "agent_start" => self.notify.tell(Update::Busy(true)),
             "agent_end" | "agent_pause" => self.notify.tell(Update::Busy(false)),
             "host_tool_call" => self.tool(pi, &frame).await?,
@@ -198,12 +235,11 @@ impl<'a> Call<'a> {
                     .map(|_| "Call disconnected. Say the wake phrase to reconnect.");
                 self.stop(pi, problem).await?;
             }
+            // Older RPC peers may omit the turn counter. They can still
+            // confirm a hang-up, but cannot drive an unambiguous preview.
             "live_transcript"
-                if self.phase.active()
-                    && self.phase != Phase::Ending
-                    && frame["role"] == "user" =>
+                if self.connected() && frame["turn"].is_null() && frame["role"] == "user" =>
             {
-                // Never retain or journal a copy of the call transcript.
                 self.latest.clear();
                 if frame["final"] == true {
                     self.latest = normalized(frame["text"].as_str().unwrap_or_default());

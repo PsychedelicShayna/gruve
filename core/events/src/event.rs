@@ -21,6 +21,31 @@ pub enum Compaction {
 pub struct LiveIndicator {
     pub label: String,
     pub listening: bool,
+    /// Explicit choice for this call only. None always means primary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<String>,
+}
+
+/// The two sides of a realtime conversation count turns independently.
+/// The operator can also write an answer before the presenter speaks it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveSource {
+    User,
+    Assistant,
+    Backend,
+}
+
+/// The latest text *replaces* this speaker's turn, including on correction.
+/// A final empty string withdraws the turn. Only opt-in displays see these.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LiveCaption {
+    pub source: LiveSource,
+    pub turn: u64,
+    pub speaker: String,
+    pub text: String,
+    #[serde(rename = "final")]
+    pub settled: bool,
 }
 
 /// A call of one of GRUVE's tools by the assistant.
@@ -92,6 +117,9 @@ pub enum Event {
     /// Display only. None releases the audio indicator. Never contains speech.
     #[serde(rename = "live.audio")]
     LiveAudio { indicator: Option<LiveIndicator> },
+    /// Volatile display only. Clear all call text immediately on None.
+    #[serde(rename = "live.caption")]
+    LiveCaption { caption: Option<LiveCaption> },
 
     // Text
     /// A higher `rev` replaces a lower one.

@@ -25,6 +25,7 @@ impl Fixture {
             let notify = Notify {
                 tx: sender.downgrade(),
                 clock: Clock::start(),
+                debug: Default::default(),
             };
             drive(&mut pi, "miko", commands, &notify).await
         });

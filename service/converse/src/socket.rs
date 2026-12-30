@@ -7,6 +7,7 @@
 //! | `{"status":true}` | `{"v":1,"status":{…}}`, for the commands `status` and `kept` |
 //! | `{"live":"start"}` | `{"v":1,"accepted":true}`. Also stop, mute and unmute. Read status.live for completion. |
 //! | `{"watch_live":true}` | `{"v":1,"live":{…}}` on connection and each change, without conversation history |
+//! | `{"live_preview":"buffer"}` | Current call text, then replacements or reset. The "overlay" variant combines it with the display stream. |
 //! | `{"end":true}` | nothing. The connection closes when the conversation has ended |
 //!
 //! A client can only send what a person does. Everything else is for GRUVE's own parts to say.
@@ -14,7 +15,7 @@
 use std::io;
 use std::time::Duration;
 
-use gruve_events::{Event, Subscribe, VERSION};
+use gruve_events::{Event, Line, Subscribe, VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Interest};
@@ -29,6 +30,13 @@ use crate::{Handle, NotKept, Subscription};
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Preview {
+    Overlay,
+    Buffer,
+}
+
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum Request {
     Subscribe(Subscribe),
@@ -36,6 +44,8 @@ enum Request {
     Status { status: bool },
     Live { live: crate::LiveCommand },
     WatchLive { watch_live: bool },
+    Preview { live_preview: Preview },
+    Control { live_control: crate::live::Control },
     End { end: bool },
 }
 
@@ -104,6 +114,35 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
             Ok(Request::Tell { .. }) => {
                 "only typed, user, kept.chosen and key.talk can be sent here".to_owned()
             }
+            Ok(Request::Preview { live_preview }) => {
+                let Some(mut subscription) = handle.preview().await else {
+                    return Ok(());
+                };
+                if matches!(live_preview, Preview::Overlay) {
+                    return pass_on(subscription, &mut output).await;
+                }
+                // The menu never needs the journal, pending orders or unrelated work.
+                loop {
+                    let line = tokio::select! {
+                        _ = requests.next_line() => return Ok(()),
+                        line = subscription.next() => line,
+                    };
+                    let value = match line {
+                        Some(Line::Snapshot { snapshot, .. }) => {
+                            json!({"turns":snapshot.live_captions})
+                        }
+                        Some(Line::Event(envelope)) => match envelope.event {
+                            Event::LiveCaption {
+                                caption: Some(turn),
+                            } => json!({"turn":turn}),
+                            Event::LiveCaption { caption: None } => json!({"turns":[]}),
+                            _ => continue,
+                        },
+                        None => return Ok(()),
+                    };
+                    write_line(&mut output, &value).await?;
+                }
+            }
             Ok(Request::WatchLive { watch_live: true }) => {
                 let Some(mut states) = handle.watch_live().await else {
                     return write_line(&mut output, &json!({"v":VERSION,"live":null})).await;
@@ -114,6 +153,16 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                     tokio::select! {
                         _ = requests.next_line() => return Ok(()),
                         changed = states.changed() => if changed.is_err() {return Ok(())},
+                    }
+                }
+            }
+            Ok(Request::Control { live_control }) => {
+                match handle.control_live(live_control).await {
+                    None => return Ok(()),
+                    Some(Err(why)) => why.to_owned(),
+                    Some(Ok(value)) => {
+                        write_line(&mut output, &json!({"v":VERSION,"result":value})).await?;
+                        continue;
                     }
                 }
             }

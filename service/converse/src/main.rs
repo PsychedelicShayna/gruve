@@ -85,6 +85,9 @@ enum Action {
         /// Begin with what happened after this number
         #[arg(long, value_name = "NUMBER")]
         after: Option<u64>,
+        /// Include volatile call text for the overlay. Do not log this stream.
+        #[arg(long, conflicts_with = "after")]
+        live_preview: bool,
     },
     /// Orders that were not carried out
     Kept {
@@ -266,8 +269,12 @@ fn choose_kept(
     tell_story(folders, client, Event::KeptChosen { utt, send })
 }
 
-fn print_events(client: &mut Client, after: Option<u64>) -> anyhow::Result<()> {
-    client.subscribe(after)?;
+fn print_events(client: &mut Client, after: Option<u64>, live_preview: bool) -> anyhow::Result<()> {
+    if live_preview {
+        client.preview()?;
+    } else {
+        client.subscribe(after)?;
+    }
     while let Next::Line(line) = client.read(None)? {
         writeln!(stdout(), "{line}")?;
     }
@@ -354,7 +361,10 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
             }
         }
         Action::Say { text } => say(&folders, &mut client, text.join(" "))?,
-        Action::Events { after } => print_events(&mut client, after)?,
+        Action::Events {
+            after,
+            live_preview,
+        } => print_events(&mut client, after, live_preview)?,
         Action::Kept { action } => match action.unwrap_or(KeptAction::List) {
             KeptAction::List => write!(stdout(), "{}", describe_kept(&client.ask_status()?))?,
             KeptAction::Send { number } => choose_kept(&folders, &mut client, number, true)?,

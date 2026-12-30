@@ -68,3 +68,6 @@
 {"v":1,"seq":68,"mono_ms":6800,"audio":108800,"cause":null,"event":{"type":"live.audio","indicator":{"label":"GPT Live · Miko · Listening","listening":true}}}
 {"v":1,"seq":69,"mono_ms":6900,"audio":110400,"cause":null,"event":{"type":"live.audio","indicator":null}}
 {"v":1,"seq":70,"mono_ms":7000,"audio":112000,"cause":null,"event":{"type":"agent.background","pending":true}}
+{"v":1,"seq":71,"mono_ms":7100,"audio":113600,"cause":null,"event":{"type":"live.caption","caption":{"source":"user","turn":1,"speaker":"You","text":"Change the first","final":false}}}
+{"v":1,"seq":72,"mono_ms":7200,"audio":115200,"cause":null,"event":{"type":"live.caption","caption":{"source":"assistant","turn":1,"speaker":"Miko","text":"Which one?","final":true}}}
+{"v":1,"seq":73,"mono_ms":7300,"audio":116800,"cause":null,"event":{"type":"live.caption","caption":null}}

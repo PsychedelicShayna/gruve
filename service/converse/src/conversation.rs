@@ -221,6 +221,7 @@ impl Conversation {
             .filter(|live| live.status.phase.active())?;
         Some(gruve_events::LiveIndicator {
             label: live.status.describe(),
+            monitor: live.status.monitor.clone(),
             listening: matches!(
                 live.status.phase,
                 Phase::Listening | Phase::Speaking | Phase::Working
@@ -249,9 +250,43 @@ impl Conversation {
     fn live_changed(&mut self, update: live::Update) {
         if let Some(live) = &mut self.live {
             let previous = live.status.phase;
-            live.update(update);
+            if let Some(caption) = live.update(update) {
+                if !self.wake.paused() && !self.wake.dictating {
+                    self.show_live(
+                        Event::LiveCaption {
+                            caption: Some(caption),
+                        },
+                        self.now(),
+                    );
+                }
+                return;
+            }
             self.show_call(previous);
         }
+    }
+
+    fn configure_live(&mut self, change: live::Control) -> Result<serde_json::Value, &'static str> {
+        if self.wake.paused() {
+            return Err("Unlock the desktop to use Live controls.");
+        }
+        let live = self.live.as_mut().ok_or("Live is not configured.")?;
+        let prior = live.status.preview;
+        let display = matches!(change, live::Control::Display { .. });
+        let reply = live.configure(change)?;
+        if display && self.wake.in_call {
+            let clear = prior && !live.status.preview;
+            let now = self.now();
+            if clear {
+                self.show_live(Event::LiveCaption { caption: None }, now);
+            }
+            self.show_live(
+                Event::LiveAudio {
+                    indicator: self.live_indicator(),
+                },
+                now,
+            );
+        }
+        Ok(reply)
     }
 
     fn show_call(&mut self, previous: Phase) {
@@ -262,6 +297,12 @@ impl Conversation {
         }
         let problem = live.status.problem.clone();
         let now = self.now();
+        if phase == Phase::Ending || !phase.active() && previous.active() {
+            if let Some(live) = &mut self.live {
+                live.captions.clear();
+            }
+            self.show_live(Event::LiveCaption { caption: None }, now);
+        }
         if self.wake.in_call != phase.active() {
             self.wake.call(phase.active(), now.mono_ms);
             // Leave the decoder warm, but make NeoPi the only audio consumer
@@ -330,6 +371,9 @@ impl Conversation {
             return;
         }
         if self.wake.paused() {
+            if let Some(live) = &mut self.live {
+                live.forget();
+            }
             let _ = self.call(LiveCommand::Stop);
             self.images.clear();
             self.listener.open(false);
@@ -1077,6 +1121,9 @@ impl Conversation {
                 let _ = accepted.send(self.call(command));
             }
             Input::LiveChanged(update) => self.live_changed(update),
+            Input::LiveControl(change, reply) => {
+                let _ = reply.send(self.configure_live(change));
+            }
             Input::WatchLive(reply) => {
                 let _ = reply.send(self.live.as_ref().map(Live::follow));
             }
@@ -1161,12 +1208,25 @@ impl Conversation {
                 self.hearing.note_pc_audio(playing);
                 self.take(Event::PcAudio { playing }, None);
             }
-            Input::Subscribe { after, start } => {
+            Input::Subscribe {
+                after,
+                preview,
+                start,
+            } => {
                 let missed = after.map(|after| self.stream.find_missed(after));
+                let mut snapshot = self.snapshot();
+                if preview
+                    && self.wake.in_call
+                    && !self.wake.paused()
+                    && !self.wake.dictating
+                    && let Some(live) = &self.live
+                {
+                    snapshot.live_captions = live.captions.snapshot();
+                }
                 let _ = start.send(Start {
-                    snapshot: self.snapshot(),
+                    snapshot,
                     missed: missed.unwrap_or_default(),
-                    live: self.stream.follow(),
+                    live: self.stream.follow(preview),
                 });
             }
             Input::Status { status } => {

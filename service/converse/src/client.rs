@@ -121,6 +121,11 @@ impl Client {
             after,
         })
     }
+
+    /// Like subscribe, with the current Live preview and no earlier events.
+    pub fn preview(&mut self) -> anyhow::Result<()> {
+        self.write(&json!({"live_preview":"overlay"}))
+    }
 }
 
 pub fn read_line(line: &str) -> anyhow::Result<Line> {
