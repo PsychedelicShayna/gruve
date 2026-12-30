@@ -605,7 +605,8 @@ tmux with `mouse on` sees ordinary wheel steps and enters copy-mode.
 
 A button on the trackpad acts when the finger lifts. A finger that slides off the
 button moves the pointer instead, and one that started on the surface never
-activates a button. The strip takes the touches where a button lies under it.
+activates a button. A button that reaches into the strip is a button all over, and
+the strip scrolls only where no button lies.
 Selection belongs to the focused X11 application and can become PRIMARY; it is not
 synced to the phone.
 
