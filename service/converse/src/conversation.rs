@@ -7,6 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use gruve_events::{
@@ -105,6 +106,9 @@ pub struct Conversation {
     timers: Timers,
     clock: Clock,
     inputs: mpsc::UnboundedReceiver<Arrived>,
+    return_to: mpsc::WeakUnboundedSender<Arrived>,
+    recorder: PathBuf,
+    pub(crate) phone: Option<gruve_media::PhoneRoute>,
     /// How things stood at the end, for a subscriber that was behind by then.
     end: Arc<OnceLock<Snapshot>>,
     /// Answers that were known at once, each with the event that asked.
@@ -152,6 +156,7 @@ impl Conversation {
         let players = players::begin(helpers.players.take(), sender.downgrade(), clock);
         let work = Work::new(helpers, sender.downgrade(), clock);
         let end = Arc::default();
+        let return_to = sender.downgrade();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
         let conversation = Conversation {
             machine,
@@ -176,6 +181,9 @@ impl Conversation {
             timers: Timers::default(),
             clock,
             inputs,
+            return_to,
+            recorder: PathBuf::new(),
+            phone: None,
             end,
             answers: VecDeque::new(),
             is_disk_problem_told: false,
@@ -187,6 +195,11 @@ impl Conversation {
     /// Opt in before running the service. A manual installation remains push-to-talk.
     pub fn set_wake_words(&mut self, enabled: bool) {
         self.wake.enabled = enabled;
+    }
+
+    pub(crate) fn controls(&mut self, settings: crate::wake::Controls, recorder: PathBuf) {
+        self.wake.controls = settings;
+        self.recorder = recorder;
     }
 
     pub(crate) fn set_desktop(
@@ -283,6 +296,7 @@ impl Conversation {
     fn speak(&mut self, speech: SpeechId, text: &str, with_local: bool, from: u16, cause: u64) {
         if self.wake.enabled {
             self.wake.reading(text);
+            self.wake.remember("assistant", text, self.clock.now_ms());
         }
         let begun = self.speaker.speak(speech, text, with_local, from, cause);
         if let Err(why) = begun {
@@ -562,7 +576,12 @@ impl Conversation {
             })
         {
             match tool {
-                Tool::Report(report) => self.wake.reported(report.state, from),
+                Tool::Report(report) => {
+                    if !matches!(report.state, State::Received | State::Progress) {
+                        self.wake.remember("assistant", &report.note, from.mono_ms);
+                    }
+                    self.wake.reported(report.state, from)
+                }
                 Tool::Speak { .. } if quiet => self.wake.reported(State::Holding, from),
                 _ => {}
             }
@@ -626,6 +645,10 @@ impl Conversation {
 
     /// Takes what was heard, one after the other.
     fn take_heard(&mut self, heard: Vec<Event>) {
+        self.wake.phone = self
+            .phone
+            .as_ref()
+            .and_then(gruve_media::PhoneRoute::generation);
         for (utt, samples) in self.hearing.take_earlier() {
             let saved = self.journal.record_before(utt, &samples);
             self.check_saved(saved, self.stream.last_seq());
@@ -676,8 +699,46 @@ impl Conversation {
             return;
         }
         let now = self.now();
+        self.wake.phone = self
+            .phone
+            .as_ref()
+            .and_then(gruve_media::PhoneRoute::generation);
         for seg in self.wake.expire(now.mono_ms) {
             self.hearing.discard(seg);
+        }
+        if let Some(start) = self.wake.start.take() {
+            let (socket, sender, clock) =
+                (self.recorder.clone(), self.return_to.clone(), self.clock);
+            tokio::spawn(async move {
+                let ok = start.request(&socket).await;
+                if let Some(sender) = sender.upgrade() {
+                    let _ = sender.send(Arrived {
+                        at_ms: clock.now_ms(),
+                        input: Input::DictationStarted(ok),
+                    });
+                }
+            });
+        }
+        if let Some(question) = self.wake.inquiry(now.mono_ms) {
+            let (socket, sender, clock) =
+                (self.recorder.clone(), self.return_to.clone(), self.clock);
+            tokio::spawn(async move {
+                let verdict = question.ask(&socket).await;
+                if let Some(sender) = sender.upgrade() {
+                    let _ = sender.send(Arrived {
+                        at_ms: clock.now_ms(),
+                        input: Input::Judged(question.revision, verdict),
+                    });
+                }
+            });
+        }
+        if std::mem::take(&mut self.wake.cut_in) {
+            self.take(
+                Event::User {
+                    command: Command::CutIn,
+                },
+                None,
+            );
         }
         if self.wake.take_interrupt() {
             self.take(
@@ -866,6 +927,8 @@ impl Conversation {
         match input {
             Input::End => return false,
             Input::Screen(screen) => self.set_screen(screen),
+            Input::DictationStarted(ok) => self.wake.start_result(ok),
+            Input::Judged(id, verdict) => self.wake.decide(id, verdict, self.clock.now_ms()),
             Input::Event { event, number } => {
                 if self.wake.paused() && matches!(event, Event::KeyTalk { down: true }) {
                     let _ = number.send(Err(
@@ -874,6 +937,11 @@ impl Conversation {
                     return true;
                 }
                 match event {
+                    Event::User {
+                        command: Command::YieldVoice,
+                    } if self.wake.enabled => {
+                        self.wake.give_floor(self.clock.now_ms());
+                    }
                     Event::Dictation { active: true } => {
                         self.wake.observe(&event, self.now());
                         let heard = self.hearing.begin_dictation(self.clock.now_ms());
@@ -927,10 +995,17 @@ impl Conversation {
                     is_waiting: self.is_waiting(),
                     listener_ready: self.wake.listener_ready(),
                     wake_paused: self.wake.paused(),
-                    listening: self
-                        .wake
-                        .description(self.snapshot().ear)
-                        .map(str::to_owned),
+                    hush_key: self.wake.controls.hush_key,
+                    contextual_replies: self.wake.controls.contextual_replies,
+                    assistant_names: self.wake.controls.assistant.clone(),
+                    dictation_name: self.wake.controls.dictate.clone(),
+                    voice_submit: self.wake.controls.submit,
+                    phone_during_playback: self.wake.controls.phone_during_playback,
+                    verified_phone: self
+                        .phone
+                        .as_ref()
+                        .is_some_and(|phone| phone.generation().is_some()),
+                    listening: self.wake.description(self.snapshot().ear),
                     is_disk_failing: self.is_disk_problem_told,
                     earlier: self.earlier.clone(),
                 });

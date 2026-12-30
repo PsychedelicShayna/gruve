@@ -120,7 +120,7 @@ fn prepare_voice(model: PathBuf) -> anyhow::Result<LocalVoice> {
 }
 
 /// The desktop on which the service was started, if there is one.
-fn find_desktop(folders: &Folders) -> Option<OpenDesk> {
+pub(crate) fn find_desktop(folders: &Folders) -> Option<OpenDesk> {
     let display = std::env::var("DISPLAY").ok().filter(|it| !it.is_empty())?;
     let pictures = folders.pictures();
     let open = move || {
@@ -150,6 +150,8 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
 pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result<()> {
     let settings = folders.settings()?;
     let choices = load(&settings)?;
+    let mut controls = crate::wake::Controls::read(&settings)?;
+    let greeting = controls.label();
     // A named operator can carry its own NeoPi project beside its TOML file.
     // Keep normal sign-ins and the existing session, never borrow the shell's cwd.
     let profile = settings.with_extension("");
@@ -223,8 +225,15 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
         None => speaker,
     };
     let meter_active = Arc::default();
+    let phone = controls
+        .phone_during_playback
+        .then(gruve_media::PhoneRoute::default);
     let players = if choices.wake_words {
-        crate::players::for_wake(choices.pause_media, Arc::clone(&meter_active))
+        crate::players::for_wake(
+            choices.pause_media,
+            Arc::clone(&meter_active),
+            phone.clone(),
+        )
     } else {
         follow_players(choices.pause_media)
     };
@@ -239,6 +248,12 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
     .context("reading the journal")?;
 
     conversation.set_wake_words(choices.wake_words);
+    if controls.hush_key && !std::env::var("DISPLAY").is_ok_and(|d| handle.register_hush(&d)) {
+        controls.hush_key = false;
+        announce("Super+End is unavailable. Use Hush in the Number One menu.");
+    }
+    conversation.controls(controls, folders.dictation());
+    conversation.phone = phone;
     if choices.wake_words {
         conversation.set_desktop(std::env::var("DISPLAY").ok(), meter_active);
         let reports = handle.clone();
@@ -255,9 +270,7 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
     tokio::spawn(end_on_signal(handle));
 
     if choices.wake_words {
-        announce(
-            "Conversations are on. Wait for the listener, then say “Number One” or “Computer” followed by an order. Ctrl+C ends it.",
-        );
+        announce(&format!("Conversations are on. {greeting} Ctrl+C ends it."));
     } else {
         announce(WELCOME);
     }

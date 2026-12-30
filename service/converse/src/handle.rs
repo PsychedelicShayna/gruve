@@ -23,6 +23,8 @@ pub enum Input {
         number: oneshot::Sender<Result<u64, &'static str>>,
     },
     Screen(Screen),
+    DictationStarted(bool),
+    Judged(u64, crate::wake::Verdict),
     /// The person picked a kept order.
     Choose {
         utt: UttId,
@@ -108,6 +110,34 @@ impl Handle {
     /// Deliver a change from the owner's login session monitor, outside the client socket.
     pub fn screen_changed(&self, screen: Screen) -> bool {
         self.send(Input::Screen(screen)).is_some()
+    }
+
+    /// The physical key does not need an RPC receipt. A weak sender lets
+    /// the service end normally without waiting for another key press.
+    pub(crate) fn register_hush(&self, display: &str) -> bool {
+        let Ok(key) = gruve_desk::HushKey::register(display) else {
+            return false;
+        };
+        let sender = self.inputs.downgrade();
+        let clock = self.clock;
+        std::thread::Builder::new()
+            .name("voice-hush".into())
+            .spawn(move || {
+                key.listen(|| {
+                    let event = Event::User {
+                        command: gruve_events::Command::YieldVoice,
+                    };
+                    let (number, _) = oneshot::channel();
+                    sender.upgrade().is_some_and(|tx| {
+                        tx.send(Arrived {
+                            input: Input::Event { event, number },
+                            at_ms: clock.now_ms(),
+                        })
+                        .is_ok()
+                    })
+                });
+            })
+            .is_ok()
     }
 
     /// Sends a kept order again or drops it, and returns the number of that event.

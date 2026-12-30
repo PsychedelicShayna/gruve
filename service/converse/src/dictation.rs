@@ -1,9 +1,12 @@
 //! Tells the conversation when the dictation service is at work, so that nothing that is dictated
-//! becomes a part of an order.
+//! becomes a part of an order. Only a distinct local wake can start the recorder.
 
+use serde_json::{Value, json};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 
 use gruve_events::Event;
 use gruve_sound::dictation::follow_activity;
@@ -13,6 +16,38 @@ use crate::Handle;
 use crate::complain::complain;
 
 const RECONNECT_AFTER: Duration = Duration::from_secs(1);
+
+pub(crate) struct Start {
+    pub id: String,
+    pub window: u32,
+    pub submit: bool,
+    pub judge: bool,
+}
+
+/// The daily recorder owns its microphone and a post-processor. A missing
+/// reply must never be retried as a toggle.
+impl Start {
+    pub async fn request(self, socket: &Path) -> bool {
+        let request = json!({"command": "voice-start", "id": self.id, "window": self.window,
+                             "submit": self.submit, "judge": self.judge});
+        let result = tokio::time::timeout(Duration::from_secs(8), exchange(socket, request)).await;
+        matches!(result, Ok(Ok(data)) if data["recording"].is_u64())
+    }
+}
+
+pub(crate) async fn exchange(socket: &Path, request: Value) -> anyhow::Result<Value> {
+    let mut stream = UnixStream::connect(socket).await?;
+    let mut bytes = serde_json::to_vec(&request)?;
+    bytes.push(b'\n');
+    stream.write_all(&bytes).await?;
+    let mut reply = String::new();
+    BufReader::new(stream.take(16_384))
+        .read_line(&mut reply)
+        .await?;
+    let response: Value = serde_json::from_str(&reply)?;
+    anyhow::ensure!(response["ok"] == true, "Recorder declined request");
+    Ok(response["result"].clone())
+}
 
 /// Stays with the dictation service across its restarts, until nobody wants to know any more.
 fn watch(socket: &Path, is_dictating: &UnboundedSender<bool>) {
@@ -48,7 +83,7 @@ async fn pass_on(mut is_dictating: UnboundedReceiver<bool>, handle: Handle) {
     }
 }
 
-/// It only listens. Nothing changes for the dictation service.
+/// Monitor recording ownership independently of any voice activation.
 pub fn follow_dictation(socket: &Path, handle: Handle) -> std::io::Result<()> {
     let (sender, is_dictating) = unbounded_channel();
     let socket = socket.to_owned();

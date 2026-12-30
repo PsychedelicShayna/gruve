@@ -46,6 +46,8 @@ enum Action {
         #[arg(long)]
         operator: bool,
     },
+    /// Listen only for the dictation phrase, without an assistant or chat session
+    Dictate,
     /// Count wake names locally without starting an assistant or sending orders
     Check {
         /// Listening time after the microphone is ready
@@ -62,6 +64,8 @@ enum Action {
     },
     /// Stop everything that is going on
     Stop,
+    /// Silence playback now and open the microphone for a follow-up
+    Hush,
     /// Ask the conversation machine to begin a new NeoPi session
     Fresh,
     /// The talk key: begin to speak, or say that you are done
@@ -271,13 +275,17 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
     if let Some(name) = profile {
         folders = folders.profile(&name)?;
     }
-    if matches!(action, Action::On { .. } | Action::Check { .. }) {
+    if matches!(
+        action,
+        Action::On { .. } | Action::Check { .. } | Action::Dictate
+    ) {
         // Two, so that the assistant is still heard while the disk is slow.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
         return match action {
+            Action::Dictate => runtime.block_on(gruve_converse::dictate(&folders)),
             Action::Check { seconds } => {
                 runtime.block_on(check_wake(&folders, Duration::from_secs(seconds)))
             }
@@ -288,7 +296,7 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
 
     let mut client = Client::connect(&folders.socket())?;
     match action {
-        Action::Check { .. } | Action::On { .. } | Action::Window { .. } => {
+        Action::Check { .. } | Action::On { .. } | Action::Dictate | Action::Window { .. } => {
             unreachable!("handled above")
         }
         Action::Off => {
@@ -299,6 +307,15 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
             let command = Command::Stop;
             client.tell(Event::User { command })?;
             writeln!(stdout(), "Stopped.")?;
+        }
+        Action::Hush => {
+            client.tell(Event::User {
+                command: Command::YieldVoice,
+            })?;
+            writeln!(
+                stdout(),
+                "Silenced. Check listening status for the microphone."
+            )?;
         }
         Action::Fresh => {
             let seq = client.tell(Event::User {

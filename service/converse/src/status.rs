@@ -17,6 +17,21 @@ pub struct Status {
     /// Hands-free control has shut the microphone while the login session is unavailable.
     #[serde(default)]
     pub wake_paused: bool,
+    /// True only after the exclusive desktop shortcut has been acquired.
+    #[serde(default)]
+    pub hush_key: bool,
+    #[serde(default)]
+    pub contextual_replies: bool,
+    #[serde(default)]
+    pub assistant_names: Vec<String>,
+    #[serde(default)]
+    pub dictation_name: Option<String>,
+    #[serde(default)]
+    pub voice_submit: bool,
+    #[serde(default)]
+    pub phone_during_playback: bool,
+    #[serde(default)]
+    pub verified_phone: bool,
     /// Something more will happen by itself, for example an answer, or giving up on it.
     pub is_waiting: bool,
     /// The disk refused something of the newest order.

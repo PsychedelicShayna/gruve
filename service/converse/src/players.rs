@@ -47,8 +47,17 @@ pub fn follow_players(may_pause: bool) -> FollowPlayers {
     Box::new(move |tell| Ok(guard(Box::new(Media::open(tell)?), may_pause)))
 }
 
-pub(crate) fn for_wake(may_pause: bool, active: Arc<AtomicBool>) -> FollowPlayers {
-    Box::new(move |tell| Ok(guard(Box::new(Media::for_wake(tell, active)?), may_pause)))
+pub(crate) fn for_wake(
+    may_pause: bool,
+    active: Arc<AtomicBool>,
+    phone: Option<gruve_media::PhoneRoute>,
+) -> FollowPlayers {
+    Box::new(move |tell| {
+        Ok(guard(
+            Box::new(Media::with_phone(tell, active, phone)?),
+            may_pause,
+        ))
+    })
 }
 
 /// Nothing if there is nobody to follow. Then nobody knows whether this PC plays something.

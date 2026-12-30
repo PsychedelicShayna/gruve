@@ -96,6 +96,7 @@ pub(super) fn address(text: &str) -> Option<(Phrase, &str)> {
     let (after, _) = next(order);
     let after = after.to_ascii_lowercase();
     let reference = match phrase {
+        Phrase::Configured => false,
         Phrase::Computer => matches!(
             after.as_str(),
             "science"
