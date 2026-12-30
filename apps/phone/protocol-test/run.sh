@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shared Go/Kotlin wire vectors plus transport boundaries and spectrogram math.
+# Shared Go/Kotlin wire vectors, transport boundaries, spectrogram math and what a press sends.
 set -eu
 cd "$(dirname "$0")"
 src=../app/src/main/java/dev/shayna/voiceportal
@@ -12,9 +12,11 @@ kotlinc -nowarn -d "$out/test.jar" -include-runtime \
 	"$src/ClipboardFrame.kt" "$src/ClipboardSender.kt" \
 	"$src/PortalProtocol.kt" "$src/KeyCatalog.kt" "$src/Spectrogram.kt" "$src/PinnedTls.kt" "$src/SecureAudio.kt" \
 	"$src/AudioRenewal.kt" AudioRenewalTest.kt "$src/InputConnection.kt" \
+	"$src/Slot.kt" "$src/ModifierLatch.kt" "$src/KeyRepeat.kt" RemoteLogicTest.kt \
 	ClipboardFrameTest.kt PortalProtocolTest.kt SecureTransportTest.kt InputConnectionTest.kt
 java -cp "$out/test.jar" ClipboardFrameTestKt ../../../link/testdata/clipboard-vectors.txt
 java -cp "$out/test.jar" PortalProtocolTestKt ../../../link/testdata/portal-vectors.txt
 java -cp "$out/test.jar" SecureTransportTestKt ../../../link/testdata/audio-vectors.txt "$out/server.p12"
 java -cp "$out/test.jar" InputConnectionTestKt "$out/server.p12"
 java -cp "$out/test.jar" AudioRenewalTestKt
+java -cp "$out/test.jar" RemoteLogicTestKt
