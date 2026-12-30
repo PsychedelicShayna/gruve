@@ -10,11 +10,15 @@ For the original trial tool selection, run `number-one-codex basic` after ending
 Open **Number One → Model and reasoning**, or **GRUVE · Number One Model** in the application
 launcher. The window shows the running session separately from the choice you are editing.
 Pick a model and effort and choose **Apply**. Leave **Remember for the next start** checked to
-save those two values to the trial profile. An active order or helper delays a switch.
+save those two values to the trial profile. Let the current foreground turn finish first.
+Independent native jobs keep their own model.
 **Refresh** rereads the session and its agents. Select a live agent to steer it or cancel it.
 **Restart session** starts a fresh conversation and leaves the voice service running.
-**Roles…** asks the running harness which models it actually resolves. You can also run
-`number-one-model --roles`. The model picker only offers positive reasoning levels.
+Finish background work first. A fresh session can end existing jobs.
+**Roles and tools…** shows the active role assignments and tool names declared in the
+last model request. Before the first request it identifies the registration list instead.
+Only names, model and session identity enter that diagnostic file. You can also run
+`number-one-model --roles` and `number-one-model --tools`.
 
 For a named operator, a directory beside its TOML file can hold a private NeoPi project.
 For example, `~/.config/gruve/converse/codex/.omp/config.yml` supplies role and effort
@@ -36,33 +40,79 @@ Credentials stay with NeoPi. Only the URL goes into the voice workspace.
 The operator can also read a project’s thread list or recent messages through the local
 `t3` command with `voice_threads`. The `voice_window` tool can move or toggle fullscreen on the
 original i3 window and type a literal line without pressing Enter. A change of focus
-blocks typing. For native helpers use `task` and `irc`. The original `delegate` tool
-still addresses only the scout and desktop workers.
+blocks typing. Use `task` for native helpers and `irc` for named conversations.
+Only the basic assistant has the original `delegate` tool. An operator can use
+`ctl` to switch its own model for the session and verify the result.
 
 You can also run `number-one-model --status`, `number-one-model --list` or
 `number-one-model --agents`. Use `number-one-model --set PROVIDER/MODEL --effort low`
 to switch models from a terminal. Add `--live-only` to keep the saved profile unchanged.
 
-When an order is already running, put a routing word immediately after the wake name.
+### Separate assistant and dictation phrases
+
+An example for `~/.config/gruve/converse/codex.toml` follows. Enable
+`wake_words = true` in the existing `[converse]` section. The new table goes
+at the top level. Start the listener again while idle after editing the file.
+
+```toml
+[hands_free]
+assistant = ["Hey Groove", "Hey Groovy"]
+dictate = "Command Home"
+submit = true
+contextual_replies = true
+hush_key = true
+phone_during_playback = true
+```
+
+The names in `assistant` replace the two generic names. Say a name followed by
+an order or say the name and wait for the listening cue. When an order is
+already running, the first word after the name can choose how the message arrives.
 
 | Spoken order | Delivery |
 |---|---|
-| “Computer, queue the next summary” | Follow up after the turn. The recognizer can also write Q or cue. |
-| “Computer, steer, use the second window” | Correct the current turn at the next opportunity. |
-| “Computer, interrupt, read the error” | Abort the foreground turn and send the new order immediately. |
+| “Hey Groove, queue the next summary” | Follow up after the turn. Q and cue also work. |
+| “Hey Groovy, steer, use the second window” | Correct the current turn at the next opportunity. |
+| “Hey Groove, interrupt, read the error” | Abort the foreground turn and send the new order. |
+| “Hey Groove, interrupt” | Cut off the foreground and listen for the replacement. You can pause first. |
+| “Hey Groove, fresh conversation” | Reset the session and nearby conversational context. The previous journal remains. |
+| “Command Home” | Start a Segmented recording in the focused window. Wait for the recording cue before dictating. |
 
-During a spoken answer, use a wake name followed by **steer**, **interrupt** or **queue**
-and the new words. A named **interrupt** on its own is a stop. Unrelated speech and
-directives quoted by the voice are ignored. Playback from other programs still blocks commands.
+Use **Hush**, `number-one-codex hush` or **Super+End** to quiet the voice while
+letting the work continue. The shortcut is active only if registered. Check
+`number-one-codex status --json` for `hush_key` and the live wake phrases.
+
+While the outlined listening window is open, answer naturally. Speech onset
+keeps the window open through recognition. “Wait, I have more for you” buys
+time. A question gets a longer reply window. With `contextual_replies`, the
+matching recorder uses Luna Decisions on the OpenAI API to check the reply
+against up to six recent excerpts in memory, up to 480 characters each, for
+at most an hour. It can hold an unfinished response and reconsider it with new
+words. A rejected fragment never becomes history for a later instruction.
+If asked to confirm a held reply, say the wake name and “that was for you”.
+
+Playback normally suspends wake recognition. `phone_during_playback` allows
+explicit wakes only while the listener is directly connected to Voice Portal
+in PipeWire. Start each new request with its phrase. A changed connection
+invalidates the earlier recording route. This check cannot tell who spoke or
+keep sound from a speaker out of a phone mic. A locked screen still suspends
+listening.
+
+For dictation, finish with “over” to paste or “submit over” to paste and press
+Enter when `submit` is enabled. Leave at least 1½ seconds of silence. To
+cancel, pause and say “Discard dictation. Confirm discard.” Keep spoken
+commands on their own for the most reliable recognition. See the matching
+[recorder controls](../../docs/dictation.md#voice-controls). To listen for
+dictation alone, end the assistant and run `number-one-codex dictate` in a
+terminal. Ctrl+C ends that listener. It has no NeoPi session.
 
 If playback or recognition interrupts an acknowledged request, listen for the held or
 failure cue. Only previously confirmed words can be held, locally in memory for two minutes.
-When playback stops, say **Computer, resume draft**, repeat the lost portion and say
-**end sequence**. Silence never submits a resumed draft. **Computer, discard draft**,
+When playback stops, say your wake name and **resume draft**, repeat the lost portion and say
+**end sequence**. Silence never submits a resumed draft. An addressed **discard draft**,
 a replacement request, locking the session or starting dictation clears it. A status
 question after a missed request can be answered locally, even without a model.
 
-An ordinary result allows short follow-ups such as “explain” for ten seconds. Use the wake name
+Without contextual replies, an ordinary result allows short follow-ups such as “explain” for ten seconds. Use the wake name
 for a different order. When Number One asks a specific question, the next answer can be free-form.
 The overlay distinguishes these states. Stop or pause other playback if wake detection is paused.
 
@@ -136,7 +186,10 @@ It stays in that terminal. In another one:
 | `events` | prints everything that happens as JSON, one object per line |
 | `off` | ends it, as Ctrl+C does in the first terminal |
 
-## Hands-free use
+## Default hands-free settings
+
+These examples use the original names and local continuation rules. The optional
+[personal phrases](#separate-assistant-and-dictation-phrases) above replace those names.
 
 Set **`wake_words = true`** under `[converse]` to keep the microphone open. This is off by default. After `status` says the service is listening locally, say “Number One, full-screen the current window” or say “Computer,” wait for the cue and give the order within ten seconds. A short local preview can light up the panel before the sentence ends. Only the complete recognition can start an order.
 
@@ -211,7 +264,7 @@ It has a network of its own with one guarded way out. A system that allows no un
 ## What is missing
 
 - The voice speaks English only, and there is no cloud voice yet.
-- Only the scout runs in a second assistant. The main assistant handles local work.
+- The basic assistant uses its specialist workers. General native agents require the operator.
 - How well a real model does the scout's work has not been tried.
 - Hands-free mode uses local word and pause rules for both spoken orders and manual Talk. It cannot judge intonation. With hands-free mode off, Talk waits for the key, an end phrase or ten seconds without words.
 - During manual Talk, while your PC plays something, it cannot tell your voice from that. To be safe, "yes" then counts only together with GRUVE's name, and an order is kept instead of sent when the recogniser finds more words in the whole recording than in its pieces. In silence neither is needed. A browser counts as silent only ten seconds after a pause.
