@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { mkdtemp, mkdir, realpath, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import numberOne from "../src/number-one.js";
+import numberOne, {threadStatus} from "../src/number-one.js";
 
 const prompt = "[gruve order 3]\nbegan: wake\nwords: your choice\nwindow step: fullscreen 31 42\nwindow then: \"first\"";
 const step = { reason: "prompt", prompt };
@@ -59,7 +59,7 @@ test("a bounded nested delegation gets the shared guide once, ordinary calls sta
     assert.equal(await readFile(join(prior, "keep"), "utf8"), "intact");
 });
 
-test("only operator mode adds the two desktop tools and keeps the full tool set", async () => {
+test("operator keeps native tools and adds GRUVE, T3 and window controls", async () => {
     const rules = { min() {return this;}, max() {return this;}, int() {return this;},
         optional() {return this;}, positive() {return this;} };
     const tools = {}, calls = [];
@@ -74,7 +74,7 @@ test("only operator mode adds the two desktop tools and keeps the full tool set"
     } finally {
         delete process.env.GRUVE_OPERATOR;
     }
-    assert.deepEqual(Object.keys(tools).sort(), ["voice_threads", "voice_window"]);
+    assert.deepEqual(Object.keys(tools).sort(), ["gruve","t3_code","voice_threads", "voice_window"]);
     const {signal} = new AbortController();
     const read = params => tools.voice_threads.execute("example", params, signal);
     assert.equal((await read({project: "one path"})).content[0].text, "project data");
@@ -90,6 +90,16 @@ test("only operator mode adds the two desktop tools and keeps the full tool set"
     const window = params => tools.voice_window.execute("example", params, signal);
     await assert.rejects(window({action: "type"}), /text/);
     await assert.rejects(window({action: "workspace"}), /destination/);
+});
+
+test("a waiting task is not automatically a request for the human",()=>{
+    const work=threadStatus({status:"waiting",pendingRequestCount:0,pendingBackgroundTasks:[{description:"App build"}]});
+    assert.equal(work.needs_input,false);
+    assert.equal(work.tasks[0].description,"App build");
+    assert.match(work.reason,/Background/);
+    assert.equal(threadStatus({waitingForInput:true}).needs_input,true);
+    assert.equal(threadStatus({pendingRequestCount:2}).needs_input,true);
+    assert.match(threadStatus({blockedOnThreadWait:true}).reason,/another thread/);
 });
 
 function harness(reply) {

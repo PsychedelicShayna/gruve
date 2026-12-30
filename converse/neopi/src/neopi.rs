@@ -49,6 +49,23 @@ impl NeoPi {
 
     /// Enable NeoPi's own agents and local tools for a trusted desktop.
     pub fn launch_with_tools(launch: &Launch, operator: bool) -> anyhow::Result<Self> {
+        Self::configured(launch, operator, None)
+    }
+
+    /// Only the Live operator can attest a realtime handoff at the provider boundary.
+    pub fn launch_live(launch: &Launch) -> anyhow::Result<Self> {
+        let runtime = launch
+            .working_folder
+            .parent()
+            .context("Missing Live runtime")?;
+        Self::configured(launch, true, Some(runtime.join("converse.sock")))
+    }
+
+    fn configured(
+        launch: &Launch,
+        operator: bool,
+        live_socket: Option<std::path::PathBuf>,
+    ) -> anyhow::Result<Self> {
         ensure!(
             launch.working_folder.is_dir(),
             "there is no folder {}",
@@ -59,10 +76,14 @@ impl NeoPi {
         let folder = tempfile::tempdir().context("making room for the assistant")?;
         let extension = folder.path().join("number-one.js");
         fs::write(&extension, include_str!("number-one.js"))?;
-        let mut command = launch.command(operator)?;
+        let mut command = launch.command(operator, folder.path())?;
         command.env_remove("GRUVE_OPERATOR");
         command.env_remove("GRUVE_TASK_GUIDE");
         command.env_remove("GRUVE_VOICE_SESSIONS");
+        command.env_remove("GRUVE_LIVE_SOCKET");
+        if let Some(path) = live_socket {
+            command.env("GRUVE_LIVE_SOCKET", path);
+        }
         if operator {
             command.env("GRUVE_OPERATOR", "1");
             if let Some((_, guide)) = launch.instructions.split_once("\n## Task tool usage\n") {
@@ -83,7 +104,9 @@ impl NeoPi {
         }
         command.arg("-e").arg(extension);
         let settings = if operator {
-            "bash:\n  enabled: true\nasync:\n  enabled: true\n"
+            // Make the complete MCP catalog callable directly instead of
+            // requiring a voice model to discover shell-mounted commands.
+            "tools:\n  commands: false\nbash:\n  enabled: true\nasync:\n  enabled: true\n"
         } else {
             "tools:\n  xdev: false\nbash:\n  enabled: true\n  autoBackground:\n    enabled: false\n"
         };
@@ -162,7 +185,15 @@ impl NeoPi {
         let mut wanted = name_tools(&tools);
         wanted.extend(["bash", "read"]);
         if self.operator {
-            wanted.extend(["task", "irc", "ctl", "voice_window", "voice_threads"]);
+            wanted.extend([
+                "task",
+                "irc",
+                "ctl",
+                "voice_window",
+                "voice_threads",
+                "gruve",
+                "t3_code",
+            ]);
         }
         let state = self.check_tools(wanted).await?;
         self.choose_events(events).await?;
