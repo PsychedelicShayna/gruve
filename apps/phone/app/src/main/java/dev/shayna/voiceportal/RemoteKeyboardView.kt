@@ -2,9 +2,9 @@ package dev.shayna.voiceportal
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Paint
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
@@ -15,9 +15,15 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import dev.shayna.voiceportal.ui.Theme
-import dev.shayna.voiceportal.ui.sp
+import dev.shayna.voiceportal.ui.cut
+import dev.shayna.voiceportal.ui.dp
+import dev.shayna.voiceportal.ui.drawMiddle
+import kotlin.math.roundToInt
 
-/** A real IME editor whose only local text is uncommitted composition, never a send queue. */
+/**
+ * A real IME editor whose only local text is uncommitted composition, never a send queue. It shows
+ * [title] and under it the word that the keyboard is still composing.
+ */
 class RemoteKeyboardView(context: Context) : View(context) {
     var onTextCommitted: (String) -> Boolean = { false }
     var onKey: (Int, Int) -> Boolean = { _, _ -> false }
@@ -27,11 +33,19 @@ class RemoteKeyboardView(context: Context) : View(context) {
      */
     var sendAtOnce: () -> Boolean = { false }
 
+    /** Where the text goes, for example "Typing on laptop". */
+    var title = ""
+        set(value) {
+            if (field == value) return
+            field = value
+            contentDescription = "$value. Tap to open the phone keyboard."
+            invalidate()
+        }
+
     private val pending = Editable.Factory.getInstance().newEditable("")
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Theme.MUTED
-        textSize = sp(Theme.TEXT_BODY)
-    }
+    private val heading = Theme.textPaint(context, Theme.TEXT_CHIP, Theme.MUTED, Theme.MEDIUM)
+    private val composed = Theme.textPaint(context, Theme.TEXT_BODY, Theme.INK)
+    private val quiet = Theme.textPaint(context, Theme.TEXT_SMALL, Theme.DIM)
     private val imm get() = context.getSystemService(InputMethodManager::class.java)
     private var connection: RemoteConnection? = null
 
@@ -40,8 +54,6 @@ class RemoteKeyboardView(context: Context) : View(context) {
         isFocusableInTouchMode = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         android.text.Selection.setSelection(pending, 0)
-        contentDescription = "Remote typing. Tap to open the system keyboard."
-        setBackgroundColor(Theme.PANEL)
         setOnClickListener { showKeyboard() }
     }
 
@@ -87,14 +99,22 @@ class RemoteKeyboardView(context: Context) : View(context) {
         return RemoteConnection().also { connection = it }
     }
 
+    /** Two lines, which grow with the text size of the phone. */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val wanted = maxOf(dp(Theme.TOUCH), (heading.textSize + composed.textSize) * 1.5f + dp(8f)).roundToInt()
+        setMeasuredDimension(getDefaultSize(0, widthMeasureSpec), resolveSize(wanted, heightMeasureSpec))
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val text = if (pending.isEmpty()) "Words go out when they are finished" else pending.toString()
-        canvas.save()
-        canvas.clipRect(0, 0, width, height)
-        canvas.drawText(text, 10f * resources.displayMetrics.density,
-            height / 2f - (paint.ascent() + paint.descent()) / 2f, paint)
-        canvas.restore()
+        val left = dp(14f)
+        val room = (width - left - dp(8f)).coerceAtLeast(0f)
+        val half = (height - dp(8f)) / 4f
+        canvas.drawMiddle(heading.cut(title, room), left, height / 2f - half, heading)
+        if (pending.isEmpty()) canvas.drawMiddle(quiet.cut("Words go out when they are finished", room), left, height / 2f + half, quiet)
+        // What was typed last is the interesting end.
+        else canvas.drawMiddle(TextUtils.ellipsize(pending.toString(), composed, room, TextUtils.TruncateAt.START).toString(),
+            left, height / 2f + half, composed)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = dispatchRemoteKey(event) ||
