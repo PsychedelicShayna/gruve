@@ -32,6 +32,7 @@ pub(crate) struct Watch<'a> {
     announced: VecDeque<Pressed>,
     somebody_pressed: bool,
     active_window: Option<Atom>,
+    reading: bool,
 }
 
 fn listen(
@@ -79,6 +80,7 @@ impl<'a> Watch<'a> {
             announced: VecDeque::new(),
             somebody_pressed: false,
             active_window: None,
+            reading: false,
         })
     }
 
@@ -116,6 +118,18 @@ impl<'a> Watch<'a> {
         self.announced.push_back(pressed);
     }
 
+    /// Reading a long paste can involve scrolling. Keep watching focus,
+    /// keys and clicks without receiving a stream of pointer motion.
+    pub(crate) fn reading(&mut self) -> Result<(), ConnectionError> {
+        listen(
+            self.connection,
+            self.root,
+            XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_BUTTON_PRESS,
+        )?;
+        self.reading = true;
+        Ok(())
+    }
+
     /// Whether somebody else pressed anything since the start. The answer covers everything up
     /// to the last reply from the server.
     pub(crate) fn has_somebody_pressed(&mut self) -> Result<bool, ConnectionError> {
@@ -125,8 +139,8 @@ impl<'a> Watch<'a> {
                     Event::FocusOut(_)
                     | Event::DestroyNotify(_)
                     | Event::UnmapNotify(_)
-                    | Event::XinputRawMotion(_)
                     | Event::Error(_) => self.somebody_pressed = true,
+                    Event::XinputRawMotion(_) if !self.reading => self.somebody_pressed = true,
                     Event::PropertyNotify(change) if change.atom == active => {
                         self.somebody_pressed = true
                     }
@@ -136,6 +150,11 @@ impl<'a> Watch<'a> {
             let (pressed, device) = match event {
                 Event::XinputRawKeyPress(event) => {
                     (Pressed::Key(event.detail as u8), event.sourceid)
+                }
+                Event::XinputRawButtonPress(event)
+                    if self.reading && (4..=7).contains(&event.detail) =>
+                {
+                    continue;
                 }
                 Event::XinputRawButtonPress(event) => {
                     (Pressed::Button(event.detail as u8), event.sourceid)

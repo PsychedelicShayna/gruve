@@ -17,9 +17,24 @@ use x11rb::{CURRENT_TIME, NONE};
 use crate::{aim, x11};
 
 mod voice;
-pub use voice::{pin_voice_target, serve_voice};
+pub use voice::{pin_voice_target, serve_review, serve_voice};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// T3 has a separate accelerator for pasting a large recording inline.
+/// Normal text (including a question's reply box) uses ordinary Paste.
+/// Choose once before the shortcut. A clipboard read cannot tell us
+/// whether retrying in the application would duplicate the message.
+fn paste_keys(method: &str, bytes: usize, pid: u32) -> Result<&'static str> {
+    let t3 = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .is_ok_and(|file| file.file_name().is_some_and(|name| name == "t3code"));
+    match method {
+        "ctrl-v" => Ok("ctrl+v"),
+        "ctrl-shift-v" if t3 && bytes < 32768 => Ok("ctrl+v"),
+        "ctrl-shift-v" => Ok("ctrl+shift+v"),
+        _ => Err("unknown input method".into()),
+    }
+}
 
 x11rb::atom_manager! {
     ClipAtoms: ClipAtomsCookie {
@@ -172,12 +187,8 @@ impl<'a> Clipboard<'a> {
 /// Keep serving the selection until it is replaced. The calling controller
 /// bounds the wait for the first receipt and owns the helper's lifetime.
 pub fn serve(window: u32, method: &str, text: &[u8]) -> Result<()> {
-    let keys = match method {
-        "ctrl-v" => "ctrl+v",
-        "ctrl-shift-v" => "ctrl+shift+v",
-        _ => return Err("unknown input method".into()),
-    };
     let clipboard = Clipboard::new(window, text)?;
+    let keys = paste_keys(method, text.len(), clipboard.pid)?;
     clipboard.claim()?;
     if !Command::new("xdotool")
         .args(["key", "--clearmodifiers", keys])

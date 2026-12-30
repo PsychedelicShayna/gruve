@@ -190,6 +190,23 @@ impl<'a> Series<'a> {
         Ok(())
     }
 
+    pub(crate) fn reading(&mut self) -> Result<(), DeskStop> {
+        self.watch.reading()?;
+        Ok(())
+    }
+
+    pub(crate) fn still_reading(&mut self) -> Result<(), DeskStop> {
+        self.look_once_more()
+    }
+
+    pub(crate) fn finish_reading(&mut self) -> Result<(), DeskStop> {
+        // A passive pointer move during review is fine. All the guards
+        // for a key press, including the exact field, still apply.
+        let pointer = self.connection.query_pointer(self.root)?.reply()?;
+        self.pointer = (pointer.root_x, pointer.root_y);
+        self.look()
+    }
+
     /// Whether the person or the stop flag came in while the server answered other questions.
     /// This one asks it nothing, so it can be the very last thing before a press.
     fn look_once_more(&mut self) -> Result<(), DeskStop> {

@@ -88,6 +88,23 @@ class DestinationTest(unittest.IsolatedAsyncioTestCase):
             proc.wait.assert_awaited_once()
             self.assertIn("12", self.destination.unconfirmed)
 
+    async def test_review_frames_utf8_and_holds_only_the_private_control_pipe(self):
+        token = "v1/12/34/56/34/78/unix/:999"
+        proc = Mock(returncode=None)
+        proc.stdin.drain = AsyncMock()
+        proc.stdout.readline = AsyncMock(return_value=b"review\n")
+        with patch.dict(os.environ, DISPLAY=":999", WAYLAND_DISPLAY=""), \
+             patch.object(guarded, "paste_helper", return_value="helper"), \
+             patch.object(guarded, "remember", side_effect=lambda p:p), \
+             patch.object(guarded.asyncio, "create_subprocess_exec", return_value=proc) as spawn:
+            result = await self.destination.send_voice(self.method,"☾", "12",token,submit=False,review=True)
+            self.assertTrue(result)
+            self.assertEqual(spawn.await_args.args,("helper","--review","12","ctrl-shift-v",token,"4"))
+            proc.stdin.write.assert_called_once_with("☾ ".encode())
+            proc.stdin.close.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError,"Invalid"):
+                await self.destination.send_voice(self.method,"anything","12",token,submit=True,review=True)
+
     async def test_user_changes_take_precedence_even_at_a_builtin_path(self):
         self.method.write_text(BUILTIN_INPUTS[self.method.name].replace("GRUVE", "bnuuy-stt"))
         self.assertTrue(guarded.builtin(self.method))

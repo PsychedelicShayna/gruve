@@ -77,11 +77,12 @@ class Destination:
         await end(self.owner)
         self.owner = None
 
-    async def send_voice(self, method, text, target, pin, *, submit: bool) -> bool:
+    async def send_voice(self, method, text, target, pin, *, submit: bool, review=False) -> bool:
         """Return False only for a confirmed paste whose Enter was withheld."""
         _check_voice_target(target)
         _check_pin(target, pin)
-        if type(submit) is not bool or not isinstance(text, str) or not text.strip() or "\0" in text:
+        if (type(submit) is not bool or type(review) is not bool or (submit and review)
+                or not isinstance(text, str) or not text.strip() or "\0" in text):
             raise RuntimeError("Invalid voice delivery request.")
         try:
             supported = method.name in ("ctrl-v", "ctrl-shift-v") and builtin(method)
@@ -93,8 +94,12 @@ class Destination:
             raise RuntimeError("An earlier paste is unconfirmed. Check the destination before recovering this result.")
         flag = "--submit" if submit else "--voice"
         receipts = {b"submitted\n": True, b"withheld\n": False} if submit else {b"pasted\n": True}
+        payload = text.rstrip("\n") + " "
         try:
-            return await self._paste(target, text.rstrip("\n") + " ", [flag, target, method.name, pin], receipts)
+            if review:
+                return await self._paste(target, payload, ["--review", target, method.name, pin, str(len(payload.encode()))],
+                                         {b"review\n": True, b"withheld\n": False}, keep_open=True)
+            return await self._paste(target, payload, [flag, target, method.name, pin], receipts)
         except OSError:
             raise RuntimeError("Could not start the X11 voice paste helper.") from None
 
@@ -117,7 +122,7 @@ class Destination:
             return
         await self._paste(target, payload, [target, method.name], {b"received\n": True})
 
-    async def _paste(self, target, payload, args, receipts):
+    async def _paste(self, target, payload, args, receipts, *, keep_open=False):
         proc = remember(await asyncio.create_subprocess_exec(
             paste_helper(), *args, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
@@ -126,8 +131,11 @@ class Destination:
             async with asyncio.timeout(4):
                 proc.stdin.write(payload.encode())
                 await proc.stdin.drain()
-                proc.stdin.close()
+                if not keep_open:
+                    proc.stdin.close()
                 result = receipts[await proc.stdout.readline()]
+                if keep_open and not result:
+                    proc.stdin.close()
         except BaseException as exc:
             self.unconfirmed.add(target)
             await end(proc)

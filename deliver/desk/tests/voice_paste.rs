@@ -80,6 +80,47 @@ impl Drop for Paste {
 }
 
 impl Paste {
+    fn review(display: &PrivateDisplay, window: &TestWindow) -> Self {
+        let mut process = helper(display)
+            .args([
+                "--review",
+                &window.id.to_string(),
+                "ctrl-v",
+                &pin(display, window),
+                &BODY.len().to_string(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        process
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(BODY.as_bytes())
+            .unwrap();
+        let mut reader = BufReader::new(process.stdout.take().unwrap());
+        let (send, reply) = channel();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        expect_shortcut(window, false);
+        read(
+            window,
+            window.id,
+            convert(window, window.id, b"UTF8_STRING"),
+        );
+        let paste = Self { process, reply };
+        assert_eq!(paste.result(), "review\n");
+        assert!(window.times_of("Return").is_empty());
+        paste
+    }
     fn start(display: &PrivateDisplay, window: &TestWindow, pin: &str, submit: bool) -> Self {
         let method = if submit { "ctrl-shift-v" } else { "ctrl-v" };
         let flag = if submit { "--submit" } else { "--voice" };
@@ -216,6 +257,74 @@ fn hidden_requestor_must_consume_text_before_a_single_plain_return() {
     assert!(!window.is_anything_held());
     read(&window, id, convert(&window, id, b"UTF8_STRING"));
     assert!(window.times_of("Return").is_empty());
+}
+
+#[test]
+fn review_submits_the_existing_paste_only_once_and_keeps_the_clipboard() {
+    let display = PrivateDisplay::start();
+    let window = display.open_window("Reading", 0x123456);
+    let mut paste = Paste::review(&display, &window);
+    window.fake(BUTTON_PRESS_EVENT, 5, 0, 0, 0);
+    window.fake(BUTTON_RELEASE_EVENT, 5, 0, 0, 0);
+    read(
+        &window,
+        window.id,
+        convert(&window, window.id, b"UTF8_STRING"),
+    );
+    paste
+        .process
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"SS")
+        .unwrap();
+    assert_eq!(paste.result(), "submitted\n");
+    assert_eq!(window.times_of("Return").len(), 1);
+    read(
+        &window,
+        window.id,
+        convert(&window, window.id, b"UTF8_STRING"),
+    );
+    assert!(window.times_of("Return").is_empty());
+}
+
+#[test]
+fn a_client_cannot_confirm_after_a_click_focus_roundtrip_edit_or_disconnection() {
+    let display = PrivateDisplay::start();
+    let window = display.open_window("Reading", 0x123456);
+    let other = child(&window, true);
+    for action in ["focus", "key", "click", "closed", "clipboard"] {
+        let mut paste = Paste::review(&display, &window);
+        match action {
+            "focus" => {
+                focus(&window, other);
+                focus(&window, window.id);
+            }
+            "key" => {
+                let a = window.keycode_of(Keysym::a);
+                window.fake(KEY_PRESS_EVENT, a, 0, 0, 0);
+                window.fake(KEY_RELEASE_EVENT, a, 0, 0, 0);
+            }
+            "click" => {
+                window.fake(BUTTON_PRESS_EVENT, 1, 0, 0, 0);
+                window.fake(BUTTON_RELEASE_EVENT, 1, 0, 0, 0);
+            }
+            "closed" => {
+                drop(paste.process.stdin.take());
+            }
+            _ => window
+                .connection
+                .set_selection_owner(window.id, atom(&window, b"CLIPBOARD"), CURRENT_TIME)
+                .unwrap()
+                .check()
+                .unwrap(),
+        }
+        assert_eq!(paste.result(), "expired\n", "{action}");
+        if let Some(input) = paste.process.stdin.as_mut() {
+            let _ = input.write_all(b"S");
+        }
+        assert!(window.times_of("Return").is_empty());
+    }
 }
 
 #[test]

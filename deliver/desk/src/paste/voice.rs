@@ -1,5 +1,6 @@
 //! Voice-only protocol. Keep the clipboard and keyboard on separate X connections:
 //! draining raw input between presses must never consume a selection request.
+use rustix::event::{PollFd, PollFlags, poll};
 use std::io::{self, Write};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -23,6 +24,14 @@ use crate::{aim, x11};
 // This is additional settling time, never a substitute for the receipt.
 const SETTLE: Duration = Duration::from_millis(100);
 const TIMEOUT: Duration = Duration::from_secs(3);
+const REVIEW: Duration = Duration::from_secs(300);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Finish {
+    Paste,
+    Submit,
+    Review,
+}
 
 fn local_display() -> Result<String> {
     let display = std::env::var("DISPLAY")?;
@@ -204,7 +213,46 @@ impl Clipboard<'_> {
         }
     }
 
-    fn deliver_voice(&self, keys: &str, pin: &str, submit: bool) -> Result<&'static str> {
+    /// Wait on the control pipe and both X connections. A later paste or
+    /// capability loss ends the review, without clearing the clipboard.
+    fn wait_for_confirmation(
+        &self,
+        c: &RustConnection,
+        series: &mut Series<'_>,
+        deadline: Instant,
+    ) -> Result<bool> {
+        let input = io::stdin();
+        series.reading()?;
+        loop {
+            series.still_reading()?;
+            while let Some(event) = self.c.poll_for_event()? {
+                match event {
+                    Event::SelectionClear(_) => return Ok(false),
+                    Event::SelectionRequest(r) if self.requested(&r) => {
+                        let _ = self.transfer(&r, true);
+                    }
+                    _ => {}
+                }
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Ok(false);
+            };
+            let mut fds = [
+                PollFd::new(&input, PollFlags::IN),
+                PollFd::new(c.stream(), PollFlags::IN),
+                PollFd::new(self.c.stream(), PollFlags::IN),
+            ];
+            if poll(&mut fds, Some(&left.try_into()?))? == 0 {
+                return Ok(false);
+            }
+            if !fds[0].revents().is_empty() {
+                let mut command = [0u8; 1];
+                return Ok(rustix::io::read(&input, &mut command)? == 1 && command == [b'S']);
+            }
+        }
+    }
+
+    fn deliver_voice(&self, keys: &str, pin: &str, finish: Finish) -> Result<&'static str> {
         let (c, _) = x11rb::connect(Some(&local_display()?))?;
         c.xinput_xi_query_version(2, 2)?.reply()?;
         c.xtest_get_version(2, 2)?.reply()?;
@@ -226,32 +274,52 @@ impl Clipboard<'_> {
         series.look()?;
         self.claim()?;
         let deadline = Instant::now() + TIMEOUT;
-        let check = |series: &mut Series<'_>, name: &str| -> Result<Chord> {
+        let check = |series: &mut Series<'_>, name: &str, until: Instant| -> Result<Chord> {
             let keys = chord(&c, self.root, name)?;
             if !self.owns(&c)? || target(&c, self.root, &self.wm, self.window)?.token != pin {
                 return Err("target or clipboard changed".into());
             }
             series.look()?;
-            if Instant::now() >= deadline {
+            if Instant::now() >= until {
                 return Err("expired paste".into());
             }
             Ok(keys)
         };
         {
             let _held = HeldServer::hold(&c)?;
-            let paste = check(&mut series, keys)?;
+            let paste = check(&mut series, keys, deadline)?;
             series.press_keys(&paste, true)?;
         }
         if let Receipt::InterruptedAfterRead =
-            self.wait_for_read(&mut series, &pinned, deadline, submit)?
+            self.wait_for_read(&mut series, &pinned, deadline, finish != Finish::Paste)?
         {
             return Ok("withheld");
         }
-        if !submit {
+        if finish == Finish::Paste {
             return Ok("pasted");
         }
+        let deadline = if finish == Finish::Review {
+            if series.look().is_err() || !self.owns(&self.c)? {
+                return Ok("withheld");
+            }
+            let until = Instant::now() + REVIEW;
+            writeln!(io::stdout(), "review")?;
+            io::stdout().flush()?;
+            if !self
+                .wait_for_confirmation(&c, &mut series, until)
+                .unwrap_or(false)
+            {
+                return Ok("expired");
+            }
+            until
+        } else {
+            deadline
+        };
         let _held = HeldServer::hold(&c)?;
-        let Ok(enter) = check(&mut series, "Return") else {
+        if finish == Finish::Review && series.finish_reading().is_err() {
+            return Ok("withheld");
+        }
+        let Ok(enter) = check(&mut series, "Return", deadline) else {
             return Ok("withheld");
         };
         series.press_keys(&enter, true)?;
@@ -261,17 +329,31 @@ impl Clipboard<'_> {
 
 /// Exactly one response. Later clipboard requests can never trigger a key.
 pub fn serve_voice(window: u32, method: &str, text: &[u8], pin: &str, submit: bool) -> Result<()> {
-    let keys = match method {
-        "ctrl-v" => "ctrl+v",
-        "ctrl-shift-v" => "ctrl+shift+v",
-        _ => return Err("unsupported voice input method".into()),
-    };
+    serve(
+        window,
+        method,
+        text,
+        pin,
+        if submit {
+            Finish::Submit
+        } else {
+            Finish::Paste
+        },
+    )
+}
+
+pub fn serve_review(window: u32, method: &str, text: &[u8], pin: &str) -> Result<()> {
+    serve(window, method, text, pin, Finish::Review)
+}
+
+fn serve(window: u32, method: &str, text: &[u8], pin: &str, finish: Finish) -> Result<()> {
     local_display()?;
     if std::str::from_utf8(text)?.trim().is_empty() || text.contains(&0) {
         return Err("invalid voice text".into());
     }
     let clipboard = Clipboard::new(window, text)?;
-    let outcome = clipboard.deliver_voice(keys, pin, submit)?;
+    let keys = super::paste_keys(method, text.len(), clipboard.pid)?;
+    let outcome = clipboard.deliver_voice(keys, pin, finish)?;
     writeln!(io::stdout(), "{outcome}")?;
     io::stdout().flush()?;
     if clipboard.owns(&clipboard.c)? {

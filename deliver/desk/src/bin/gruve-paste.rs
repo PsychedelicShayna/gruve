@@ -11,6 +11,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", paste::pin_voice_target(window.parse()?)?);
             return Ok(());
         }
+        [flag, window, method, pin, length] if flag == "--review" => {
+            // Read just the paste. Keep stdin as a private one-use control
+            // pipe, so no other invocation can press Enter for this paste.
+            let length = length.parse::<usize>()?;
+            if !(1..=16 * 1024 * 1024).contains(&length) {
+                return Err("invalid paste size".into());
+            }
+            let mut bytes = vec![0; length];
+            io::stdin().read_exact(&mut bytes)?;
+            return paste::serve_review(window.parse()?, method, &bytes, pin);
+        }
         [window, method] => (window, method, None),
         [flag, window, method, pin] if flag == "--voice" || flag == "--submit" => {
             (window, method, Some((pin, flag == "--submit")))
