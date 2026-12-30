@@ -6,7 +6,7 @@ While somebody speaks, a line of grey random letters grows: something is being s
 
 - A correction changes only the letters that differ. The words after them glide into place.
 - A cough, a hum or the voice of a video fades away.
-- At most three rows are visible. Older ones move out at the top.
+- Dictation shows up to three rows. Live calls show up to six recent rows.
 - A small line below says what is happening, and what can be said next. A step that waits for permission is shown in full.
 - For the first 50 sounds, a word beside it says what the sound means. The count begins anew with the program.
 
@@ -40,7 +40,13 @@ cargo run --release -- play streams/one-order.jsonl
 
 `--font <family>` chooses the font, which should have letters of equal width (default: `monospace`), and `--size <pixels>` its size from 6 to 100 (default: 21). When a question is so long that it does not fit on the monitor, everything is drawn smaller. A row has 64 letters, or as many as fit on the narrowest monitor.
 
-The panel appears at the top of the monitor where you are working. Clicks and keys go to the windows below, and the focus stays where it is. The program ends with the recording, at most three seconds after its last event.
+The panel starts on the primary monitor regardless of pointer position or focus. A Live call can select a different connected monitor by name. The next call starts on primary again. If the server has no primary flag, the monitor containing the screen origin is preferred. Clicks and keys go to the windows below, and the focus stays where it is. The program ends with the recording, at most three seconds after its last event.
+
+### Live calls
+
+The operator launcher uses `events --live-preview` for the local panel. This stream carries transient text and should never be redirected to a log. Ordinary status and event requests exclude it. Speech arrives as a complete replacement for a speaker and turn number. A cursor marks a partial. Corrections replace the same line even when the other speaker has interjected. A separate color identifies what the backend writes. There is no per-character timer when a caption is steady.
+
+The overlay shows the recent end of a long turn. The companion desktop menu provides scrollback. Turning preview off or hanging up clears the displayed call text. A muted microphone continues to show the existing exchange.
 
 ## Screen locks
 

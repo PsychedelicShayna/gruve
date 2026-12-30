@@ -203,7 +203,7 @@ def panel():
             env["GRUVE_PHONE_WAKE"] = "1"
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
-    feed = subprocess.Popen([*CONTROL, "events"], stdout=subprocess.PIPE)
+    feed = subprocess.Popen([*CONTROL, "events", "--live-preview"], stdout=subprocess.PIPE)
     try:
         view = subprocess.Popen([HERE / "gruve-overlay", "play", "-"], stdin=feed.stdout, env=env)
     finally:

@@ -36,11 +36,19 @@ leaves existing stores intact. Move those only with the owner stopped.
 
 **Connect T3** uses the local T3 Code MCP URL and NeoPi’s authorization flow. Approve only the
 permissions you intend to grant in the browser. Refresh to check whether T3 tools appeared.
-Credentials stay with NeoPi. Only the URL goes into the voice workspace.
-The operator can also read a project’s thread list or recent messages through the local
-`t3` command with `voice_threads`. The `voice_window` tool can move or toggle fullscreen on the
-original i3 window and type a literal line without pressing Enter. A change of focus
-blocks typing. Use `task` for native helpers and `irc` for named conversations.
+Credentials stay with NeoPi. The voice workspace stores the local URL.
+The operator requests direct tool declarations with `tools.commands = false` in its
+private NeoPi settings. The connected T3 server defines the available operations.
+Its Full access grant can include starting, messaging, changing and interrupting threads.
+Check the running operator after granting access. If it had already finished discovery,
+restart the operator when idle. Reopening audio alone reuses the same operator.
+
+Use `voice_threads` for a brief account of a thread's status and possible blockers.
+Waiting for a background task need not require an answer. `t3_code` also exposes the
+installed CLI. The `voice_window` tool moves or toggles fullscreen on a specific i3
+window. For text it uses the desktop GRUVE paste helper, which verifies focus and
+ownership and sends Ctrl+V once. The `paste-and-submit` action needs an explicit request
+and a confirmed transfer. Use `task` for native helpers and `irc` for named conversations.
 Only the basic assistant has the original `delegate` tool. An operator can use
 `ctl` to switch its own model for the session and verify the result.
 
@@ -90,6 +98,42 @@ To customize either side, put `live-frontend.md` or `live-backend.md` alongside
 `task-tool.md` in the voice profile. The defaults are [the presenter](live-frontend.md)
 and [the backend](live-backend.md). GRUVE supplies a standalone Live persona in
 its own runtime project and leaves the user's NeoPi persona alone.
+
+The two roles are Epsilon frontend and Epsilon backend. “Epsilon” alone means
+the backend. An optional `live-identity.md` alongside the two prompts adds personal
+context to both. The operator also preserves NeoPi's project or global
+`APPEND_SYSTEM.md` when adding its own guide. Personal appendices stay local.
+The frontend has separate presentation instructions and receives the optional identity.
+
+### Reading and debugging a Live call
+
+**Live preview** shows raw speaker turns and the backend's visible answer text
+while they arrive. The floating display follows the latest words. The menu
+keeps up to 512 recent turns, 64 KiB per turn and 256 KiB in total. A monitor
+change lasts for the current call. The preview toggle lasts until changed or
+the operator is restarted. Both the preview and the transcript used to decide
+when to hang up are independent of regular dictation storage.
+
+For exact handoffs choose **Inspect handoffs → Start capture** before speaking.
+The next accepted handoffs can contain earlier speech still in the pending
+buffer. GRUVE takes the exact UTF-8 string from NeoPi’s RPC `message_start`
+for the `live-delegation` custom message. It contains the canonical input and,
+when present, the transcript delta and the presenter’s note. A separate check
+compares the SHA-256 digest of the user block seen at `before_provider_request`.
+A match verifies the block at that hook. It does not establish remote receipt.
+No model has to reproduce the envelope. The viewer displays the captured text
+as inert data. Export writes the original bytes to an owner-only file.
+
+Debug capture starts disabled. It keeps up to 12 records within 4 MiB in memory.
+An oversize record is skipped in full. Stop capture or end the call to keep the
+last records for inspection. Starting another capture, a new call, locking the
+desktop or choosing Clear discards the old records. Capture has no effect on
+NeoPi’s own session storage. A file you explicitly export remains on disk.
+
+Ordinary status and event clients receive no Live text. The launcher opts
+into the display feed. The menu uses `{"live_preview":"buffer"}` for a snapshot
+and turn updates and `{"live_control":{"action":"debug_read"}}` to request
+captured debug data. These are separate from Number One's journal.
 
 On the profile control socket, send `{"watch_live":true}` to follow the call
 state without a transcript. The `live` object includes the wake phrase, voice,

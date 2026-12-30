@@ -84,6 +84,7 @@ pub struct View {
     is_parked: bool,
     dictating: bool,
     live_audio: Option<gruve_events::LiveIndicator>,
+    pub(crate) captions: crate::captions::Captions,
     playing: bool,
     /// When the text goes, once that is known.
     text_until: Option<u64>,
@@ -132,6 +133,7 @@ impl View {
             is_parked: false,
             dictating: false,
             live_audio: None,
+            captions: crate::captions::Captions::new(columns),
             playing: false,
             text_until: None,
             ear: EarState::Asleep,
@@ -176,9 +178,30 @@ impl View {
         self.lines_begun
     }
 
+    pub fn monitor(&self) -> Option<&str> {
+        self.live_audio.as_ref()?.monitor.as_deref()
+    }
+
+    pub fn set_preview_width(&mut self, available: usize) {
+        self.captions.set_columns(available.max(FEWEST_COLUMNS));
+    }
+    pub fn preview_width(&self) -> usize {
+        self.captions.columns()
+    }
+
+    pub(crate) fn live_frame(&self, now: u64) -> Option<crate::Frame> {
+        if self.live_audio.is_none() || self.captions.is_empty() {
+            return None;
+        }
+        self.captions.frame(self.describe_situation(true, now)?)
+    }
+
     /// When the picture changes next: `now_ms` while something moves, `None` if it stays as it
     /// is until another event.
     pub fn next_change(&self, now_ms: u64) -> Option<u64> {
+        if self.live_audio.is_some() && !self.captions.is_empty() {
+            return None;
+        }
         let motions = [
             &self.opacity,
             &self.text_opacity,
@@ -381,7 +404,19 @@ impl View {
             Event::Dictation { active } => self.dictate(*active, now),
             Event::LiveAudio { indicator } => {
                 self.sound = None;
+                if self.live_audio.is_none() || indicator.is_none() {
+                    self.captions.clear();
+                }
                 self.live_audio.clone_from(indicator);
+            }
+            Event::LiveCaption { caption } => {
+                if let Some(turn) = caption {
+                    if self.live_audio.is_some() {
+                        self.captions.put(turn);
+                    }
+                } else {
+                    self.captions.clear();
+                }
             }
             Event::VoiceAudible { audible } => self.speaking = *audible,
             Event::PcAudio { playing } => self.playing = *playing,
@@ -519,11 +554,24 @@ impl View {
 
     fn start_over(&mut self, snapshot: &Snapshot, now: u64) {
         let sounds_heard = self.sounds_heard;
+        let width = self.captions.columns();
         *self = View::new(self.line.columns);
+        self.set_preview_width(width);
         self.sounds_heard = sounds_heard;
 
         self.ear = snapshot.ear;
         self.live_audio.clone_from(&snapshot.live_audio);
+        if self.live_audio.is_some() {
+            for caption in snapshot
+                .live_captions
+                .iter()
+                .rev()
+                .take(crate::captions::ROWS)
+                .rev()
+            {
+                self.captions.put(caption);
+            }
+        }
         self.window = snapshot.window_until_ms.map(|until| (now, until));
         self.held = snapshot.held.clone();
         self.run_open = snapshot.run_open;

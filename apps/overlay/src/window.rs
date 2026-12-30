@@ -53,15 +53,14 @@ fn existing<T>(reply: Result<T, ReplyError>) -> Result<Option<T>, Failure> {
 
 /// Something frames can be shown on.
 pub trait Surface {
-    /// Goes to the monitor the person is using now.
-    fn follow_focus(&mut self) -> Result<(), Failure>;
+    /// Use the primary monitor unless a call explicitly selects another.
+    fn place_on(&mut self, requested: Option<&str>) -> Result<(), Failure>;
     fn draw(&mut self, frame: &Frame) -> Result<(), Failure>;
     fn hide(&mut self) -> Result<(), Failure>;
 }
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
-        _NET_ACTIVE_WINDOW,
         _NET_CLIENT_LIST,
         WM_STATE,
         _NET_WM_NAME,
@@ -107,6 +106,25 @@ impl From<&MonitorInfo> for Rect {
 fn find_monitors(connection: &RustConnection, root: Window) -> Result<Vec<Rect>, Failure> {
     let found = connection.randr_get_monitors(root, true)?;
     Ok(found.reply()?.monitors.iter().map(Rect::from).collect())
+}
+
+fn choose_monitor(monitors: &[(Rect, bool, String)], requested: Option<&str>) -> Option<Rect> {
+    let primary = monitors
+        .iter()
+        .position(|m| m.1)
+        .or_else(|| monitors.iter().position(|m| m.0.contains(0, 0)))
+        .unwrap_or(0);
+    let index = match requested {
+        None | Some("primary") => primary,
+        Some("secondary") => (0..monitors.len())
+            .find(|&i| i != primary)
+            .unwrap_or(primary),
+        Some(name) => monitors
+            .iter()
+            .position(|m| m.2.eq_ignore_ascii_case(name))
+            .unwrap_or(primary),
+    };
+    monitors.get(index).map(|m| m.0)
 }
 
 /// Whether something shows windows with transparency. The owner of this selection does.
@@ -265,33 +283,6 @@ impl X11Window {
             .min()
             .unwrap_or(self.monitor.width);
         Ok(self.painter.count_columns(narrowest as f32 * WIDEST_PANEL))
-    }
-
-    /// The middle of the window that has the focus.
-    fn find_focus(&self) -> Result<Option<(i32, i32)>, Failure> {
-        let connection = &self.connection;
-        let property = self.atoms._NET_ACTIVE_WINDOW;
-        let active = connection
-            .get_property(false, self.root, property, AtomEnum::WINDOW, 0, 1)?
-            .reply()?
-            .value32()
-            .and_then(|mut windows| windows.next())
-            .filter(|window| *window != NONE);
-
-        if let Some(active) = active {
-            // It may close at any moment.
-            let size = connection.get_geometry(active)?.reply();
-            let corner = connection
-                .translate_coordinates(active, self.root, 0, 0)?
-                .reply();
-            if let (Ok(size), Ok(corner)) = (size, corner) {
-                let x = i32::from(corner.dst_x) + i32::from(size.width) / 2;
-                let y = i32::from(corner.dst_y) + i32::from(size.height) / 2;
-                return Ok(Some((x, y)));
-            }
-        }
-
-        Ok(None)
     }
 
     /// A tiling manager such as i3 wraps even ordinary applications in
@@ -463,18 +454,22 @@ impl X11Window {
 }
 
 impl Surface for X11Window {
-    fn follow_focus(&mut self) -> Result<(), Failure> {
-        let focus = self.find_focus()?;
-        let pointer = self.connection.query_pointer(self.root)?.reply()?;
-        let pointer = (pointer.root_x.into(), pointer.root_y.into());
-        let monitors = find_monitors(&self.connection, self.root)?;
-
-        // On an empty desktop, the focus may be on a helper window that is nowhere.
-        let monitor_at = |(x, y)| {
-            let mut places = monitors.iter().copied();
-            places.find(|monitor| monitor.contains(x, y))
-        };
-        if let Some(monitor) = focus.and_then(monitor_at).or_else(|| monitor_at(pointer)) {
+    fn place_on(&mut self, requested: Option<&str>) -> Result<(), Failure> {
+        let found = self
+            .connection
+            .randr_get_monitors(self.root, true)?
+            .reply()?;
+        let mut choices = Vec::with_capacity(found.monitors.len());
+        for entry in &found.monitors {
+            let name = if requested.is_some() {
+                String::from_utf8_lossy(&self.connection.get_atom_name(entry.name)?.reply()?.name)
+                    .into_owned()
+            } else {
+                String::new()
+            };
+            choices.push((Rect::from(entry), entry.primary, name));
+        }
+        if let Some(monitor) = choose_monitor(&choices, requested) {
             self.monitor = monitor;
         }
         Ok(())
@@ -530,6 +525,29 @@ impl Surface for X11Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_on_primary_and_falls_back_when_a_requested_output_goes_away() {
+        let left = Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        let right = Rect {
+            x: 1280,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let monitors = [(left, false, "HDMI-1".into()), (right, true, "DP-1".into())];
+        assert_eq!(choose_monitor(&monitors, None), Some(right));
+        assert_eq!(choose_monitor(&monitors, Some("primary")), Some(right));
+        assert_eq!(choose_monitor(&monitors, Some("secondary")), Some(left));
+        assert_eq!(choose_monitor(&monitors, Some("HDMI-1")), Some(left));
+        assert_eq!(choose_monitor(&monitors[1..], Some("HDMI-1")), Some(right));
+        assert_eq!(choose_monitor(&[], None), None);
+    }
 
     #[test]
     fn neighbours_do_not_overlap() {
