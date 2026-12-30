@@ -179,11 +179,7 @@ internal class BindingEditor(
 
     private fun saveAsPreset() {
         draft.problem()?.let { return tell(it) }
-        val name = Field(context, "Name of the preset", kind = Field.Kind.TEXT).apply {
-            text = draft.result().label
-            // Field looks at the error of its EditText here, so it does not clear its own.
-            onChange = { error = null }
-        }
+        val name = Field(context, "Name of the preset", kind = Field.Kind.TEXT).apply { text = draft.result().label }
         val button = KeyButton(context).apply { label = "Save preset"; look = Look.PRIMARY; fireOnLift = true }
         val level = Sheet("Save as preset",
             column(name, words(context, "Other buttons can use the preset too. If you change it later, all of them change.").apply { setPadding(px(2f), px(8f), px(2f), 0) }),

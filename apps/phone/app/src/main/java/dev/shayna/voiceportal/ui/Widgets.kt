@@ -324,7 +324,8 @@ class Field(context: Context, label: String, hint: String = "", kind: Kind = Kin
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable) {
-                    if (error != null) error = null
+                    // Plain "error" would be the one of the EditText, which is never set.
+                    if (this@Field.error != null) this@Field.error = null
                     onChange?.invoke(s.toString())
                 }
             })
