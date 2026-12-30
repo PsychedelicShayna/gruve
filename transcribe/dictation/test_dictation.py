@@ -77,6 +77,57 @@ class Capture(unittest.IsolatedAsyncioTestCase):
         await self.record(request)
         self.assertEqual(len([e for e in self.events if e.get("state") == "pending"]), 2)
 
+    async def test_a_voice_take_counts_silence_in_samples_and_marks_a_lost_segment(self):
+        def tone(frames):
+            return b"\x00\x10\x00\xf0" * (128 * frames)
+
+        def silence(frames):
+            return bytes(512 * frames)
+
+        self.options.pause_db = -45
+        self.options.wav = self.path / "tone.wav"
+        self.options.voice = self.events.append
+        self.options.quiet = True
+        with wave.open(str(self.options.wav), "wb") as output:
+            output.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            # Two phrases. One 16 ms click between them opens no segment.
+            output.writeframes(silence(20) + tone(30) + silence(100) + tone(1) + silence(50)
+                               + tone(30) + silence(130))
+
+        async def request(options, path, accept):
+            if path.stem == "2":
+                raise TimeoutError()
+            accept("")
+
+        with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+            await self.record(request)
+        steps = list(range(192, 1921, 192))
+        self.assertEqual([e["ms"] for e in self.events if e["type"] == "quiet"],
+                         [192, 0, *steps[:8], 0, *steps[:4], 0, *steps])
+        self.assertGreaterEqual(steps[7], 1500)
+        # Speech withdraws the silence before its segment is announced.
+        order = [(e["type"], e.get("ms"), e.get("id")) for e in self.events]
+        self.assertLess(order.index(("quiet", 0, None)), order.index(("segment", None, 1)))
+        cuts = [e for e in self.events if e.get("state") == "pending" and "failed" not in e]
+        self.assertEqual([e["id"] for e in cuts], [1, 2])
+        # No words is an answer. No answer is marked, so nothing waits for it.
+        self.assertIn(dict(cuts[0], state="text"), self.events)
+        self.assertEqual([e for e in self.events if e.get("failed")], [dict(cuts[1], failed=True)])
+
+    async def test_measured_silence_is_only_reported_when_asked_for(self):
+        self.options.pause_db = -45
+        self.options.wav = self.path / "tone.wav"
+        self.options.voice = self.events.append  # The cutter is too old to count.
+        with wave.open(str(self.options.wav), "wb") as output:
+            output.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            output.writeframes(bytes(16000) + b"\x00\x10\x00\xf0" * 4000 + bytes(64000))
+
+        async def request(options, path, accept):
+            accept("word")
+
+        await self.record(request)
+        self.assertEqual({e["type"] for e in self.events}, {"segment", "done"})
+
     async def test_stop_retains_the_last_partial_frame_and_parallel_answers(self):
         second = asyncio.Event()
         async def request(options, path, accept):

@@ -158,8 +158,12 @@ async def microphone(output, stop):
 async def capture(options, directory, draft, stop, submit):
     level = getattr(options, "pause_db", None)
     pause = [] if level is None else ["--level-db", str(level)]
+    # A voice take ends on measured silence. Only the cutter counts it, from
+    # samples it has read, so nothing here may stand in for a missing report.
+    voice = getattr(options, "voice", None)
+    quiet = ["--quiet"] if voice and getattr(options, "quiet", False) else []
     cutter = remember(await asyncio.create_subprocess_exec(
-        CUTTER, *pause, str(options.soft), str(options.hard), cwd=directory,
+        CUTTER, *quiet, *pause, str(options.soft), str(options.hard), cwd=directory,
         stdin=PIPE, stdout=PIPE, start_new_session=True))
     if options.wav:
         source = asyncio.create_task(feed_wave(options.wav, cutter.stdin, stop, options.realtime))
@@ -169,6 +173,10 @@ async def capture(options, directory, draft, stop, submit):
     try:
         async for line in cutter.stdout:
             event = json.loads(line)
+            if event.get("type") == "quiet":
+                if quiet:
+                    voice(event)
+                continue
             draft.heard(event)
             if event["state"] == "pending":
                 submit(event["id"])
@@ -210,6 +218,10 @@ async def dictate(options, directory, stop, emit, request):
                 await request(options, directory / f"{number}.wav", accept)
         except (ValueError, OSError, TimeoutError):
             print(f"Segment {number} failed", file=sys.stderr)
+            # Its words will not arrive. Say so, or a spoken stop would wait
+            # for them. An empty reply already arrives as an empty text.
+            if voice := getattr(options, "voice", None):
+                voice(dict(draft.pending[number], failed=True))
         finally:
             answered.set()
 

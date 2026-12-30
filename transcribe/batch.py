@@ -15,6 +15,15 @@ to about 20 s, or with Whisper to 28 s, after which it reports nothing more.
 Only a start with draft=true can request provisional segment updates on
 the private speech socket. They carry the start id and never count toward
 emitted_segments. Only the speech packet after stop represents delivery.
+A start with draft=true and voice=true is a voice take. Its reply says with
+"quiet" whether silence will be measured, and with "gated" whether the capture
+withholds long silence. Its drafts then also carry {"type":"quiet","ms":N}:
+N ms of captured samples since the last frame the detector took for speech, 0
+once for such a frame, then about every 200 ms for two seconds and once a
+second after that. Audio that never reached the cutter is not counted, so a
+gated capture stops near 2000. A segment whose recognition failed is sent once
+more with "failed": true. preview=true keeps the floating preview, if the words
+are shown at all, and "hint" names the spoken ending in its status line.
 Shutdown discards an unfinished recording. Losing the controller (EOF or a
 signal) keeps its raw PCM in the recordings directory.
 """
@@ -68,8 +77,9 @@ def capture_options(provider):
 class Recording:
     """One capture and its credentials, scan, and post-completion cleanup."""
 
-    def __init__(self, args, provider, updates=None):
+    def __init__(self, args, provider, updates=None, voice=None):
         self.key = provider.preflight()
+        self.quiet = False  # Whether this take reports measured silence.
         options = capture_options(provider)
         self.timeout = options.timeout
         self.capture_warning = getattr(provider, "capture_warning", None)
@@ -102,7 +112,10 @@ class Recording:
                     self.untrimmed = str(error)
             begin = getattr(provider, "begin_capture", None)
             if begin is not None:
-                if updates and isinstance(provider, FollowingProvider):
+                if updates and voice is not None and isinstance(provider, FollowingProvider):
+                    self.quiet = provider.quiet_evidence() is True
+                    begin(self.capture.feed, updates=updates, voice=True, quiet=self.quiet, **voice)
+                elif updates and isinstance(provider, FollowingProvider):
                     begin(self.capture.feed, updates=updates)
                 else:
                     begin(self.capture.feed)
@@ -280,8 +293,15 @@ def serve(args, provider) -> int:
                         if recording is not None:
                             raise ValueError("Already recording")
                         updates = forward(command_id) if request.get("draft") is True else None
-                        recording = Recording(args, provider, updates)
-                        emit("recording", command_id)
+                        voice = None
+                        if request.get("voice") is True:
+                            hint = request.get("hint")
+                            voice = dict(preview=request.get("preview") is True,
+                                         hint=hint if isinstance(hint, str) and 0 < len(hint) <= 80 else None)
+                        recording = Recording(args, provider, updates, voice)
+                        emit("recording", command_id, **({} if voice is None else {
+                            "quiet": recording.quiet,
+                            "gated": bool(getattr(provider, "SPEECH_ONLY", False))}))
                     elif command == "stop":
                         if recording is None:
                             # A natural cap may finish while stop is queued on stdin.

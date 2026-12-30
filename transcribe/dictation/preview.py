@@ -27,6 +27,10 @@ class Preview:
         self.send({"v": 1, "seq": self.seq, "mono_ms": time.monotonic_ns() // 1_000_000,
                    "audio": self.audio, "cause": None, "event": {"type": kind, **fields}})
 
+    def instruct(self, words):
+        """Name the spoken ending of a voice take in the status line."""
+        self.event("notice", text="voice take", hint=words, problem=None)
+
     def update(self, entry):
         if self.done:
             raise ValueError("Update after Done")

@@ -19,14 +19,17 @@ from .compose import MissingSegments
 from ..retries import retry_paused
 
 
-def _check_cutter():
+def _cutter_has(feature):
     try:
         reply = subprocess.run([dictation.CUTTER, "--features"], input=b"", capture_output=True, timeout=2)
-        if reply.returncode == 0 and b"level-db" in reply.stdout.split():
-            return
+        return reply.returncode == 0 and feature in reply.stdout.split()
     except (OSError, subprocess.TimeoutExpired):
-        pass
-    raise RuntimeError("Level pauses need a matching gruve-segments. Rebuild hear/segments in release mode.")
+        return False
+
+
+def _check_cutter():
+    if not _cutter_has(b"level-db"):
+        raise RuntimeError("Level pauses need a matching gruve-segments. Rebuild hear/segments in release mode.")
 
 
 def _gaps(events, total):
@@ -82,6 +85,10 @@ class Segments(FollowingProvider):
         self.pause_clock = retry_paused if self.provider != "local" else None
         return job.preflight(self.provider, self.model, self.language)
 
+    def quiet_evidence(self):
+        # An older cutter would reject the option and lose the whole take.
+        return _cutter_has(b"quiet")
+
     async def recognize(self, session, emit):
         root = state_home() / "gruve" / "dictation"
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -102,7 +109,8 @@ class Segments(FollowingProvider):
 
         options = SimpleNamespace(provider=self.provider, model=self.model, language=self.language,
                                   soft=self.settings.soft, hard=self.settings.hard, pause_db=self.settings.pause_db,
-                                  wav=None, events=True,
+                                  wav=None, events=True, voice=getattr(session, "voice", None),
+                                  quiet=getattr(session, "quiet", False),
                                   feed=session.feed, ready=ready, warn=session.warn, aborted=session.aborted)
         with tempfile.TemporaryDirectory(dir=root, ignore_cleanup_errors=True) as directory:
             async with dictation.Workers(options) as workers:

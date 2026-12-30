@@ -16,6 +16,9 @@ const LEAD: usize = 20; // 320 ms including the first positive frame
 const OVERLAP: usize = 150; // 2.4 s
 const PAUSE: u64 = 8 * FRAME;
 const REST: u64 = 20 * FRAME;
+const QUIET_STEP: u64 = 12 * FRAME; // 192 ms, so the eighth report is 1536 ms
+const QUIET_OFTEN: u64 = 2 * RATE;
+const QUIET_SELDOM: u64 = RATE;
 
 struct Limits {
     soft: u64,
@@ -70,6 +73,32 @@ impl Recording {
     }
 }
 
+/// Measured silence for a spoken stop, in samples since the last positive
+/// frame. It counts only frames read here. Audio that a capture gate
+/// withheld, or that has not arrived yet, never adds to it.
+#[derive(Default)]
+struct Quiet {
+    told: Option<u64>,
+}
+
+impl Quiet {
+    /// Milliseconds to report after this frame, if any. A positive frame
+    /// reports zero once, even an isolated one that opens no recording.
+    fn after(&mut self, speech: bool, quiet: u64) -> Option<u64> {
+        let due = match self.told {
+            _ if speech => 0,
+            None | Some(0) => QUIET_STEP,
+            Some(told) if told < QUIET_OFTEN => told + QUIET_STEP,
+            Some(told) => told + QUIET_SELDOM,
+        };
+        if quiet < due || (speech && self.told == Some(0)) {
+            return None;
+        }
+        self.told = Some(quiet);
+        Some(quiet * 1000 / RATE)
+    }
+}
+
 fn update(id: u64, from: u64, to: u64, state: SegmentState) -> Result<()> {
     let event = DictationEvent::Segment {
         id: SegId(id),
@@ -87,6 +116,7 @@ fn record(
     mut input: impl Read,
     mut detector: impl VoiceDetector,
     limits: Limits,
+    mut report: Option<Quiet>,
 ) -> Result<()> {
     let mut history = VecDeque::<[i16; FRAME_SIZE]>::with_capacity(OVERLAP);
     let mut active: Option<Recording> = None;
@@ -126,6 +156,12 @@ fn record(
         to += count as u64 / 2;
         if speech {
             voiced = to;
+        }
+        // Before the segment update, so a listener drops its candidate first.
+        if count > 0
+            && let Some(ms) = report.as_mut().and_then(|it| it.after(speech, to - voiced))
+        {
+            writeln!(io::stdout().lock(), r#"{{"type":"quiet","ms":{ms}}}"#)?;
         }
         if history.len() == OVERLAP {
             history.pop_front();
@@ -217,23 +253,27 @@ fn detect(
 }
 
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let first = args.next().ok_or("missing soft limit")?;
-    if first == "--features" {
-        println!("detect-v1 level-db");
-        return Ok(());
+    let mut args = std::env::args().skip(1).peekable();
+    match args.peek().map(String::as_str) {
+        Some("--features") => {
+            println!("detect-v1 level-db quiet");
+            return Ok(());
+        }
+        Some("--detect-v1") => {
+            return detect(io::stdin().lock(), io::stdout().lock(), Earshot::default());
+        }
+        _ => {}
     }
-    if first == "--detect-v1" {
-        return detect(io::stdin().lock(), io::stdout().lock(), Earshot::default());
-    }
-    let (db, soft) = if first == "--level-db" {
-        let level = args.next().ok_or("missing level")?.parse()?;
-        (
-            Some(level),
-            args.next().ok_or("missing soft limit")?.parse()?,
-        )
-    } else {
-        (None, first.parse()?)
+    let (mut report, mut db) = (None, None);
+    let soft = loop {
+        let word = args.next().ok_or("missing soft limit")?;
+        match word.as_str() {
+            "--quiet" if report.is_none() => report = Some(Quiet::default()),
+            "--level-db" if db.is_none() => {
+                db = Some(args.next().ok_or("missing level")?.parse()?);
+            }
+            _ => break word.parse()?,
+        }
     };
     let hard = args.next().ok_or("missing hard limit")?.parse()?;
     if args.next().is_some() {
@@ -243,8 +283,8 @@ fn main() -> Result<()> {
     let dir = Path::new(".");
     let input = io::stdin().lock();
     match db {
-        None => record(dir, input, Earshot::default(), limits),
-        Some(db) => record(dir, input, Level::new(db)?, limits),
+        None => record(dir, input, Earshot::default(), limits, report),
+        Some(db) => record(dir, input, Level::new(db)?, limits, report),
     }
 }
 
@@ -297,7 +337,7 @@ mod tests {
             .iter()
             .flat_map(|x| x.to_le_bytes())
             .collect::<Vec<_>>();
-        record(&dir, bytes.as_slice(), Scripted, limits)?;
+        record(&dir, bytes.as_slice(), Scripted, limits, None)?;
         let read = |id| -> Result<Vec<i16>> {
             Ok(hound::WavReader::open(dir.join(format!("{id}.wav")))?
                 .into_samples()
@@ -316,6 +356,40 @@ mod tests {
         }
         std::fs::remove_dir(dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn quiet_counts_frames_from_the_last_positive_one_and_restarts_on_any() {
+        let mut quiet = Quiet::default();
+        let mut silence = 0u64;
+        let mut hear = |speech: bool, frames: u64| {
+            let mut told = Vec::<u64>::new();
+            for _ in 0..frames {
+                silence = if speech { 0 } else { silence + FRAME };
+                told.extend(quiet.after(speech, silence));
+            }
+            told
+        };
+        // Continuous speech reports its onset once.
+        assert_eq!(hear(true, 40), [0]);
+        // The first report at or beyond 1500 ms is the eighth.
+        assert_eq!(hear(false, 95), [192, 384, 576, 768, 960, 1152, 1344]);
+        assert_eq!(hear(false, 1), [1536]);
+        // A single positive frame withdraws it, and counting starts over.
+        assert_eq!(hear(true, 1), [0]);
+        assert!(hear(false, 11).is_empty());
+        assert_eq!(hear(false, 1), [192]);
+        // Past two seconds one report a second shows the stream is alive.
+        let later = hear(false, 500);
+        assert_eq!(later[..7], [384, 576, 768, 960, 1152, 1344, 1536]);
+        assert_eq!(
+            later[7..],
+            [1728, 1920, 2112, 3120, 4128, 5136, 6144, 7152, 8160]
+        );
+        // Silence from the very start is reported too, and never as zero.
+        let mut fresh = Quiet::default();
+        assert_eq!(fresh.after(false, QUIET_STEP - FRAME), None);
+        assert_eq!(fresh.after(false, QUIET_STEP), Some(192));
     }
 
     #[test]
