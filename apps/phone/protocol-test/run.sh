@@ -15,7 +15,7 @@ kotlinc -nowarn -d "$out/test.jar" -include-runtime \
 	"$src/Slot.kt" "$src/PhoneAction.kt" "$src/ModifierLatch.kt" "$src/KeyRepeat.kt" \
 	"$src/MotionBuffer.kt" "$src/InputPlan.kt" RemoteLogicTest.kt \
 	"$src/UiChoices.kt" "$src/ui/ScreenState.kt" "$src/ui/Arrangement.kt" "$src/ui/LabelFit.kt" ScreenLogicTest.kt \
-	"$src/ui/PadGestures.kt" PadGesturesTest.kt \
+	"$src/ui/PadGestures.kt" "$src/ui/PadEditor.kt" PadGesturesTest.kt \
 	ClipboardFrameTest.kt PortalProtocolTest.kt SecureTransportTest.kt InputConnectionTest.kt
 java -cp "$out/test.jar" ClipboardFrameTestKt ../../../link/testdata/clipboard-vectors.txt
 java -cp "$out/test.jar" PortalProtocolTestKt ../../../link/testdata/portal-vectors.txt
