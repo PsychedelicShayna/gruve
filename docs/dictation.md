@@ -54,9 +54,33 @@ gruve cancel             # listener engines only: end at once, deliver nothing
 gruve shutdown
 ```
 
-Only start/toggle activate recording. `engine parakeet` (Parakeet) buffers phrases until a clean stop. `engine parakeet-classic` (Parakeet phrases) sends each phrase immediately. Both use the listener in `hear/listener/`, with the same tuning unless overridden. `connected` means the speech socket connected, not microphone readiness. Stop lets the listener transcribe everything it has recorded before draining delivery, however slow the machine is, as long as it keeps working. It is ended after 15 seconds without a new line or any processor time, or after 10 minutes; the status then says that the end may be missing. It keeps no recording. `cancel` ends it at once, also during that wait: nothing more is delivered, and if history is enabled, text it had already sent stays in `last-transcript.txt`. On failure, validated buffered text is saved instead of automatically pasted.
+Recording begins on a start, toggle or authorized voice start. `engine parakeet` buffers phrases until a clean stop. `engine parakeet-classic` sends each phrase immediately. Both use the listener in `hear/listener/`. A `connected` status only confirms the speech socket. The listener drains speech after Stop. If it receives neither a line nor processor time for 15 seconds, or if ten minutes pass, it reports that the end may be missing. This listener keeps no recording. The `cancel` command ends it immediately. With history enabled, previously received text stays in `last-transcript.txt`. On failure, validated buffered text is saved for recovery.
 
 ### Voice controls
+
+With a matching Number One listener, the optional `[hands_free]` table in the
+voice profile can assign a separate phrase to ordinary dictation. The example
+below assumes Segmented recognition and the built-in X11 clipboard method.
+
+1. Focus your text box. Say **Command Home** on its own and wait for the recording cue.
+2. Dictate as usual. Assistant names are paused during recording. The selected
+   post-processor handles the text.
+3. Say **over** for paste or **submit over** for paste followed by Enter. Pause for
+   at least 1½ seconds. Say the ending on its own for the clearest signal. New
+   speech reopens the recording and unfinished recognition holds the stop.
+4. To keep a take without pasting, pause and say **Discard dictation. Confirm discard.**
+   Check History or, with history disabled, the temporary unsent results.
+
+Voice submission must be enabled in the listener. A sign-off is recognized only
+in the original words. Ambiguous endings can be checked by Luna Decisions on
+the OpenAI API when contextual replies are on. The editor and post-processor
+cannot turn an ordinary paste into Enter. A missing delivery receipt, failed
+cleanup or changed focus withholds Enter. X11 identifies the app and focused
+window, but it cannot identify every logical field inside one window. Keep the
+same editor focused. Enter can run a command or send a message.
+
+Voice starts require the matching `gruve-segments` and `gruve-paste` binaries.
+The normal start and toggle commands keep the original keyboard behavior.
 
 Open **Voice controls** with `gruve menu`. Type to search, use the arrow keys and Enter to choose, and press Alt+Left to go back. Ctrl+K focuses search in the current Studio view or returns to the launcher search. In a Vim editor, Escape returns to normal mode. The native menu uses PySide6. Use `--classic` after `menu`, `configure` or `filters` to open the older rofi interface directly, including on systems without Qt.
 
