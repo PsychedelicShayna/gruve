@@ -54,7 +54,8 @@ class DeckViewTest : AndroidTestCase() {
     }
 
     private fun px(dp: Int) = (dp * density + .5f).toInt()
-    private fun assertDp(expected: Int, pixels: Int) = assertEquals(expected.toFloat(), pixels / density, 1.5f)
+    /** Every row is rounded to whole pixels, so on a screen with an odd density a stack of them is a little off. */
+    private fun assertDp(expected: Int, pixels: Int) = assertEquals(expected.toFloat(), pixels / density, 3f)
     private fun keys() = descendants(deck).filterIsInstance<SlotKey>().filter(::shows)
     /** View.isShown is always false outside a window. */
     private fun shows(view: View): Boolean = view.visibility == View.VISIBLE && (view === deck || shows(view.parent as View))

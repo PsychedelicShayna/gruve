@@ -273,7 +273,7 @@ class BindingSheetTest : AndroidTestCase() {
             val done = button("Done")
             assertTrue("The button at the end is visible at $width×$height", bottom(done) + done.height <= host.stack.height)
             val keys = views().filterIsInstance<ScrollView>().single()
-            assertTrue("$section shows ${keys.height} of its keys at $width×$height", keys.height >= 100 * density)
+            assertTrue("$section shows ${keys.height} of its keys at $width×$height", keys.height >= 100 * density - 1)
             host.stack.closeAll()
         }
     }

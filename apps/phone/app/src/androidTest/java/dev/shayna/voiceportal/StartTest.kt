@@ -1,10 +1,10 @@
 package dev.shayna.voiceportal
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
@@ -49,7 +49,10 @@ class StartTest : InstrumentationTestCase() {
 
     private fun start(saved: Bundle? = null): MainActivity {
         val intent = Intent(Intent.ACTION_MAIN).setClassName(instrumentation.targetContext, MainActivity::class.java.name)
-        val app = instrumentation.newActivity(MainActivity::class.java, context, null, null, intent, ActivityInfo(), "", null, null, null)
+        // The real entry of the manifest. Android reads the icon and the theme from it while the window is made.
+        val real = instrumentation.targetContext
+        val info = real.packageManager.getActivityInfo(ComponentName(real, MainActivity::class.java), 0)
+        val app = instrumentation.newActivity(MainActivity::class.java, context, null, null, intent, info, "", null, null, null)
         instrumentation.callActivityOnCreate(app, saved)
         return app as MainActivity
     }
