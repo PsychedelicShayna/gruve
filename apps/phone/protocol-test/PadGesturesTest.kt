@@ -1,4 +1,7 @@
 import dev.shayna.voiceportal.TapMode
+import dev.shayna.voiceportal.ui.PadBox
+import dev.shayna.voiceportal.ui.PadEdit
+import dev.shayna.voiceportal.ui.PadEditor
 import dev.shayna.voiceportal.ui.PadEvent
 import dev.shayna.voiceportal.ui.PadEvent.Click
 import dev.shayna.voiceportal.ui.PadEvent.Down
@@ -14,6 +17,7 @@ import dev.shayna.voiceportal.ui.PadEvent.Release
 import dev.shayna.voiceportal.ui.PadEvent.Scroll
 import dev.shayna.voiceportal.ui.PadEvent.Up
 import dev.shayna.voiceportal.ui.PadGestures
+import dev.shayna.voiceportal.ui.PadGrid
 import dev.shayna.voiceportal.ui.PadTarget
 import dev.shayna.voiceportal.ui.PadTouch
 import dev.shayna.voiceportal.ui.pointerGain
@@ -306,7 +310,158 @@ private fun withoutComputer() {
     same(listOf(Press(1), Release(1), NotLinked), pad.down(0, 30f, 30f).move(40f, 40f).up().said())
 }
 
+// ------------------------------------------------------------------ edit mode
+
+private const val WIDTH = 400
+private const val HEIGHT = 800
+
+/** The layout as the real edit session would keep it. Pixels, with a density of 1. */
+private class Edit(vararg boxes: PadBox) {
+    var boxes = boxes.toList()
+    var selected: Long? = null
+    val editor = PadEditor(1f, 500)
+    val said = ArrayList<PadEdit>()
+    private var now = 0L
+    private var x = 0f
+    private var y = 0f
+
+    private fun take(events: List<PadEdit>) = events.forEach { event ->
+        said += event
+        when (event) {
+            is PadEdit.Select -> selected = event.id
+            is PadEdit.Place -> boxes = boxes.map { if (it.id == event.box.id) event.box else it }
+            is PadEdit.Create -> { boxes += event.box.copy(id = 99); selected = 99 }
+            PadEdit.Void -> selected = null
+            is PadEdit.Bind -> Unit
+        }
+    }
+
+    fun down(x: Float, y: Float) = apply { this.x = x; this.y = y; take(editor.down(PadTouch(0, x, y), now, boxes, selected, WIDTH, HEIGHT)) }
+    fun move(dx: Float, dy: Float) = apply { x += dx; y += dy; now += 16; take(editor.move(PadTouch(0, x, y), now)) }
+    fun rest(ms: Int) = apply { now += ms; take(editor.tick(now)) }
+    fun up() = apply { take(editor.up(PadTouch(0, x, y), now)) }
+    fun tap(x: Float, y: Float) = down(x, y).rest(60).up()
+    fun box(id: Long) = boxes.first { it.id == id }
+}
+
+private fun selecting() {
+    val low = PadBox(1, .25f, .25f, .25f, .25f)
+    val edit = Edit(low, PadBox(2, .25f, .25f, .25f, .25f), PadBox(3, .375f, .25f, .25f, .25f), PadBox(4, .75f, .75f, .125f, .125f))
+    // All three lie here. Taps go from the front to the back, and then start again.
+    same(listOf<Long?>(3, 2, 1, 3), List(4) { edit.tap(175f, 250f).selected })
+    // Only two lie here, and the selected one is not one of them.
+    same(listOf<Long?>(2, 1, 2), List(3) { edit.tap(120f, 250f).selected })
+    // A button alone stays selected.
+    same(listOf<Long?>(4, 4), List(2) { edit.tap(320f, 640f).selected })
+    check(edit.said.none { it is PadEdit.Place })
+
+    // The covered one can be dragged from under the others.
+    edit.selected = 1
+    edit.down(175f, 250f).move(0f, 200f).up()
+    same(1L, edit.selected)
+    same(low.copy(y = .5f), edit.box(1))
+}
+
+private fun moving() {
+    val edit = Edit(PadBox(1, .025f, .055f, .19f, .15f), PadBox(2, .5f, .5f, .25f, .125f))
+    // At once, and selected by the same touch. Nothing changes before the lift.
+    edit.down(250f, 440f).move(13f, 0f)
+    same(2L, edit.selected)
+    same(.5f + 1 / 32f, edit.editor.moving!!.x)
+    same(.5f, edit.box(2).x)
+    edit.move(40f, 50f).up()
+    same(null, edit.editor.moving)
+    same(PadBox(2, .625f, .5625f, .25f, .125f), edit.box(2))
+    same(listOf(PadEdit.Select(2), PadEdit.Place(edit.box(2))), edit.said.toList())
+    // Every place it can get is on the grid, or at the far edge.
+    for (dx in -300..300 step 7) {
+        val x = Edit(PadBox(1, .025f, .055f, .19f, .15f)).down(20f, 60f).move(dx.toFloat(), 30f).up().box(1).x
+        check(x * 32 == (x * 32).toInt().toFloat() || x == 1 - .19f) { "$x" }
+        check(x in 0f..(1 - .19f))
+    }
+    // An unsteady tap is no move, and coming back to the start is none either.
+    edit.said.clear()
+    edit.down(260f, 460f).move(5f, 5f).up().down(260f, 460f).move(60f, 0f).move(-60f, 0f).up()
+    same(emptyList<PadEdit>(), edit.said.toList())
+    // Interrupted: everything stays.
+    edit.down(260f, 460f).move(60f, 0f)
+    edit.editor.cancel()
+    edit.up()
+    same(emptyList<PadEdit>(), edit.said.toList())
+    // Another finger does not count.
+    edit.down(260f, 460f)
+    same(emptyList(), edit.editor.move(PadTouch(1, 0f, 0f), 10) + edit.editor.up(PadTouch(1, 0f, 0f), 10))
+    same(null, edit.editor.moving)
+}
+
+private fun resizing() {
+    val edit = Edit(PadBox(1, .25f, .25f, .25f, .25f), PadBox(2, .025f, .5f, .19f, .125f)).apply { selected = 1 }
+    val (x, y) = PadEditor.handle(200f, 400f, WIDTH, HEIGHT, 1f)
+    // The handle reaches out of the button, so that it is not under the finger that looks for it.
+    edit.down(x + 12, y + 12).move(50f, 50f).up()
+    same(PadBox(1, .25f, .25f, .375f, .3125f), edit.box(1))
+    same(1, edit.said.size)
+    // 44 dp are .11 of the width, and the next line behind that is 4 of 32.
+    edit.down(248f, 448f).move(-400f, -400f).up()
+    same(PadBox(1, .25f, .25f, .125f, .0625f), edit.box(1))
+    check(edit.box(1).width * WIDTH >= 44 && edit.box(1).height * HEIGHT >= 44)
+    // The far edges are the end.
+    edit.down(148f, 248f).move(900f, 900f).up()
+    same(1f to 1f, edit.box(1).let { it.right to it.bottom })
+    // The edge snaps, also when the button does not begin on a line.
+    edit.selected = 2
+    edit.down(84f, 498f).move(26f, 0f).up()
+    near(.28125f, edit.box(2).right)
+    same(.125f, edit.box(2).height)
+    // Without a selection the corner is a part of the button like any other.
+    edit.selected = null
+    edit.down(110f, 495f).move(0f, 100f).up()
+    same(.625f, edit.box(2).y)
+    // At the edges of the trackpad the handle can still be seen and hit.
+    same(389f to 789f, PadEditor.handle(400f, 800f, WIDTH, HEIGHT, 1f))
+
+    // On a trackpad that is too low for 44 dp the button is not made larger behind the user's back.
+    val low = PadEditor(1f, 500)
+    low.down(PadTouch(0, 198f, 48f), 0, listOf(PadBox(1, .25f, .25f, .25f, .25f)), 1, WIDTH, 100)
+    low.move(PadTouch(0, 250f, 48f), 10)
+    same(PadBox(1, .25f, .25f, .375f, .25f), low.moving)
+}
+
+private fun holding() {
+    val edit = Edit(PadBox(1, .25f, .25f, .25f, .25f))
+    edit.down(150f, 250f).rest(499)
+    same(listOf<PadEdit>(PadEdit.Select(1)), edit.said.toList())
+    edit.rest(1)
+    same(PadEdit.Bind(1), edit.said.last())
+    // The finger is still there. It must not drag what it just opened.
+    edit.move(100f, 100f).up()
+    same(2, edit.said.size)
+    // Dragging and stopping is not holding.
+    edit.down(150f, 250f).move(40f, 0f).rest(2_000).up()
+    check(edit.said.last() is PadEdit.Place)
+
+    // A new button has its middle under the finger, on the grid.
+    edit.said.clear()
+    edit.down(300f, 600f).rest(500).up()
+    val new = edit.box(99)
+    same(listOf<PadEdit>(PadEdit.Create(new.copy(id = 0))), edit.said.toList())
+    check(abs((new.x + new.right) / 2 * WIDTH - 300) <= WIDTH / 64f && abs((new.y + new.bottom) / 2 * HEIGHT - 600) <= HEIGHT / 64f) { "$new" }
+    same(new.x, PadGrid.snap(new.x)); same(new.y, PadGrid.snap(new.y))
+    check(new.width * WIDTH >= 44 && new.height * HEIGHT >= 44)
+    // In a corner it is moved in, and on a low trackpad it is high enough to be hit.
+    Edit().down(399f, 799f).rest(500).box(99).let { same(1f to 1f, it.right to it.bottom) }
+    val low = PadEditor(1f, 500)
+    low.down(PadTouch(0, 200f, 100f), 0, emptyList(), null, WIDTH, 200)
+    check((low.tick(500).single() as PadEdit.Create).box.let { it.height * 200 >= 44 && it.bottom <= 1 })
+
+    // Emptiness: first it deselects, then there is nothing left to do but leave.
+    same(listOf<PadEdit>(PadEdit.Void), edit.apply { said.clear() }.tap(20f, 780f).said.toList())
+    same(null, edit.selected)
+    same(emptyList<PadEdit>(), edit.apply { said.clear() }.down(20f, 780f).move(60f, 0f).up().said.toList())
+}
+
 fun main() {
     taps(); grab(); tapThenDrag(); pointer(); scrolling(); strip(); buttons(); manyFingers(); withoutComputer()
-    println("trackpad gestures: ok")
+    selecting(); moving(); resizing(); holding()
+    println("trackpad gestures and arranging buttons: ok")
 }
