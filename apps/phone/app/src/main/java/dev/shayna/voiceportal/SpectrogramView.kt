@@ -50,8 +50,8 @@ class SpectrogramView(context: Context) : View(context) {
     private val to = RectF()
 
     init {
-        background = Theme.surface(context, Theme.PAD, Theme.PANEL_LINE, RADIUS)
-        foreground = Theme.surface(context, 0, Theme.PANEL_LINE, RADIUS)
+        background = Theme.surface(context, Theme.PAD, Theme.PANEL_LINE, Theme.RADIUS_KEY)
+        foreground = Theme.surface(context, 0, Theme.PANEL_LINE, Theme.RADIUS_KEY)
         clipToOutline = true
     }
 
@@ -80,7 +80,7 @@ class SpectrogramView(context: Context) : View(context) {
         if (source != null) {
             val half = paint.fontSpacing / 2
             to.set(left - dp(3f), middle - half, left + paint.measureText(text) + dp(3f), middle + half)
-            canvas.drawRoundRect(to, dp(3f), dp(3f), plate)
+            canvas.drawRoundRect(to, dp(Theme.RADIUS_SMALL), dp(Theme.RADIUS_SMALL), plate)
         }
         canvas.drawMiddle(text, left, middle, paint)
     }
@@ -114,7 +114,6 @@ class SpectrogramView(context: Context) : View(context) {
     }
 
     private companion object {
-        const val RADIUS = 8f
         const val FRAME_MS = 50L
         val FREQUENCIES = listOf(100.0 to "100 Hz", 1_000.0 to "1 kHz", 10_000.0 to "10 kHz")
     }

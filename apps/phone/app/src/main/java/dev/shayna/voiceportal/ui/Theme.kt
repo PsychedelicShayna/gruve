@@ -69,6 +69,8 @@ object Theme {
     const val UNLIT = 0xFF4A5A70.toInt()
 
     // Radii.
+    /** For labels inside a picture. A thin bar becomes round with it. */
+    const val RADIUS_SMALL = 3f
     const val RADIUS_KEY = 10f
     const val RADIUS_PAD = 12f
     const val RADIUS_DECK = 16f

@@ -61,7 +61,7 @@ internal class DeckGrabber(context: Context, private val moves: Moves) : View(co
         val middle = width / 2f
         if (pullable) {
             paint.color = Theme.UNLIT
-            canvas.drawRoundRect(middle - dp(21f), dp(8f), middle + dp(21f), dp(12.5f), dp(2.25f), dp(2.25f), paint)
+            canvas.drawRoundRect(middle - dp(21f), dp(8f), middle + dp(21f), dp(12.5f), dp(Theme.RADIUS_SMALL), dp(Theme.RADIUS_SMALL), paint)
         }
         label.color = if (titleOpens) Theme.INK else Theme.MUTED
         val end = width - dp(14f)
