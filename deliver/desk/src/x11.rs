@@ -125,7 +125,7 @@ impl Desk for X11Desk {
             self.root,
             &self.atoms,
             self.unseen,
-            aim,
+            (aim.window, aim.process),
             stop,
         )?;
         let shots = series.perform_all(&plan)?;

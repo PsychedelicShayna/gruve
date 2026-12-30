@@ -2,19 +2,35 @@
 use std::io::{self, Read};
 use std::process::ExitCode;
 
-fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    let Some(window) = args.next().and_then(|id| id.parse().ok()) else {
-        return ExitCode::FAILURE;
+use gruve_desk::paste;
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let (window, method, voice) = match args.as_slice() {
+        [flag, window] if flag == "--pin" => {
+            println!("{}", paste::pin_voice_target(window.parse()?)?);
+            return Ok(());
+        }
+        [window, method] => (window, method, None),
+        [flag, window, method, pin] if flag == "--voice" || flag == "--submit" => {
+            (window, method, Some((pin, flag == "--submit")))
+        }
+        _ => return Err("invalid arguments".into()),
     };
-    let Some(method) = args.next() else {
-        return ExitCode::FAILURE;
-    };
+    let window = window.parse()?;
     let mut text = Vec::new();
-    if io::stdin().read_to_end(&mut text).is_err() || text.is_empty() {
-        return ExitCode::FAILURE;
+    io::stdin().read_to_end(&mut text)?;
+    if text.is_empty() {
+        return Err("empty text".into());
     }
-    match gruve_desk::paste::serve(window, &method, &text) {
+    match voice {
+        Some((pin, submit)) => paste::serve_voice(window, method, &text, pin, submit),
+        None => paste::serve(window, method, &text),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }

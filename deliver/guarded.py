@@ -27,6 +27,40 @@ def builtin(path):
     return path.read_bytes() in (expected.encode(), expected.replace("GRUVE", "bnuuy-stt").encode())
 
 
+def paste_helper():
+    path = Path(__file__).resolve().parent / "desk/target/release/gruve-paste"
+    if not path.is_file():
+        path = installed("gruve-paste", "gruve-paste")
+    if not path.is_file():
+        raise RuntimeError("Build gruve-paste in deliver/desk for X11. Recover the text from Voice Controls.")
+    refuse_in_test(str(path))
+    return str(path)
+
+
+def _check_voice_target(target):
+    if (not os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+            or not isinstance(target, str) or not target.isascii() or not target.isdecimal()
+            or len(target) > 10 or target.startswith("0") or int(target) > 0xffffffff):
+        raise RuntimeError("Voice delivery requires a verified X11 window.")
+
+
+def _check_pin(target, pin):
+    if (not isinstance(pin, str) or not pin.startswith(f"v1/{target}/")
+            or len(pin) > 256 or not pin.isprintable()):
+        raise RuntimeError("Missing or invalid voice target receipt.")
+
+
+async def pin_voice_target(target: str) -> str:
+    """Capture the active window, X server process IDs and keyboard focus at voice start."""
+    _check_voice_target(target)
+    try:
+        pin = (await run([paste_helper(), "--pin", target], "", timeout=2, private=True)).strip()
+    except (OSError, UnicodeError, RuntimeError):
+        raise RuntimeError("Could not verify the original window for voice dictation.") from None
+    _check_pin(target, pin)
+    return pin
+
+
 async def end(proc):
     if proc is not None and proc.returncode is None:
         with contextlib.suppress(ProcessLookupError):
@@ -42,6 +76,27 @@ class Destination:
     async def close(self):
         await end(self.owner)
         self.owner = None
+
+    async def send_voice(self, method, text, target, pin, *, submit: bool) -> bool:
+        """Return False only for a confirmed paste whose Enter was withheld."""
+        _check_voice_target(target)
+        _check_pin(target, pin)
+        if type(submit) is not bool or not isinstance(text, str) or not text.strip() or "\0" in text:
+            raise RuntimeError("Invalid voice delivery request.")
+        try:
+            supported = method.name in ("ctrl-v", "ctrl-shift-v") and builtin(method)
+        except OSError:
+            supported = False
+        if not supported:
+            raise RuntimeError("Voice delivery requires a stock X11 clipboard input method.")
+        if target in self.unconfirmed:
+            raise RuntimeError("An earlier paste is unconfirmed. Check the destination before recovering this result.")
+        flag = "--submit" if submit else "--voice"
+        receipts = {b"submitted\n": True, b"withheld\n": False} if submit else {b"pasted\n": True}
+        try:
+            return await self._paste(target, text.rstrip("\n") + " ", [flag, target, method.name, pin], receipts)
+        except OSError:
+            raise RuntimeError("Could not start the X11 voice paste helper.") from None
 
     async def send(self, method, text, target):
         if target is None or not builtin(method):
@@ -60,14 +115,11 @@ class Destination:
                     await run(["xdotool", "type", "--window", target, "--clearmodifiers", "--file", "-"],
                               payload[offset:offset+24], timeout=5, private=True)
             return
-        path = Path(__file__).resolve().parent / "desk/target/release/gruve-paste"
-        if not path.is_file():
-            path = installed("gruve-paste", "gruve-paste")
-        if not path.is_file():
-            raise RuntimeError("Build gruve-paste in deliver/desk for X11. Recover the text from Voice Controls.")
-        refuse_in_test(str(path))
+        await self._paste(target, payload, [target, method.name], {b"received\n": True})
+
+    async def _paste(self, target, payload, args, receipts):
         proc = remember(await asyncio.create_subprocess_exec(
-            str(path), target, method.name, stdin=asyncio.subprocess.PIPE,
+            paste_helper(), *args, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True))
         try:
@@ -75,8 +127,7 @@ class Destination:
                 proc.stdin.write(payload.encode())
                 await proc.stdin.drain()
                 proc.stdin.close()
-                if await proc.stdout.readline() != b"received\n":
-                    raise RuntimeError("The target did not request the clipboard")
+                result = receipts[await proc.stdout.readline()]
         except BaseException as exc:
             self.unconfirmed.add(target)
             await end(proc)
@@ -86,3 +137,4 @@ class Destination:
         # The old owner exits on SelectionClear. The new one continues
         # serving the clipboard until someone else replaces it.
         self.owner = proc
+        return result

@@ -16,6 +16,9 @@ use x11rb::{CURRENT_TIME, NONE};
 
 use crate::{aim, x11};
 
+mod voice;
+pub use voice::{pin_voice_target, serve_voice};
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 x11rb::atom_manager! {
@@ -41,6 +44,131 @@ fn notify(c: &RustConnection, r: &SelectionRequestEvent, property: Atom) -> Resu
     Ok(())
 }
 
+struct Clipboard<'a> {
+    c: RustConnection,
+    root: u32,
+    wm: aim::Atoms,
+    atoms: ClipAtoms,
+    window: u32,
+    pid: u32,
+    owner: u32,
+    text: &'a [u8],
+}
+
+impl<'a> Clipboard<'a> {
+    fn new(window: u32, text: &'a [u8]) -> Result<Self> {
+        let (c, screen) = x11rb::connect(None)?;
+        let root = c.setup().roots[screen].root;
+        let wm = aim::Atoms::new(&c)?.reply()?;
+        let atoms = ClipAtoms::new(&c)?.reply()?;
+        if window == NONE
+            || aim::find_window_in_front(&c, root, &wm)? != Some(window)
+            || text.len() + 64 > c.maximum_request_bytes()
+        {
+            return Err("paste target or size changed".into());
+        }
+        let pid = aim::find_process(&c, window)?.ok_or("missing target process")?;
+        let owner = x11::create_unseen_window(&c, root)?;
+        Ok(Self {
+            c,
+            root,
+            wm,
+            atoms,
+            window,
+            pid,
+            owner,
+            text,
+        })
+    }
+
+    fn active(&self) -> Result<bool> {
+        Ok(aim::find_window_in_front(&self.c, self.root, &self.wm)? == Some(self.window))
+    }
+
+    fn claim(&self) -> Result<()> {
+        self.c
+            .set_selection_owner(self.owner, self.atoms.CLIPBOARD, CURRENT_TIME)?
+            .check()?;
+        if !self.owns(&self.c)? || !self.active()? {
+            return Err("lost the clipboard or window".into());
+        }
+        Ok(())
+    }
+
+    fn owns(&self, c: &RustConnection) -> Result<bool> {
+        Ok(c.get_selection_owner(self.atoms.CLIPBOARD)?.reply()?.owner == self.owner)
+    }
+
+    fn requested(&self, r: &SelectionRequestEvent) -> bool {
+        r.selection == self.atoms.CLIPBOARD && r.owner == self.owner
+    }
+
+    fn formats(&self) -> [Atom; 4] {
+        let a = &self.atoms;
+        [a.UTF8_STRING, a.TEXT_UTF8, a.TEXT_PLAIN, a.TEXT]
+    }
+
+    /// Only a successful text transfer returns a property. TARGETS and
+    /// unsupported formats say nothing about a paste.
+    fn transfer(&self, r: &SelectionRequestEvent, allow_text: bool) -> Result<Option<Atom>> {
+        let property = if r.property == NONE {
+            r.target
+        } else {
+            r.property
+        };
+        if r.target == self.atoms.TARGETS {
+            let mut targets = self.formats().to_vec();
+            targets.push(self.atoms.TARGETS);
+            self.c
+                .change_property32(
+                    PropMode::REPLACE,
+                    r.requestor,
+                    property,
+                    AtomEnum::ATOM,
+                    &targets,
+                )?
+                .check()?;
+            notify(&self.c, r, property)?;
+        } else if allow_text && self.formats().contains(&r.target) {
+            let kind = if r.target == self.atoms.TEXT {
+                self.atoms.UTF8_STRING
+            } else {
+                r.target
+            };
+            self.c
+                .change_property8(PropMode::REPLACE, r.requestor, property, kind, self.text)?
+                .check()?;
+            notify(&self.c, r, property)?;
+            return Ok(Some(property));
+        } else {
+            notify(&self.c, r, NONE)?;
+        }
+        Ok(None)
+    }
+
+    // A clipboard manager can destroy a request window at any time. A
+    // failed request never proves transfer and must not cost us ownership.
+    fn serve(&self, mut delivered: bool) -> Result<()> {
+        loop {
+            match self.c.wait_for_event()? {
+                Event::SelectionClear(_) => return Ok(()),
+                Event::SelectionRequest(r) if self.requested(&r) => {
+                    let allow = delivered
+                        || (aim::find_process(&self.c, r.requestor).ok().flatten()
+                            == Some(self.pid)
+                            && self.active()?);
+                    if self.transfer(&r, allow).ok().flatten().is_some() && !delivered {
+                        delivered = true;
+                        writeln!(io::stdout(), "received")?;
+                        io::stdout().flush()?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Keep serving the selection until it is replaced. The calling controller
 /// bounds the wait for the first receipt and owns the helper's lifetime.
 pub fn serve(window: u32, method: &str, text: &[u8]) -> Result<()> {
@@ -49,31 +177,8 @@ pub fn serve(window: u32, method: &str, text: &[u8]) -> Result<()> {
         "ctrl-shift-v" => "ctrl+shift+v",
         _ => return Err("unknown input method".into()),
     };
-    let (c, screen) = x11rb::connect(None)?;
-    let root = c.setup().roots[screen].root;
-    let wm = aim::Atoms::new(&c)?.reply()?;
-    let atoms = ClipAtoms::new(&c)?.reply()?;
-    let active = || {
-        Ok::<_, Box<dyn std::error::Error>>(
-            aim::find_window_in_front(&c, root, &wm)? == Some(window),
-        )
-    };
-    if window == NONE || !active()? || text.len() + 64 > c.maximum_request_bytes() {
-        return Err("paste target or size changed".into());
-    }
-    let pid = aim::find_process(&c, window)?.ok_or("missing target process")?;
-    let owner = x11::create_unseen_window(&c, root)?;
-    let formats = [
-        atoms.UTF8_STRING,
-        atoms.TEXT_UTF8,
-        atoms.TEXT_PLAIN,
-        atoms.TEXT,
-    ];
-    c.set_selection_owner(owner, atoms.CLIPBOARD, CURRENT_TIME)?
-        .check()?;
-    if c.get_selection_owner(atoms.CLIPBOARD)?.reply()?.owner != owner || !active()? {
-        return Err("lost the clipboard or window".into());
-    }
+    let clipboard = Clipboard::new(window, text)?;
+    clipboard.claim()?;
     if !Command::new("xdotool")
         .args(["key", "--clearmodifiers", keys])
         .stdin(Stdio::null())
@@ -83,56 +188,5 @@ pub fn serve(window: u32, method: &str, text: &[u8]) -> Result<()> {
     {
         return Err("could not send the paste shortcut".into());
     }
-
-    // A clipboard manager can destroy a request window at any time. A
-    // failed request never proves transfer and must not cost us ownership.
-    let transfer = |r: SelectionRequestEvent, delivered: bool| -> Result<bool> {
-        let property = if r.property == NONE {
-            r.target
-        } else {
-            r.property
-        };
-        if r.target == atoms.TARGETS {
-            let mut targets = formats.to_vec();
-            targets.push(atoms.TARGETS);
-            c.change_property32(
-                PropMode::REPLACE,
-                r.requestor,
-                property,
-                AtomEnum::ATOM,
-                &targets,
-            )?
-            .check()?;
-            notify(&c, &r, property)?;
-        } else if formats.contains(&r.target)
-            && (delivered || aim::find_process(&c, r.requestor)? == Some(pid) && active()?)
-        {
-            let kind = if r.target == atoms.TEXT {
-                atoms.UTF8_STRING
-            } else {
-                r.target
-            };
-            c.change_property8(PropMode::REPLACE, r.requestor, property, kind, text)?
-                .check()?;
-            notify(&c, &r, property)?;
-            return Ok(true);
-        } else {
-            notify(&c, &r, NONE)?;
-        }
-        Ok(false)
-    };
-    let mut delivered = false;
-    loop {
-        match c.wait_for_event()? {
-            Event::SelectionClear(_) => return Ok(()),
-            Event::SelectionRequest(r) if r.selection == atoms.CLIPBOARD && r.owner == owner => {
-                if transfer(r, delivered).unwrap_or(false) && !delivered {
-                    delivered = true;
-                    writeln!(io::stdout(), "received")?;
-                    io::stdout().flush()?;
-                }
-            }
-            _ => {}
-        }
-    }
+    clipboard.serve(false)
 }

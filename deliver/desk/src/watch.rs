@@ -11,6 +11,7 @@ use x11rb::connection::Connection;
 use x11rb::errors::{ConnectionError, ReplyError};
 use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt, XIEventMask};
+use x11rb::protocol::xproto::{Atom, ChangeWindowAttributesAux, ConnectionExt as _, EventMask};
 use x11rb::rust_connection::RustConnection;
 
 /// All pointers and keyboards that move the cursor or type into the focused window.
@@ -30,6 +31,7 @@ pub(crate) struct Watch<'a> {
     test_devices: Vec<u16>,
     announced: VecDeque<Pressed>,
     somebody_pressed: bool,
+    active_window: Option<Atom>,
 }
 
 fn listen(
@@ -76,7 +78,37 @@ impl<'a> Watch<'a> {
             test_devices,
             announced: VecDeque::new(),
             somebody_pressed: false,
+            active_window: None,
         })
+    }
+
+    /// A voice paste uses a dedicated connection, dropped after the last key.
+    /// Notice even a switch away and back while the application reads the text.
+    pub(crate) fn guard_focus(&mut self, focus: u32, active: Atom) -> Result<(), ReplyError> {
+        for (window, mask) in [
+            (focus, EventMask::FOCUS_CHANGE | EventMask::STRUCTURE_NOTIFY),
+            (self.root, EventMask::PROPERTY_CHANGE),
+        ] {
+            self.connection
+                .change_window_attributes(
+                    window,
+                    &ChangeWindowAttributesAux::new().event_mask(mask),
+                )?
+                .check()?;
+        }
+        let events = xinput::EventMask {
+            deviceid: ALL_MASTERS,
+            mask: vec![
+                XIEventMask::RAW_KEY_PRESS
+                    | XIEventMask::RAW_BUTTON_PRESS
+                    | XIEventMask::RAW_MOTION,
+            ],
+        };
+        self.connection
+            .xinput_xi_select_events(self.root, &[events])?
+            .check()?;
+        self.active_window = Some(active);
+        Ok(())
     }
 
     /// Call this right before sending the press.
@@ -88,6 +120,19 @@ impl<'a> Watch<'a> {
     /// to the last reply from the server.
     pub(crate) fn has_somebody_pressed(&mut self) -> Result<bool, ConnectionError> {
         while let Some(event) = self.connection.poll_for_event()? {
+            if let Some(active) = self.active_window {
+                match &event {
+                    Event::FocusOut(_)
+                    | Event::DestroyNotify(_)
+                    | Event::UnmapNotify(_)
+                    | Event::XinputRawMotion(_)
+                    | Event::Error(_) => self.somebody_pressed = true,
+                    Event::PropertyNotify(change) if change.atom == active => {
+                        self.somebody_pressed = true
+                    }
+                    _ => {}
+                }
+            }
             let (pressed, device) = match event {
                 Event::XinputRawKeyPress(event) => {
                     (Pressed::Key(event.detail as u8), event.sourceid)
