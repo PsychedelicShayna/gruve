@@ -1206,6 +1206,55 @@ fn on_phone() -> HandsFree {
 }
 
 #[test]
+fn a_pause_in_a_video_cannot_lose_a_named_phone_wake_or_admit_an_unnamed_reply() {
+    let mut wake = on_phone();
+    // The output meter can report silence before recognition finishes.
+    speech(&mut wake, 1, 100);
+    wake.observe(&Event::PcAudio { playing: false }, at(1400));
+    answer(
+        &mut wake,
+        1,
+        "Hey Groove, read the blue note.",
+        Witness::Unknown,
+        1440,
+    );
+    assert_eq!(
+        wake.ready_order(1950, false).unwrap().text,
+        "read the blue note."
+    );
+    // When audio starts mid-reply the stricter rule applies, including
+    // for a pending question whose speaker has already begun to answer.
+    wake.reported(State::NeedsInput, at(2100));
+    speech(&mut wake, 2, 2500);
+    wake.observe(&Event::PcAudio { playing: true }, at(3770));
+    answer(&mut wake, 2, "Yes, do it.", Witness::Unknown, 3800);
+    assert!(wake.inquiry(4000).is_none());
+    assert!(wake.ready_order(4500, false).is_none());
+    wake.observe(&Event::PcAudio { playing: false }, at(5000));
+    speech(&mut wake, 3, 6000);
+    wake.observe(&Event::PcAudio { playing: true }, at(7300));
+    answer(
+        &mut wake,
+        3,
+        "Hey Groovy, check the note.",
+        Witness::Unknown,
+        7450,
+    );
+    assert_eq!(
+        wake.ready_order(8050, false).unwrap().text,
+        "check the note."
+    );
+    wake.observe(&Event::PcAudio { playing: false }, at(8300));
+    say(&mut wake, 4, "Hey Groove.", 9000);
+    wake.observe(&Event::PcAudio { playing: true }, at(10400));
+    say(&mut wake, 5, "Check the next one.", 11000);
+    assert_eq!(
+        wake.ready_order(13500, false).unwrap().text,
+        "Check the next one."
+    );
+}
+
+#[test]
 fn playback_requires_a_fresh_explicit_wake_on_the_actual_phone_input() {
     let mut wake = on_phone();
     wake.reported(State::NeedsInput, at(60));

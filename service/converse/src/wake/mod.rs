@@ -58,6 +58,8 @@ impl Reply {
 
 struct Piece {
     /// Capture route at onset, including its connection generation.
+    input: Option<u64>,
+    /// Some when desktop playback overlapped any part of this piece.
     phone: Option<u64>,
     from: u64,
     end: Option<u64>,
@@ -253,14 +255,39 @@ impl HandsFree {
             }
             Event::PcAudio { playing } => {
                 self.playing = Some(*playing);
-                if *playing {
+                if let Some(route) = self.phone_playback()
+                    && self.pending.as_ref().is_none_or(|order| {
+                        matches!(order.began, Began::Wake(_)) && self.pending_phone == Some(route)
+                    })
+                {
+                    // A player can begin halfway through a phrase. Keep the
+                    // same verified input, but revoke all unnamed replies.
+                    // Only a final, explicit name can open the next order.
+                    self.reply = None;
+                    self.after_voice = None;
+                    for piece in self.pieces.values_mut() {
+                        piece.reply = None;
+                        if piece.input == Some(route) {
+                            piece.phone = Some(route);
+                        } else {
+                            piece.blocked = true;
+                            piece.interrupt_only = false;
+                            piece.heard_name = false;
+                        }
+                    }
+                } else if *playing {
                     self.missed_piece(
                         now,
                         "Playback interrupted listening. Request not sent.",
                         false,
                     );
                 } else if self.ready {
-                    self.quiet_after = now + TAIL_MS;
+                    // A player's quiet tail may end while a phone wake is
+                    // still decoding. Preserve other guards (lock, speech,
+                    // dictation) without invalidating that named input.
+                    if !self.controls.phone_during_playback || self.phone.is_none() {
+                        self.quiet_after = now + TAIL_MS;
+                    }
                     if self.has_draft() {
                         self.notice = Some("Playback ended. Earlier words are still unsent.");
                     }
@@ -732,6 +759,7 @@ impl HandsFree {
                 self.pieces.insert(
                     *seg,
                     Piece {
+                        input: self.phone,
                         phone,
                         from: *sample,
                         end: None,
@@ -987,7 +1015,7 @@ impl HandsFree {
                 _ => return,
             };
             self.reply = None;
-            self.pending_phone = piece.phone;
+            self.pending_phone = piece.input;
             self.pending = Some(Order {
                 began,
                 from: piece.from,

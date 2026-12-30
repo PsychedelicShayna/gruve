@@ -206,11 +206,14 @@ async fn listen(folders: &Folders, duration: Option<Duration>) -> anyhow::Result
                 hearing.settle(at_ms)
             }
             Input::PcAudio { playing } => {
+                wake.phone = phone.as_ref().and_then(gruve_media::PhoneRoute::generation);
                 wake.observe(&Event::PcAudio { playing }, now);
                 hearing.note_pc_audio(playing);
                 println!(
                     "{}",
-                    if playing {
+                    if wake.phone_playback().is_some() {
+                        "Playback active. Explicit wakes on the phone only."
+                    } else if playing {
                         "Ignoring speech during playback."
                     } else {
                         "Playback quiet."

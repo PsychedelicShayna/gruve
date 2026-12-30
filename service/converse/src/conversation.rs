@@ -978,6 +978,10 @@ impl Conversation {
                 self.take_caused(news);
             }
             Input::PcAudio { playing } => {
+                self.wake.phone = self
+                    .phone
+                    .as_ref()
+                    .and_then(gruve_media::PhoneRoute::generation);
                 self.hearing.note_pc_audio(playing);
                 self.take(Event::PcAudio { playing }, None);
             }
