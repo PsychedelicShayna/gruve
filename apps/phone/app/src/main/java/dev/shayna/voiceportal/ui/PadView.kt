@@ -123,10 +123,13 @@ class PadView(private val host: Host) : View(host.context) {
         if (next != null) postDelayed(rest, (next - SystemClock.uptimeMillis()).coerceAtLeast(0))
     }
 
-    /** The strip is on top. It would be useless if a button could cover it. */
+    /**
+     * A button wins over the strip where the two overlap. Whoever put a button at the edge meant the
+     * whole button, as in version 14; the strip keeps the rest of the edge.
+     */
     private fun target(x: Float, y: Float): PadTarget {
-        if (strip()?.contains(x, y) == true) return PadTarget.Strip
-        return host.edit.pad.lastOrNull { it.bounds(width, height).contains(x, y) }?.let { PadTarget.Button(it.id) } ?: PadTarget.Surface
+        host.edit.pad.lastOrNull { it.bounds(width, height).contains(x, y) }?.let { return PadTarget.Button(it.id) }
+        return if (strip()?.contains(x, y) == true) PadTarget.Strip else PadTarget.Surface
     }
 
     // -------------------------------------------------------- what it leads to
@@ -225,6 +228,8 @@ class PadView(private val host: Host) : View(host.context) {
 
     override fun onDraw(canvas: Canvas) {
         if (host.editing) drawGrid(canvas)
+        // Under the buttons, like its touches.
+        strip()?.let { drawStrip(canvas, it) }
         val selected = (host.edit.selection as? Selection.Pad)?.id
         var ring: RectF? = null
         for (button in host.edit.pad) {
@@ -233,7 +238,6 @@ class PadView(private val host: Host) : View(host.context) {
             if (button.id == selected) ring = bounds
             draw(canvas, button, bounds, button.id == selected)
         }
-        strip()?.let { drawStrip(canvas, it) }
         // Again on top of everything. The selected button may lie under others.
         ring?.let { drawSelection(canvas, it) }
     }

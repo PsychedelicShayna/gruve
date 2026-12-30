@@ -111,15 +111,19 @@ class PadViewTest : AndroidTestCase() {
         assertEquals(1, fired.size)
     }
 
-    fun testTheStripCoversButtonsButNotInEditMode() {
+    fun testAButtonAtTheEdgeIsAButtonAllOver() {
         edit.changePad(listOf(button(1, "Esc", .75f, .25f)))
+        // On the strip's side of the button, and beside the strip.
         tap(.98f, .3f)
-        assertTrue(fired.isEmpty())
-        tap(.8f, .3f)
         assertEquals(listOf("Esc"), fired.toList())
+        tap(.8f, .3f)
+        assertEquals(2, fired.size)
+        // The strip above and below the button fires nothing.
+        tap(.98f, .8f)
+        assertEquals(2, fired.size)
         UiState(prefs).stripSide = StripSide.OFF
         tap(.98f, .3f)
-        assertEquals(2, fired.size)
+        assertEquals(3, fired.size)
         UiState(prefs).stripSide = StripSide.RIGHT
         edit.begin()
         tap(.98f, .3f)
