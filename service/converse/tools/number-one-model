@@ -231,11 +231,21 @@ def restart(expected):
 def updated(text, model, level):
     settings = tomllib.loads(text)
     expected = settings["converse"] | dict(model=model, thinking=level)
+    # Live has a model and effort of its own. Keep its values, comments
+    # and spacing byte-for-byte, wherever that table occurs in the file.
+    section = re.search(r'''(?m)^[ \t]*\[[ \t]*(?:converse|"converse"|'converse')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$''', text)
+    if section is None:
+        raise ValueError("Expected a [converse] table in the profile.")
+    first = section.end()
+    following = re.compile(r"^[ \t]*\[", re.M).search(text, first)
+    end = following.start() if following else len(text)
+    body = text[first:end]
     for key, value in (("model", model), ("thinking", level)):
         rule = rf'''(?m)^([ \t]*{key}[ \t]*=[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*')([ \t]*(?:#[^\r\n]*)?\r?)$'''
-        text, n = re.subn(rule, lambda m: m[1] + json.dumps(value) + m[2], text)
+        body, n = re.subn(rule, lambda m: m[1] + json.dumps(value) + m[2], body)
         if n != 1:
-            raise ValueError("Expected a single model and thinking line in the profile.")
+            raise ValueError("Expected a single model and thinking line under [converse].")
+    text = text[:first] + body + text[end:]
     if tomllib.loads(text) != settings | {"converse": expected}:
         raise ValueError("Could not preserve the other settings.")
     return text

@@ -31,9 +31,11 @@ class ModelControl(unittest.TestCase):
             return dict(meta=dict(ids, role=role, **info), snapshot=dict(ids, ready=True,
                         session=live, busy={"settled": True}))
         target = row("rpc", session / "app.jsonl")
-        sessions = [row("rpc", self.home/"another/session/log.jsonl"), row("tui", session / "open.jsonl"), target]
+        live = row("rpc", self.home/"starts/today/live/session/call.jsonl")
+        sessions = [row("rpc", self.home/"another/session/log.jsonl"), row("tui", session / "open.jsonl"), live, target]
         self.ns["request"].return_value = {"sessions":sessions}
-        self.assertEqual(self.ns["current"](), self.agent)
+        self.assertEqual(self.ns["current"](),
+                         dict(self.agent, file=str(session/"app.jsonl"), owner=42, foreground=False))
         sessions.append(target)
         with self.assertRaisesRegex(RuntimeError, "More than one"):
             self.ns["current"]()
@@ -47,6 +49,15 @@ class ModelControl(unittest.TestCase):
         call = self.ns["request"].call_args.args
         self.assertEqual(call[:4], ("ctl","instance","rpc","switch_model"))
         self.assertEqual(json.loads(call[4]), {"selector":"p/fast","thinkingLevel":"off"})
+
+    def test_remember_preserves_the_entire_live_call_profile_in_either_table_order(self):
+        live = '[live_voice]\nvoice = "miko"\nmodel = "gpt-live-1.2-codex"\nthinking = "low" # keep\n'
+        for before, after in [(live, ""), ("", live)]:
+            with self.subTest(before=bool(before)):
+                text = before + self.original.decode() + after
+                actual = self.ns["updated"](text, "p/fast", "medium")
+                expected = self.original.decode().replace('p/old', 'p/fast').replace('low', 'medium')
+                self.assertEqual(actual, before + expected + after)
 
     def test_busy_and_stale_controls_never_switch(self):
         self.ns.update(current=lambda:dict(self.agent, busy=True))
