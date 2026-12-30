@@ -47,6 +47,7 @@ class MicFace(private val host: Host) : Face {
         fun part(view: View, height: Int = LinearLayout.LayoutParams.WRAP_CONTENT, above: Float = 0f) =
             addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, height).apply { topMargin = px(above) })
         part(problem)
+        (problem.layoutParams as LinearLayout.LayoutParams).bottomMargin = px(8f)
         part(spectrogram, px(PICTURE_HEIGHT))
         part(chain, above = 2f)
         part(SectionLabel(context, "Sources · switch them at any time"))
@@ -117,7 +118,7 @@ class MicFace(private val host: Host) : Face {
         }
         spectrogram.message = when {
             !on -> "Picture off"
-            streamer == null -> "Shows what the phone hears while the mic is on"
+            streamer == null -> "No picture while the mic is off"
             mic.muted -> "Muted"
             else -> ""
         }
@@ -179,6 +180,7 @@ private class MicProblemPanel(private val host: Host) : LinearLayout(host.contex
     private val text = words(context, size = Theme.TEXT_BODY, color = Theme.INK)
     private val fix = KeyButton(context).apply { fireOnLift = true }
     private var shown: MicProblem? = null
+    private var shownBad = false
 
     init {
         orientation = VERTICAL
@@ -192,14 +194,13 @@ private class MicProblemPanel(private val host: Host) : LinearLayout(host.contex
     fun show(mic: MicSnapshot) {
         val problem = mic.problem
         val bad = mic.state == MicState.FAILED
-        if (problem != shown) {
-            shown = problem
+        if (problem != shown || bad != shownBad) {
+            shown = problem; shownBad = bad
             visibility = if (problem == null) GONE else VISIBLE
             text.text = problem?.text
+            background = Theme.surface(context, if (bad) Theme.RED_FILL else Theme.GOLD_FILL, if (bad) Theme.RED_LINE else Theme.GOLD_LINE)
         }
         if (problem == null) return
-        background = Theme.surface(context, if (bad) Theme.RED_FILL else Theme.GOLD_FILL, if (bad) Theme.RED_LINE else Theme.GOLD_LINE)
-        (layoutParams as MarginLayoutParams).bottomMargin = px(8f)
         // Choosing sources is what this face is for. What helps here is to take away the ones that do not work.
         val broken = mic.sources.filter { it.selected && it.error != null }
         if (problem.fix == MicFix.SOURCES && broken.isNotEmpty()) {

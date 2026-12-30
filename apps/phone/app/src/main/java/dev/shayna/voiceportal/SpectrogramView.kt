@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
+import android.text.TextPaint
 import android.view.View
 import dev.shayna.voiceportal.ui.Theme
 import dev.shayna.voiceportal.ui.cut
@@ -37,11 +38,10 @@ class SpectrogramView(context: Context) : View(context) {
     var message = ""
         set(value) { if (field != value) { field = value; invalidate() } }
 
-    private val small = Theme.textPaint(context, 9f, Theme.MUTED).apply { setShadowLayer(dp(2f), 0f, 0f, Theme.PAD) }
-    private val large = Theme.textPaint(context, Theme.TEXT_CHIP, Theme.MUTED).apply {
-        textAlign = Paint.Align.CENTER
-        setShadowLayer(dp(3f), 0f, 0f, Theme.PAD)
-    }
+    private val small = Theme.textPaint(context, 9f, Theme.MUTED)
+    private val large = Theme.textPaint(context, Theme.TEXT_CHIP, Theme.MUTED)
+    /** Under every word. Loud sound is as bright as the text. */
+    private val plate = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Theme.fade(Theme.PAD, .7f) }
     private val grid = Paint().apply { color = Theme.fade(Theme.INK, .10f); strokeWidth = dp(1f) }
     /** Silence is black in the palette. This lifts it to the colour of the surface, and leaves the rest almost as it is. */
     private val picture = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = LightingColorFilter(-1, Theme.PAD) }
@@ -71,11 +71,18 @@ class SpectrogramView(context: Context) : View(context) {
             postDelayed(frame, FRAME_MS)
         }
         val line = small.fontSpacing / 2 + dp(4f)
-        if (caption.isNotEmpty()) {
-            val text = small.cut(caption, width / 2f)
-            canvas.drawMiddle(text, width - dp(8f) - small.measureText(text), line, small)
+        if (caption.isNotEmpty()) small.cut(caption, width / 2f).let { drawWords(canvas, it, width - dp(8f) - small.measureText(it), line, small) }
+        if (message.isNotEmpty()) large.cut(message, width - dp(24f)).let { drawWords(canvas, it, (width - large.measureText(it)) / 2, height / 2f, large) }
+    }
+
+    /** Around the height [middle], on a plate if there is a picture behind. */
+    private fun drawWords(canvas: Canvas, text: String, left: Float, middle: Float, paint: TextPaint) {
+        if (source != null) {
+            val half = paint.fontSpacing / 2
+            to.set(left - dp(3f), middle - half, left + paint.measureText(text) + dp(3f), middle + half)
+            canvas.drawRoundRect(to, dp(3f), dp(3f), plate)
         }
-        if (message.isNotEmpty()) canvas.drawMiddle(large.cut(message, width - dp(24f)), width / 2f, height / 2f, large)
+        canvas.drawMiddle(text, left, middle, paint)
     }
 
     private fun drawHistory(canvas: Canvas, history: SpectrumHistory) = synchronized(history) {
@@ -99,11 +106,11 @@ class SpectrogramView(context: Context) : View(context) {
         for ((hz, label) in FREQUENCIES) {
             val y = height * (1 - Spectrogram.fractionOf(hz).toFloat())
             canvas.drawLine(0f, y, width.toFloat(), y, grid)
-            // Above its line, unless that is above the picture.
-            val above = y - dp(2f)
-            canvas.drawText(label, dp(8f), if (above > small.textSize + dp(2f)) above else y + small.textSize, small)
+            // On its line, unless a part of it would be outside the picture.
+            val half = small.fontSpacing / 2 + dp(2f)
+            drawWords(canvas, label, dp(8f), y.coerceIn(half, height - half), small)
         }
-        canvas.drawText("now", width - dp(8f) - small.measureText("now"), height - dp(5f), small)
+        drawWords(canvas, "now", width - dp(8f) - small.measureText("now"), height - small.fontSpacing / 2 - dp(4f), small)
     }
 
     private companion object {
