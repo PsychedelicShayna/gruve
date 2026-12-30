@@ -439,6 +439,44 @@ class MenuTests(unittest.TestCase):
             self.assertNotIn("Enter", page.signoff.text())
             self.assertNotIn("Super+End", hush.text())
 
+    def test_live_controls_only_operate_on_the_call_and_show_who_is_speaking(self):
+        live = dict(wake="Epsilon Zero", voice="miko", backend="openai-codex/gpt-6.3-astra-fast",
+                    thinking="low", model="gpt-live-1.2-codex", phase="ready")
+        state = {TRIAL:"On", REGULAR:"Off", "hands_free":dict(hush_key=True), "live":live}
+        with patch("gruve.apps.controls.devices.assistant_state", return_value=state), \
+                patch("gruve.apps.controls.devices.order") as order:
+            self.shell.open(Assistant)
+            page = self.shell.current
+            self.assertIn("Miko", page.call_details.text())
+            self.assertIn("Astra Fast", page.call_details.text())
+            self.assertEqual("Epsilon Zero", page.call_name.text())
+            self.assertFalse(page.end_call.isVisibleTo(page))
+            page.start_call.click()
+            order.assert_called_once_with(TRIAL, ["live","start"])
+            live.update(phase="listening")
+            page.loaded(state)
+            self.assertFalse(page.controls[TRIAL][1]["hush"].isVisibleTo(page))
+            self.assertFalse(page.controls[TRIAL][1]["off"].isVisibleTo(page))
+            self.assertFalse(page.routes.parentWidget().isVisibleTo(page))
+            self.assertIn("Super+End",page.call_hint.text())
+            page.mute_call.click()
+            order.assert_called_with(TRIAL, ["live","mute"])
+            live.update(phase="muted")
+            page.loaded(state)
+            page.mute_call.click()
+            order.assert_called_with(TRIAL, ["live","unmute"])
+            page.end_call.click()
+            order.assert_called_with(TRIAL, ["live","stop"])
+            live.update(phase="ending")
+            page.loaded(state)
+            self.assertFalse(page.end_call.isEnabled())
+            self.assertTrue(page.start_call.isHidden())
+            state.pop("live")
+            page.loaded(state)
+            self.assertTrue(page.call_card.isHidden())
+            self.assertTrue(page.routes.parentWidget().isVisibleTo(page))
+            self.assertTrue(page.controls[TRIAL][1]["hush"].isVisibleTo(page))
+
     def test_stop_available_during_order_and_no_repeat_on_lost_receipt(self):
         with patch("gruve.apps.controls.devices.assistant_state", return_value={REGULAR:"Off", TRIAL:"On"}):
             self.shell.open(Assistant)

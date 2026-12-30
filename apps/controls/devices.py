@@ -10,6 +10,7 @@ import time
 import tomllib
 
 from PySide6.QtCore import QTimer
+from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import QLineEdit
 
 from .theme import Button, GOLD, MINT, SKY, caption, label, line, note, panel, rule
@@ -45,6 +46,9 @@ def assistant_state():
             elif program == TRIAL:
                 data = json.loads(result.stdout)
                 info[program] = data.get("listening") or "On"
+                if isinstance(data.get("live"), dict):
+                    info["live"] = data["live"]
+                    info["starting_listener"] = not data.get("listener_ready") and not data.get("wake_paused")
                 if data.get("assistant_names") is not None:
                     info["hands_free"] = dict(assistant=data["assistant_names"], dictate=data.get("dictation_name"),
                                               submit=data.get("voice_submit"), hush_key=data.get("hush_key"),
@@ -151,7 +155,8 @@ def order(program, args):
 
 class Assistant(Page):
     title = "Number One"
-    height_hint = 716
+    width_hint = 714
+    height_hint = 812
     hint = "Use in a trusted room. Say “fresh conversation” after the wake name to start over."
 
     def __init__(self, shell):
@@ -161,9 +166,31 @@ class Assistant(Page):
         self.submitting = False
         self.controls = {}
         self.info = {}
+        # The dedicated channel carries call state only. No recorder,
+        # language model or subprocess polling while the page is open.
+        self.live_feed = QLocalSocket(self)
+        self.live_feed.connected.connect(lambda: self.live_feed.write(b'{"watch_live":true}\n'))
+        self.live_feed.readyRead.connect(self.call_update)
+        self.live_feed.disconnected.connect(self.call_disconnected)
+        self.live_feed.errorOccurred.connect(self.call_disconnected)
+        live = panel(self.body, gap=6)
+        self.call_card = live.parentWidget()
+        self.call_card.hide()
+        self.call_phase = label("", 14, MINT, 500)
+        self.call_name = label("", 20, MINT, 500, wrap=True)
+        self.call_details = note()
+        self.call_hint = note()
+        self.start_call = Button("Start call", lambda: self.act(TRIAL, ["live","start"]), "primary")
+        self.end_call = Button("End call", lambda: self.act(TRIAL, ["live","stop"]), "danger")
+        self.mute_call = Button("Mute mic", self.toggle_microphone)
+        self.end_call.setToolTip("Disconnect voice and keep the backend session and its jobs.")
+        live.addLayout(line(caption("GPT Live"), None, self.call_phase))
+        live.addLayout(line((self.call_name, 1), self.start_call, self.mute_call, self.end_call))
+        live.addWidget(self.call_details)
+        live.addWidget(self.call_hint)
         self.routes = panel(self.body, gap=8)
         self.address = label("", 20, MINT, 500, wrap=True)
-        self.routes.addWidget(caption("Conversation"))
+        self.routes.addWidget(caption("Number One"))
         self.routes.addWidget(self.address)
         self.reply_hint = note()
         self.routes.addWidget(self.reply_hint)
@@ -198,17 +225,95 @@ class Assistant(Page):
             self.controls[program] = status, buttons
         self.body.addWidget(self.safety)
         self.typed = QLineEdit()
-        self.typed.setPlaceholderText("Type an order for the active assistant…")
+        self.typed.setPlaceholderText("Type an order for Number One…")
         self.typed.setAccessibleName("Order for Number One")
         self.send = Button("Send order", self.submit)
         self.send.setEnabled(False)
         self.body.addLayout(line((self.typed, 1), self.send))
         self.typed.returnPressed.connect(self.submit)
-        self.model = Button("Model and reasoning…", self.choose_model)
+        self.model = Button("Number One model and reasoning…", self.choose_model)
         self.model.setToolTip("Change the running Number One trial or its next start")
         self.body.addLayout(line(Button("Refresh status", self.refresh, "link"), None, self.model))
         self.model.setVisible(os.access(MODEL, os.X_OK))
         self.refresh()
+
+    def toggle_microphone(self):
+        phase = self.info.get("live", {}).get("phase")
+        self.act(TRIAL, ["live", "unmute" if phase == "muted" else "mute"])
+
+    def call_update(self):
+        while self.live_feed.canReadLine():
+            try:
+                state = json.loads(bytes(self.live_feed.readLine(16384)))["live"]
+            except (ValueError, KeyError, TypeError):
+                self.live_feed.abort()
+                return
+            if isinstance(state, dict):
+                self.info["live"] = state
+                self.show_call()
+
+    def call_disconnected(self, *_):
+        if not self.departed and not self.call_card.isHidden():
+            self.call_phase.setText("Connection lost")
+            self.call_card.setEnabled(False)
+
+    def dispose(self):
+        super().dispose()
+        self.live_feed.abort()
+
+    def show_call(self):
+        call = self.info.get("live")
+        self.call_card.setVisible(bool(call))
+        if not call:
+            self.routes.parentWidget().show()
+            return
+        self.call_card.setEnabled(True)
+        phase = call.get("phase")
+        can_start = phase in ("ready", "failed")
+        active = phase in ("listening", "speaking", "working", "muted")
+        taking_audio = active or phase in ("connecting", "ending")
+        self.call_name.setText(call["wake"])
+        voice = call["voice"].capitalize()
+        backend = call["backend"].split("/")[-1].replace("-", " ").title().replace("Gpt ", "GPT-")
+        self.call_details.setText(f"Voice   {voice}      ·      Backend   {backend}   ·   {call['thinking'].title()} reasoning")
+        self.call_name.setToolTip(f"Say “{call['wake']}” on its own to begin.")
+        self.call_details.setToolTip(f"{call['model']}   ·   {call['backend']}")
+        text = {"ready":"Ready", "preparing":"Starting backend…", "connecting":"Connecting…",
+                "ending":"Closing call…", "listening":"Listening", "working":"Working",
+                "speaking":"Speaking", "muted":"Microphone muted", "failed":"Call failed",
+                "offline":"Backend offline"}.get(phase,"Checking…")
+        if can_start and call.get("backend_busy"):
+            text = "Backend working · voice off"
+        self.call_phase.setText(text)
+        self.call_phase.setStyleSheet(f"background:transparent; color:{GOLD if phase in ('muted','failed','offline') else MINT}")
+        if call.get("problem"):
+            hint = call["problem"]
+        elif phase == "connecting":
+            hint = "Wait for the listening cue before speaking."
+        elif phase == "ending":
+            hint = "Returning the microphone to Number One and dictation…"
+        elif taking_audio:
+            hint = "Unmute to speak again." if phase == "muted" else "Talk naturally. Say goodbye to end the call."
+            if self.info.get("hands_free", {}).get("hush_key"):
+                hint += " Super+End hangs up immediately."
+        else:
+            hint = "Say the phrase and wait for the cue. OpenAI receives call audio. Jobs continue after you hang up."
+        self.call_hint.setText(hint)
+        self.start_call.setVisible(not taking_audio)
+        self.start_call.setEnabled(can_start)
+        self.end_call.setVisible(taking_audio)
+        self.end_call.setEnabled(phase != "ending")
+        self.mute_call.setVisible(active)
+        self.mute_call.setText("Unmute mic" if phase == "muted" else "Mute mic")
+        self.mute_call.setAccessibleName(self.mute_call.text())
+        status, buttons = self.controls[TRIAL]
+        self.routes.parentWidget().setVisible(not taking_audio)
+        buttons["stop"].setText("Stop Number One order" if taking_audio else "Stop order")
+        buttons["stop"].setAccessibleName(buttons["stop"].text())
+        for name in ("off", "talk", "hush"):
+            buttons[name].setVisible(not taking_audio and (name != "hush" or "hands_free" in self.info))
+        status.setText("Number One and dictation wakes resume when you hang up." if taking_audio else
+                       "Ready for a wake phrase" if self.info[TRIAL].startswith("GPT Live") else self.info[TRIAL])
 
     def choose_model(self):
         try:
@@ -257,6 +362,15 @@ class Assistant(Page):
                 if action == "hush":
                     button.setVisible(not off and "hands_free" in states)
         self.send.setEnabled(not self.submitting and current in ("Regular", "Codex trial"))
+        self.show_call()
+        if states.get("live") and not testing() and self.live_feed.state() == QLocalSocket.UnconnectedState:
+            path = Path(os.environ["XDG_RUNTIME_DIR"]) / "gruve/profiles/codex/converse.sock"
+            self.live_feed.connectToServer(str(path))
+        if states.get("starting_listener") and states["live"].get("phase") in ("preparing", "ready") and not testing():
+            # Startup can precede the local decoder. Check once after it has had time to load.
+            if not getattr(self, "_checked_start", False):
+                self._checked_start = True
+                QTimer.singleShot(4000, self, self.refresh)
 
     def act(self, program, args):
         if self.working:
@@ -269,11 +383,15 @@ class Assistant(Page):
         def complete():
             self.working = False
             self.inner.setEnabled(True)
+            if args[0] == "live" and self.live_feed.state() == QLocalSocket.ConnectedState:
+                return
             if self.refreshing:
                 QTimer.singleShot(8500, self, self.refresh)
             else:
                 self.refresh()
         def accepted(_):
+            if args[0] == "live":
+                return
             if args[0] in ("check", "try", "on"):
                 self.shell.notify("Starting the local wake check…" if args[0] == "check" else "Starting Number One…")
                 for delay in (900, 3500, 8000, 19000):

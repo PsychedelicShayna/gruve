@@ -89,7 +89,7 @@ class Menu(Page):
             self.nav(glyph, name, Recognize, hints, args=(name,))
         self.nav(2, "Words on screen", later("extras", "Overlay"), "overlay preview show hide live words display")
         self.nav(3, "Read aloud", Voices, "tts voice speed kokoro phonon")
-        self.nav(5, "Number One", Assistant, "wake word control codex trial talk converse scout")
+        self.nav(5, "Number One", Assistant, "wake word control codex trial talk converse scout GPT Live Epsilon Zero Miko call microphone mute")
         self.nav(6, "Phone", Phone, "pair microphone")
         self.divider = rule()
         self.links.addSpacing(4)
@@ -256,6 +256,13 @@ class Menu(Page):
             self.aux_busy = 3
             def finished():
                 self.aux_busy -= 1
-            for name, get in (("Phone", phone_status), ("Number One", lambda: assistant_name(assistant_state())),
+            def voice_summary():
+                states = assistant_state()
+                call = states.get("live")
+                if call:
+                    phase = call.get("phase", "")
+                    return "GPT Live · " + (call["wake"] if phase == "ready" else phase.title())
+                return assistant_name(states)
+            for name, get in (("Phone", phone_status), ("Number One", voice_summary),
                               ("Read aloud", current_voice)):
                 self.run(get, self.rows[name].update_value, finally_=finished)
