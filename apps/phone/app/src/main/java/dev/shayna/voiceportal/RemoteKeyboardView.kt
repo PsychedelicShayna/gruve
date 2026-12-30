@@ -213,7 +213,13 @@ class RemoteKeyboardView(context: Context) : View(context) {
 
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
             val result = super.setComposingText(text, newCursorPosition)
-            if (pending.isNotEmpty() && sendAtOnce()) return finishComposingText()
+            if (pending.isNotEmpty() && sendAtOnce()) {
+                val sent = finishComposingText()
+                // The keyboard still believes it is composing that letter and would type it again
+                // in front of the next word. A restart makes it forget.
+                post { imm.restartInput(this@RemoteKeyboardView) }
+                return sent
+            }
             changed()
             return result
         }
