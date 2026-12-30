@@ -72,9 +72,9 @@ internal fun micSourceKey(source: MicSource): MicKey {
     val (label, sub) = when (source.code) {
         "MIC" -> "Bottom" to "raw"
         "VOICE_COMMUNICATION" -> "Bottom" to "processed"
-        "CAMCORDER" -> "Top" to "camcorder"
-        "VOICE_RECOGNITION" -> "Speech" to "recognition"
-        "UNPROCESSED" -> "No filter" to "unprocessed"
+        "CAMCORDER" -> "Top" to "for video"
+        "VOICE_RECOGNITION" -> "Speech" to "tuned"
+        "UNPROCESSED" -> "No filter" to "flat"
         else -> source.name to ""
     }
     return MicKey(label, sub, when {

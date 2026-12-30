@@ -55,10 +55,11 @@ internal class MicChainView(context: Context, onTap: () -> Unit) : View(context)
         val side = dp(4f)
         val names = edge + name.fontSpacing / 2
         val states = edge + name.fontSpacing + state.fontSpacing / 2
-        val column = (width - 2 * side) / 4
+        val room = width - 2 * side
+        var x = side
         val radius = dp(4f)
         steps.forEachIndexed { i, (title, step) ->
-            val x = side + i * column
+            val column = room * COLUMNS[i]
             val textX = x + 2 * radius + dp(5f)
             // Whatever has reached the next step has come through this line.
             if (i < 3) {
@@ -73,6 +74,7 @@ internal class MicChainView(context: Context, onTap: () -> Unit) : View(context)
             canvas.drawMiddle(title, textX, names, name)
             state.color = when (step.state) { ChainState.WARN -> Theme.GOLD; ChainState.FAILED -> Theme.RED_TEXT; else -> Theme.MUTED }
             canvas.drawMiddle(state.cut(step.text, column - dp(4f)), x, states, state)
+            x += column
         }
 
         val first = edge + name.fontSpacing + state.fontSpacing + dp(7f) + number.fontSpacing / 2
@@ -102,5 +104,9 @@ internal class MicChainView(context: Context, onTap: () -> Unit) : View(context)
     override fun drawableStateChanged() { super.drawableStateChanged(); invalidate() }
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
 
-    private companion object { val LIT = setOf(ChainState.ON, ChainState.WARN) }
+    private companion object {
+        val LIT = setOf(ChainState.ON, ChainState.WARN)
+        /** The width of each step, so that the lines between names of such different length are all long enough to be seen. */
+        val COLUMNS = floatArrayOf(.25f, .23f, .30f, .22f)
+    }
 }

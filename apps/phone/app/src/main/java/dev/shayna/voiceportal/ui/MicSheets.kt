@@ -12,11 +12,11 @@ import dev.shayna.voiceportal.MicSource
  */
 internal class MicDetails(private val host: Host) {
     private val context = host.context
-    private val title = words(context, size = 15f, color = Theme.INK, medium = true)
-    private val detail = words(context)
+    private val title = line(size = 15f, color = Theme.INK, medium = true)
+    private val detail = line()
     private val sources = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val reportTitle = SectionLabel(context, "Last check")
-    private val report = words(context, size = Theme.TEXT_SMALL, color = Theme.INK).apply {
+    private val report = line(size = Theme.TEXT_SMALL, color = Theme.INK).apply {
         typeface = Theme.MONO
         setTextIsSelectable(true)
     }
@@ -28,6 +28,10 @@ internal class MicDetails(private val host: Host) {
         },
         footer = KeyButton(context).apply { label = "Check again"; fireOnLift = true; onPress = { host.mic.check() } },
     )
+
+    /** Words that stand in line with the section labels. */
+    private fun line(size: Float = Theme.TEXT_BODY, color: Int = Theme.MUTED, medium: Boolean = false) =
+        words(context, size = size, color = color, medium = medium).apply { setPadding(px(2f), 0, px(2f), 0) }
 
     val isOpen get() = sheet.isOpen
 
@@ -49,8 +53,8 @@ internal class MicDetails(private val host: Host) {
     private fun showSources(list: List<MicSource>) {
         while (sources.childCount > 2 * list.size) sources.removeViewAt(sources.childCount - 1)
         while (sources.childCount < 2 * list.size) {
-            sources.addView(words(context, color = Theme.INK))
-            sources.addView(words(context, size = Theme.TEXT_CHIP).apply { setPadding(0, 0, 0, px(8f)) })
+            sources.addView(line(color = Theme.INK))
+            sources.addView(line(size = Theme.TEXT_CHIP).apply { setPadding(px(2f), 0, px(2f), px(8f)) })
         }
         list.forEachIndexed { i, source ->
             (sources.getChildAt(2 * i) as TextView).text = "${source.name} (${source.code})"
@@ -69,7 +73,7 @@ internal fun openPictureSettings(host: Host, shown: Int?, onSource: (Int) -> Uni
     val running = host.mic.snapshot.sources.filter { it.running }
     host.openSheet(Sheet("Spectrogram", LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        addView(words(context, "What the phone hears. Time runs to the right, high tones are at the top, and bright means loud. The phone always keeps the last minute."))
+        addView(words(context, "What the phone hears. Time runs to the right, high tones are at the top, and bright means loud. The phone always keeps the last minute.").apply { setPadding(px(2f), 0, px(2f), 0) })
         addView(SectionLabel(context, "How far back"))
         addView(MoreChoice(context, MicPicture.SPANS.map { it to "$it s" }, { MicPicture.seconds(host.prefs) }) { MicPicture.setSeconds(host.prefs, it); onChanged() }.view)
         if (running.size > 1) {
