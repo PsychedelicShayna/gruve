@@ -24,6 +24,15 @@ class Scores:
 
 
 class RecordingGateTests(unittest.TestCase):
+    def test_voice_clock_keeps_only_measured_silence_and_preserves_real_preroll(self):
+        frame = b'zz' * vad.FRAME
+        result = io.BytesIO()
+        with patch.object(vad, 'load_session', return_value=Scores([1] + [0] * 200 + [1])):
+            vad.record_speech(io.BytesIO(frame * 202), result, keep_clock=True)
+        pad = vad.RATE * 4
+        expected = frame + (frame * 200)[:pad] + bytes(len(frame) * 200 - 2 * pad) + (frame * 200)[-pad:] + frame
+        self.assertEqual(result.getvalue(), expected)
+
     def gate(self, scores, audio):
         result = io.BytesIO()
         with patch.object(vad, 'load_session', return_value=Scores(scores)):

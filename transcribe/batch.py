@@ -20,8 +20,8 @@ A start with draft=true and voice=true is a voice take. Its reply says with
 withholds long silence. Its drafts then also carry {"type":"quiet","ms":N}:
 N ms of captured samples since the last frame the detector took for speech, 0
 once for such a frame, then about every 200 ms for two seconds and once a
-second after that. Audio that never reached the cutter is not counted, so a
-gated capture stops near 2000. A segment whose recognition failed is sent once
+second after that. Only measured samples count. A gated voice capture keeps
+the clock advancing across long gaps. A segment whose recognition failed is sent once
 more with "failed": true. preview=true keeps the floating preview, if the words
 are shown at all, and "hint" names the spoken ending in its status line.
 Shutdown discards an unfinished recording. Losing the controller (EOF or a
@@ -93,6 +93,8 @@ class Recording:
             self.provider.pauses = []  # The last recording may have ended without using them.
         # The microphone opens before anything slow, or the first words are lost.
         flags = {"speech_only": True, "gate": options} if getattr(provider, "SPEECH_ONLY", False) else {}
+        if flags and voice is not None:
+            flags["voice_clock"] = True
         limit = args.max_seconds if options.max_seconds is None else options.max_seconds
         self.capture = Capture(args.backend, args.device, limit, **flags)
         self.cleanup = RecordingCleanup(self.capture.workdir)
@@ -295,6 +297,10 @@ def serve(args, provider) -> int:
                         updates = forward(command_id) if request.get("draft") is True else None
                         voice = None
                         if request.get("voice") is True:
+                            if request.get("require_quiet") and (
+                                    not updates or not isinstance(provider, FollowingProvider)
+                                    or not provider.quiet_evidence()):
+                                raise ValueError("Update gruve-segments before starting a voice recording.")
                             hint = request.get("hint")
                             voice = dict(preview=request.get("preview") is True,
                                          hint=hint if isinstance(hint, str) and 0 < len(hint) <= 80 else None)

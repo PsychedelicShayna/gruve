@@ -312,7 +312,7 @@ class SpeechScan:
             self.temporary = None
 
 
-def record_speech(source, output, options=CaptureOptions()):
+def record_speech(source, output, options=CaptureOptions(), *, keep_clock=False):
     """Keep the union of detected frames plus two seconds on either side.
 
     Only pre-roll waits in RAM. Write post-roll immediately, so a long pause
@@ -330,12 +330,12 @@ def record_speech(source, output, options=CaptureOptions()):
         return "Speech detection unavailable. Recorded without trimming silence."
 
     try:
-        return _record_frames(source, output, gate)
+        return _record_frames(source, output, gate, keep_clock=keep_clock)
     finally:
         gate.close()
 
 
-def _record_frames(source, output, gate):
+def _record_frames(source, output, gate, *, keep_clock=False):
     from collections import deque
     import shutil
     import sys
@@ -371,6 +371,12 @@ def _record_frames(source, output, gate):
                 while queued > padding:
                     first = pending.popleft()
                     drop = min(queued - padding, len(first))
+                    # A second detector can hear a noise inside the trailing
+                    # pad. Don't strand its quiet clock just below the stop
+                    # threshold. Only replace measured, rejected samples
+                    # that have aged out of the real pre-roll.
+                    if keep_clock:
+                        output.write(bytes(drop))
                     if drop < len(first):
                         pending.appendleft(first[drop:])
                     queued -= drop
