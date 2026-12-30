@@ -20,6 +20,7 @@ data class PadButton(
 }
 
 object PadButtonLayout {
+    /** Where versions up to 14 kept them. [PadStore] reads it once, and nothing writes it. */
     const val PREF_KEY = "pad_buttons_v1"
 
     /** Pass the user's existing five bindings, not hard-coded replacements. */
@@ -49,10 +50,6 @@ object PadButtonLayout {
                     button.copy(x = .61f, width = .26f) else button
             }
         } catch (_: Exception) { defaults }
-    }
-
-    fun save(preferences: SharedPreferences, buttons: List<PadButton>) {
-        preferences.edit().putString(PREF_KEY, encode(buttons)).apply()
     }
 
     fun encode(buttons: List<PadButton>): String {

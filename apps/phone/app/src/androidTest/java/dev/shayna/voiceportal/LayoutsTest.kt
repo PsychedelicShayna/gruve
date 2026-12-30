@@ -175,8 +175,7 @@ class LayoutsTest : AndroidTestCase() {
         val old = listOf(PadButton(3, .1f, .2f, .3f, .15f, macro), PadButton(9, .1f, .2f, .5f, .5f, key("Under", 60)),
             // The old default covered the scroll strip. Version 14 corrected it when it loaded it.
             PadButton(10, .62f, .85f, .35f, .125f, Slot("Keyboard", listOf(BindingStep.Keyboard))))
-        PadButtonLayout.save(prefs, old)
-        prefs.edit().putString("zone_slots", json(List(5) { key("zone $it", it + 1) })).commit()
+        prefs.edit().putString(PadButtonLayout.PREF_KEY, PadButtonLayout.encode(old)).putString("zone_slots", json(List(5) { key("zone $it", it + 1) })).commit()
         val before = prefs.all
         val pad = PadStore(prefs)
         assertEquals(old.dropLast(1), pad.load().dropLast(1))
