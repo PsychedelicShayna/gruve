@@ -53,7 +53,7 @@ class MoreFace(private val host: Host) : Face {
     private val paste = MoreChoice(context, ClipboardFrame.METHODS.mapIndexed { i, name -> i to name },
         { host.prefs.getInt(PASTE_METHOD, 0).coerceIn(ClipboardFrame.METHODS.indices) }) { host.prefs.edit().putInt(PASTE_METHOD, it).apply() }
 
-    private val about = words(context, color = Theme.INK)
+    private val about = words(context, color = Theme.INK).apply { setPadding(px(2f), 0, px(2f), 0) }
     private val legacy = MoreLegacyWarning(host)
 
     override val more: View = LinearLayout(context).apply {
@@ -68,7 +68,7 @@ class MoreFace(private val host: Host) : Face {
         part(computers)
         part(KeyGrid(context, 2, Theme.TILE_HEIGHT).apply {
             addView(tile("Pair a computer") { host.startPairing() }.apply { sub = "scan its QR code" })
-            addView(tile("Enter details") { editComputer(host, null) }.apply { sub = "address and tokens by hand" })
+            addView(tile("Enter details") { editComputer(host, null) }.apply { sub = "by hand" })
         }, below = 4f)
 
         section("Pointer")
@@ -174,7 +174,7 @@ private class MoreComputerCard(private val host: Host) : LinearLayout(host.conte
         val active = name == host.computers.current
         val link = host.remote.state
         val broken = active && (link.link == Link.FAILED || link.link == Link.NO_PIN)
-        val access = listOfNotNull("microphone".takeIf { profile.token.isNotEmpty() }, "trackpad".takeIf { profile.inputToken.isNotEmpty() })
+        val access = listOfNotNull("mic".takeIf { profile.token.isNotEmpty() }, "trackpad".takeIf { profile.inputToken.isNotEmpty() })
             .joinToString(" and ").ifEmpty { "no access set up" }
         card.look = if (broken) Look.WARNING else if (active) Look.ARMED else Look.NORMAL
         card.sub = when {

@@ -21,7 +21,7 @@ internal class ComputerSheet(private val host: Host, private val saved: String?)
     private val before = profile?.let { ComputerDraft.of(saved.orEmpty(), it) } ?: ComputerDraft()
     private val active get() = saved != null && saved == host.computers.current
 
-    private val name = Field(context, "Name", "How you call it, such as desk")
+    private val name = Field(context, "Name", "What you call it, such as desk")
     private val address = Field(context, "Address", "desk.example or 192.0.2.10", Field.Kind.ADDRESS)
     private val port = Field(context, "Port", kind = Field.Kind.NUMBER)
     private val token = Field(context, "Token", kind = Field.Kind.SECRET)

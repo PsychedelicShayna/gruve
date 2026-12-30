@@ -77,7 +77,8 @@ class VoiceFace(private val host: Host) : Face {
             val main = group == VoiceGroup.PRIMARY && i == 0
             (place.getChildAt(i) as VoiceTile).show(slot, Selection.Voice(group, i),
                 sub = when {
-                    slot == null || shape == Shape.KEY -> ""
+                    shape == Shape.KEY -> ""
+                    slot == null -> "add"
                     main && slot == defaults.primary.first() -> "${voiceTileNote(slot)} · start or stop"
                     else -> voiceTileNote(slot)
                 },
