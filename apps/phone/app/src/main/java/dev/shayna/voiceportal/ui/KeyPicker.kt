@@ -179,7 +179,8 @@ internal class KeyPicker(
         chord.text = when {
             id != null -> KeyRows.chord(id, mods)
             mods != 0 -> "${KeyRows.modifiers(mods)}+…"
-            else -> "Choose a key"
+            // The sheet's own title already says what to do.
+            else -> "No key yet"
         }
         about.text = if (id == null) "The keyboard stays open, so you can try several." else {
             val name = KeyRows.name(id)
