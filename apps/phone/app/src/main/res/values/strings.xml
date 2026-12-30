@@ -4,7 +4,7 @@
 
     <string name="paste_to_pc">Paste to PC</string>
     <string name="clipboard_empty">Clipboard is empty.</string>
-    <string name="clipboard_no_host">Open GRUVE and enter the PC host first.</string>
+    <string name="clipboard_no_host">Open GRUVE and pair your PC first.</string>
 
     <string name="pair_command" translatable="false">gruve pair</string>
     <string name="pair_expired_detail">Run %1$s again and scan within 90 seconds.</string>

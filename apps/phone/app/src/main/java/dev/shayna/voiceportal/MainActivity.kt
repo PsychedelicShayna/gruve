@@ -358,8 +358,11 @@ class MainActivity : Activity(), Host, RemoteHooks {
         val entering = !editing
         go(state.edit(true))
         edit.selection = selection
-        if (entering) hint(if (edit.selection == null) "Hold empty space to add a button. Tap empty space to leave."
-            else "Selected. Drag to move, hold to rebind.", keep = true)
+        if (entering) hint(when (edit.selection) {
+            null -> "Hold empty space to add a button. Tap empty space to leave."
+            is Selection.Voice -> "Selected. Hold it to rebind."
+            else -> "Selected. Drag to move, hold to rebind."
+        }, keep = true)
     }
 
     override fun stopEditing() = go(state.edit(false))
