@@ -20,6 +20,23 @@ import android.os.PowerManager
 import android.os.SystemClock
 
 /**
+ * The title and the sentence of the notification. [sources] are the names of what is captured, each
+ * with its error if it has stopped.
+ */
+internal fun captureNotice(computer: String, muted: Boolean, sources: List<Pair<String, String?>>): Pair<String, String> {
+    val failed = sources.filter { it.second != null }
+    val errors = failed.joinToString(" ") { (name, error) -> "$name stopped: ${captureError(error!!, computer)}." }
+    if (failed.size == sources.size) return "Microphone stopped" to "Nothing is sent. $errors"
+    val sending = when {
+        muted -> "$computer gets only silence."
+        sources.size == 1 -> "Sending to $computer."
+        failed.isEmpty() -> "Sending ${sources.size} sources to $computer."
+        else -> "Sending ${sources.size - failed.size} of ${sources.size} sources to $computer."
+    }
+    return (if (muted) "Microphone muted" else "Microphone on") to listOf(sending, errors).filter(String::isNotEmpty).joinToString(" ")
+}
+
+/**
  * Hosts the Streamers as a microphone foreground service so capture continues
  * with the screen off. Holds a partial wake lock and a high-performance Wi-Fi
  * lock: without the latter, Wi-Fi power saving adds tens of ms of jitter.
@@ -147,7 +164,7 @@ class StreamService : Service() {
         wakeLock?.takeIf { it.isHeld }?.release()
 
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Streaming", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Microphone", NotificationManager.IMPORTANCE_LOW))
         val notification = notification(list)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -171,14 +188,9 @@ class StreamService : Service() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
-        val failed = list.filter { it.error != null }
-        val text = when {
-            list.size == 1 && failed.isEmpty() -> "Streaming microphone to ${list[0].host}:${list[0].port}"
-            list.size == 1 -> "FAILED ${list[0].name}: ${list[0].error}"
-            failed.isEmpty() -> "Streaming ${list.size} sources to ${list[0].host}:${list[0].port}-${list.last().port}"
-            else -> "Streaming ${list.size - failed.size}/${list.size} sources; failed: " +
-                failed.joinToString { "${it.name} (${it.error})" }
-        }
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val (title, text) = captureNotice(
+            Computers(prefs).current.ifBlank { list[0].host }, prefs.getBoolean("muted", false), list.map { it.label.substringBefore(" (") to it.error })
         // Reading the clipboard needs a focused activity, so the action opens an invisible one.
         val paste = PendingIntent.getActivity(
             this, 1, Intent(this, ClipboardSendActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
@@ -187,7 +199,7 @@ class StreamService : Service() {
             Icon.createWithResource(this, android.R.drawable.ic_menu_edit), getString(R.string.paste_to_pc), paste,
         ).build()
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("GRUVE")
+            .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)

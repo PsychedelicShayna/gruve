@@ -1,100 +1,123 @@
 package dev.shayna.voiceportal
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
+import android.graphics.LightingColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
-import android.util.AttributeSet
+import android.text.TextPaint
 import android.view.View
+import dev.shayna.voiceportal.ui.Theme
+import dev.shayna.voiceportal.ui.cut
+import dev.shayna.voiceportal.ui.dp
+import dev.shayna.voiceportal.ui.drawMiddle
 
 /**
- * Scrolling spectrogram of one capture source: time runs left to right with
- * "now" at the right edge, frequency is log-scaled bottom to top, and colour is
- * band power (see [Spectrogram]). Reads the capture service’s rolling history.
+ * What one capture source heard: time runs from left to right with "now" at the right edge, frequency
+ * is log-scaled from bottom to top, and the colour is the power of the band (see [Spectrogram]).
+ *
+ * The history belongs to the capture service and not to this view. So the picture is full as soon as
+ * it shows up, however long nobody looked. A small view has no room for axes, so the few words that
+ * explain it lie inside.
  */
-class SpectrogramView(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
-    private val history = 60 * Spectrogram.COLUMNS_PER_SECOND
-    private val rows = 128
+@SuppressLint("ViewConstructor")
+class SpectrogramView(context: Context) : View(context) {
     private var source: Streamer? = null
 
     /** Visible history in seconds, at most 60. */
     var seconds = 10
         set(value) { field = value.coerceIn(1, 60); invalidate() }
-    /** Shown in the plot while idle, e.g. why nothing is drawn. */
-    var idleText = ""
-        set(value) { field = value; invalidate() }
+    /** In the upper right corner: what the picture shows. */
+    var caption = ""
+        set(value) { if (field != value) { field = value; invalidate() } }
+    /** In the middle: why there is no picture, or why it is dark. */
+    var message = ""
+        set(value) { if (field != value) { field = value; invalidate() } }
 
-    private val density = resources.displayMetrics.density
-    private val axisLeft = 34 * density
-    private val axisBottom = 16 * density
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(170, 170, 170); textSize = 10 * resources.displayMetrics.scaledDensity }
-    private val idle = Paint(text).apply { textAlign = Paint.Align.CENTER; textSize = 13 * resources.displayMetrics.scaledDensity }
-    private val grid = Paint().apply { color = Color.argb(70, 255, 255, 255); strokeWidth = density }
-    private val frame = Paint().apply { color = Color.rgb(90, 90, 90); style = Paint.Style.STROKE; strokeWidth = density }
-    private val smooth = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val src = Rect()
-    private val dst = RectF()
-    private val plot = RectF()
-    private val black = IntArray(rows) { Color.BLACK }
+    private val small = Theme.textPaint(context, 9f, Theme.MUTED)
+    private val large = Theme.textPaint(context, Theme.TEXT_CHIP, Theme.MUTED)
+    /** Under every word. Loud sound is as bright as the text. */
+    private val plate = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Theme.fade(Theme.PAD, .7f) }
+    private val grid = Paint().apply { color = Theme.fade(Theme.INK, .10f); strokeWidth = dp(1f) }
+    /** Silence is black in the palette. This lifts it to the colour of the surface, and leaves the rest almost as it is. */
+    private val picture = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = LightingColorFilter(-1, Theme.PAD) }
+    private val frame = Runnable(::invalidate)
+    private val from = Rect()
+    private val to = RectF()
 
-    /** Starts drawing [streamer]'s audio, or stops when null. Same streamer again is a no-op. */
+    init {
+        background = Theme.surface(context, Theme.PAD, Theme.PANEL_LINE, RADIUS)
+        foreground = Theme.surface(context, 0, Theme.PANEL_LINE, RADIUS)
+        clipToOutline = true
+    }
+
+    /** Draws what [streamer] hears from now on, with its history. Null stops drawing. */
     fun watch(streamer: Streamer?) {
         if (streamer === source) return
         source = streamer
         invalidate()
     }
 
-    val watching: Streamer? get() = source
-
-    fun stop() = watch(null)
-
-    override fun onDetachedFromWindow() { stop(); super.onDetachedFromWindow() }
-
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(Color.BLACK)
-        plot.set(axisLeft, 2 * density, width - 2 * density, height - axisBottom)
-        source?.history?.let { ring ->
-            postInvalidateDelayed(50)
-            synchronized(ring) {
-                val b = ring.bitmap
-                val column = ring.column
-                val count = (seconds * Spectrogram.COLUMNS_PER_SECOND).coerceAtMost(history)
-                val start = (column - count + history) % history
-                val first = minOf(count, history - start)
-                src.set(start, 0, start + first, rows)
-                dst.set(plot.left, plot.top, plot.left + plot.width() * first / count, plot.bottom)
-                canvas.drawBitmap(b, src, dst, smooth)
-                if (first < count) {
-                    src.set(0, 0, count - first, rows)
-                    dst.set(plot.left + plot.width() * first / count, plot.top, plot.right, plot.bottom)
-                    canvas.drawBitmap(b, src, dst, smooth)
-                }
-            }
+        source?.let {
+            drawHistory(canvas, it.history)
+            drawScale(canvas)
+            // Only ever one, or every change of the caption would add another stream of frames.
+            removeCallbacks(frame)
+            postDelayed(frame, FRAME_MS)
         }
-        // Frequency axis: log grid lines with labels.
-        for ((hz, label) in listOf(100.0 to "100", 300.0 to "300", 1000.0 to "1k", 3000.0 to "3k", 10000.0 to "10k")) {
-            val y = plot.bottom - plot.height() * Spectrogram.fractionOf(hz).toFloat()
-            canvas.drawLine(plot.left, y, plot.right, y, grid)
-            canvas.drawText(label, 2 * density, y + text.textSize / 3, text)
-        }
-        canvas.drawText("Hz", 2 * density, plot.top + text.textSize, text)
-        // Time axis: five ticks back from now.
-        for (i in 0..4) {
-            val x = plot.right - plot.width() * i / 4
-            canvas.drawLine(x, plot.bottom, x, plot.bottom + 3 * density, frame)
-            val label = if (i == 0) "now" else "-%ss".format(trim(seconds * i / 4.0))
-            val w = text.measureText(label)
-            canvas.drawText(label, (x - w / 2).coerceIn(plot.left, width - w), height - 3 * density, text)
-        }
-        canvas.drawRect(plot, frame)
-        if (source == null && idleText.isNotEmpty()) canvas.drawText(idleText, plot.centerX(), plot.centerY(), idle)
+        val line = small.fontSpacing / 2 + dp(4f)
+        if (caption.isNotEmpty()) small.cut(caption, width / 2f).let { drawWords(canvas, it, width - dp(8f) - small.measureText(it), line, small) }
+        if (message.isNotEmpty()) large.cut(message, width - dp(24f)).let { drawWords(canvas, it, (width - large.measureText(it)) / 2, height / 2f, large) }
     }
 
-    private fun trim(v: Double) = if (v == Math.floor(v)) v.toInt().toString() else "%.1f".format(v)
+    /** Around the height [middle], on a plate if there is a picture behind. */
+    private fun drawWords(canvas: Canvas, text: String, left: Float, middle: Float, paint: TextPaint) {
+        if (source != null) {
+            val half = paint.fontSpacing / 2
+            to.set(left - dp(3f), middle - half, left + paint.measureText(text) + dp(3f), middle + half)
+            canvas.drawRoundRect(to, dp(3f), dp(3f), plate)
+        }
+        canvas.drawMiddle(text, left, middle, paint)
+    }
+
+    private fun drawHistory(canvas: Canvas, history: SpectrumHistory) = synchronized(history) {
+        val columns = history.bitmap.width
+        val count = (seconds * Spectrogram.COLUMNS_PER_SECOND).coerceAtMost(columns)
+        val start = (history.column - count + columns) % columns
+        // The bitmap is a ring, so what is shown can lie in two pieces.
+        val first = minOf(count, columns - start)
+        val seam = width.toFloat() * first / count
+        from.set(start, 0, start + first, history.bitmap.height)
+        to.set(0f, 0f, seam, height.toFloat())
+        canvas.drawBitmap(history.bitmap, from, to, picture)
+        if (first < count) {
+            from.set(0, 0, count - first, history.bitmap.height)
+            to.set(seam, 0f, width.toFloat(), height.toFloat())
+            canvas.drawBitmap(history.bitmap, from, to, picture)
+        }
+    }
+
+    private fun drawScale(canvas: Canvas) {
+        for ((hz, label) in FREQUENCIES) {
+            val y = height * (1 - Spectrogram.fractionOf(hz).toFloat())
+            canvas.drawLine(0f, y, width.toFloat(), y, grid)
+            // On its line, unless a part of it would be outside the picture.
+            val half = small.fontSpacing / 2 + dp(2f)
+            drawWords(canvas, label, dp(8f), y.coerceIn(half, height - half), small)
+        }
+        drawWords(canvas, "now", width - dp(8f) - small.measureText("now"), height - small.fontSpacing / 2 - dp(4f), small)
+    }
+
+    private companion object {
+        const val RADIUS = 8f
+        const val FRAME_MS = 50L
+        val FREQUENCIES = listOf(100.0 to "100 Hz", 1_000.0 to "1 kHz", 10_000.0 to "10 kHz")
+    }
 }
 
 /** Only spectrum colours survive the analysis window. No recording is retained. */
@@ -103,12 +126,12 @@ internal class SpectrumHistory {
     val bitmap = Bitmap.createBitmap(60 * Spectrogram.COLUMNS_PER_SECOND, 128, Bitmap.Config.ARGB_8888)
     var column = 0
         private set
-    private val empty = IntArray(128) { Color.BLACK }
+    private val silence = IntArray(128) { Spectrogram.PALETTE[0] }
     private val worker = Thread({
         val interval = 1000L / Spectrogram.COLUMNS_PER_SECOND
         var due = SystemClock.elapsedRealtime()
         while (!Thread.currentThread().isInterrupted) {
-            val colors = analysis.column() ?: empty
+            val colors = analysis.column() ?: silence
             synchronized(this) {
                 bitmap.setPixels(colors, 0, 1, column, 0, 1, 128)
                 column = (column + 1) % bitmap.width
