@@ -1051,6 +1051,63 @@ fn conversational() -> HandsFree {
     wake
 }
 
+#[test]
+fn a_distinct_final_live_phrase_owns_the_mic_until_the_call_closes() {
+    for name in ["Epsilon zero!", "Epsilon 0."] {
+        let mut wake = conversational();
+        assert!(wake.controls.enable_live("Hey Groovy").is_err());
+        assert!(wake.controls.enable_live("Command Home").is_err());
+        wake.controls.enable_live("Epsilon Zero").unwrap();
+        say(&mut wake, 1, name, 100);
+        assert!(wake.start_live && wake.pending.is_none() && wake.start.is_none());
+        wake.call(true, 1500);
+        assert!(!wake.listener_ready() && wake.hold_spoken_reply());
+        say(&mut wake, 2, "Hey Groove, run the test", 2000);
+        say(&mut wake, 3, "Command Home", 4000);
+        speech(&mut wake, 4, 6000);
+        wake.call(false, 7300);
+        answer(&mut wake, 4, name, Witness::Clear, 8800);
+        assert!(!wake.start_live && wake.start.is_none() && wake.pending.is_none());
+        assert!(wake.listener_ready());
+        say(&mut wake, 5, "Hey Groovy, hello.", 9400);
+        assert!(wake.pending.is_some());
+    }
+    let mut wake = conversational();
+    wake.controls.enable_live("Epsilon Zero").unwrap();
+    for (i, text) in [
+        "Epsilon",
+        "Epsilon One",
+        "Epsilon won",
+        "Zero",
+        "“Epsilon Zero”",
+        "This is about Epsilon Zero",
+        "Epsilon Zero is a wake name",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        say(&mut wake, i as u64, text, 100 + (i as u64 * 2000));
+        assert!(!wake.start_live, "{text}");
+    }
+}
+
+#[test]
+fn live_uses_the_same_phone_and_playback_boundary_as_other_wakes() {
+    let mut wake = conversational();
+    wake.controls.enable_live("Epsilon Zero").unwrap();
+    wake.controls.phone_during_playback = true;
+    wake.playing = Some(true);
+    say(&mut wake, 1, "Epsilon Zero", 100);
+    assert!(!wake.start_live);
+    wake.phone = Some(45);
+    speech(&mut wake, 2, 2000);
+    wake.phone = Some(46);
+    answer(&mut wake, 2, "Epsilon Zero", Witness::Clear, 3300);
+    assert!(!wake.start_live);
+    say(&mut wake, 3, "Epsilon Zero", 4000);
+    assert!(wake.start_live);
+}
+
 fn review_armed() -> HandsFree {
     let mut wake = conversational();
     wake.controls.submit = true;

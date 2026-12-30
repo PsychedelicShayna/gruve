@@ -7,7 +7,7 @@ and use your configured tools, extensions and MCP connections. Use it only in a 
 The wake names do not identify a speaker. The regular assistant keeps its original tool selection.
 For the original trial tool selection, run `number-one-codex basic` after ending the trial.
 
-Open **Number One → Model and reasoning**, or **GRUVE · Number One Model** in the application
+Open **Number One → Number One model and reasoning**, or **GRUVE · Number One Model** in the application
 launcher. The window shows the running session separately from the choice you are editing.
 Pick a model and effort and choose **Apply**. Leave **Remember for the next start** checked to
 save those two values to the trial profile. Let the current foreground turn finish first.
@@ -47,6 +47,55 @@ Only the basic assistant has the original `delegate` tool. An operator can use
 You can also run `number-one-model --status`, `number-one-model --list` or
 `number-one-model --agents`. Use `number-one-model --set PROVIDER/MODEL --effort low`
 to switch models from a terminal. Add `--live-only` to keep the saved profile unchanged.
+
+### GPT Live calls
+
+Enable this optional section in the operator profile alongside `[converse]`
+and `[hands_free]`. It requires wake words and a NeoPi build with native Live RPC.
+Start the operator again while idle after changing settings or prompts.
+
+```toml
+[live_voice]
+enabled = true
+wake = "Epsilon Zero"
+voice = "miko"
+model = "gpt-live-1.2-codex"
+backend = "openai-codex/gpt-6.3-astra-fast"
+thinking = "low"
+```
+
+Say **Epsilon Zero** on its own, or choose **Number One → GPT Live → Start call**.
+Wait for the listening cue. You can interrupt the presenter, ask it to resume,
+request the full answer or change languages. Say goodbye naturally to hang up.
+**End call** and **Super+End** close the audio directly, including during connection.
+The shortcut requires `hush_key` and an available key binding. You can also run
+`number-one-codex live start`, `live mute`, `live unmute` and `live stop`.
+The live indicator remains on screen for the call. A muted call stays connected.
+
+The local listener checks the wake phrase. After connection, call audio goes
+to the realtime provider using the default input. Anyone in range may give
+the backend commands. Number One and dictation wakes resume after hang-up.
+Locking the screen or starting a keyboard dictation disconnects the call.
+The model setting requests a version. The remote service may omit its identity.
+
+The frontend speaks and has one handoff tool, `delegate`. The backend uses
+the operator's native tools (including `task`) plus `end_live_call`. A sign-off
+is a contextual decision. A short quotation has to match the latest human
+turn. A new call starts with a new presenter and the same backend session.
+Background jobs continue. The Live session lives in `live/session` next to
+the ordinary session under the profile's conversation start directory.
+Number One model controls and fresh conversations apply to Number One only.
+
+To customize either side, put `live-frontend.md` or `live-backend.md` alongside
+`task-tool.md` in the voice profile. The defaults are [the presenter](live-frontend.md)
+and [the backend](live-backend.md). GRUVE supplies a standalone Live persona in
+its own runtime project and leaves the user's NeoPi persona alone.
+
+On the profile control socket, send `{"watch_live":true}` to follow the call
+state without a transcript. The `live` object includes the wake phrase, voice,
+requested model, backend, effort, phase and backend activity. A command such as
+`{"live":"stop"}` returns an acceptance receipt. Wait for the state change to
+confirm completion. Closing the entire voice service also stops both operators.
 
 ### Separate assistant and dictation phrases
 

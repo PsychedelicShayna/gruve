@@ -5,6 +5,8 @@
 //! | `{"subscribe":true,"after":null}` | a snapshot, and then every event |
 //! | `{"event":{"type":"typed","text":"…"}}` | `{"v":1,"seq":41}`, the number of that event |
 //! | `{"status":true}` | `{"v":1,"status":{…}}`, for the commands `status` and `kept` |
+//! | `{"live":"start"}` | `{"v":1,"accepted":true}`. Also stop, mute and unmute. Read status.live for completion. |
+//! | `{"watch_live":true}` | `{"v":1,"live":{…}}` on connection and each change, without conversation history |
 //! | `{"end":true}` | nothing. The connection closes when the conversation has ended |
 //!
 //! A client can only send what a person does. Everything else is for GRUVE's own parts to say.
@@ -32,6 +34,8 @@ enum Request {
     Subscribe(Subscribe),
     Tell { event: Event },
     Status { status: bool },
+    Live { live: crate::LiveCommand },
+    WatchLive { watch_live: bool },
     End { end: bool },
 }
 
@@ -100,6 +104,27 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
             Ok(Request::Tell { .. }) => {
                 "only typed, user, kept.chosen and key.talk can be sent here".to_owned()
             }
+            Ok(Request::WatchLive { watch_live: true }) => {
+                let Some(mut states) = handle.watch_live().await else {
+                    return write_line(&mut output, &json!({"v":VERSION,"live":null})).await;
+                };
+                loop {
+                    let data = json!({"v":VERSION,"live":*states.borrow_and_update()});
+                    write_line(&mut output, &data).await?;
+                    tokio::select! {
+                        _ = requests.next_line() => return Ok(()),
+                        changed = states.changed() => if changed.is_err() {return Ok(())},
+                    }
+                }
+            }
+            Ok(Request::Live { live }) => match handle.live(live).await {
+                None => return Ok(()),
+                Some(Err(why)) => why.to_owned(),
+                Some(Ok(())) => {
+                    write_line(&mut output, &json!({"v": VERSION, "accepted": true})).await?;
+                    continue;
+                }
+            },
             Ok(Request::Status { status: true }) => {
                 let Some(status) = handle.ask_status().await else {
                     return Ok(());
@@ -111,9 +136,12 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                 handle.end().await;
                 return Ok(());
             }
-            Ok(Request::Subscribe(_) | Request::Status { .. } | Request::End { .. }) => {
-                "leave it out instead of sending false".to_owned()
-            }
+            Ok(
+                Request::Subscribe(_)
+                | Request::Status { .. }
+                | Request::WatchLive { .. }
+                | Request::End { .. },
+            ) => "leave it out instead of sending false".to_owned(),
             Err(why) => format!("not a request: {why}"),
         };
         write_line(&mut output, &json!({"v": VERSION, "error": refusal})).await?;

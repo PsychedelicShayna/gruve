@@ -53,6 +53,7 @@ impl Counts {
                 self.speech += 1;
                 if wake.controls.address(text, false).is_some()
                     || wake.controls.starts_dictation(text)
+                    || wake.controls.starts_live(text)
                 {
                     if wake.clear(&piece, now.mono_ms, *witness) {
                         self.wakes += 1;
@@ -86,7 +87,10 @@ pub async fn dictate(folders: &Folders) -> anyhow::Result<()> {
 }
 
 async fn listen(folders: &Folders, duration: Option<Duration>) -> anyhow::Result<()> {
-    let controls = Controls::read(&folders.settings()?)?;
+    let mut controls = Controls::read(&folders.settings()?)?;
+    if duration.is_some() && folders.settings()?.is_file() {
+        crate::live::read(&folders.settings()?, &mut controls)?;
+    }
     let desktop = if duration.is_none() {
         ensure!(
             controls.dictate.is_some(),

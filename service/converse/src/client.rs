@@ -97,6 +97,14 @@ impl Client {
         self.ask(&json!({"status": true}), "status")
     }
 
+    pub fn live(&mut self, command: crate::LiveCommand) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.ask::<bool>(&json!({"live":command}), "accepted")?,
+            "Request declined"
+        );
+        Ok(())
+    }
+
     /// Ends the service, and returns once its process is gone. Another one can start then.
     pub fn end(&mut self) -> anyhow::Result<()> {
         let service = socket_peercred(self.input.get_ref())?.pid;

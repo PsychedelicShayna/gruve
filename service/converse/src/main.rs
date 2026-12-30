@@ -62,9 +62,14 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
-    /// Stop everything that is going on
+    /// Stop the Number One order. Use live stop to hang up a call.
     Stop,
-    /// Silence playback now and open the microphone for a follow-up
+    /// Control GPT Live audio on its own persistent NeoPi session
+    Live {
+        #[arg(value_enum)]
+        command: gruve_converse::LiveCommand,
+    },
+    /// Hang up Live, or silence Number One and listen for a follow-up
     Hush,
     /// Ask the conversation machine to begin a new NeoPi session
     Fresh,
@@ -188,7 +193,14 @@ fn describe_status(status: &Status) -> String {
         Some(held) => format!("The assistant waits for you: {}", held.note),
         None => "Nothing is going on.".to_owned(),
     };
-    lines.push(now);
+    if let Some(live) = &status.live {
+        lines.push(format!("Number One · {now}"));
+        if !live.phase.active() {
+            lines.push(live.describe());
+        }
+    } else {
+        lines.push(now);
+    }
     if let Some(problem) = snapshot.last_bad {
         lines.push(format!("The last error: {}.", describe_problem(problem)));
     }
@@ -296,6 +308,13 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
 
     let mut client = Client::connect(&folders.socket())?;
     match action {
+        Action::Live { command } => {
+            client.live(command)?;
+            writeln!(
+                stdout(),
+                "Live request accepted. Check status for the call state."
+            )?;
+        }
         Action::Check { .. } | Action::On { .. } | Action::Dictate | Action::Window { .. } => {
             unreachable!("handled above")
         }

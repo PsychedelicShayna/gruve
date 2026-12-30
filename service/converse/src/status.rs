@@ -8,6 +8,9 @@ use crate::earlier::EarlierOrder;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub snapshot: Snapshot,
+    /// A separate session. Never include the words of the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<crate::LiveStatus>,
     /// How to address the assistant, or why hands-free listening is paused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listening: Option<String>,

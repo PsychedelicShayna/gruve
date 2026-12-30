@@ -14,6 +14,9 @@ use crate::dictation::Start;
 pub(crate) struct Controls {
     pub assistant: Vec<String>,
     pub dictate: Option<String>,
+    /// Only populated when an independent Live backend owns this wake.
+    #[serde(skip)]
+    pub live: Option<String>,
     pub submit: bool,
     pub contextual_replies: bool,
     pub hush_key: bool,
@@ -117,6 +120,37 @@ impl Controls {
             .is_some_and(|phrase| words::plain(text) == *phrase)
     }
 
+    pub(crate) fn enable_live(&mut self, name: &str) -> anyhow::Result<()> {
+        let name = words::plain(name);
+        ensure!(
+            !name.is_empty() && name.len() <= 96,
+            "Choose a short Live wake phrase."
+        );
+        for phrase in Self::live_spellings(&name) {
+            ensure!(
+                !self.starts_dictation(phrase)
+                    && self.address(phrase, false).is_none()
+                    && !self
+                        .spellings()
+                        .any(|other| other.starts_with(&format!("{phrase} "))),
+                "Use a distinct wake phrase for Live."
+            );
+        }
+        self.live = Some(name);
+        Ok(())
+    }
+
+    fn live_spellings(name: &str) -> impl Iterator<Item = &str> {
+        std::iter::once(name).chain((name == "epsilon zero").then_some("epsilon 0"))
+    }
+
+    pub(super) fn starts_live(&self, text: &str) -> bool {
+        self.live.as_ref().is_some_and(|name| {
+            let heard = words::plain(text);
+            !text.contains(['"', '“', '”']) && Self::live_spellings(name).any(|p| heard == p)
+        })
+    }
+
     pub(crate) fn label(&self) -> String {
         let mut label = if self.assistant.is_empty() {
             "Say “Number One” or “Computer” for the assistant.".to_owned()
@@ -125,6 +159,9 @@ impl Controls {
         };
         if let Some(name) = &self.dictate {
             label.push_str(&format!(" Say “{name}” and wait for the dictation cue."));
+        }
+        if let Some(name) = &self.live {
+            label.push_str(&format!(" Say “{name}” for GPT Live."));
         }
         label
     }

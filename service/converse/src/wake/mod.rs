@@ -94,6 +94,8 @@ pub struct HandsFree {
     pub phone: Option<u64>,
     pending_phone: Option<u64>,
     pub start: Option<crate::dictation::Start>,
+    pub start_live: bool,
+    pub in_call: bool,
     starting: bool,
     context: engage::Context,
     reading: reading::Reading,
@@ -151,6 +153,7 @@ impl HandsFree {
     }
 
     fn cancel(&mut self) {
+        self.start_live = false;
         self.withdraw_review();
         self.pending_phone = None;
         self.context.forget_pending();
@@ -180,6 +183,25 @@ impl HandsFree {
 
     pub fn acknowledged(&self) -> bool {
         self.pending.is_some() || self.pieces.values().any(|p| p.heard_name && !p.blocked)
+    }
+
+    /// Quarantine recognition on both sides of a call, including a final
+    /// transcript that arrives after we have given back the microphone.
+    pub fn call(&mut self, active: bool, now: u64) {
+        self.in_call = active;
+        self.cancel();
+        self.reading.expected = None;
+        self.quiet_after = now + TAIL_MS;
+    }
+
+    pub fn can_call(&self) -> bool {
+        self.enabled
+            && !self.paused()
+            && !self.dictating
+            && !self.starting
+            && self.pending.is_none()
+            && self.sequence.is_none()
+            && !self.speaking
     }
 
     /// A sequence already requires a spoken end marker. A normal order
@@ -215,7 +237,7 @@ impl HandsFree {
     }
 
     pub fn listener_ready(&self) -> bool {
-        self.ready && !self.loading && !self.decoder_failed && !self.paused()
+        self.ready && !self.loading && !self.decoder_failed && !self.paused() && !self.in_call
     }
 
     fn phone_playback(&self) -> Option<u64> {
@@ -372,7 +394,8 @@ impl HandsFree {
     /// might still be unrelated speech. Keep a pending notification intact.
     pub fn hold_spoken_reply(&self) -> bool {
         self.enabled
-            && (self.pending.is_some()
+            && (self.in_call
+                || self.pending.is_some()
                 || self.knock.is_some()
                 || self.pieces.values().any(|piece| {
                     !piece.blocked && (self.sequence.is_some() || piece.reply != Some(Window::Long))
@@ -381,7 +404,7 @@ impl HandsFree {
 
     /// Called only after the machine has accepted the actual tool call.
     pub fn reported(&mut self, state: State, at: Moment) {
-        if !self.enabled || self.dictating || self.paused() {
+        if !self.enabled || self.dictating || self.paused() || self.in_call {
             return;
         }
         let now = at.mono_ms;
@@ -877,6 +900,10 @@ impl HandsFree {
                     return true;
                 }
                 if asleep && self.clear(&piece, at.mono_ms, *witness) {
+                    if self.can_call() && self.controls.starts_live(text) {
+                        self.start_live = true;
+                        return true;
+                    }
                     if self.pending.is_none()
                         && self.sequence.is_none()
                         && self.controls.starts_dictation(text)

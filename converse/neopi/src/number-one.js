@@ -89,7 +89,7 @@ function toolReceipt(sessions) {
         }
         const tools = declared.map(t => t?.function?.name ?? t?.name)
             .filter(name => typeof name === "string" && /^[\w.-]+$/.test(name)).sort();
-        if (!tools.includes("report") && !tools.includes("speak")) return;
+        if (!tools.includes("report") && !tools.includes("speak") && !tools.includes("end_live_call")) return;
         const value = JSON.stringify({ pid: process.pid, session: basename(session),
             model: ctx.model?.id, tools });
         if (previous === value) return;

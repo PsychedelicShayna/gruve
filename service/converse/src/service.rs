@@ -151,6 +151,11 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
     let settings = folders.settings()?;
     let choices = load(&settings)?;
     let mut controls = crate::wake::Controls::read(&settings)?;
+    let live = if operator && choices.wake_words {
+        crate::live::read(&settings, &mut controls)?
+    } else {
+        None
+    };
     let greeting = controls.label();
     // A named operator can carry its own NeoPi project beside its TOML file.
     // Keep normal sign-ins and the existing session, never borrow the shell's cwd.
@@ -198,7 +203,7 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
         launch.instructions.push_str(include_str!("../operator.md"));
         if use_profile {
             folders.connect_profile(&profile)?;
-            launch.working_folder = profile;
+            launch.working_folder = profile.clone();
             let guide = launch.working_folder.join("task-tool.md");
             if guide.try_exists()? {
                 launch.instructions.push_str("\n\n");
@@ -248,6 +253,10 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
     .context("reading the journal")?;
 
     conversation.set_wake_words(choices.wake_words);
+    if let Some(live) = live {
+        let backend = live.launch(folders, &start, &profile, PROGRAM)?;
+        conversation.prepare_live(live, backend);
+    }
     if controls.hush_key && !std::env::var("DISPLAY").is_ok_and(|d| handle.register_hush(&d)) {
         controls.hush_key = false;
         announce("Super+End is unavailable. Use Hush in the Number One menu.");

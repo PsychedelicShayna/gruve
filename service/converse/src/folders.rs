@@ -135,13 +135,32 @@ impl Folders {
     /// launch cwd. Expose only the profile's discovery inputs there. Never
     /// replace a local setting, another project's agent or an existing link.
     pub(crate) fn connect_profile(&self, profile: &Path) -> anyhow::Result<()> {
-        let project = self.empty().join(".omp");
-        make_private_folder(&project)?;
+        Self::link_project(
+            profile,
+            &self.empty().join(".omp"),
+            &["agents", "skills", "config.yml", "mcp.json"],
+        )
+    }
+
+    /// A fixed cwd lets NeoPi see the same project-scoped persona on resume.
+    /// Share the tools, but never write Live settings through the operator's links.
+    pub(crate) fn live_project(&self, profile: &Path) -> anyhow::Result<PathBuf> {
+        let folder = self.runtime.join("live-project");
+        Self::link_project(
+            profile,
+            &folder.join(".omp"),
+            &["agents", "skills", "mcp.json"],
+        )?;
+        Ok(folder)
+    }
+
+    fn link_project(profile: &Path, project: &Path, items: &[&str]) -> anyhow::Result<()> {
+        make_private_folder(project)?;
         anyhow::ensure!(
-            project.canonicalize()? == std::path::absolute(&project)?,
+            project.canonicalize()? == std::path::absolute(project)?,
             "unexpected link in the voice workspace"
         );
-        for item in ["agents", "skills", "config.yml", "mcp.json"] {
+        for &item in items {
             let source = profile.join(".omp").join(item);
             if !source.try_exists()? {
                 continue;

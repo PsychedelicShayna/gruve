@@ -17,6 +17,12 @@ use crate::work::Scouted;
 
 /// What arrives at the loop.
 pub enum Input {
+    Live {
+        command: crate::LiveCommand,
+        accepted: oneshot::Sender<Result<(), &'static str>>,
+    },
+    LiveChanged(crate::live::Update),
+    WatchLive(oneshot::Sender<Option<tokio::sync::watch::Receiver<crate::LiveStatus>>>),
     /// Something happened. The number it gets goes back.
     Event {
         event: Event,
@@ -175,6 +181,23 @@ impl Handle {
         let (status, its_status) = oneshot::channel();
         self.send(Input::Status { status })?;
         its_status.await.ok()
+    }
+
+    pub(crate) async fn live(
+        &self,
+        command: crate::LiveCommand,
+    ) -> Option<Result<(), &'static str>> {
+        let (accepted, receipt) = oneshot::channel();
+        self.send(Input::Live { command, accepted })?;
+        receipt.await.ok()
+    }
+
+    pub(crate) async fn watch_live(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::LiveStatus>> {
+        let (sender, reply) = oneshot::channel();
+        self.send(Input::WatchLive(sender))?;
+        reply.await.ok()?
     }
 
     /// Follows the conversation. `after` is the last number that the subscriber has seen.
