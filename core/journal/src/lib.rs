@@ -228,7 +228,7 @@ enum Home {
 fn belongs_to(event: &Event) -> Home {
     match event {
         // Many per second, and only good for drawing.
-        Event::SpeechLevel { .. } => Home::Nowhere,
+        Event::SpeechLevel { .. } | Event::LiveAudio { .. } => Home::Nowhere,
         // Unaddressed speech and unsent drafts never belong to the journal.
         Event::WakeRefused { .. } | Event::OrderDraft { .. } => Home::Nowhere,
         Event::SpeechStart { seg, .. }

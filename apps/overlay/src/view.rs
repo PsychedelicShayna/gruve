@@ -83,6 +83,7 @@ pub struct View {
     reopened_by: Option<u64>,
     is_parked: bool,
     dictating: bool,
+    live_audio: Option<gruve_events::LiveIndicator>,
     playing: bool,
     /// When the text goes, once that is known.
     text_until: Option<u64>,
@@ -130,6 +131,7 @@ impl View {
             reopened_by: None,
             is_parked: false,
             dictating: false,
+            live_audio: None,
             playing: false,
             text_until: None,
             ear: EarState::Asleep,
@@ -377,6 +379,10 @@ impl View {
                 self.left_behind = self.left_behind.max(self.line.newest());
             }
             Event::Dictation { active } => self.dictate(*active, now),
+            Event::LiveAudio { indicator } => {
+                self.sound = None;
+                self.live_audio.clone_from(indicator);
+            }
             Event::VoiceAudible { audible } => self.speaking = *audible,
             Event::PcAudio { playing } => self.playing = *playing,
 
@@ -445,7 +451,9 @@ impl View {
                 let until = now + NOTICE_MS;
                 self.notice = Some(Notice { status, until });
             }
-            Event::CuePlayed { cue } if self.sounds_heard < NAMED_SOUNDS => {
+            Event::CuePlayed { cue }
+                if self.live_audio.is_none() && self.sounds_heard < NAMED_SOUNDS =>
+            {
                 self.sounds_heard += 1;
                 self.sound = Some(SoundName {
                     name: describe_sound(*cue),
@@ -515,6 +523,7 @@ impl View {
         self.sounds_heard = sounds_heard;
 
         self.ear = snapshot.ear;
+        self.live_audio.clone_from(&snapshot.live_audio);
         self.window = snapshot.window_until_ms.map(|until| (now, until));
         self.held = snapshot.held.clone();
         self.run_open = snapshot.run_open;
@@ -543,13 +552,29 @@ impl View {
     }
 
     fn describe_situation(&self, has_text: bool, now: u64) -> Option<StatusLine> {
+        if let Some(call) = &self.live_audio {
+            let tone = if call.listening {
+                Tone::Listening
+            } else {
+                Tone::Waiting
+            };
+            let mut line = StatusLine::new(tone, &call.label).with_hint(if self.hush_key {
+                "Super+End hangs up"
+            } else {
+                "End call in the GRUVE menu"
+            });
+            line.is_outlined = call.listening;
+            return Some(line);
+        }
         if let Some((_, ask)) = self.asks.last() {
             return Some(ask.clone());
         }
         if self.speaking && self.contextual && self.playing && self.phone_wake && !self.dictating {
             let name = self.custom_name.as_deref().unwrap_or("your wake name");
-            return Some(StatusLine::new(Tone::Calm, "speaking")
-                .with_hint(format!("On the phone, say “{name}, interrupt”")));
+            return Some(
+                StatusLine::new(Tone::Calm, "speaking")
+                    .with_hint(format!("On the phone, say “{name}, interrupt”")),
+            );
         }
         if self.speaking && self.contextual && !self.dictating {
             return Some(

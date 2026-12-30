@@ -16,6 +16,13 @@ pub enum Compaction {
     Failed,
 }
 
+/// Only the presentation status of a call. No transcription or provider data.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiveIndicator {
+    pub label: String,
+    pub listening: bool,
+}
+
 /// A call of one of GRUVE's tools by the assistant.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,6 +89,9 @@ pub enum Event {
     /// The dictation service is recording or delivering.
     #[serde(rename = "dictation")]
     Dictation { active: bool },
+    /// Display only. None releases the audio indicator. Never contains speech.
+    #[serde(rename = "live.audio")]
+    LiveAudio { indicator: Option<LiveIndicator> },
 
     // Text
     /// A higher `rev` replaces a lower one.

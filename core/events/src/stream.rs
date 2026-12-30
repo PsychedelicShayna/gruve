@@ -46,6 +46,9 @@ pub enum Line {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub seq: u64,
+    /// Restore the microphone indicator if a panel opens during a Live call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_audio: Option<crate::LiveIndicator>,
     pub ear: EarState,
     /// As `until_ms` in the event `ear`.
     pub window_until_ms: Option<u64>,
