@@ -148,6 +148,7 @@ class MainActivity : Activity(), Host, RemoteHooks {
             addView(bubble, FrameLayout.LayoutParams(wrap, wrap, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             setOnApplyWindowInsetsListener { _, new -> insets = new; keyboardMoved(); place(); new }
         }
+        deck.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeNotice() }
         drawBehindBars()
         setContentView(root)
     }
@@ -276,6 +277,15 @@ class MainActivity : Activity(), Host, RemoteHooks {
         margins.setMargins(bars.left + px(16f), bars.top, bars.right + px(16f),
             above.bottom + px(18f) + if (typing) 0 else px(Theme.RAIL_HEIGHT))
         bubble.layoutParams = margins
+        placeNotice()
+    }
+
+    /** Beside the deck, because a notice is often about the key there that was just touched. A sheet covers the deck anyway. */
+    private fun placeNotice() {
+        val bottom = root.height - (bubble.layoutParams as FrameLayout.LayoutParams).bottomMargin
+        val covered = sheets.isOpen || intro.visibility == View.VISIBLE
+        bubble.translationX = if (covered || !landscape) 0f else (deck.left - root.width) / 2f
+        bubble.translationY = if (covered || landscape) 0f else (deck.top - px(8f) - bottom).coerceAtMost(0).toFloat()
     }
 
     // ------------------------------------------------- what the screen shows
@@ -326,6 +336,7 @@ class MainActivity : Activity(), Host, RemoteHooks {
 
     private fun sheetsChanged(open: Boolean) {
         if (open) pad.settle()
+        placeNotice()
         hideFromScreenReader()
     }
 
@@ -453,7 +464,7 @@ class MainActivity : Activity(), Host, RemoteHooks {
         return slot.copy(label = KeyCatalog.chordLabel(key.key, key.mods))
     }
 
-    override fun toast(text: String) = bubble.show(text, (2_000L + text.length * 35L).coerceAtMost(7_000L))
+    override fun toast(text: String) { placeNotice(); bubble.show(text, (2_000L + text.length * 35L).coerceAtMost(7_000L)) }
     override fun hint(text: String, keep: Boolean) = shell.hint.show(text, if (keep) null else 1_800L)
 
     // ------------------------------------------------- computer and microphone
