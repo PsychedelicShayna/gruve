@@ -55,9 +55,6 @@ class StreamService : Service() {
         const val EXTRA_PIN = "server_pin"
         /** Lifecycle starts preserve existing capture; deliberate START remains a restart. */
         const val EXTRA_AUTOMATIC = "automatic"
-        /** Index into Streamer.SOURCES, or SOURCE_ALL. */
-        const val EXTRA_SOURCE = "source"
-        const val SOURCE_ALL = -1
         const val PREF_ACCESS_DENIED = "audio_access_denied"
         const val PREF_VOICE_ENABLED = "voice_enabled"
         private const val CHANNEL = "stream"

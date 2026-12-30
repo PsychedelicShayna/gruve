@@ -262,7 +262,7 @@ class BindingSheetTest : AndroidTestCase() {
         val density = context.resources.displayMetrics.density
         fun bottom(view: View): Int = if (view === host.stack) 0 else view.top + bottom(view.parent as View)
         for ((width, height) in listOf(360 to 640, 411 to 891, 780 to 360)) for (section in KeyRows.sections.keys) {
-            KeyPickerSheet.open(host, "Key", null) {}
+            KeyPicker(host, "Key", null) {}.open()
             tap(section)
             host.stack.dispatchConfigurationChanged(Configuration().apply {
                 orientation = if (width > height) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT

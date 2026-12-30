@@ -20,15 +20,10 @@ import dev.shayna.voiceportal.KeyMode
 import dev.shayna.voiceportal.KeyRows
 import kotlin.math.roundToInt
 
-/** Every key of [dev.shayna.voiceportal.KeyCatalog] on a keyboard, for one key step with its modifiers. */
-object KeyPickerSheet {
-    /** [initial] is the key to begin with, if there is one. [onPick] is called for every key that is tried, and the sheet stays open until it is closed. */
-    fun open(host: Host, title: String, initial: BindingStep.Key?, onPick: (BindingStep.Key) -> Unit) =
-        KeyPicker(host, title, initial, onPick = onPick).open()
-}
-
 /**
- * The key picker with everything the binding sheet needs from it.
+ * The sheet with every key of [KeyCatalog] on a keyboard, for one key step with its modifiers.
+ * [initial] is the key to begin with, if there is one. [onPick] is called for every key that is tried,
+ * and the sheet stays open until [onFinish] or Back closes it.
  *
  * What stays the same for all sections is at the bottom, where the thumb is: the sections, the
  * modifiers and the button that ends it. So nothing there moves when a section with more rows opens.

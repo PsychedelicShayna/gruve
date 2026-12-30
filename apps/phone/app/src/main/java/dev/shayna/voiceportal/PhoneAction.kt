@@ -19,9 +19,6 @@ enum class PhoneAction(val label: String, val step: BindingStep) {
     SHOW_KEYBOARD("Show the phone keyboard", BindingStep.Local.TYPE);
 
     companion object {
-        /** The ones to offer for a new binding. The other two exist for old buttons. */
-        val choices = entries - setOf(OPEN_AUX, SHOW_KEYBOARD)
-
         /** Null for a step that is not a phone action. */
         fun of(step: BindingStep): PhoneAction? = when (step) {
             BindingStep.Local.PANEL -> TOGGLE_DECK

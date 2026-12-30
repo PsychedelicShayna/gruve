@@ -104,9 +104,6 @@ class Remote(
         hooks?.onRemoteChanged()
     }
 
-    /** After the saved computer changed. */
-    fun reconnect() { disconnect(); connect() }
-
     private fun reporter(current: Int): (Boolean, String) -> Unit = { connected, message ->
         handler.post {
             if (current == generation) {
