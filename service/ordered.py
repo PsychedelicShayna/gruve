@@ -10,18 +10,19 @@ import os
 import time
 from dataclasses import dataclass, replace
 
-from . import choices
+from . import choices, spoken
 from .controller import Controller
 from .editing import Editors
 from .history import Recovery
 from .pipeline import Execution, deliver
 from ..core.control import peer
-from ..core.engines import RECOGNITION, STREAMING
+from ..core.engines import RECOGNITION, SEGMENTED, STREAMING
 from ..core.menu_window import current as controls_window
 from ..core.process import run
 from ..deliver.guarded import Destination, focus
 from ..shape.filters import chain
 from ..shape.luna.session import Result
+from ..shape.luna.client import OpenAI
 
 
 MAX_PENDING = 8
@@ -137,6 +138,8 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
     final_text = phrase.text
     ident = None
     history_problem = None
+    submit_warning = None
+    voice = owner.voice if turn else None
 
     async def save(method, *args):
         nonlocal history_problem
@@ -170,8 +173,19 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
             owner.committed = True  # Do not accept a hold after this point.
 
     async def send(method, text):
+        nonlocal submit_warning
         destination = owner.parent.destination if turn else owner.destination
-        await destination.send(method, text, target)
+        if voice:
+            if not text.strip():
+                raise RuntimeError("Empty post-processor result. Nothing was sent.")
+            requested = bool(voice.finished and voice.finished.action == "submit")
+            submit = (voice.submit and not execution.raw_fallback and not (edited and edited.warning)
+                      and not service.shutdown_deadline and not owner.cut_off)
+            confirmed = await destination.send_voice(method, text, target, voice.pin, submit=submit)
+            if requested and not (submit and confirmed):
+                submit_warning = "Pasted without pressing Enter. Check the destination."
+        else:
+            await destination.send(method, text, target)
         if editor and editor.plan == execution.plan and target == editor.target and remembered == text:
             # Never feed text added by a later script back to the model.
             owner.parent.editors.remember(editor, text)
@@ -223,8 +237,8 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
             service.recovery.add(started, owner.state["engine"], execution.plan.preset, phrase.text, phrase.text)
         return history_problem or warning
     if ident:
-        await update("Delivered")
-    return "; ".join(filter(None, (warning, history_problem))) or None
+        await update("Pasted without Enter" if submit_warning else "Delivered")
+    return "; ".join(filter(None, (warning, submit_warning, history_problem))) or None
 
 
 class Take(Controller):
@@ -241,25 +255,85 @@ class Take(Controller):
         self.editor = self.waiting_result = None
         self.claimed = False
         self.wake_delivery = asyncio.Event()
+        self.voice = None
 
     def start_options(self, ident):
         route = RECOGNITION.get(self.state["engine"])
         streaming = bool(route and route.mode == STREAMING)
+        if self.voice and self.selected_pipeline.action:
+            raise ValueError("Choose a text post-processor for hands-free dictation.")
+        preview = (self.home.root / "show-words").exists()
         self.editor = self.parent.editors.begin(ident, self.selected_pipeline, self.target,
-                                                (self.home.root / "show-words").exists(), streaming=streaming)
+                                                preview, streaming=streaming)
         if route and route.words_during_capture:
             self.execution.start_live()
+            if self.voice:
+                self.voice.begin(ident, self.generation, self.received_segments)
+                if self.editor:
+                    self.editor.project = spoken.project
+                return {"draft": True, "voice": True, "require_quiet": True,
+                        "preview": preview and not self.editor,
+                        "hint": "Over to paste · Submit over to send" if self.voice.allow_submit else "Over to paste"}
             if self.editor:
                 return {"draft": True}
         return {}
 
     def draft_update(self, packet):
+        if not self.abandoned and self.voice:
+            issue = self.voice.problem
+            due = self.voice.receive(packet, self.generation)
+            if self.voice.problem and not issue:
+                self.parent.monitor(self.publish(error=self.voice.problem))
+            elif (packet.get("id") == self.voice.ident and isinstance(packet.get("segment"), dict)
+                  and packet["segment"].get("state") in ("text", "corrected")):
+                self.voice.anticipate(self.parent.monitor)
+            if due:
+                if candidate := self.voice.schedule():
+                    self.parent.monitor(self.voice_stop(self.voice, candidate))
         if not self.abandoned and self.editor:
             try:
                 self.editor.update(packet)
             except Exception:
                 # A malformed preview must not close the final speech socket.
                 self.editor.invalid = True
+
+    async def voice_stop(self, voice, candidate):
+        # Never block the speech reader while scoring, taking a lock or
+        # closing the microphone. A later onset invalidates this revision.
+        if not await voice.approved(candidate):
+            return
+        parent = self.parent
+        async with parent.lock:
+            if (self.voice is not voice or self.generation != voice.generation
+                    or parent.foreground() is not self or not self.capture_active
+                    or self.stop_ack_task or self._cleanup_active or self.retirement_lock.locked()
+                    or parent.shutdown_deadline or parent.abandoned or not voice.seal(candidate)):
+                return
+            try:
+                await self.stop()
+            except (OSError, RuntimeError, TimeoutError):
+                await self.publish(error="Could not finish by voice. Check the recording.")
+
+    async def accept(self, text, session=None, *, clip=None):
+        if self.voice:
+            text = self.voice.final(text)
+            if not text.strip():
+                return  # Never send an empty command or an empty Enter.
+        await super().accept(text, session, clip=clip)
+
+    async def keep_voice(self, phrase, reason):
+        """A withdrawn or uncertain take stays recoverable without running any code."""
+        plan = self.selected_pipeline
+        try:
+            ident = await asyncio.to_thread(self.history.start, self.started, self.state["engine"],
+                                            plan.preset, phrase.text, phrase.clip)
+            if ident:
+                await asyncio.to_thread(self.history.update, ident, reason)
+                return reason + ". Saved in history."
+        except (ValueError, TypeError, KeyError, OSError):
+            pass
+        self.parent.recovery.add(self.started, self.state["engine"], plan.preset, phrase.text, phrase.text)
+        return reason + ". Available in unsent results."
 
     async def close_editor(self):
         if self.editor:
@@ -286,7 +360,7 @@ class Take(Controller):
         if self.engine_completion is None:
             self.engine_completion = asyncio.get_running_loop().create_future()
         try:
-            await self._validate_completion(self.engine_completion)
+            result = await self._validate_completion(self.engine_completion)
         except Exception:
             # A valid speech record may be followed by a failing completion.
             # It has not yet reached the normal delivery or history path.
@@ -294,6 +368,16 @@ class Take(Controller):
                 self.parent.recovery.add(self.started, self.state["engine"], self.selected_pipeline.preset,
                                          phrase.text, phrase.text, incomplete=True)
             raise
+        if self.voice:
+            if (not self.clean_stop or self.cut_off or self.recover_error or self.speech_error
+                    or self.voice.problem or self.generation != self.voice.generation
+                    or self.received_segments != result["emitted_segments"]
+                    or self.received_segments != self.voice.emitted_before + 1
+                    or self.selected_pipeline.action or phrase.recording != self.recording
+                    or not (self.voice.manual or self.voice.finished)):
+                return await self.keep_voice(phrase, "Voice stop unconfirmed")
+            if self.voice.finished and self.voice.finished.action == "cancel":
+                return await self.keep_voice(phrase, "Cancelled by voice")
         return await deliver_recording(self, phrase, started=self.started, turn=self.turn, target=self.target)
 
     async def close(self, *, graceful=False):
@@ -341,6 +425,8 @@ class OrderedController(Controller):
         self.state["recording_plan"] = None
         self.destination = Destination()
         self.editors = Editors()
+        self.voice_judge = OpenAI()
+        self.voice_starts = {}
         self.starting_recording = False
         self.script_lock = None
 
@@ -363,6 +449,7 @@ class OrderedController(Controller):
         return dict(id=take.recording, started=take.started, engine=take.state["engine"],
                     luna_timing=choices.timing(take.state["engine"]),
                     state=take.state["state"], pipeline=take.state["pipeline"],
+                    hands_free=bool(getattr(take, "voice", None)),
                     can_hold=isinstance(take, Take) and take.holdable(), history_only=getattr(take, 'history_only', False),
                     started_preset=progress.original.preset if progress else None,
                     next_phrase=choices.describe(take.selected_pipeline) if progress and take.listener
@@ -393,6 +480,7 @@ class OrderedController(Controller):
         monitor = asyncio.create_task(coroutine)
         self.monitors.add(monitor)
         monitor.add_done_callback(self.monitors.discard)
+        return monitor
 
     def supervise_post(self, task):
         """Draining waits for observers. Forced shutdown cancels their process groups."""
@@ -596,6 +684,11 @@ class OrderedController(Controller):
 
     async def dispatch(self, request):
         command = request.get("command")
+        if command == "voice-judge":
+            from .replies import assess
+            return await assess(self.voice_judge, request)
+        if command == "voice-start":
+            return await self.voice_start(request)
         if command in ("set-history", "get-history"):
             if (request.get("root") != str(self.home.root.resolve()) or
                     request.get("state") != str(self.history.path.parent.resolve())):
@@ -655,7 +748,38 @@ class OrderedController(Controller):
                 local_model(t.state["engine"]) for t in self.pending_takes) >= MAX_LOCAL:
             return "Two on-device recognizers are already busy"
 
-    async def start(self):
+    async def voice_start(self, request):
+        """Start, never toggle. A repeated wake receipt cannot stop or reopen a take."""
+        from ..deliver.guarded import pin_voice_target
+        key, window = request.get("id"), request.get("window")
+        if (not isinstance(key, str) or not 1 <= len(key) <= 96 or type(window) is not int
+                or not 0 < window < 2**32):
+            raise ValueError("Hands-free dictation needs an identified window and wake event.")
+        async with self.lock:
+            if key in self.voice_starts:
+                return self.voice_starts[key]
+            if (self.capture_active or self.shutdown_deadline or self.abandoned or self.shutdown.is_set()
+                    or self.listener or self.delivering or not self.queue.empty()):
+                raise ValueError("The microphone is busy.")
+            route = RECOGNITION.get(self.state["engine"])
+            if not route or route.mode != SEGMENTED or self.spec()["protocol"] != "jsonl":
+                raise ValueError("Choose Segmented recognition for hands-free dictation.")
+            target = await capture_target(self.runtime)
+            if target != str(window):
+                raise ValueError("The original window is no longer focused.")
+            pin = await pin_voice_target(target)
+            voice = spoken.VoiceTake(pin, submit=request.get("submit") is True,
+                                     judge=self.voice_judge if request.get("judge") is True else None)
+            await self._until_abandoned(self.start((target, voice)), "the recorder had not started")
+            if not self.capture_active or not self.pending_takes or self.pending_takes[-1].voice is not voice:
+                raise RuntimeError("Hands-free recording did not start.")
+            reply = dict(recording=self.recording)
+            if len(self.voice_starts) >= 64:
+                del self.voice_starts[next(iter(self.voice_starts))]
+            self.voice_starts[key] = reply
+            return reply
+
+    async def start(self, voice=None):
         if self.capture_active:
             return
         async with self.choice_lock:
@@ -665,7 +789,7 @@ class OrderedController(Controller):
             self.starting_recording = True
             try:
                 await self.reserve_scripts()
-                return await self.start_recording()
+                return await self.start_recording(voice)
             finally:
                 self.starting_recording = False
                 if not self.pending_takes and not self.capture_active and not self.delivering and self.queue.empty():
@@ -687,7 +811,7 @@ class OrderedController(Controller):
                         await asyncio.sleep(.005)
                 self.script_lock = lock.pop_all()
 
-    async def start_recording(self):
+    async def start_recording(self, voice=None):
         if self.spec()["protocol"] != "jsonl":
             if self.pending_takes:
                 raise RuntimeError("Wait for queued dictation before starting the listener")
@@ -713,6 +837,7 @@ class OrderedController(Controller):
         self.recording += 1
         take.recording = self.recording - 1  # Controller.start increments it.
         take.execution = None
+        take.voice = voice[1] if voice else None
         take.started = time.time()
         take.history_only = take.committed = take.claimed = False
         take.waiting_result = None
@@ -723,6 +848,8 @@ class OrderedController(Controller):
         self.advance()
         try:
             take.target = await capture_target(self.runtime)
+            if voice and take.target != voice[0]:
+                raise ValueError("The destination changed during voice activation.")
             await take.start()
         except BaseException:
             self.pending_takes.remove(take)
@@ -741,7 +868,10 @@ class OrderedController(Controller):
                 return  # The failed engine is already being stopped.
             if self.cut_off:
                 take.cut_off = True
-            if take.capture_active and not self.cut_off:
+            if take.capture_active and take.voice:
+                # Physical stop always wins over a speculative voice gesture.
+                take.voice.manual = True
+            elif take.capture_active and not self.cut_off:
                 # You can move to the intended editor while dictating.
                 target = await capture_target(self.runtime, take.target)
                 if (take not in self.pending_takes or not take.capture_active
@@ -833,5 +963,6 @@ class OrderedController(Controller):
         await asyncio.gather(*self.monitors, return_exceptions=True)
         await asyncio.gather(*(take.close() for take in tuple(self.engines)))
         await self.editors.close()
+        await self.voice_judge.close()
         self.release_scripts()
         await self.destination.close()
