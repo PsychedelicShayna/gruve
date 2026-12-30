@@ -2,12 +2,6 @@ package dev.shayna.voiceportal
 
 import android.content.SharedPreferences
 
-enum class FaceId { KEYS, VOICE, MIC, MORE }
-enum class Detent { CLOSED, PEEK, OPEN }
-/** How the left button is held: by resting on the pad, or by a tap and then a second touch. */
-enum class TapMode { HOLD, TAPDRAG }
-enum class StripSide { RIGHT, LEFT, OFF }
-
 /** Where the screen was left, and how the pointer is set up. An unknown saved value counts as the default. */
 class UiState(private val prefs: SharedPreferences) {
     var face: FaceId
