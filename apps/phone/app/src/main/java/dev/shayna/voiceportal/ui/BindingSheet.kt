@@ -44,16 +44,7 @@ private fun Host.askToSave(sheet: Sheet, save: (Sheet) -> Unit) {
         addView(answer("Save", Look.PRIMARY) { save(sheet) })
     }
     question = Sheet("Save the changes?", words(context, "This binding was changed and is not saved yet.", 14f, Theme.INK), footer = answers)
-    openClipped(question)
-}
-
-/**
- * [Host.openSheet] for a body that can be longer than the screen. A level of [SheetStack] does not clip
- * its children, so without this the end of the body shows around and under the footer.
- */
-internal fun Host.openClipped(sheet: Sheet) {
-    openSheet(sheet)
-    (sheet.level as? ViewGroup)?.clipChildren = true
+    openSheet(question)
 }
 
 /** The sheet for one binding, or for the steps of a preset, which has no label of its own. */
@@ -102,7 +93,7 @@ internal class BindingEditor(
         mayLeave = { sheet -> !draft.changed || false.also { host.askToSave(sheet) { save() } } },
         onClosed = onClosed)
 
-    fun open() { draw(); host.openClipped(sheet) }
+    fun open() { draw(); host.openSheet(sheet) }
 
     private fun column(vararg views: View) = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -198,6 +189,6 @@ internal class BindingEditor(
             level.close()
             draw()
         }
-        host.openClipped(level)
+        host.openSheet(level)
     }
 }

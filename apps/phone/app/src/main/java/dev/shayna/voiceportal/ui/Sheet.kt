@@ -103,10 +103,9 @@ class SheetStack(context: Context) : FrameLayout(context) {
         val first = levels.isEmpty()
         dropFocus()
         levels.lastOrNull()?.level?.visibility = GONE
-        val level = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-        }
+        // This one clips: the end of a long body would otherwise show around the footer. The padding
+        // of the areas inside leaves room for the ring around a selected key.
+        val level = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val body = if (sheet.scrolls) ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false

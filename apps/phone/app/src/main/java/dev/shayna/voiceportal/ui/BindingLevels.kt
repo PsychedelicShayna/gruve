@@ -64,7 +64,7 @@ internal class BindingLevels(
         val body = column(field, note("Modifiers that are on do not change it."))
         val sheet = Sheet("Text", body, footer = finish, onClosed = onChanged)
         finish.onPress = { finish(sheet) }
-        host.openClipped(sheet)
+        host.openSheet(sheet)
         // There is nothing else to do here, so the keyboard comes by itself.
         field.input.post {
             if (field.input.requestFocus()) context.getSystemService(InputMethodManager::class.java).showSoftInput(field.input, 0)
@@ -117,7 +117,7 @@ internal class BindingLevels(
         show()
         // Only the faces are told when the computer answers, so a sheet has to look by itself.
         whileAttached(body, LOOK_MS, ::show)
-        host.openClipped(sheet)
+        host.openSheet(sheet)
     }
 
     private fun preset(cursor: BindingCursor) {
@@ -153,7 +153,7 @@ internal class BindingLevels(
         val listener = { show() }
         host.edit.addListener(listener)
         sheet = Sheet("Preset", body, onClosed = { host.edit.removeListener(listener); onChanged() })
-        host.openClipped(sheet)
+        host.openSheet(sheet)
     }
 
     private fun phone(cursor: BindingCursor) {
@@ -175,7 +175,7 @@ internal class BindingLevels(
             grid.addView(tile(label, about, action == current) { cursor.put(action.step); sheet.close() })
         }
         sheet = Sheet("Phone action", column(note("These change this phone. Nothing goes to the computer."), grid), onClosed = onChanged)
-        host.openClipped(sheet)
+        host.openSheet(sheet)
     }
 
     private fun pointer(cursor: BindingCursor) {
@@ -195,7 +195,7 @@ internal class BindingLevels(
             })
         }
         sheet = Sheet("Pointer button", body, onClosed = onChanged)
-        host.openClipped(sheet)
+        host.openSheet(sheet)
     }
 
     private fun modifier(cursor: BindingCursor) {
@@ -218,7 +218,7 @@ internal class BindingLevels(
         val sheet = Sheet("Modifier", column(note("Works like Ctrl, Alt, Shift and Super in the deck: a tap turns it on for the next key, two quick taps lock it. To send a single chord such as Ctrl+C, add a key instead."), grid),
             footer = finish, onClosed = onChanged)
         finish.onPress = { finish(sheet) }
-        host.openClipped(sheet)
+        host.openSheet(sheet)
     }
 
     // ---------------------------------------------------------------- parts
