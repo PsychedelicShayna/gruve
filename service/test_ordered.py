@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from . import choices
 from .history import History
@@ -141,7 +141,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         choice = choices.review(self.home, name, kw.pop('method', None))
         return await self.call(**choices.command(self.home, choice, current=take, **kw))
 
-    async def voice(self, *pieces, final=None, confirm=True):
+    async def voice(self, *pieces, final=None, confirm=True, review=False):
         from . import ordered
         from ..deliver import guarded
         self.controller.config["engines"]["segments-assemblyai"] = self.controller.config["engines"]["xai"]
@@ -155,7 +155,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.ready(text)
         packet = [dict(type="segment", state="text", id=i, text=piece) for i, piece in enumerate(pieces, 1)]
         (self.root/"voice-parts").write_text(json.dumps(packet + [dict(type="quiet", ms=1500)]))
-        receipt = await self.call("voice-start", id="wake-1", window=781, submit=True)
+        receipt = await self.call("voice-start", id="wake-1", window=781, submit=True, review=review)
         self.assertEqual(receipt, {"recording": 1})
         self.assertEqual(receipt, await self.call("voice-start", id="wake-1", window=781, submit=True))
         self.assertEqual(self.controller.recording, 1)
@@ -172,6 +172,42 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(cmd["draft"] and cmd["preview"])
         row, = self.history.recent()
         self.assertEqual((row["raw"], row["text"], row["status"]), ("Check this.", "Clean Check this.", "Delivered"))
+
+    async def reviewing(self):
+        helper = Mock(returncode=None)
+        helper.stdin.drain = AsyncMock()
+        helper.stdout = asyncio.StreamReader()
+        helper.stdin.close.side_effect = helper.stdout.feed_eof
+        self.controller.destination.owner = helper
+        self.addCleanup(setattr, self.controller.destination, "owner", None)
+        await self.voice("Please review.", "Over.", review=True)
+        await self.delivered()
+        self.assertTrue(self.voice_send.await_args.kwargs["review"])
+        self.assertEqual((await self.call("status"))["pending_submit"], "wake-1")
+        return helper
+
+    async def test_delayed_submit_is_scoped_one_use_and_never_repastes(self):
+        helper = await self.reviewing()
+        helper.stdin.write.side_effect = lambda _: helper.stdout.feed_data(b"submitted\n")
+        for ticket, result in [("wrong",False),("wake-1",True),("wake-1",False)]:
+            self.assertEqual(await self.call("voice-review",id=ticket,submit=True),dict(submitted=result))
+        helper.stdin.write.assert_called_once_with(b"S")
+        self.assertIsNone((await self.call("status"))["pending_submit"])
+        self.voice_send.assert_awaited_once()
+
+    async def test_intervening_edit_or_clipboard_change_revokes_the_review(self):
+        helper = await self.reviewing()
+        helper.stdout.feed_data(b"expired\n")
+        await self.until(lambda: self.controller.review is None)
+        self.assertEqual(await self.call("voice-review",id="wake-1",submit=True),dict(submitted=False))
+        helper.stdin.write.assert_not_called()
+
+    async def test_speaking_a_different_phrase_consumes_the_only_permission(self):
+        helper = await self.reviewing()
+        for submit in [False,True]:
+            self.assertEqual(await self.call("voice-review",id="wake-1",submit=submit),dict(submitted=False))
+        helper.stdin.write.assert_not_called()
+        helper.stdin.close.assert_called_once()
 
     async def test_voice_cancel_is_recoverable_and_never_runs_the_processor(self):
         marker = self.root/"called"

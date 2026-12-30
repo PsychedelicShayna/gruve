@@ -68,7 +68,14 @@ below assumes Segmented recognition and the built-in X11 clipboard method.
 3. Say **over** for paste or **submit over** for paste followed by Enter. Pause for
    at least 1½ seconds. Say the ending on its own for the clearest signal. New
    speech reopens the recording and unfinished recognition holds the stop.
-4. To keep a take without pasting, pause and say **Discard dictation. Confirm discard.**
+4. After **over**, read silently for up to five minutes. Say **submit** by
+   itself as the next utterance, then allow 1½ seconds of quiet. This presses
+   Enter once in the same window without pasting again. Empty speech activity
+   can delay the decision. Other words, editing, clicks, a focus change, a
+   clipboard change or another recording cancel it. Scrolling is fine. Look
+   for the “Pasted” notice before saying **submit**. A detached copy in the
+   clipboard cannot be submitted this way.
+5. To keep a take without pasting, pause and say **Discard dictation. Confirm discard.**
    Check History or, with history disabled, the temporary unsent results.
 
 Voice submission must be enabled in the listener. A sign-off is recognized only

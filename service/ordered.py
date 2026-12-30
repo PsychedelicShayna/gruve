@@ -181,7 +181,20 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
             requested = bool(voice.finished and voice.finished.action == "submit")
             submit = (voice.submit and not execution.raw_fallback and not (edited and edited.warning)
                       and not service.shutdown_deadline and not owner.cut_off)
-            confirmed = await destination.send_voice(method, text, target, voice.pin, submit=submit)
+            review = (voice.review_id and voice.finished and voice.finished.action == "paste"
+                      and not voice.manual and not voice.problem and not execution.raw_fallback
+                      and not (edited and edited.warning) and not service.shutdown_deadline
+                      and not owner.cut_off and service.recording == owner.recording)
+            confirmed = await destination.send_voice(method, text, target, voice.pin, submit=submit,
+                                                     **({"review": True} if review else {}))
+            if review and confirmed:
+                if (owner.recording == service.recording and not service.starting_recording
+                        and not service.shutdown_deadline and not service.abandoned):
+                    service.arm_review(voice.review_id, destination.owner)
+                else:
+                    destination.owner.stdin.close()
+            elif review:
+                submit_warning = "Paste received. The window changed before spoken confirmation was available."
             if requested and not (submit and confirmed):
                 submit_warning = "Pasted without pressing Enter. Check the destination."
         else:
@@ -427,6 +440,7 @@ class OrderedController(Controller):
         self.editors = Editors()
         self.voice_judge = OpenAI()
         self.voice_starts = {}
+        self.review = None
         self.starting_recording = False
         self.script_lock = None
 
@@ -441,7 +455,54 @@ class OrderedController(Controller):
                                          else None)
         changes["unsent"] = self.recovery.descriptions()
         changes["history_enabled"] = self.history.enabled()
+        changes["pending_submit"] = self.review[0] if self.review and not self.pending_takes else None
         await super().publish(**changes)
+
+    def drop_review(self):
+        review, self.review = self.review, None
+        if review:
+            review[1].stdin.close()
+            self.state["pending_submit"] = None
+
+    def arm_review(self, ident, helper):
+        """A confirmed voice paste leaves one private pipe to that same X11 guard."""
+        self.drop_review()
+        async def watch():
+            try:
+                async with asyncio.timeout(300):
+                    return await helper.stdout.readline() == b"submitted\n"
+            except (OSError, TimeoutError, ValueError):
+                return False
+            finally:
+                if self.review and self.review[1] is helper:
+                    self.drop_review()
+                    await self.publish()
+        self.review = (ident, helper, self.monitor(watch()), time.monotonic() + 300)
+
+    async def finish_review(self, request):
+        async with self.lock:
+            if not self.review or request.get("id") != self.review[0]:
+                return dict(submitted=False)
+            _, helper, result, deadline = self.review
+            # Consume the permission before any await, including the failure path.
+            self.review = None
+            self.state["pending_submit"] = None
+            try:
+                if (request.get("submit") is not True or time.monotonic() >= deadline
+                        or self.shutdown_deadline or self.abandoned or self.pending_takes
+                        or self.capture_active or self.starting_recording or helper.returncode is not None
+                        or helper is not self.destination.owner or result.done()):
+                    return dict(submitted=False)
+                async with asyncio.timeout(1.5):
+                    helper.stdin.write(b"S")
+                    await helper.stdin.drain()
+                    return dict(submitted=await asyncio.shield(result))
+            except (OSError, TimeoutError, RuntimeError):
+                # An uncertain result must never be retried.
+                return dict(submitted=False)
+            finally:
+                helper.stdin.close()
+                await self.publish()
 
     @staticmethod
     def row(take):
@@ -684,6 +745,8 @@ class OrderedController(Controller):
 
     async def dispatch(self, request):
         command = request.get("command")
+        if command == "voice-review":
+            return await self.finish_review(request)
         if command == "voice-judge":
             from .replies import assess
             return await assess(self.voice_judge, request)
@@ -769,6 +832,7 @@ class OrderedController(Controller):
                 raise ValueError("The original window is no longer focused.")
             pin = await pin_voice_target(target)
             voice = spoken.VoiceTake(pin, submit=request.get("submit") is True,
+                                     review_id=key if request.get("review") is True else None,
                                      judge=self.voice_judge if request.get("judge") is True else None)
             await self._until_abandoned(self.start((target, voice)), "the recorder had not started")
             if not self.capture_active or not self.pending_takes or self.pending_takes[-1].voice is not voice:
@@ -782,6 +846,7 @@ class OrderedController(Controller):
     async def start(self, voice=None):
         if self.capture_active:
             return
+        self.drop_review()
         async with self.choice_lock:
             # A previous take can drain while we wait for Apply or retire a
             # warm engine. Reserve after that wait and keep the reservation
@@ -942,6 +1007,7 @@ class OrderedController(Controller):
             await self.retire(take, graceful=True)
 
     async def drain_recordings(self):
+        self.drop_review()
         await super().drain_recordings()
         if self.monitors:
             await asyncio.wait(self.monitors)
@@ -957,6 +1023,7 @@ class OrderedController(Controller):
             take._abandon()
 
     async def close_recordings(self):
+        self.drop_review()
         await super().close_recordings()
         for task in tuple(self.monitors):
             task.cancel()

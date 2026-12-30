@@ -116,9 +116,10 @@ async def intended(client, text, end):
 class VoiceTake:
     """Pending ASR blocks a stop. A revision invalidates any in-flight decision."""
 
-    def __init__(self, pin, *, submit=False, judge=None):
+    def __init__(self, pin, *, submit=False, judge=None, review_id=None):
         self.pin = pin
         self.allow_submit = submit
+        self.review_id = review_id if submit else None
         self.judge = judge
         self.ident = self.generation = None
         self.parts = {}

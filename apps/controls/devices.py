@@ -73,7 +73,9 @@ def voice_routes(home, states):
     name = "  /  ".join(s.title() for s in names)
     phrase = settings.get("dictate")
     recording = phrase.title() if isinstance(phrase, str) else ""
-    signoff = "“Over” pastes" + ("  ·  “Submit over” also presses Enter" if settings.get("submit") else "")
+    signoff = "Say “over” to paste"
+    if settings.get("submit"):
+        signoff += " or “submit over” to paste and press Enter.\nAfter “over”, read silently and say “submit” next within 5 minutes"
     return name, recording, signoff, bool(settings.get("contextual_replies")), bool(settings.get("hush_key"))
 
 
@@ -237,7 +239,7 @@ class Assistant(Page):
             item.setVisible(bool(recording))
         self.recording.setText(recording)
         self.signoff.setText("Wait for the cue, then dictate. " + signoff +
-                             ".\nPause for 1½ seconds. To cancel, say “Discard dictation. Confirm discard.”")
+                             ".\nLeave 1½ seconds of quiet. Cancel with “Discard dictation. Confirm discard.”")
         voice = self.controls[TRIAL][1]["hush"]
         voice.setText("Hush · Super+End" if key else "Hush")
         voice.setToolTip("Silence the voice and listen. Background jobs keep running.")
