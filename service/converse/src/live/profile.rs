@@ -106,12 +106,19 @@ impl Settings {
         profile: &Path,
         program: &str,
     ) -> anyhow::Result<Launch> {
-        let frontend = optional(&profile.join("live-frontend.md"), FRONTEND)?;
+        let mut frontend = optional(&profile.join("live-frontend.md"), FRONTEND)?;
         let mut instructions = optional(&profile.join("live-backend.md"), BACKEND)?;
         ensure!(
             !frontend.trim().is_empty() && !instructions.trim().is_empty(),
             "A Live prompt is empty"
         );
+        let identity = optional(&profile.join("live-identity.md"), "")?;
+        if !identity.trim().is_empty() {
+            for prompt in [&mut frontend, &mut instructions] {
+                prompt.push_str("\n\n");
+                prompt.push_str(&identity);
+            }
+        }
         let guide = optional(&profile.join("task-tool.md"), "")?;
         if !guide.trim().is_empty() {
             instructions.push_str("\n\n");
