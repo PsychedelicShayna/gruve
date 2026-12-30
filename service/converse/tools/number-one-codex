@@ -32,11 +32,13 @@ HELP = """Number One • Codex trial
   operator  Start with NeoPi tasks, IRC and session controls.
   basic     Use only the original trial's voice tools, Bash and Read.
   fresh     Start a new conversation without restarting the microphone.
+  dictate   Listen only for the dictation phrase. No assistant or NeoPi.
+  hush      Silence speech immediately and listen for your next words.
   stop      Cancel the current order and speech.
   off       End the trial from another terminal.
   say TEXT  Give a typed order. Talk, events and kept are also available.
 
-Say “Number One” or “Computer” followed by your order. This assistant can run
+Use status to see the configured wake names. This assistant can run
 Bash commands as you without confirmation. Use it in a trusted room.
 Wake detection checks other programs’ playback locally for silence.
 It keeps no playback samples. Accepted orders go to the selected model.
@@ -185,9 +187,24 @@ def restore_regular(paused_pid):
 
 
 def panel():
+    env = os.environ.copy()
+    # The profile can have changed on disk since the service started.
+    # Pass only the active display hints to this one assistant panel.
+    try:
+        data = json.loads(subprocess.check_output([*CONTROL, "status", "--json"], timeout=3))
+        if names := data.get("assistant_names"):
+            env["GRUVE_WAKE_LABEL"] = names[0].title()
+        if data.get("contextual_replies"):
+            env["GRUVE_REPLY_WINDOW"] = "1"
+        if data.get("hush_key"):
+            env["GRUVE_HUSH_KEY"] = "1"
+        if data.get("phone_during_playback"):
+            env["GRUVE_PHONE_WAKE"] = "1"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
     feed = subprocess.Popen([*CONTROL, "events"], stdout=subprocess.PIPE)
     try:
-        view = subprocess.Popen([HERE / "gruve-overlay", "play", "-"], stdin=feed.stdout)
+        view = subprocess.Popen([HERE / "gruve-overlay", "play", "-"], stdin=feed.stdout, env=env)
     finally:
         feed.stdout.close()
     return feed, view
@@ -303,7 +320,7 @@ def main(args):
         if not 1 <= seconds <= 86400:
             raise RuntimeError("Choose between 1 and 86400 seconds.")
         return run_trial(True, check_seconds=seconds)
-    if args[0] not in {"off", "stop", "fresh", "say", "talk", "status", "events", "kept"}:
+    if args[0] not in {"off", "stop", "hush", "fresh", "dictate", "say", "talk", "status", "events", "kept"}:
         raise RuntimeError(HELP)
     os.execv(PROGRAM, [*CONTROL, *args])
 

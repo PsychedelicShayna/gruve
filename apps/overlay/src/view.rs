@@ -73,6 +73,11 @@ pub struct View {
     preview: bool,
     draft: bool,
     addressed: bool,
+    custom_name: Option<String>,
+    contextual: bool,
+    hush_key: bool,
+    phone_wake: bool,
+    speaking: bool,
     stage: Option<Stage>,
     /// The number of the event with which the utterance went on after an ending.
     reopened_by: Option<u64>,
@@ -114,6 +119,13 @@ impl View {
             preview: false,
             draft: false,
             addressed: false,
+            custom_name: std::env::var("GRUVE_WAKE_LABEL")
+                .ok()
+                .filter(|name| !name.is_empty()),
+            contextual: std::env::var("GRUVE_REPLY_WINDOW").is_ok_and(|mode| mode == "1"),
+            hush_key: std::env::var("GRUVE_HUSH_KEY").is_ok_and(|mode| mode == "1"),
+            phone_wake: std::env::var("GRUVE_PHONE_WAKE").is_ok_and(|mode| mode == "1"),
+            speaking: false,
             stage: None,
             reopened_by: None,
             is_parked: false,
@@ -365,6 +377,7 @@ impl View {
                 self.left_behind = self.left_behind.max(self.line.newest());
             }
             Event::Dictation { active } => self.dictate(*active, now),
+            Event::VoiceAudible { audible } => self.speaking = *audible,
             Event::PcAudio { playing } => self.playing = *playing,
 
             Event::UttBegan { utt, from, began } => {
@@ -392,7 +405,15 @@ impl View {
             Event::UttRest { utt, rest } => self.rest(*utt, *rest, now),
 
             Event::Ear { state, until_ms } => {
-                if self.preview && matches!(state, EarState::Asleep | EarState::Off) {
+                if self.contextual && *state == EarState::Capturing {
+                    self.notice = None;
+                }
+                if self.preview
+                    && (matches!(state, EarState::Asleep | EarState::Off)
+                        || self.contextual
+                            && !self.draft
+                            && matches!(state, EarState::OpenShort | EarState::OpenLong))
+                {
                     self.preview = false;
                     self.draft = false;
                     self.stage = None;
@@ -525,6 +546,20 @@ impl View {
         if let Some((_, ask)) = self.asks.last() {
             return Some(ask.clone());
         }
+        if self.speaking && self.contextual && self.playing && self.phone_wake && !self.dictating {
+            let name = self.custom_name.as_deref().unwrap_or("your wake name");
+            return Some(StatusLine::new(Tone::Calm, "speaking")
+                .with_hint(format!("On the phone, say “{name}, interrupt”")));
+        }
+        if self.speaking && self.contextual && !self.dictating {
+            return Some(
+                StatusLine::new(Tone::Calm, "speaking").with_hint(if self.hush_key {
+                    "Say “interrupt” or press Super+End to reply"
+                } else {
+                    "Say “interrupt” to reply"
+                }),
+            );
+        }
         if let Some(notice) = self.notice.as_ref().filter(|notice| now < notice.until) {
             return Some(notice.status.clone());
         }
@@ -555,8 +590,19 @@ impl View {
             EarState::Capturing => Some(StatusLine::new(Tone::Listening, "listening")),
             EarState::Knocking => Some(StatusLine::new(Tone::Waiting, "waiting for a pause")),
             EarState::Knocked => {
-                let mut status = StatusLine::new(Tone::Waiting, "say “Number One” or “Computer”");
+                let instruction = self.custom_name.as_ref().map_or_else(
+                    || "say “Number One” or “Computer”".to_owned(),
+                    |name| format!("say “{name}”"),
+                );
+                let mut status = StatusLine::new(Tone::Waiting, instruction);
                 status.hint = Some(note.to_owned()).filter(|note| !note.is_empty());
+                Some(status)
+            }
+            EarState::OpenShort | EarState::OpenLong if self.contextual => {
+                let mut status = StatusLine::new(Tone::Listening, "listening")
+                    .with_hint("Reply naturally · no wake name needed");
+                status.is_outlined = true;
+                status.closes = self.window;
                 Some(status)
             }
             EarState::OpenLong => {
@@ -576,14 +622,22 @@ impl View {
                 status.closes = self.window;
                 Some(status)
             }
+            _ if self.run_open && self.playing && self.phone_wake => Some(
+                StatusLine::new(Tone::Calm, "working")
+                    .with_hint("Playback active · use a wake phrase on the phone"),
+            ),
             _ if self.run_open && self.playing => Some(
                 StatusLine::new(Tone::Calm, "working")
                     .with_hint("Wake names paused during playback"),
             ),
-            _ if self.run_open && self.ear == EarState::Asleep => Some(
-                StatusLine::new(Tone::Calm, "working")
-                    .with_hint("Say “Computer, steer…” or “Computer, interrupt”"),
-            ),
+            _ if self.run_open && self.ear == EarState::Asleep => {
+                Some(StatusLine::new(Tone::Calm, "working").with_hint(
+                    self.custom_name.as_ref().map_or_else(
+                        || "Say “Computer, steer…” or “Computer, interrupt”".to_owned(),
+                        |name| format!("Say “{name}, steer…” or “interrupt”"),
+                    ),
+                ))
+            }
             _ if self.run_open || self.stage == Some(Stage::Sent) => {
                 Some(StatusLine::new(Tone::Calm, "working"))
             }

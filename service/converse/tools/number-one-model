@@ -455,13 +455,7 @@ def gui():
             self.channel.abort()
             try:
                 data = json.loads(bytes(line))["status"]
-                ear = data["snapshot"]["ear"]
                 text = data.get("listening") or "Use typed orders. Wake names are off."
-                if data.get("listener_ready") and not data.get("wake_paused") and "paused" not in text.lower():
-                    if ear == "open_long":
-                        text = "Listening for your answer. No wake name needed."
-                    elif ear == "open_short":
-                        text = "Short follow-ups only. Say Computer for a new order."
                 self.listening.setText(text)
             except (TypeError, ValueError, KeyError):
                 self.unavailable()
