@@ -111,7 +111,14 @@ def current():
                 or session["sessionId"] != meta["sessionId"] or session["sessionFile"] != str(path)):
             raise RuntimeError("The trial changed sessions. Refresh before applying.")
         model = session["model"]
+        busy = state["busy"]
+        # Native jobs have their own model. They survive a change of the
+        # foreground voice model, but a fresh session would cancel them.
+        foreground = (busy.get("streaming") or busy.get("compacting")
+                      or busy.get("pendingSteerAndFollowUp")
+                      or not busy["settled"] and not busy.get("pendingAsyncWork"))
         found.append(dict(id=meta["instanceId"], session=meta["sessionId"],
+                          owner=meta["pid"], file=str(path), foreground=bool(foreground),
                           model=model["provider"] + "/" + model["id"], effort=session["thinkingLevel"],
                           busy=not state["busy"]["settled"] or session.get("hasPendingAsyncWork", False)))
     if len(found) > 1:
@@ -129,6 +136,24 @@ def rpc(live, command, **params):
     if not reply.get("success"):
         raise RuntimeError(f"NeoPi declined {command}. Refresh and check that the session is still running.")
     return reply.get("data", {})
+
+
+def tool_inventory(live):
+    """Distinguish the actual last model request from a startup inventory."""
+    if not live:
+        raise RuntimeError("Start Number One to inspect its tools.")
+    session = Path(live["file"])
+    try:
+        item = json.loads(session.with_name("voice-tools.json").read_bytes())
+        if (item["session"] == session.name and item["pid"] == live["owner"]
+                and item["model"] == live["model"].split("/", 1)[-1]
+                and isinstance(item["tools"], list)
+                and all(isinstance(t, str) and re.fullmatch(r"[\w.-]+", t) for t in item["tools"])):
+            return "Last model request", item["tools"]
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    state = rpc(live, "get_state", includeDump=True)
+    return "Registered in NeoPi", sorted(t["name"] for t in state.get("dumpTools", []))
 
 
 def agents(live):
@@ -242,8 +267,8 @@ def apply(model, level, remember=True, expected=None):
         if expected is not None and state != expected:
             raise RuntimeError("The assistant or its settings changed. Refresh before applying.")
         live = state["live"]
-        if live and live["busy"]:
-            raise RuntimeError("Let the current order and its workers finish, then refresh.")
+        if live and live.get("foreground", live["busy"]):
+            raise RuntimeError("Let the current voice turn finish, then refresh. Background jobs can continue.")
         if not live and not remember:
             raise RuntimeError("No live trial. Choose Remember to change the next start.")
         change = live and (model, level) != (live["model"], live["effort"])
@@ -321,7 +346,7 @@ def gui():
             layout.addWidget(label("GRUVE    /    NUMBER ONE"))
             header = QHBoxLayout()
             header.addWidget(label("Voice assistant", "heading"), 1)
-            self.roles = QPushButton("Roles…")
+            self.roles = QPushButton("Roles and tools…")
             self.roles.setToolTip("See the actual model and reasoning level for each voice role")
             self.roles.clicked.connect(self.show_roles)
             self.roles.setEnabled(False)
@@ -444,12 +469,13 @@ def gui():
         def show_roles(self):
             live = self.state["live"]
             self.note.setText("Reading the active NeoPi role assignments…")
-            self.work(lambda: role_assignments(same_session(live)), self.present_roles)
+            self.work(lambda: (role_assignments(same_session(live)), tool_inventory(same_session(live))), self.present_roles)
 
-        def present_roles(self, rows):
+        def present_roles(self, result):
+            rows, (source, tools) = result
             self.note.setText("These controls apply only to Number One.")
             dialog = QDialog(self)
-            dialog.setWindowTitle("Number One · Roles")
+            dialog.setWindowTitle("Number One · Roles and tools")
             layout = QVBoxLayout(dialog)
             layout.setContentsMargins(22, 20, 22, 18)
             layout.setSpacing(16)
@@ -467,6 +493,11 @@ def gui():
                     field.setTextInteractionFlags(Qt.TextSelectableByMouse)
                     field.setObjectName("copy" if not index else "active" if not column else "role")
                     grid.addWidget(field, index, column)
+            inventory = QLabel(f"{source}   ·   {len(tools)} tools\n" + "   ·   ".join(tools))
+            inventory.setTextFormat(Qt.PlainText)
+            inventory.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            inventory.setWordWrap(True)
+            layout.addWidget(inventory)
             back = QPushButton("Back")
             back.clicked.connect(dialog.accept)
             layout.addWidget(back, 0, Qt.AlignRight)
@@ -599,6 +630,7 @@ def main():
     action.add_argument("--status", action="store_true")
     action.add_argument("--list", action="store_true")
     action.add_argument("--agents", action="store_true")
+    action.add_argument("--tools", action="store_true", help="Show the latest voice model's tool names")
     action.add_argument("--roles", action="store_true", help="List the running voice session's resolved roles")
     action.add_argument("--cancel", metavar="AGENT_ID")
     action.add_argument("--fresh", action="store_true")
@@ -622,6 +654,9 @@ def main():
     elif args.roles:
         for name, model, effort in role_assignments(current()):
             print(f"{name:<12} {model:<44} {effort}")
+    elif args.tools:
+        source, names = tool_inventory(current())
+        print(source, "·", ", ".join(names))
     elif args.agents:
         roster = agents(current())
         if not roster:

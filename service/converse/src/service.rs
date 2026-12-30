@@ -192,6 +192,7 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
     });
     let mut launch = describe_launch(choices.model, session, folders);
     let launcher: Launcher = if operator {
+        launch.instructions = gruve_orders::VOICE_INSTRUCTIONS.to_owned();
         launch.instructions.push_str(include_str!("../operator.md"));
         if use_profile {
             folders.connect_profile(&profile)?;

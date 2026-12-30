@@ -83,7 +83,7 @@ impl NeoPi {
         }
         command.arg("-e").arg(extension);
         let settings = if operator {
-            "bash:\n  enabled: true\n"
+            "bash:\n  enabled: true\nasync:\n  enabled: true\n"
         } else {
             "tools:\n  xdev: false\nbash:\n  enabled: true\n  autoBackground:\n    enabled: false\n"
         };
@@ -142,14 +142,15 @@ impl NeoPi {
         }
     }
 
-    /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted. Fails if
-    /// the assistant would have any other tool. Returns NeoPi's state.
+    /// Register the selected voice tools without shadowing the operator's
+    /// native task, messaging or session controls.
     pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<Value> {
         self.begin().await?;
 
         // An essential tool is in every request. Others may have to be discovered first.
         let tools: Vec<_> = tools
             .into_iter()
+            .filter(|tool| !self.operator || tool["name"] != "delegate")
             .map(|mut tool| {
                 tool["loadMode"] = json!("essential");
                 tool
@@ -161,7 +162,7 @@ impl NeoPi {
         let mut wanted = name_tools(&tools);
         wanted.extend(["bash", "read"]);
         if self.operator {
-            wanted.extend(["task", "irc", "ctl", "wait"]);
+            wanted.extend(["task", "irc", "ctl", "voice_window", "voice_threads"]);
         }
         let state = self.check_tools(wanted).await?;
         self.choose_events(events).await?;
@@ -199,7 +200,7 @@ impl NeoPi {
         let given = name_tools(given);
         ensure!(
             if self.operator {
-                wanted.is_subset(&given)
+                wanted.is_subset(&given) && !given.contains("delegate")
             } else {
                 wanted == given
             },

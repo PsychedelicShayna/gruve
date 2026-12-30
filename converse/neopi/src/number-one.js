@@ -8,6 +8,17 @@ export default function numberOne(pi) {
         });
     } else {
         operatorTools(pi);
+        // A saved session may contain a perfectly accurate inventory from a
+        // previous launch. Give every *new* order the current inventory.
+        pi.on("before_agent_start", event => {
+            if (event.reason !== "prompt" || !Array.isArray(event.systemPrompt)) return;
+            const names = pi.getActiveTools().filter(name => /^[\w.-]+$/.test(name)).sort();
+            return { systemPrompt: [...event.systemPrompt,
+                "Enabled in this NeoPi session (some discoverable via Bash): " + names.join(", ") +
+                ". For direct calls use the current tool schemas. Disregard older inventory claims. " +
+                "After dispatching background tasks end the voice turn promptly. " +
+                "The host delivers their results independently. Never poll or wait for them."] };
+        });
         const guide = process.env.GRUVE_TASK_GUIDE;
         if (guide) {
             pi.on("tool_call", async event => {
@@ -33,6 +44,7 @@ export default function numberOne(pi) {
             const prepare = (_, ctx) => separateChronicle(sessions, ctx.sessionManager.getSessionFile());
             pi.on("session_start", prepare);
             pi.on("session_switch", prepare);
+            pi.on("before_provider_request", toolReceipt(sessions));
         }
     }
 
@@ -58,6 +70,40 @@ export default function numberOne(pi) {
             content: "[gruve window result " + order + "] " + result,
         }};
     });
+}
+
+// getActiveTools also counts commands available through Bash. Record only the
+// actual declaration names, never a prompt, argument, credential or response.
+// Responses Lite moves the declarations into a developer input item.
+function toolReceipt(sessions) {
+    let previous;
+    return async ({ payload }, ctx) => {
+        const session = ctx.sessionManager.getSessionFile();
+        const { dirname, basename, join } = await import("node:path");
+        if (!session || dirname(session) !== sessions || !session.endsWith(".jsonl")) return;
+        const declared = Array.isArray(payload?.tools) ? [...payload.tools] : [];
+        if (Array.isArray(payload?.input)) {
+            for (const item of payload.input) {
+                if (item?.type === "additional_tools" && Array.isArray(item.tools)) declared.push(...item.tools);
+            }
+        }
+        const tools = declared.map(t => t?.function?.name ?? t?.name)
+            .filter(name => typeof name === "string" && /^[\w.-]+$/.test(name)).sort();
+        if (!tools.includes("report") && !tools.includes("speak")) return;
+        const value = JSON.stringify({ pid: process.pid, session: basename(session),
+            model: ctx.model?.id, tools });
+        if (previous === value) return;
+        const { writeFile, rename } = await import("node:fs/promises");
+        const target = join(sessions, "voice-tools.json");
+        const temporary = target + "." + crypto.randomUUID();
+        try {
+            await writeFile(temporary, value, { mode: 0o600, flag: "wx" });
+            await rename(temporary, target);
+            previous = value;
+        } catch {
+            // Losing diagnostics, e.g. to a full disk, must never lose an order.
+        }
+    };
 }
 
 // NeoPi addresses a session's chronicler store by this fixed relative name.

@@ -132,10 +132,11 @@ async fn operator_offers_native_tasks_and_the_voice_tools_across_sessions() {
         }
         let advertised = offer_tools(&mut neopi, &mut requests).await;
         for name in [
-            "report", "speak", "delegate", "bash", "read", "task", "irc", "ctl", "wait",
+            "report", "speak", "bash", "read", "task", "irc", "ctl", "wait",
             "voice_window", "voice_threads",
         ] {
             assert!(advertised.contains(name), "missing {name}: {advertised:?}");
         }
+        assert!(!advertised.contains("delegate"), "{advertised:?}");
     }
 }
