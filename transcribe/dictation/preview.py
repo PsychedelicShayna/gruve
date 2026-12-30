@@ -29,7 +29,7 @@ class Preview:
 
     def instruct(self, words):
         """Name the spoken ending of a voice take in the status line."""
-        self.event("notice", text="voice take", hint=words, problem=None)
+        self.event("notice", text="Dictating", hint=words, problem=None)
 
     def update(self, entry):
         if self.done:

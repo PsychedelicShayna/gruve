@@ -29,7 +29,7 @@ class PreviewTests(unittest.TestCase):
     def test_a_voice_take_can_name_its_spoken_ending(self):
         lines = []
         Preview(lines.append).instruct("over")
-        self.assertEqual(lines[-1]["event"], dict(type="notice", text="voice take", hint="over", problem=None))
+        self.assertEqual(lines[-1]["event"], dict(type="notice", text="Dictating", hint="over", problem=None))
         self.assertEqual(lines[-1]["seq"], 2)
 
     def test_no_submission_after_a_failure_or_unexpected_eof(self):

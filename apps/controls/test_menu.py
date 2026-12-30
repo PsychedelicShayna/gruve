@@ -418,6 +418,27 @@ class MenuTests(unittest.TestCase):
                 page.act(TRIAL, ["try"])
             order.assert_not_called()
 
+    def test_number_one_routes_follow_live_independent_settings_and_hush_does_not_stop(self):
+        live = dict(assistant=["hey groove", "hey groovy"], dictate="command home",
+                    contextual_replies=True, submit=True, hush_key=True)
+        state = {TRIAL: "Listening.", REGULAR: "Off", "hands_free": live}
+        with patch("gruve.apps.controls.devices.assistant_state", return_value=state), \
+                patch("gruve.apps.controls.devices.order") as order:
+            self.shell.open(Assistant)
+            page = self.shell.current
+            self.assertIn("Hey Groovy", page.address.text())
+            self.assertEqual(page.recording.text(), "Command Home")
+            self.assertIn("Enter", page.signoff.text())
+            self.assertFalse(page.regular_panel.isVisibleTo(page))
+            hush = page.controls[TRIAL][1]["hush"]
+            self.assertIn("Super+End", hush.text())
+            hush.click()
+            order.assert_called_once_with(TRIAL, ["hush"])
+            live.update(submit=False, hush_key=False)
+            page.loaded(state)
+            self.assertNotIn("Enter", page.signoff.text())
+            self.assertNotIn("Super+End", hush.text())
+
     def test_stop_available_during_order_and_no_repeat_on_lost_receipt(self):
         with patch("gruve.apps.controls.devices.assistant_state", return_value={REGULAR:"Off", TRIAL:"On"}):
             self.shell.open(Assistant)

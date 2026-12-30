@@ -7,11 +7,12 @@ import re
 import socket
 import subprocess
 import time
+import tomllib
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QLineEdit
 
-from .theme import Button, GOLD, MINT, caption, label, line, note, panel
+from .theme import Button, GOLD, MINT, SKY, caption, label, line, note, panel, rule
 from .ui import Page
 from ...core.control import peer
 from ...core.process import detach, refuse_in_test, testing
@@ -44,11 +45,36 @@ def assistant_state():
             elif program == TRIAL:
                 data = json.loads(result.stdout)
                 info[program] = data.get("listening") or "On"
+                if data.get("assistant_names") is not None:
+                    info["hands_free"] = dict(assistant=data["assistant_names"], dictate=data.get("dictation_name"),
+                                              submit=data.get("voice_submit"), hush_key=data.get("hush_key"),
+                                              contextual_replies=data.get("contextual_replies"))
+                    if info[program].startswith("Say “"):
+                        info[program] = "Ready for a wake phrase"
             else:
                 info[program] = "On"
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
             info[program] = "Unknown"
     return info
+
+
+def voice_routes(home, states):
+    """Prefer the listener's active settings over the file for its next start."""
+    settings = states.get("hands_free")
+    if settings is None and states.get(TRIAL) == "Off":
+        try:
+            settings = tomllib.loads((home.root / "converse/codex.toml").read_text()).get("hands_free")
+        except (OSError, ValueError):
+            pass
+    settings = settings if isinstance(settings, dict) else {}
+    names = settings.get("assistant")
+    if not isinstance(names, list) or not names or not all(isinstance(s, str) for s in names):
+        names = ["Number One", "Computer"]
+    name = "  /  ".join(s.title() for s in names)
+    phrase = settings.get("dictate")
+    recording = phrase.title() if isinstance(phrase, str) else ""
+    signoff = "“Over” pastes" + ("  ·  “Submit over” also presses Enter" if settings.get("submit") else "")
+    return name, recording, signoff, bool(settings.get("contextual_replies")), bool(settings.get("hush_key"))
 
 
 def assistant_name(info):
@@ -123,8 +149,8 @@ def order(program, args):
 
 class Assistant(Page):
     title = "Number One"
-    height_hint = 755
-    hint = "Wake checks run locally and cannot carry out orders. The trial restores the idle regular assistant."
+    height_hint = 716
+    hint = "Use in a trusted room. Say “fresh conversation” after the wake name to start over."
 
     def __init__(self, shell):
         super().__init__(shell)
@@ -133,25 +159,32 @@ class Assistant(Page):
         self.submitting = False
         self.controls = {}
         self.info = {}
-        self.body.addWidget(label("Voice control", 21, weight=500))
-        self.body.addWidget(note("In a trusted room, say “Number One” or “Computer” and give an order. "
-                                 "The trial listens locally for those names and pauses during dictation."))
-        self.body.addWidget(note("A running assistant can execute commands as you without asking again. "
-                                 "A wake name does not verify who spoke.", GOLD))
-        self.body.addWidget(note("Both profiles use a [converse] section in GRUVE settings. "
-                                 "The scout model helps Number One look things up."))
-        for program, title in ((REGULAR, "Regular"), (TRIAL, "Codex trial")):
+        self.routes = panel(self.body, gap=8)
+        self.address = label("", 20, MINT, 500, wrap=True)
+        self.routes.addWidget(caption("Conversation"))
+        self.routes.addWidget(self.address)
+        self.reply_hint = note()
+        self.routes.addWidget(self.reply_hint)
+        self.divider = rule()
+        self.routes.addWidget(self.divider)
+        self.recording_label = caption("Dictation")
+        self.routes.addWidget(self.recording_label)
+        self.recording = label("", 20, SKY, 500, wrap=True)
+        self.routes.addWidget(self.recording)
+        self.signoff = note()
+        self.routes.addWidget(self.signoff)
+        self.safety = note("", GOLD)
+        for program, title in ((TRIAL, "NeoPi"), (REGULAR, "Regular")):
             body = panel(self.body)
+            if program == REGULAR:
+                self.regular_panel = body.parentWidget()
             status = note("Checking…", MINT)
             body.addLayout(line(caption(title), (status, 1), gap=18))
-            body.addWidget(note("config.toml   ·   Wake words are optional."
-                                if program == REGULAR else
-                                "converse/codex.toml   ·   Temporarily pauses the idle regular assistant."))
             actions = line()
             buttons = {}
-            for name, args in (("Turn on", ["on"]), ("Start trial", ["try"]), ("Test names · 15 s", ["check", "15"]),
-                               ("Talk", ["talk"]), ("Stop order", ["stop"]), ("Turn off", ["off"])):
-                if (program == REGULAR and args[0] in ("try", "check")) or (program == TRIAL and args[0] == "on"):
+            for name, args in (("Turn on", ["on"]), ("Start assistant", ["try"]), ("Check phrases · 15 s", ["check", "15"]),
+                               ("Talk", ["talk"]), ("Hush", ["hush"]), ("Stop order", ["stop"]), ("Turn off", ["off"])):
+                if (program == REGULAR and args[0] in ("try", "check", "hush")) or (program == TRIAL and args[0] == "on"):
                     continue
                 control = Button(name, lambda p=program, a=args: self.act(p, a),
                                  "primary" if args[0] in ("on", "try", "talk") else "")
@@ -161,6 +194,7 @@ class Assistant(Page):
             actions.addStretch()
             body.addLayout(actions)
             self.controls[program] = status, buttons
+        self.body.addWidget(self.safety)
         self.typed = QLineEdit()
         self.typed.setPlaceholderText("Type an order for the active assistant…")
         self.typed.setAccessibleName("Order for Number One")
@@ -193,6 +227,23 @@ class Assistant(Page):
             return
         self.info = states
         current = assistant_name(states)
+        address, recording, signoff, contextual, key = voice_routes(self.home, states)
+        self.address.setText(address)
+        self.reply_hint.setText(
+            "Reply while the listening light is on. Say “interrupt” and pause or keep talking. "
+            "Use “steer” to change course or “queue” to follow the current turn." if contextual else
+            "Wait for the listening cue, then give your order.")
+        for item in (self.divider, self.recording_label, self.recording, self.signoff):
+            item.setVisible(bool(recording))
+        self.recording.setText(recording)
+        self.signoff.setText("Wait for the cue, then dictate. " + signoff +
+                             ".\nPause for 1½ seconds. To cancel, say “Discard dictation. Confirm discard.”")
+        voice = self.controls[TRIAL][1]["hush"]
+        voice.setText("Hush · Super+End" if key else "Hush")
+        voice.setToolTip("Silence the voice and listen. Background jobs keep running.")
+        self.safety.setText("Voice commands can run as you. A wake phrase cannot verify who spoke." +
+                            (" Luna checks recent conversation excerpts and spoken endings via OpenAI." if contextual else ""))
+        self.regular_panel.setVisible(current != "Codex trial")
         for program, (status, buttons) in self.controls.items():
             status.setText(str(states[program]))
             off = states[program] == "Off"
@@ -201,6 +252,8 @@ class Assistant(Page):
                 button.setVisible(start == off)
                 button.setEnabled(states[program] not in ("Unknown", "Unavailable") and
                                   not (action == "on" and current == "Codex trial"))
+                if action == "hush":
+                    button.setVisible(not off and "hands_free" in states)
         self.send.setEnabled(not self.submitting and current in ("Regular", "Codex trial"))
 
     def act(self, program, args):
