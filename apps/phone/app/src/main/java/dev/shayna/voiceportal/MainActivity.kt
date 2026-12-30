@@ -553,7 +553,8 @@ class MainActivity : Activity(), Host, RemoteHooks {
 
     override fun sendClipboard() {
         if (prefs.getString("host", "").isNullOrBlank() || prefs.getString("token", "").isNullOrEmpty()) return toast("Set up a computer first.")
-        ClipboardActions.sendWithSavedSettings(this)
+        // The answer of the PC comes later; by then this screen may be gone.
+        ClipboardActions.sendWithSavedSettings(this) { if (!isDestroyed) toast(it) }
     }
 
     private companion object {
