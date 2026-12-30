@@ -34,7 +34,9 @@ object Doctor {
     /** [reachable] is true once something answered the TCP port; [pc] is set only for a full health reply. */
     data class Result(val name: String, val port: Int, val detail: String, val receiving: Boolean, val reachable: Boolean, val pc: Pc?, val output: PcOutput? = null, val audioHealthy: Boolean? = null, val accessStatus: Int? = null,
         /** Whether an app reads the virtual microphone. Null if nothing arrived that could show it. */
-        val reader: Boolean? = null, val counts: Counts? = null, val failure: Failure? = null, val audioError: String? = null)
+        val reader: Boolean? = null, val counts: Counts? = null, val failure: Failure? = null, val audioError: String? = null,
+        /** The PC gets sound that it cannot attribute to this phone, most likely from another one. */
+        val otherSender: Boolean = false)
 
     internal fun pc(root: JSONObject): Pc {
         val input = root.optJSONObject("input")
@@ -109,7 +111,8 @@ object Doctor {
             val counts = counts(a)
             val age = if (a.isNull("last_packet_age_ms")) "never" else "${a.getLong("last_packet_age_ms")} ms ago"
             Result(t.name, t.port, "$local$title\n${t.host}:${t.port} · ${a.getString("source_name")}\nToken accepted · ${a.getString("output")}\n${a.optInt("accepted_recent")} packets / 2s · last $age\nReceived ${a.getString("received_total")} · written ${a.getString("written_total")} · dropped ${a.getString("dropped_total")} · late ${a.getString("late_total")} · rejected ${counts.rejected}$levels$error", receiving, true, pc, output, !problem, accessStatus,
-                if (receiving) reader(counts(first), counts, a.getString("output")) else null, counts, null, a.optJSONObject("last_error")?.optString("message"))
+                if (receiving) reader(counts(first), counts, a.getString("output")) else null, counts, null, a.optJSONObject("last_error")?.optString("message"),
+                t.sequence != null && a.optInt("accepted_recent") > 0 && !a.optBoolean("peer_matches"))
         } catch (e: Exception) {
             val tls = e is SSLException && e !is SSLPeerUnverifiedException
             val layer = when {
