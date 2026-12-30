@@ -10,6 +10,8 @@ use crate::{PromptId, SegId, SpeechId, UttId};
 pub enum Phrase {
     Computer,
     NumberOne,
+    /// A personal address matched by the local transcript listener.
+    Configured,
 }
 
 /// Whether this PC said the words itself.
@@ -259,6 +261,8 @@ fn left_button() -> u8 {
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Stop,
+    /// Stop the foreground and its audio while allowing native jobs to finish.
+    CutIn,
     /// Give the floor to a named correction without stopping unrelated jobs.
     YieldVoice,
     /// A local status question after a capture which never reached the agent.

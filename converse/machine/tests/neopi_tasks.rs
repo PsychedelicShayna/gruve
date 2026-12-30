@@ -53,6 +53,20 @@ fn an_answer_from_the_native_agent_is_not_a_new_order() {
 }
 
 #[test]
+fn bare_interrupt_leaves_independent_jobs_able_to_report() {
+    let mut player = yielded();
+    let actions = player.play_event(
+        10,
+        None,
+        Event::User {
+            command: Command::CutIn,
+        },
+    );
+    assert!(!actions.iter().any(|e| matches!(e, Effect::StopAgent)));
+    assert!(finish(&mut player));
+}
+
+#[test]
 fn late_work_cannot_reopen_a_stopped_or_replaced_session() {
     for command in [Command::Stop, Command::Fresh] {
         let mut player = yielded();

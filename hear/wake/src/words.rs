@@ -23,6 +23,8 @@ impl fmt::Debug for Around {
 /// The ways in which recognisers write a phrase.
 fn list_spellings(phrase: Phrase) -> &'static [&'static [&'static str]] {
     match phrase {
+        // Profile phrases are known only to the local transcript router.
+        Phrase::Configured => &[],
         Phrase::Computer => &[&["computer"]],
         Phrase::NumberOne => &[
             &["number", "one"],

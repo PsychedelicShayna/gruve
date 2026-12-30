@@ -266,10 +266,11 @@ impl Machine {
     pub(crate) fn obey(&mut self, command: Command) {
         match command {
             Command::Stop => self.stop_everything(),
+            Command::CutIn => self.interrupt_foreground(),
             Command::YieldVoice => self.forget_speech(),
             Command::UnsentStatus { resumable } => {
                 let answer = if resumable {
-                    "That request was interrupted before I could send it. Say “Computer, resume draft” to continue."
+                    "That request was interrupted before I could send it. Use your wake phrase and say “resume draft” to continue."
                 } else {
                     "That request was interrupted before I could send it. Please repeat it with a wake name."
                 };
