@@ -25,8 +25,6 @@ data class ScreenState(
     fun tapTab(tab: FaceId) = if (tab == face) settle(if (detent == Detent.CLOSED) lastOpen else Detent.CLOSED)
         else copy(face = tab).settle(if (detent == Detent.CLOSED) Detent.PEEK else detent)
 
-    fun tapGrabber() = settle(if (detent == Detent.PEEK) Detent.OPEN else Detent.PEEK)
-
     /** Something other than a tab asks for a face. Null for [to] keeps the height, unless nothing would show. */
     fun show(wanted: FaceId, to: Detent?) =
         copy(face = wanted, typing = false).settle(to ?: if (detent == Detent.CLOSED) Detent.PEEK else detent)
@@ -50,3 +48,6 @@ data class ScreenState(
         else -> null
     }
 }
+
+/** Where a tap on the grabber leads: closed, bottom row, open, bottom row. */
+fun Detent.tapped() = if (this == Detent.PEEK) Detent.OPEN else Detent.PEEK

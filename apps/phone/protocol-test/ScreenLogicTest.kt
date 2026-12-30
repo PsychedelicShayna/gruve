@@ -11,6 +11,7 @@ import dev.shayna.voiceportal.ui.Box
 import dev.shayna.voiceportal.ui.Parts
 import dev.shayna.voiceportal.ui.ScreenState
 import dev.shayna.voiceportal.ui.fitLabel
+import dev.shayna.voiceportal.ui.tapped
 
 private fun <T> same(expected: T, actual: T) = check(expected == actual) { "expected $expected, got $actual" }
 
@@ -28,7 +29,7 @@ private fun deck() {
     // Started folded: the first tap has to show something.
     same(PEEK, ScreenState(detent = CLOSED).tapTab(KEYS).detent)
 
-    same(listOf(PEEK, OPEN, PEEK), generateSequence(start.settle(CLOSED)) { it.tapGrabber() }.drop(1).take(3).map { it.detent }.toList())
+    same(listOf(PEEK, OPEN, PEEK), generateSequence(CLOSED) { it.tapped() }.drop(1).take(3).toList())
 
     same(MIC to OPEN, start.show(MIC, OPEN).let { it.face to it.detent })
     same(MORE to PEEK, start.settle(CLOSED).show(MORE, null).let { it.face to it.detent })
