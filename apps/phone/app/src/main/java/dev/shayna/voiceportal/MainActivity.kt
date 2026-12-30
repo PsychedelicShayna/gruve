@@ -149,8 +149,9 @@ class MainActivity : Activity(), Host, RemoteHooks {
             setOnApplyWindowInsetsListener { _, new -> insets = new; keyboardMoved(); place(); new }
         }
         deck.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeNotice() }
-        drawBehindBars()
+        // The window has no insets controller before it has content: asking for one earlier crashes on Android 11+.
         setContentView(root)
+        drawBehindBars()
     }
 
     override fun onResume() {
