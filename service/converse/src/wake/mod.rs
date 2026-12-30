@@ -8,6 +8,7 @@ pub(crate) use controls::Controls;
 pub(crate) use engage::Verdict;
 mod glance;
 mod knock;
+mod reading;
 mod recovery;
 mod sequence;
 #[cfg(test)]
@@ -95,6 +96,7 @@ pub struct HandsFree {
     pub start: Option<crate::dictation::Start>,
     starting: bool,
     context: engage::Context,
+    reading: reading::Reading,
     pub cut_in: bool,
     /// Only true after the listener has actually read from the source.
     pub ready: bool,
@@ -149,6 +151,7 @@ impl HandsFree {
     }
 
     fn cancel(&mut self) {
+        self.withdraw_review();
         self.pending_phone = None;
         self.context.forget_pending();
         self.cut_in = false;
@@ -250,6 +253,7 @@ impl HandsFree {
         self.note_context(event, at);
         match event {
             Event::MicDown { .. } => {
+                self.reading.expected = None;
                 self.ready = false;
                 self.missed_piece(now, "Microphone disconnected. Request not sent.", false);
             }
@@ -441,6 +445,7 @@ impl HandsFree {
             EarState::Off => "Waiting for the local listener.",
             _ if self.dictating => "Dictating. Assistant wake names are paused.",
             _ if self.starting => "Starting dictation. Wait for the recording cue.",
+            _ if self.review_open() => "Pasted. Say “submit” as your next words to send.",
             _ if self.speaking => {
                 return Some(format!(
                     "Speaking. Say “{name}, interrupt” to take the floor."
@@ -799,6 +804,9 @@ impl HandsFree {
                 let Some(piece) = self.pieces.remove(seg) else {
                     return false;
                 };
+                if self.review_words(&piece, text, *witness, at) {
+                    return true;
+                }
                 // Speech can finish while the final words are being decoded.
                 // Admission was fixed at onset and is revoked by cancel().
                 if piece.interrupt_only
@@ -904,6 +912,7 @@ impl HandsFree {
                 }
             }
             Event::TextFailed { seg, .. } => {
+                self.withdraw_review();
                 let Some(piece) = self.pieces.remove(seg) else {
                     return false;
                 };
@@ -1169,6 +1178,7 @@ impl HandsFree {
             false
         });
         if interrupted {
+            self.withdraw_review();
             self.missed_piece(now, "Recognition timed out. Request not sent.", heard_name);
         }
         stale

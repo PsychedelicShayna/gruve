@@ -241,6 +241,13 @@ async fn listen(folders: &Folders, duration: Option<Duration>) -> anyhow::Result
                 listener.open(state == Screen::Available);
                 continue;
             }
+            Input::Review(id) if duration.is_none() => {
+                wake.offered(id, now);
+                if let Some(notice) = wake.take_notice() {
+                    println!("{notice}");
+                }
+                continue;
+            }
             Input::Screen(state) if state != Screen::Available => {
                 println!("Desktop unavailable. Ending the microphone check.");
                 break;
@@ -265,6 +272,7 @@ async fn listen(folders: &Folders, duration: Option<Duration>) -> anyhow::Result
                         ..
                     } => {
                         if let Some(piece) = wake.pieces.remove(seg)
+                            && !wake.review_words(&piece, text, *witness, now)
                             && wake.clear(&piece, at_ms, *witness)
                             && wake.controls.starts_dictation(text)
                         {
@@ -280,6 +288,7 @@ async fn listen(folders: &Folders, duration: Option<Duration>) -> anyhow::Result
                     }
                     Event::TextFailed { seg, .. } => {
                         wake.pieces.remove(seg);
+                        wake.withdraw_review();
                     }
                     _ => {}
                 }
@@ -296,6 +305,22 @@ async fn listen(folders: &Folders, duration: Option<Duration>) -> anyhow::Result
             | Event::TextFailed { seg, .. } = event
             {
                 hearing.discard(seg);
+            }
+        }
+        if duration.is_none()
+            && let Some(review) = wake.review_command(now, hearing.find_going_on().is_some())
+        {
+            let submit = review.submit;
+            let ok = review.finish(&folders.dictation()).await;
+            if submit {
+                println!(
+                    "{}",
+                    if ok {
+                        "Submitted."
+                    } else {
+                        "Unable to confirm Enter."
+                    }
+                );
             }
         }
     }

@@ -139,8 +139,10 @@ impl HandsFree {
         };
         self.cancel();
         self.clear_gap();
+        let id = format!("{}-{now}-{}", std::process::id(), seg.0);
+        self.reading.expected = self.controls.submit.then(|| (id.clone(), self.phone));
         self.start = Some(Start {
-            id: format!("{}-{now}-{}", std::process::id(), seg.0),
+            id,
             window: aim.window,
             submit: self.controls.submit,
             judge: self.controls.contextual_replies,
@@ -155,6 +157,7 @@ impl HandsFree {
         }
         self.starting = false;
         if !ok && !self.dictating {
+            self.reading.expected = None;
             self.feedback = Some(Cue::ErrorEngine);
             self.notice =
                 Some("Dictation could not start. Check Segmented recognition and window focus.");

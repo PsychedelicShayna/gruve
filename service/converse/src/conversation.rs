@@ -706,6 +706,23 @@ impl Conversation {
         for seg in self.wake.expire(now.mono_ms) {
             self.hearing.discard(seg);
         }
+        if let Some(review) = self
+            .wake
+            .review_command(now, self.hearing.find_going_on().is_some())
+        {
+            let (socket, sender, clock) =
+                (self.recorder.clone(), self.return_to.clone(), self.clock);
+            tokio::spawn(async move {
+                let submit = review.submit;
+                let ok = review.finish(&socket).await;
+                if submit && let Some(sender) = sender.upgrade() {
+                    let _ = sender.send(Arrived {
+                        at_ms: clock.now_ms(),
+                        input: Input::Submitted(ok),
+                    });
+                }
+            });
+        }
         if let Some(start) = self.wake.start.take() {
             let (socket, sender, clock) =
                 (self.recorder.clone(), self.return_to.clone(), self.clock);
@@ -928,6 +945,8 @@ impl Conversation {
             Input::End => return false,
             Input::Screen(screen) => self.set_screen(screen),
             Input::DictationStarted(ok) => self.wake.start_result(ok),
+            Input::Review(id) => self.wake.offered(id, self.now()),
+            Input::Submitted(ok) => self.wake.submitted(ok),
             Input::Judged(id, verdict) => self.wake.decide(id, verdict, self.clock.now_ms()),
             Input::Event { event, number } => {
                 if self.wake.paused() && matches!(event, Event::KeyTalk { down: true }) {

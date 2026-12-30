@@ -1051,6 +1051,68 @@ fn conversational() -> HandsFree {
     wake
 }
 
+fn review_armed() -> HandsFree {
+    let mut wake = conversational();
+    wake.controls.submit = true;
+    wake.reading.expected = Some(("this-take".to_owned(), None));
+    wake.offered(Some("this-take".to_owned()), at(100));
+    assert!(wake.review_open());
+    wake
+}
+
+#[test]
+fn only_the_first_complete_word_after_a_confirmed_paste_can_submit() {
+    let mut wake = review_armed();
+    say(&mut wake, 1, "", 5000);
+    say(&mut wake, 2, "Submit.", 240_000);
+    assert!(wake.review_command(at(241_950), false).is_none());
+    assert!(wake.review_command(at(242_000), true).is_none());
+    assert!(wake.review_command(at(242_010), false).unwrap().submit);
+    assert!(wake.review_command(at(242_015), false).is_none());
+    say(&mut wake, 3, "Submit!", 243_000);
+    assert!(wake.review_command(at(246_000), false).is_none());
+    assert!(wake.ready_order(246_000, false).is_none());
+}
+
+#[test]
+fn new_words_a_second_clause_and_a_stale_generation_disarm_a_review() {
+    for (prefix, tail) in [
+        ("Submit", "or something"),
+        ("Read this", "Submit"),
+        ("Submit instead", "Submit"),
+    ] {
+        let mut wake = review_armed();
+        say(&mut wake, 1, prefix, 5000);
+        say(&mut wake, 2, tail, 6301);
+        assert!(!wake.review_command(at(10_000), false).unwrap().submit);
+    }
+    let mut wake = review_armed();
+    say(&mut wake, 1, "Submit.", 301_000);
+    assert!(!wake.review_command(at(303_500), false).unwrap().submit);
+    let mut wake = review_armed();
+    wake.offered(None, at(200));
+    wake.offered(Some("this-take".to_owned()), at(300));
+    assert!(!wake.review_open());
+}
+
+#[test]
+fn an_empty_vad_segment_defers_submission_while_a_new_wake_keeps_its_order() {
+    let mut wake = review_armed();
+    say(&mut wake, 1, "Submit.", 2000);
+    speech(&mut wake, 2, 3400);
+    assert!(wake.review_command(at(4700), false).is_none());
+    answer(&mut wake, 2, "", Witness::Clear, 4800);
+    assert!(wake.review_command(at(5200), false).is_none());
+    assert!(wake.review_command(at(5500), false).unwrap().submit);
+    let mut wake = review_armed();
+    say(&mut wake, 1, "Hey Groove, tell me the time.", 2000);
+    assert!(!wake.review_command(at(3500), false).unwrap().submit);
+    assert_eq!(
+        wake.ready_order(4200, false).unwrap().text,
+        "tell me the time."
+    );
+}
+
 #[test]
 fn reply_started_before_timeout_stays_open_through_a_late_recognition() {
     let mut wake = conversational();

@@ -24,6 +24,8 @@ pub enum Input {
     },
     Screen(Screen),
     DictationStarted(bool),
+    Review(Option<String>),
+    Submitted(bool),
     Judged(u64, crate::wake::Verdict),
     /// The person picked a kept order.
     Choose {
@@ -110,6 +112,10 @@ impl Handle {
     /// Deliver a change from the owner's login session monitor, outside the client socket.
     pub fn screen_changed(&self, screen: Screen) -> bool {
         self.send(Input::Screen(screen)).is_some()
+    }
+
+    pub(crate) fn review(&self, id: Option<String>) -> bool {
+        self.send(Input::Review(id)).is_some()
     }
 
     /// The physical key does not need an RPC receipt. A weak sender lets

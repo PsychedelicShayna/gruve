@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 use gruve_events::Event;
-use gruve_sound::dictation::follow_activity;
+use gruve_sound::dictation::follow_recording;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::Handle;
@@ -29,7 +29,7 @@ pub(crate) struct Start {
 impl Start {
     pub async fn request(self, socket: &Path) -> bool {
         let request = json!({"command": "voice-start", "id": self.id, "window": self.window,
-                             "submit": self.submit, "judge": self.judge});
+                             "submit": self.submit, "review": self.submit, "judge": self.judge});
         let result = tokio::time::timeout(Duration::from_secs(8), exchange(socket, request)).await;
         matches!(result, Ok(Ok(data)) if data["recording"].is_u64())
     }
@@ -50,18 +50,31 @@ pub(crate) async fn exchange(socket: &Path, request: Value) -> anyhow::Result<Va
 }
 
 /// Stays with the dictation service across its restarts, until nobody wants to know any more.
-fn watch(socket: &Path, is_dictating: &UnboundedSender<bool>) {
+enum Change {
+    Active(bool),
+    Review(Option<String>),
+}
+
+fn watch(socket: &Path, is_dictating: &UnboundedSender<Change>) {
     let mut last_problem = None;
     // Optional until the first report. Once active, only an explicit idle
     // status can reopen the microphone, including across a broken connection.
     let mut paused = false;
+    let mut pending = None;
     while !is_dictating.is_closed() {
-        let result = follow_activity(socket, |active| {
+        let result = follow_recording(socket, |active, review| {
             if paused != active {
                 paused = active;
-                let _ = is_dictating.send(active);
+                let _ = is_dictating.send(Change::Active(active));
+            }
+            if review != pending {
+                pending = review;
+                let _ = is_dictating.send(Change::Review(pending.clone()));
             }
         });
+        if pending.take().is_some() {
+            let _ = is_dictating.send(Change::Review(None));
+        }
         // Whoever does not dictate has no such service, and that is no reason to complain.
         let problem = result.err().map(|why| format!("{why:#}"));
         if let Some(problem) = &problem
@@ -75,10 +88,19 @@ fn watch(socket: &Path, is_dictating: &UnboundedSender<bool>) {
     }
 }
 
-async fn pass_on(mut is_dictating: UnboundedReceiver<bool>, handle: Handle) {
-    while let Some(active) = is_dictating.recv().await {
-        if handle.tell(Event::Dictation { active }).await.is_none() {
-            break;
+async fn pass_on(mut is_dictating: UnboundedReceiver<Change>, handle: Handle) {
+    while let Some(change) = is_dictating.recv().await {
+        match change {
+            Change::Active(active) => {
+                if handle.tell(Event::Dictation { active }).await.is_none() {
+                    break;
+                }
+            }
+            Change::Review(id) => {
+                if !handle.review(id) {
+                    break;
+                }
+            }
         }
     }
 }
