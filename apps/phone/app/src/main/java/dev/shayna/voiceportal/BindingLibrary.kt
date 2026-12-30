@@ -4,7 +4,12 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Persisted definitions and live tmux presets, resolved atomically before any action is sent. */
+/**
+ * Persisted definitions and live tmux presets, resolved atomically before any action is sent.
+ *
+ * The first read copies what version 14 saved to a key of its own. The old key stays as it was, for
+ * someone who goes back to that version.
+ */
 class BindingLibrary(private val preferences: SharedPreferences, private val prefix: () -> Slot) {
     data class Entry(val name: String, val steps: List<BindingStep>, val builtIn: Boolean = false)
 
@@ -15,8 +20,13 @@ class BindingLibrary(private val preferences: SharedPreferences, private val pre
             BindingStep.Text("select-pane -t :.-"), BindingStep.Key(62)), true),
     )
 
-    private fun stored(): List<Entry> {
-        val raw = preferences.getString(STORAGE_KEY, null) ?: return emptyList()
+    private fun raw(): String? = preferences.getString(STORAGE_KEY, null)
+        ?: preferences.getString(OLD_KEY, null)?.also { preferences.edit().putString(STORAGE_KEY, it).apply() }
+
+    /** Unreadable definitions count as none, and stay stored until the user saves one. */
+    private fun stored(): List<Entry> = try { raw()?.let(::decode) ?: emptyList() } catch (_: Exception) { emptyList() }
+
+    private fun decode(raw: String): List<Entry> {
         val array = JSONArray(raw)
         return List(array.length()) { index ->
             val row = array.getJSONObject(index)
@@ -76,5 +86,8 @@ class BindingLibrary(private val preferences: SharedPreferences, private val pre
         return result
     }
 
-    companion object { private const val STORAGE_KEY = "binding_library_v1" }
+    companion object {
+        private const val STORAGE_KEY = "binding_library_v2"
+        private const val OLD_KEY = "binding_library_v1"
+    }
 }
