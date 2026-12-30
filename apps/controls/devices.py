@@ -161,6 +161,7 @@ class Assistant(Page):
 
     def __init__(self, shell):
         super().__init__(shell)
+        self.body.setSpacing(9)
         self.working = False
         self.refreshing = False
         self.submitting = False
@@ -188,7 +189,9 @@ class Assistant(Page):
         live.addLayout(line((self.call_name, 1), self.start_call, self.mute_call, self.end_call))
         live.addWidget(self.call_details)
         live.addWidget(self.call_hint)
-        self.routes = panel(self.body, gap=8)
+        from .live import CallControls
+        self.live_controls = CallControls(self,live)
+        self.routes = panel(self.body, gap=6)
         self.address = label("", 20, MINT, 500, wrap=True)
         self.routes.addWidget(caption("Number One"))
         self.routes.addWidget(self.address)
@@ -253,16 +256,19 @@ class Assistant(Page):
                 self.show_call()
 
     def call_disconnected(self, *_):
+        self.live_controls.transcript.listen(False)
         if not self.departed and not self.call_card.isHidden():
             self.call_phase.setText("Connection lost")
             self.call_card.setEnabled(False)
 
     def dispose(self):
         super().dispose()
+        self.live_controls.transcript.listen(False)
         self.live_feed.abort()
 
     def show_call(self):
         call = self.info.get("live")
+        self.live_controls.present(call or {})
         self.call_card.setVisible(bool(call))
         if not call:
             self.routes.parentWidget().show()
@@ -275,7 +281,7 @@ class Assistant(Page):
         self.call_name.setText(call["wake"])
         voice = call["voice"].capitalize()
         backend = call["backend"].split("/")[-1].replace("-", " ").title().replace("Gpt ", "GPT-")
-        self.call_details.setText(f"Voice   {voice}      ·      Backend   {backend}   ·   {call['thinking'].title()} reasoning")
+        self.call_details.setText(f"Epsilon frontend   {voice}      ·      Epsilon backend   {backend}   ·   {call['thinking'].title()}")
         self.call_name.setToolTip(f"Say “{call['wake']}” on its own to begin.")
         self.call_details.setToolTip(f"{call['model']}   ·   {call['backend']}")
         text = {"ready":"Ready", "preparing":"Starting backend…", "connecting":"Connecting…",

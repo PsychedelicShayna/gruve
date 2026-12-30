@@ -477,6 +477,42 @@ class MenuTests(unittest.TestCase):
             self.assertTrue(page.routes.parentWidget().isVisibleTo(page))
             self.assertTrue(page.controls[TRIAL][1]["hush"].isVisibleTo(page))
 
+    def test_live_buffer_revises_both_roles_and_clears_after_hangup(self):
+        from .live import Transcript
+        view = Transcript()
+        self.addCleanup(view.deleteLater)
+        def put(role, speaker, text, final=False):
+            view.put(dict(source=role, speaker=speaker, turn=1, text=text, final=final))
+        put("user", "You", "Please find the")
+        put("assistant", "Miko", "Mm-hmm.", True)
+        put("user", "You", "Please find the café. 🍵", True)
+        put("backend", "Epsilon", "A short\nanswer.")
+        put("backend", "Epsilon", "A complete\nanswer.", True)
+        text = view.toPlainText()
+        self.assertEqual(text.count("You"), 1)
+        self.assertEqual(text.count("Miko"), 1)
+        self.assertIn("café. 🍵", text)
+        self.assertNotIn("short",text)
+        self.assertIn("A complete\nanswer.",text)
+        self.assertNotIn("▏",text)
+        view.listen(False)
+        self.assertFalse(view.toPlainText())
+        self.assertEqual(view.blocks, {})
+
+    def test_debug_view_uses_original_bytes_and_keeps_tags_inert(self):
+        from .live import Handoffs
+        self.shell.open(Handoffs)
+        page = self.shell.current
+        record = dict(id=2, ids=[1,2], payload="<input>  Open a new call  </input>\r\n",
+                      bytes=34, sha256="abc", matches_provider_input=True)
+        page.display(record)
+        self.assertIn("<input>  Open a new call  </input>",page.raw.toPlainText())
+        self.assertTrue(page.raw.isReadOnly())
+        self.assertIn("matches",page.proof.text())
+        page.changed(dict(handoffs=0))
+        self.assertFalse(page.raw.toPlainText())
+        self.assertFalse(page.export.isEnabled())
+
     def test_stop_available_during_order_and_no_repeat_on_lost_receipt(self):
         with patch("gruve.apps.controls.devices.assistant_state", return_value={REGULAR:"Off", TRIAL:"On"}):
             self.shell.open(Assistant)

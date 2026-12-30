@@ -89,7 +89,7 @@ class Menu(Page):
             self.nav(glyph, name, Recognize, hints, args=(name,))
         self.nav(2, "Words on screen", later("extras", "Overlay"), "overlay preview show hide live words display")
         self.nav(3, "Read aloud", Voices, "tts voice speed kokoro phonon")
-        self.nav(5, "Number One", Assistant, "wake word control codex trial talk converse scout GPT Live Epsilon Zero Miko call microphone mute")
+        self.nav(5, "Number One", Assistant, "wake word control codex trial talk converse scout GPT Live Epsilon Zero Miko call microphone mute live buffer preview handoff debug")
         self.nav(6, "Phone", Phone, "pair microphone")
         self.divider = rule()
         self.links.addSpacing(4)
@@ -99,7 +99,7 @@ class Menu(Page):
         self.nav(9, "History", HistoryPage, "save copy original edit results")
         self.nav("privacy", "Privacy", later("extras", "Privacy"), "history saving retention hide last dictation stop storing")
         self.nav("key", "API keys", later("extras", "Keys"), "key token provider openai anthropic soniox assemblyai sign in")
-        self.nav(10, "More", later("extras", "More"), "sounds canvas classic settings folder raw recover")
+        self.nav(10, "More", later("extras", "More"), "sounds voice canvas whiteboard classic settings folder raw recover")
         self.rows["API keys"].update_value("Add or replace")
         self.rows["More"].update_value("Desktop")
         # Typing a pipeline's name opens it for review. Enter there applies it.
