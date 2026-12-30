@@ -2,7 +2,6 @@ package dev.shayna.voiceportal
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.text.Editable
 import android.text.InputType
@@ -15,16 +14,23 @@ import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import dev.shayna.voiceportal.ui.Theme
+import dev.shayna.voiceportal.ui.sp
 
 /** A real IME editor whose only local text is uncommitted composition, never a send queue. */
 class RemoteKeyboardView(context: Context) : View(context) {
     var onTextCommitted: (String) -> Boolean = { false }
     var onKey: (Int, Int) -> Boolean = { _, _ -> false }
+    /**
+     * Whether a letter goes out as soon as it is typed. Keyboards such as Gboard compose a word first
+     * and commit it at the space. With a modifier on, the first letter has to become the chord.
+     */
+    var sendAtOnce: () -> Boolean = { false }
 
     private val pending = Editable.Factory.getInstance().newEditable("")
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(190, 201, 215)
-        textSize = 14f * resources.displayMetrics.scaledDensity
+        color = Theme.MUTED
+        textSize = sp(Theme.TEXT_BODY)
     }
     private val imm get() = context.getSystemService(InputMethodManager::class.java)
     private var connection: RemoteConnection? = null
@@ -35,7 +41,7 @@ class RemoteKeyboardView(context: Context) : View(context) {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         android.text.Selection.setSelection(pending, 0)
         contentDescription = "Remote typing. Tap to open the system keyboard."
-        setBackgroundColor(Color.rgb(24, 29, 36))
+        setBackgroundColor(Theme.PANEL)
         setOnClickListener { showKeyboard() }
     }
 
@@ -83,7 +89,7 @@ class RemoteKeyboardView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val text = if (pending.isEmpty()) "System keyboard · text sends when committed" else pending.toString()
+        val text = if (pending.isEmpty()) "Words go out when they are finished" else pending.toString()
         canvas.save()
         canvas.clipRect(0, 0, width, height)
         canvas.drawText(text, 10f * resources.displayMetrics.density,
@@ -187,6 +193,7 @@ class RemoteKeyboardView(context: Context) : View(context) {
 
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
             val result = super.setComposingText(text, newCursorPosition)
+            if (pending.isNotEmpty() && sendAtOnce()) return finishComposingText()
             changed()
             return result
         }
