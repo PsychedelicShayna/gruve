@@ -1,39 +1,60 @@
-// STUB: replaced by lane deck
 package dev.shayna.voiceportal.ui
 
+import android.view.View
 import dev.shayna.voiceportal.FaceId
-import dev.shayna.voiceportal.Slot
 
-/** The pinned row and the pages of [EditSession.deck]. The page is [dev.shayna.voiceportal.UiState.page], and may point behind the last one. */
+/**
+ * The keys of the deck: the pinned row at the bottom, where the modifiers are, and above it the pages
+ * of [EditSession.deck]. The page is [dev.shayna.voiceportal.UiState.page], which may point behind the
+ * last one.
+ *
+ * What a key does under a finger is in [SlotKey], and moving keys about is in [KeysBoard]. Settings of
+ * a page are behind the title of the grabber in edit mode, see [KeysPages].
+ */
 class KeysFace(private val host: Host) : Face {
+    private val pinned = KeysBoard(host, ::movePinned)
+    private val keys = KeysBoard(host, ::moveKey)
+
     override val id = FaceId.KEYS
-    override val primary = KeyGrid(host.context, 4)
-    override val more = KeyGrid(host.context, 4)
+    override val primary: View get() = pinned
+    override val more: View get() = keys
     override val moreHeight = 400f
     override val pageCount get() = host.edit.deck.pages.size
     override val page get() = host.ui.page.coerceIn(0, pageCount - 1)
-    override val title get() = host.edit.deck.pages[page].name
+    override val title get() = host.edit.deck.pages[page].name + if (host.editing) " · settings" else ""
 
     override fun turnPage(step: Int) {
         host.ui.page = (page + step).mod(pageCount)
+        // Bind and Delete must not work on a key that is no longer in sight.
+        if (host.edit.selection is Selection.Key) host.edit.selection = null
         refresh()
     }
 
     override fun refresh() {
         val deck = host.edit.deck
-        fill(primary, deck.pinned.size, deck.pinned) { Selection.Pinned(it) }
+        pinned.show(deck.pinned.size, deck.pinned) { Selection.Pinned(it) }
         val page = page
-        fill(more, deck.pages[page].columns, deck.pages[page].slots) { Selection.Key(page, it) }
+        keys.show(deck.pages[page].columns, deck.pages[page].slots) { Selection.Key(page, it) }
     }
 
-    private fun fill(grid: KeyGrid, columns: Int, slots: List<Slot?>, place: (Int) -> Selection) {
-        grid.columns = columns
-        while (grid.childCount > slots.size) grid.removeViewAt(grid.childCount - 1)
-        while (grid.childCount < slots.size) grid.addView(SlotKey(host))
-        slots.forEachIndexed { i, slot -> (grid.getChildAt(i) as SlotKey).show(slot, place(i)) }
+    override fun onRemoteChanged() { pinned.update(); keys.update() }
+
+    override fun onTitleTap(): Boolean {
+        if (!host.editing) return false
+        KeysPages(host).open()
+        return true
     }
 
-    override fun onRemoteChanged() {
-        for (grid in listOf(primary, more)) for (i in 0 until grid.childCount) (grid.getChildAt(i) as SlotKey).update()
+    private fun movePinned(from: Int, to: Int) {
+        val deck = host.edit.deck
+        host.edit.changeDeck(deck.copy(pinned = deck.pinned.swapped(from, to)))
+        host.edit.selection = Selection.Pinned(to)
+    }
+
+    private fun moveKey(from: Int, to: Int) {
+        val deck = host.edit.deck
+        val page = page
+        host.edit.changeDeck(deck.copy(pages = deck.pages.mapIndexed { i, old -> if (i == page) old.copy(slots = old.slots.swapped(from, to)) else old }))
+        host.edit.selection = Selection.Key(page, to)
     }
 }
