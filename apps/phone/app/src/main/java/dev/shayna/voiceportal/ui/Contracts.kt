@@ -210,12 +210,16 @@ interface Host {
     fun skipPairing()
 
     /**
-     * Changes which computer is active, or the details of the active one. Ends its microphone and its
-     * link, runs [change], and connects again. The microphone does not start by itself afterwards.
+     * Changes which computer is active, or the details of the active one. Ends the link, runs [change],
+     * connects again and refreshes the screen. If the address, port, token or pin of the microphone is
+     * another one afterwards, a running microphone is stopped, the user is told, and it does not start
+     * by itself. It goes on if only the remote input changed.
      *
      *     host.changeComputer { select("laptop") }
      *
-     * After details were entered by hand, call [resumeMic] as well.
+     * After details were entered by hand, call [resumeMic] as well. A new name needs none of this: call
+     * [Computers.rename] and [refresh]. Do not select the active computer again, because [Computers.select]
+     * switches the microphone off for the next start.
      */
     fun changeComputer(change: Computers.() -> Unit)
 

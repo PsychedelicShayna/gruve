@@ -456,11 +456,15 @@ class MainActivity : Activity(), Host, RemoteHooks {
     // ------------------------------------------------- computer and microphone
 
     override fun changeComputer(change: Computers.() -> Unit) {
-        if (mic.snapshot.streaming) mic.stop()
+        fun audio() = computers.active.run { listOf(host, port, token, serverPin) }
+        val before = audio()
+        val streaming = mic.snapshot.streaming
         remote.disconnect()
         computers.change()
         if (resumed) remote.connect()
-        mic.computerChanged()
+        // The microphone keeps to the address it was started with, so it can only go on if that is still right.
+        if (streaming && audio() != before) { mic.stop(); toast("The microphone was stopped. It belonged to the old connection.") }
+        if (!mic.snapshot.streaming) mic.computerChanged()
         introSkipped = false
         refresh()
     }
