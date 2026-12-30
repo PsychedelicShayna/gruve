@@ -166,7 +166,8 @@ class MainActivity : Activity(), Host, RemoteHooks {
         refresh()
         faces.getValue(face).onShown()
         applyImmersive()
-        if (legacyApp && !legacyTold) {
+        // Not over the first page: there the notice would lie on the buttons that connect a PC. The More tab keeps saying it.
+        if (legacyApp && !legacyTold && intro.visibility != View.VISIBLE) {
             legacyTold = true
             toast("The old Voice Portal app is also enabled. Two recorders can silence your mic.")
         }
