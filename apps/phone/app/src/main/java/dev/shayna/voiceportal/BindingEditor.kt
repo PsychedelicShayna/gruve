@@ -216,6 +216,7 @@ object BindingEditor {
         is BindingStep.Pointer -> "${listOf("Left", "Middle", "Right")[step.button - 1]} pointer · ${step.mode.name.lowercase()}"
         is BindingStep.Local -> step.label
         BindingStep.Keyboard -> "Show / hide keyboard"
+        is BindingStep.Unknown -> "Unknown action"
     }
 
     private val modifiers = listOf("Ctrl" to 1, "Alt" to 2, "Shift" to 4, "Super" to 8)

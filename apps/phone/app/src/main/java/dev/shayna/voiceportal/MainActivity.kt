@@ -1085,6 +1085,7 @@ class MainActivity : Activity() {
                             BindingStep.Local.PANEL -> keyboardPanel.openPanel()
                             BindingStep.Local.MUTE -> toggleMute()
                             BindingStep.Local.TYPE -> keyboardPanel.showKeyboard()
+                            else -> showMenu()
                         }
                     }
                     is BindingStep.Key -> {
@@ -1106,6 +1107,7 @@ class MainActivity : Activity() {
                         armed = 0
                     }
                     is BindingStep.Preset -> error("Unresolved preset: ${step.name}")
+                    is BindingStep.Unknown -> error("Unknown action. Update the app or bind this button again.")
                 }
             }
             if (commands.isNotEmpty()) {
