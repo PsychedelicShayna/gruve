@@ -11,7 +11,7 @@ try:
     from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
     from PySide6.QtGui import QContextMenuEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QSplitterHandle
 except ImportError:
     raise unittest.SkipTest("PySide6 is optional")
 
@@ -28,6 +28,7 @@ from .model_list import Lister
 from .graph_studio import Studio
 from .launcher_stand_in import Recorder
 from .session import Session
+from .test_menu import drag
 from .ui import Shell
 
 HERE = Path(__file__).parent
@@ -382,6 +383,23 @@ class Workspace(unittest.TestCase):
         self.assertEqual(syntax.read(p.doc.source).diagram.names["count"].wires, (Wire("said"),))
         p.diagram_action("connect", ("count", "count"))
         self.assertTrue(self.said())
+
+    def test_the_graph_the_code_and_the_handles_keep_their_drags(self):
+        p = self.page
+        p.canvas.fit()
+        self.settle()
+        canvas = p.canvas.viewport().mapTo(self.shell, QPoint(0, 0))
+        block = p.canvas.blocks["edit"]
+        node = canvas + p.canvas.mapFromScene(block.mapToScene(QPointF(70, 30)))
+        was = block.pos()
+        self.assertEqual(drag(self.shell, node), QPoint())
+        self.assertNotEqual(block.pos(), was)
+        code = p.source.code.surface
+        for start in (canvas + QPoint(6, 6), code.viewport(), p.sidebar.tree.viewport(), p.source.tabs,
+                      *(handle for handle in self.shell.findChildren(QSplitterHandle) if handle.isVisible())):
+            with self.subTest(start=start):
+                self.assertEqual(drag(self.shell, start), QPoint())
+        self.assertNotEqual(drag(self.shell, self.shell.title), QPoint())
 
     def test_a_pane_that_changes_width_shows_the_whole_graph_again(self):
         p = self.page

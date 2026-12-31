@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
 )
 
 from .art import Orb
+from .drag import WindowDrag
 from .theme import Button, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, keys, label, line, note, rule
 
 
@@ -110,6 +111,7 @@ class Shell(QDialog):
         self.setFont(font())
         self.setStyleSheet(STYLE)
         self.screen_area = (QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()).availableGeometry()
+        self.drag = WindowDrag(self)
         body = box(self, vertical=True, gap=13, margin=(23, 16, 16, 14))
         self.orb = Orb()
         self.title = Breadcrumb()
@@ -138,6 +140,15 @@ class Shell(QDialog):
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.search)
         QShortcut(QKeySequence("Ctrl+W"), self, activated=self.close)
         self._state(self.session.data)
+
+    def mousePressEvent(self, event):
+        self.drag.press(event)
+
+    def mouseMoveEvent(self, event):
+        self.drag.move(event)
+
+    def mouseReleaseEvent(self, event):
+        self.drag.release()
 
     @property
     def current(self):
