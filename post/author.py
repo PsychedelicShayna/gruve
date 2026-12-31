@@ -2,20 +2,22 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import difflib
 import json
 import os
 from pathlib import Path
 import stat
 
-from ..shape.filters import source_files
+from ..core.files import executable
+from ..shape.filters import chain, source_files
 from . import library, models, studio, syntax
 from .files import ENTRY, checked, identity, is_graph, validate_edits
 
 GUIDE = Path(__file__).with_name("AUTHORING.md")
 LIMIT = 192 * 1024
 SUFFIXES = (".py", ".md", ".txt")
+GUARD = ast.dump(ast.parse(syntax.FOOTER).body[0])
 RULES = """You help someone write post-processors for GRUVE, a dictation tool. A post-processor is a small Python
 graph that cleans up transcribed text. Each one is a folder at the top of their library. Its graph is the
 executable file main.graph.py in that folder, and the other .py, .md and .txt files there are its functions
@@ -61,6 +63,8 @@ class Context:
     root: Path
     targets: tuple[Path, ...]
     files: dict[Path, Source]
+    # Other drafts that were open. Links are checked against them, but they are never sent.
+    unsaved: dict[Path, str] = field(default_factory=dict)
 
     def name(self, path):
         return str(path.relative_to(self.root))
@@ -142,7 +146,8 @@ def collect(root, targets, opened):
             if total > LIMIT:
                 raise ValueError("Choose fewer files to send.")
             sources[path] = Source(doc.source, doc.stamp, doc.graph)
-    context = Context(Path(root).absolute(), targets, sources)
+    unsaved = {p: doc.source for p, doc in opened.items() if p not in sources and (doc.dirty or doc.pending)}
+    context = Context(Path(root).absolute(), targets, sources, unsaved)
     context.check(opened)
     return context
 
@@ -154,17 +159,24 @@ def _distinct(pairs):
 
 
 def _place(context, path):
-    """A free name beside attached files, or in a top-level folder that will be created with the file."""
-    root, folder, name = context.root, path.parent, path.name
-    if folder in context.folders and folder.is_dir():
-        return library.destination(root, folder, name)
-    if folder.parent != root:
-        raise ValueError(f"{context.name(path)} is outside what was attached to this request.")
-    if os.path.lexists(folder):
-        raise FileExistsError(f"{folder.name} already exists and was not attached to this request.")
-    library.destination(root, root, folder.name)
-    checked(root, path, exists=False)
-    if not name.isprintable() or name != name.strip() or "\\" in name or len(name.encode()) > 250:
+    """Check where a new file goes. Asked again on acceptance, as the library can change during a review."""
+    root, folder, name = context.root, path.parent, context.name(path)
+    if folder not in context.folders:
+        if folder.parent != root:
+            raise ValueError(f"{name} is outside what was attached to this request.")
+        if os.path.lexists(folder) or any(p.parent == folder for p in context.unsaved):
+            raise ValueError(f"{folder.name} exists but is not attached. Attach it, or ask for another name.")
+        library.destination(root, root, folder.name)
+    elif os.path.lexists(path) or path in context.unsaved:
+        raise ValueError(f"{name} exists but is not attached. Attach it to change it.")
+    elif is_graph(path) and folder.is_dir() and (chain.has_manifest(folder) or any(
+            executable(p) for p in folder.iterdir() if not p.name.startswith("."))):
+        # The recorder refuses a graph beside other executables, so the folder would stop working.
+        raise ValueError(f"{folder.name} already runs its own scripts. Ask for a new post-processor instead.")
+    if folder.is_dir():
+        return library.destination(root, folder, path.name)
+    if (not path.name.isprintable() or path.name != path.name.strip() or "\\" in path.name
+            or len(path.name.encode()) > 250):
         raise ValueError("Choose a visible name without slashes.")
     return path
 
@@ -241,62 +253,63 @@ def parse(context, reply):
         elif source == context.files[path].text:
             continue
         if path.suffix == ".py":
-            try:
-                compile(source, str(path), "exec", dont_inherit=True)
-            except SyntaxError as error:
-                raise ValueError(f"{path.name}, line {error.lineno} · {error.msg}") from None
-            if is_graph(path):
-                _validate_graph(source)
-            elif path in context.files and context.files[path].graph:
-                syntax.read(source).diagram.validate(runnable=True)
-            elif not studio.callable_source(source) and (path not in context.files or
-                    studio.callable_source(context.files[path].text)):
-                raise ValueError(f"{path.name} needs a process(value) function.")
+            _check_python(context, path, source)
         changes[path] = source
     for folder in fresh:
         if folder / ENTRY not in changes:
             raise ValueError(f"{folder.name} needs a {ENTRY} to be a post-processor.")
-    _validate_links(context, changes)
+    _check_links(context, changes)
     return Proposal(context, obj["summary"], changes)
 
 
-def _validate_graph(source):
-    """A post-processor's graph must stay drawable and directly executable."""
-    syntax.read(source).diagram.validate(runnable=True)
-    if not source_files.python_header(source.partition("\n")[0]):
-        raise ValueError("Keep the Python shebang on the graph.")
-    if ast.dump(ast.parse(source).body[-1]) != ast.dump(ast.parse(syntax.FOOTER).body[0]):
-        raise ValueError("Keep the main guard at the end of the graph.")
+def _check_python(context, path, source):
+    """Check the shape of one file without running it."""
+    name, original = context.name(path), context.files.get(path)
+    try:
+        compile(source, str(path), "exec", dont_inherit=True)
+    except SyntaxError as error:
+        raise ValueError(f"{name}, line {error.lineno} · {error.msg}") from None
+    if is_graph(path) or original and original.graph:
+        try:
+            syntax.read(source).diagram.validate(runnable=True)
+        except ValueError as error:
+            raise ValueError(f"{name} · {error}") from None
+        if is_graph(path) and not source_files.python_header(source.partition("\n")[0]):
+            raise ValueError(f"{name} needs the Python shebang on its first line.")
+        if is_graph(path) and ast.dump(ast.parse(source).body[-1]) != GUARD:
+            raise ValueError(f"{name} needs the main guard at the end.")
+    elif studio.Document(path, source, None).graph:
+        raise ValueError(f"{name} is a graph. Each graph is the {ENTRY} of its own folder.")
+    elif not studio.callable_source(source) and (original is None or studio.callable_source(original.text)):
+        raise ValueError(f"{name} needs a process(value) function.")
 
 
 def _links(path, text):
     return studio.linked_paths(studio.Document(path, text, None))
 
 
-def _validate_links(context, changes):
-    """Load each touched post-processor as dictation would, with the proposal in place."""
-    root = context.root
-    drafts = {**{p: f.text for p, f in context.files.items()}, **changes}
-    for folder in {path.parent for path in changes}:
-        entry = folder / ENTRY
-        if entry not in drafts and not entry.is_file():
-            continue
+def _check_links(context, changes):
+    """A changed graph must load completely, as dictation would load it with the proposal in place.
+
+    A function is only held to the links it gains. One that was already broken elsewhere must not block
+    an unrelated edit. A new file needs no link to it, so a prompt can be written now and wired later.
+    """
+    drafts = {**context.unsaved, **{p: f.text for p, f in context.files.items()}, **changes}
+    for path, text in changes.items():
+        name, original = context.name(path), context.files.get(path)
+        graph = is_graph(path) or original and original.graph
+        before = _links(path, original.text) if original and not graph else ()
         try:
-            validate_edits(root, entry, drafts)
-        except FileNotFoundError as error:
-            name = "" if Path(error.filename) == folder else f", {Path(error.filename).name}"
-            raise ValueError(f"{context.name(entry)} uses a file that does not exist{name}.") from None
-        seen, todo = set(), [entry]
-        while todo:
-            path = todo.pop()
-            if path in seen:
-                continue
-            seen.add(path)
-            if path.suffix == ".py":
-                todo.extend(_links(path, drafts[path] if path in drafts else studio.open_file(root, path).source))
-        for path in changes:
-            if path.parent == folder and path not in context.files and path not in seen:
-                raise ValueError(f"{context.name(path)} is not used by the graph in its folder.")
+            for target in _links(path, text):
+                if target not in before and target not in drafts:
+                    if not os.path.lexists(checked(context.root, target, exists=False)):
+                        raise ValueError(f"The link to {os.path.relpath(target, path.parent)} has no file.")
+                    identity(target)
+            if graph:
+                validate_edits(context.root, path, drafts)
+        except (ValueError, OSError) as error:
+            reason = f"{Path(error.filename).name} is missing." if isinstance(error, FileNotFoundError) else error
+            raise ValueError(f"{name} · {reason}") from None
 
 
 async def generate(model, snapshot, payload):
