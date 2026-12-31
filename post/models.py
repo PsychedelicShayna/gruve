@@ -18,7 +18,9 @@ class Model:
     name: str
     effort: str = "low"
     tier: str = "default"
-    thinking: str = "disabled"
+    # Anthropic only: "disabled" or "adaptive". Left unset, the request does not mention thinking
+    # and the model follows its own default. Some models refuse "disabled".
+    thinking: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +45,24 @@ class Reply:
         return self.raw.get("usage") or {}
 
 
+class Refused(ValueError):
+    """The provider answered, and said no. `reason` is its own explanation of the request."""
+
+    def __init__(self, status, reason=""):
+        self.status, self.reason = status, reason
+        super().__init__(f"Provider HTTP {status}." + (f" {reason}" if reason else ""))
+
+
+def _reason(raw):
+    """The provider's sentence about a refused request, on one line and short enough to show."""
+    try:
+        error = json.loads(raw)["error"]
+        text = error["message"] if isinstance(error, dict) else error
+        return " ".join(text.split())[:240] if isinstance(text, str) else ""
+    except (ValueError, KeyError, TypeError):
+        return ""
+
+
 LUNA = Model("openai", "gpt-6-luna", tier="priority")
 HAIKU = Model("anthropic", "claude-haiku-5-5")
 LUNA_DECISIONS = DecisionModel("openai", "gpt-6-luna")
@@ -62,6 +82,15 @@ def prompt(path: str) -> str:
     return read_prompt(Path(sys._getframe(1).f_globals["__file__"]).parent / path)
 
 
+async def _some(reply, limit):
+    data = bytearray()
+    async for chunk in reply.aiter_bytes():
+        data.extend(chunk[:limit - len(data)])
+        if len(data) >= limit:
+            break
+    return bytes(data)
+
+
 async def _request(host, path, headers, body):
     import httpx
     from ..shape.filters.cleanup import MAX_STREAM
@@ -70,7 +99,7 @@ async def _request(host, path, headers, body):
         async with asyncio.timeout(60), httpx.AsyncClient(trust_env=False, timeout=55) as client:
             async with client.stream("POST", "https://" + host + path, headers=headers, json=body) as reply:
                 if reply.status_code != 200:
-                    raise ValueError(f"Provider HTTP {reply.status_code}.")
+                    raise Refused(reply.status_code, _reason(await _some(reply, 16384)))
                 async for chunk in reply.aiter_bytes():
                     if len(data) + len(chunk) > MAX_STREAM:
                         raise ValueError("Provider response was too large.")
@@ -179,10 +208,12 @@ async def respond(model: Model, text: str, *, instructions="", history=(), heade
                        service_tier=model.tier, reasoning=dict(effort=model.effort))
     elif api == "messages":
         payload = dict(messages=messages, system=instructions, max_tokens=16000,
-                       thinking=dict(type=model.thinking), output_config=dict(effort=model.effort))
+                       output_config=dict(effort=model.effort))
+        if model.thinking:
+            payload["thinking"] = dict(type=model.thinking)
         if model.name.startswith("claude-haiku-4-5"):
             payload.pop("output_config")
-            payload.pop("thinking")
+            payload.pop("thinking", None)
         if model.tier != "default":
             payload["service_tier"] = model.tier
     else:

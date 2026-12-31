@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from . import HAIKU, JEV, LUNA, LUNA_DECISIONS, Model, Value, ask, judge, rank, request, respond
+from .models import Refused, _reason
 
 
 class ProviderCalls(unittest.IsolatedAsyncioTestCase):
@@ -68,6 +69,25 @@ class ProviderCalls(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await request(LUNA, {}, **options)
         self.transport.assert_not_called()
+
+    async def test_anthropic_thinking_is_sent_only_when_the_author_chose_it(self):
+        self.reply(stop_reason="end_turn", content=[dict(type="text", text="Done.")])
+        await ask(Model("anthropic", "claude-opus-5-5"), "speech")  # Opus refuses "disabled".
+        body = self.transport.call_args.args[3]
+        self.assertNotIn("thinking", body)
+        self.assertEqual(body["output_config"], dict(effort="low"))
+        await ask(Model("anthropic", "claude-haiku-5-5", thinking="disabled"), "speech")
+        self.assertEqual(self.transport.call_args.args[3]["thinking"], dict(type="disabled"))
+        await ask(Model("anthropic", "claude-haiku-4-5"), "speech")
+        self.assertFalse({"thinking", "output_config"} & set(self.transport.call_args.args[3]))
+
+    def test_a_refusal_keeps_the_providers_sentence_on_one_short_line(self):
+        raw = json.dumps(dict(error=dict(type="invalid_request_error", message="Not\n supported. " + "x" * 400)))
+        error = Refused(400, _reason(raw.encode()))
+        self.assertTrue(str(error).startswith("Provider HTTP 400. Not supported. x"))
+        self.assertEqual(len(error.reason), 240)
+        self.assertEqual(str(Refused(503, _reason(b"<html>"))), "Provider HTTP 503.")
+        self.assertIsInstance(error, ValueError)
 
     async def test_named_candidates_get_independent_probabilities_and_stable_ties(self):
         self.reply(answers=[dict(name="c1", type="predicate", probability=.7),

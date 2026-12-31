@@ -154,6 +154,22 @@ async def process(v):
             program(self.root, self.entry)
 
 
+class Explaining(unittest.TestCase):
+    def test_a_refusal_is_explained_and_any_other_message_stays_private(self):
+        from .models import Refused
+        from .worker import explain
+        root = Path(__file__).parent
+
+        def raised(error):
+            try:
+                raise error
+            except ValueError as caught:
+                return explain(caught, root)
+        self.assertRegex(raised(Refused(400, "Use adaptive thinking.")),
+                         r"^test_worker\.py · line \d+ · the provider refused \(HTTP 400\): Use adaptive thinking\.$")
+        self.assertRegex(raised(ValueError("the transcript")), r"^test_worker\.py · line \d+ · ValueError$")
+
+
 class Models(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch("gruve.core.signin.keys.load_key", return_value="stub"))

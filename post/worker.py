@@ -107,11 +107,16 @@ def explain(error, root):
     while isinstance(error, BaseExceptionGroup):
         error = error.exceptions[0]
     # Exception messages can echo the transcript, headers or a model response.
-    # Return only a type and a source location to the recorder or editor.
+    # Return only a type and a source location to the recorder or editor. A provider's refusal
+    # is the exception: it describes the request, and without it the cause cannot be found.
+    from .models import Refused
+    what = type(error).__name__
+    if isinstance(error, Refused):
+        what = f"the provider refused (HTTP {error.status})" + (f": {error.reason}" if error.reason else "")
     for frame in reversed(traceback.extract_tb(error.__traceback__)):
         path = Path(frame.filename)
         if path.is_relative_to(root):
-            return f"{path.name} · line {frame.lineno} · {type(error).__name__}"
+            return f"{path.name} · line {frame.lineno} · {what}"
     if isinstance(error, SyntaxError):
         return f"Python syntax error on line {error.lineno}"
     if isinstance(error, FileNotFoundError):
