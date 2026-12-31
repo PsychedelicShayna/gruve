@@ -13,10 +13,11 @@ from typing import Any
 from . import prelude as _prelude
 from .build import NODES as _nodes
 from .build import node, outputs, primitive
+from .prelude import Endpoint
 from .spec import INPUT, By, NodeProblem, unwired
 
 globals().update(_nodes)
 globals().update({item.__name__: item for item in _prelude.CHOICES})
 
-__all__ = ["Any", "By", "INPUT", "NodeProblem", "node", "outputs", "primitive", "unwired", *_nodes,
+__all__ = ["Any", "By", "Endpoint", "INPUT", "NodeProblem", "node", "outputs", "primitive", "unwired", *_nodes,
            *(item.__name__ for item in _prelude.CHOICES)]
