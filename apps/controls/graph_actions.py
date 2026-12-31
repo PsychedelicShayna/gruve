@@ -137,7 +137,8 @@ class Actions:
                     ".py", ".md", ".txt") and e.kind not in ("Link", "Protected")), key=lambda p: (
                         p.suffix != ".py", not os.access(p, os.X_OK), p.name.casefold()))
                 if not inside:
-                    raise ValueError(f"{path.name} has no Python or prompt file to edit here.")
+                    self.show_empty(path)
+                    return
                 entry = inside[0]
             path = entry
         if self.editing() and self.doc.graph and path != self.doc.path and path in self.source_paths:
@@ -252,8 +253,15 @@ class Actions:
                 self.doc = None
             self.active = home.preset()
             self.refresh()
+            noted = self.noted is not None and gone(self.noted)  # The folder that was explaining itself.
+            if noted:
+                self.noted = None
             if lost or (self.source.doc is not None and gone(self.source.doc.path)):
                 self.doc = None
+                self.open_processor(self.active)
+            elif noted and self.doc:
+                self.show_book()
+            elif noted:
                 self.open_processor(self.active)
             self.session.saved.emit()
             self.shell.notify(f"Moved {title} to Trash")

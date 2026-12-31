@@ -124,6 +124,18 @@ class Tree(QTreeWidget):
                              GLYPHS["down" if item.isExpanded() else "right"])
             painter.restore()
 
+    def drawRow(self, painter, option, index):
+        item = self.itemFromIndex(index)
+        if getattr(item, "role", "") != "space":  # The room under the last row is not a row. Nothing is drawn there.
+            super().drawRow(painter, option, index)
+
+    def mousePressEvent(self, event):
+        # A right-click asks about a row. It does not choose it, so the green row stays the open file.
+        if event.button() == Qt.RightButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def selection(self):
         return tuple(item for item in self.selectedItems() if getattr(item, "path", None))
 
@@ -258,7 +270,7 @@ class Sidebar(QFrame):
         self.search.setFocus()
         self.search.selectAll()
 
-    def add(self, parent, path, role, entry, *, used=False, unsaved=False, current=False):
+    def add(self, parent, path, role, entry, *, used=False, unsaved=False):
         item = QTreeWidgetItem(parent, [path.name])
         item.path, item.role, item.entry = path, role, entry
         item.used, item.unsaved = used, unsaved
@@ -273,10 +285,15 @@ class Sidebar(QFrame):
             item.setIcon(0, glyph_icon("link" if entry.kind == "Link" else "lock", MUTED, 16))
         else:
             item.setIcon(0, file_icon(path))
-        if current:  # Bold means one thing: this is the post-processor that is open.
-            item.setFont(0, font(13, 700))
         self.tree.items[path] = item
         return item
+
+    def show_open(self, folder):
+        """Bold means one thing: this is the post-processor, or folder, that is open on the right."""
+        self.open_folder = folder
+        for path, item in self.tree.items.items():
+            if path.parent == self.root and item.role in ("processor", "folder"):
+                item.setFont(0, font(13, 700 if path == folder else 400))
 
     def fill(self, entries, active, current=None):
         """Draw the library again. `active` is the folder or file that dictation uses now."""
@@ -314,7 +331,7 @@ class Sidebar(QFrame):
                 if folder == root and not directory:
                     continue
                 item = self.add(parent, path, role_of(path, directory, path in processors), paths[path],
-                                used=path == active, unsaved=path in unsaved, current=directory and path == opened)
+                                used=path == active, unsaved=path in unsaved)
                 if directory:
                     grow(item, path)
                     item.setExpanded(path in self.opened or bool(current and current.is_relative_to(path)))
@@ -357,6 +374,7 @@ class Sidebar(QFrame):
         self.nothing.setVisible(not paths)
         tree.setVisible(bool(paths))
         self.filter(self.search.text())
+        self.show_open(getattr(self, "open_folder", None) or opened)
         self.reveal(prev if prev in tree.items else current)
 
     def path(self):

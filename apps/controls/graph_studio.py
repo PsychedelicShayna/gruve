@@ -172,14 +172,20 @@ class Studio(Actions, Owner):
         self.reopen = Button("", lambda: self.open_processor(self.active), "primary")
         self.fresh = Button("New post-processor…", self.new_processor)
         self.steps = Button("Edit recording steps", lambda: self.edit_named(self.blank_name.text()))
-        for button in (self.reopen, self.fresh, self.steps):
+        # For a folder that holds nothing to edit: the two things that can be done with it.
+        self.noted = None
+        self.furnish = Button("Add a function…", lambda: self.flush(
+            lambda: self.new_file("function", folder=self.noted)), "primary")
+        self.bin = Button("Move to Trash", lambda: self.flush(
+            lambda: self.trash((self.sidebar.tree.items[self.noted],))))
+        for button in (self.reopen, self.fresh, self.steps, self.furnish, self.bin):
             button.setFont(font(13, 600))
             button.setFixedHeight(30)
         empty.addStretch(2)
         empty.addWidget(self.blank_name)
         empty.addWidget(self.blank_info)
         empty.addSpacing(4)
-        empty.addLayout(line(None, self.reopen, self.fresh, self.steps, None))
+        empty.addLayout(line(None, self.reopen, self.fresh, self.steps, self.furnish, self.bin, None))
         empty.addStretch(3)
         self.book.addWidget(self.blank)
         content = box(desk, vertical=True, gap=7)
@@ -606,11 +612,41 @@ class Studio(Actions, Owner):
         self.fresh.style().unpolish(self.fresh)
         self.fresh.style().polish(self.fresh)
         self.steps.setVisible(steps)
+        self.fresh.show()
+        self.furnish.hide()
+        self.bin.hide()
+        self.noted = None
         self.book.setCurrentWidget(self.blank)
         self.sidebar.node.setEnabled(False)
         self.sidebar.create.setEnabled(True)
         self.sidebar.reveal(None)  # Nothing is open, so no row may look as if it were.
+        self.sidebar.show_open(None)
         self.initial = self.reopen if usable else self.fresh
+        self.show_keys()
+
+    def show_empty(self, folder):
+        """A folder with nothing to edit explains itself in the pane, with what can be done about it."""
+        try:
+            bare = not any(not p.name.startswith(".") for p in folder.iterdir())
+        except OSError:
+            bare = True
+        self.noted = folder
+        self.blank_name.setText(folder.name)
+        self.blank_info.setText(
+            ("This folder is empty. It is not a post-processor yet: there is nothing in it to run or to edit."
+             if bare else "Nothing in this folder can be edited here. Studio opens Python files and prompts.")
+            + "\nAdd a first function to it, or move it to Trash.")
+        saved = folder in self.sidebar.tree.items and self.sidebar.tree.items[folder].entry is not None
+        self.reopen.hide()
+        self.fresh.hide()
+        self.steps.hide()
+        self.furnish.show()
+        self.bin.setVisible(saved)
+        self.book.setCurrentWidget(self.blank)
+        self.sidebar.node.setEnabled(False)
+        self.sidebar.reveal(folder)
+        self.sidebar.show_open(folder)
+        self.initial = self.furnish
         self.show_keys()
 
     def visit(self, doc, *, remember=True):
@@ -850,9 +886,19 @@ class Studio(Actions, Owner):
         self.icon.setStyleSheet(f"background:transparent; color:{MUTED if d.readonly else VIOLET if whole else GOLD}")
         # A script folder has no graph to draw, and a loose file is not in a folder yet. Say which, once.
         live = self.live(folder) if whole else None
+        scripts = []
+        if folder and not whole:
+            try:
+                scripts = sorted(p.name for p in folder.iterdir()
+                                 if p.is_file() and not p.name.startswith(".") and os.access(p, os.X_OK))
+            except OSError:
+                pass
+        kind = (f"runs {scripts[0]} as a script, no graph" if len(scripts) == 1 else
+                f"runs {len(scripts)} scripts in order, no graph" if scripts else
+                "files only, nothing here runs for dictation")
         self.remark.setText(("Luna live preview" if live.mode == "preview" else "Luna live editing") if live else
                             "" if d.readonly or whole or not inside else
-                            "runs as a script, no graph" if folder else "loose file, not in a folder yet")
+                            kind if folder else "loose file, not in a folder yet")
         self.remark.setToolTip(f"Luna runs before this graph on every dictation. {live.disclosure()}"
                                if live else "")
         back = next((self.docs[p] for p in reversed(self.trail) if p in self.docs), None) if d.readonly else None
@@ -898,6 +944,7 @@ class Studio(Actions, Owner):
                                      else "Open a post-processor with a graph to add a node")
         if self.sidebar.current() == "chat":
             self.chat.set_target()
+        self.sidebar.show_open(folder)
         self.fit_header()
         self.show_keys()
 

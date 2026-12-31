@@ -153,6 +153,62 @@ class Workspace(unittest.TestCase):
         self.assertTrue(p.bench.isVisible())
         self.assertFalse(p.bench.showing())
 
+    def test_every_kind_of_folder_says_what_it_is_and_the_tree_shows_which_one_is_open(self):
+        """The shapes of a library that was converted from an older one."""
+        p = self.page
+        empty, loose, scripts = self.files / "cleanup-test", self.files / "unsorted", self.files / "cleanup-haiku"
+        empty.mkdir()
+        loose.mkdir()
+        (loose / "haiku.py").write_text(studio.STARTER)
+        (loose / "cleaner-system-prompt.md").write_text("Fix spelling.\n")
+        p.refresh_from_disk()
+        self.settle()
+        bold = lambda: [path.name for path, item in p.sidebar.tree.items.items() if item.font(0).bold()]
+        self.assertEqual(bold(), ["journal"])
+        self.assertEqual(self.row(self.folder).badge, "in use")
+        self.assertEqual(p.use_button.text().split()[-2:], ["In", "use"])
+        # An empty folder does not answer a click with an error. It says what it is and what can be done.
+        p.sidebar.activated(self.row(empty))
+        self.settle()
+        self.assertIs(p.book.currentWidget(), p.blank)
+        self.assertEqual(p.blank_name.text(), "cleanup-test")
+        self.assertIn("This folder is empty", p.blank_info.text())
+        self.assertTrue(p.furnish.isVisible() and p.bin.isVisible())
+        self.assertFalse(p.fresh.isVisible() or p.reopen.isVisible())
+        self.assertEqual((p.sidebar.path(), bold()), (empty, ["cleanup-test"]))
+        self.assertNotIn("no Python", self.said())
+        # A folder of scripts names the file that dictation runs.
+        p.sidebar.activated(self.row(scripts))
+        self.settle()
+        self.assertIs(p.book.currentWidget(), p.desk)
+        self.assertEqual(p.remark.text(), "runs 10-cleanup.py as a script, no graph")
+        self.assertEqual(bold(), ["cleanup-haiku"])
+        self.assertTrue(p.use_button.isVisible())
+        # A folder of files that nothing runs says that, and offers no way to dictate with it.
+        p.sidebar.activated(self.row(loose))
+        self.settle()
+        self.assertEqual(p.doc.path, loose / "haiku.py")
+        self.assertEqual(p.remark.text(), "files only, nothing here runs for dictation")
+        self.assertFalse(p.use_button.isVisible())
+        self.assertEqual(bold(), ["unsorted"])
+        self.assertEqual(p.sidebar.path(), loose / "haiku.py")  # The green row is the open file.
+        # A right-click asks about a row and leaves the green one where it is.
+        tree = p.sidebar.tree
+        spot = tree.visualItemRect(self.row(scripts)).center()
+        QTest.mousePress(tree.viewport(), Qt.RightButton, Qt.NoModifier, spot)
+        QTest.mouseRelease(tree.viewport(), Qt.RightButton, Qt.NoModifier, spot)
+        self.assertEqual(p.sidebar.path(), loose / "haiku.py")
+        self.assertEqual([item.path for item in tree.selectedItems()], [loose / "haiku.py"])
+        # The empty folder can be removed from where it explains itself.
+        p.sidebar.activated(self.row(empty))
+        self.settle()
+        with patch.object(graph_actions, "desktop_trash", lambda path: path.rmdir()):  # No desktop in a test.
+            p.bin.click()
+            self.settle()
+        self.assertFalse(empty.exists(), self.said())
+        self.assertNotIn(empty, p.sidebar.tree.items)
+        self.assertIs(p.book.currentWidget(), p.desk)  # Back at what was open before.
+
     def test_a_folder_of_scripts_opens_as_code_and_loose_files_have_their_own_group(self):
         p = self.page
         loose = self.files / "notes.py"
