@@ -28,7 +28,7 @@ A wire carries one type, such as `str` or `list[dict[str, str]]`. When two do no
 
 ## Empty wires
 
-`str | None` means that there may be nothing. A node that needs a value does not run when nothing arrives, and neither does what comes after it. **Or Else** and **First Present** give a value for that case. **When** and **Route** make a wire empty on purpose, which is how a graph takes one way or another.
+`str | None` means that there may be nothing. A node that needs a value does not run when nothing arrives, and neither does what comes after it. **Or Else** and **First Present** give a value for that case. **When** and **Route** make a wire empty on purpose, which is how a graph takes one way or another. The nodes that go through a list treat an empty item in the same way: **For Each** has nothing in that place, **Keep If** puts it with the rest, and **Fold** passes over it.
 
 ## The files
 
