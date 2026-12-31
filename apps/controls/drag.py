@@ -29,6 +29,8 @@ class WindowDrag:
         self.window = window
         self.pressed = None  # Where the pointer went down, on the screen.
         self.origin = None   # Where the window was then, while we move it ourselves.
+        self.before = None   # Where the window was before the latest drag.
+        self.centre = None   # Where the user put it.
 
     def press(self, event):
         self.release()
@@ -46,12 +48,21 @@ class WindowDrag:
         if self.origin is None:
             if QPointF(delta).manhattanLength() < QApplication.startDragDistance():
                 return
+            self.before = self.window.pos()
             # The window manager takes over the pointer. i3 ignores this for a tiled window.
             if self.window.windowHandle().startSystemMove():
                 self.release()
                 return
-            self.origin = self.window.pos()
+            self.origin = self.before
         self.window.move(self.origin + delta.toPoint())
 
     def release(self):
         self.pressed = self.origin = None
+
+    def chosen(self):
+        """The centre of the place the user dragged the window to, or None. The window manager reports
+        no end of a drag, so look where the window is when somebody asks."""
+        if self.before is not None and self.window.pos() != self.before:
+            self.centre = self.window.geometry().center()
+        self.before = None
+        return self.centre

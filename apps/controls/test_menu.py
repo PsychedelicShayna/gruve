@@ -160,6 +160,25 @@ class MenuTests(unittest.TestCase):
             self.assertEqual(drag(self.shell, self.shell.title), QPoint())
         handed.assert_called_once_with()
 
+    def test_a_page_opens_where_the_window_was_dragged_and_stays_on_the_screen(self):
+        area = self.shell.screen_area = QApplication.primaryScreen().availableGeometry()
+        by = QPoint(60, 40)
+        self.shell.open(Plain)
+        self.shell.current.width_hint, self.shell.current.height_hint = 400, 500
+        self.shell.fit(self.shell.current)
+        middle = self.shell.geometry().center()
+        self.assertLessEqual((middle - area.center()).manhattanLength(), 2)
+        self.assertEqual(drag(self.shell, self.shell.title, by), by)
+        with patch.multiple(Plain, width_hint=300, height_hint=400):
+            self.shell.open(Plain)
+            self.assertLessEqual((self.shell.geometry().center() - middle - by).manhattanLength(), 2)
+            self.shell.back()
+            self.assertLessEqual((self.shell.geometry().center() - middle - by).manhattanLength(), 2)
+            drag(self.shell, self.shell.title, QPoint(area.width() // 2, area.height() // 2))
+            self.assertFalse(area.contains(self.shell.geometry()))
+            self.shell.open(Plain)
+            self.assertTrue(area.contains(self.shell.geometry()))
+
     def test_every_advertised_engine_can_be_selected(self):
         self.shell.open(Recognize)
         page = self.shell.current

@@ -216,9 +216,18 @@ class Shell(QDialog):
         page.shown()
 
     def fit(self, page):
+        """Size the window for this page, in the middle of the screen or where the user dragged it."""
+        place = self.drag.chosen()
+        if place is not None:
+            screen = QApplication.screenAt(place)
+            if screen is not None:
+                self.screen_area = screen.availableGeometry()
         rect = self.screen_area
         self.setFixedSize(min(page.width_hint, rect.width()-20), min(page.height_hint, rect.height()-32))
-        self.move(rect.center() - self.rect().center())
+        corner = (place or rect.center()) - self.rect().center()
+        # A larger page may not fit around that place. Keep all of it on the screen.
+        self.move(max(rect.left(), min(corner.x(), rect.right() + 1 - self.width())),
+                  max(rect.top(), min(corner.y(), rect.bottom() + 1 - self.height())))
 
     def pop(self):
         if not self.current.can_leave():
