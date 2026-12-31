@@ -528,6 +528,16 @@ class Library(unittest.TestCase):
         self.assertEqual(each("both", "a"), ["a None"])
         self.assertEqual(each("greet", "Mx", None), ["Mx Ada.None", "Dr Ada.None"])
 
+    def test_a_repeated_input_is_saved_beside_several_others(self):
+        (self.root / "nodes").mkdir()
+        (self.root / "nodes/many.py").write_text("def many(a: str, b: str, *more: str) -> str:\n    return a + b + ''.join(more)\n")
+        specs = store.catalogue()
+        graph, box = Graph("said").add(specs["many"])
+        graph = graph.set_count(box, 2, specs)
+        for key in ("a", "b", "more_2"):
+            graph = graph.connect(Link(INTO, "transcript"), box, key, specs)
+        self.assertIn("(transcript, transcript, unwired, transcript) |*> many", write(graph, specs))
+
     def test_a_node_cannot_run_itself_for_every_item(self):
         doc = self.make("tidy", "strip", "clean")
         doc.specs = store.catalogue()
