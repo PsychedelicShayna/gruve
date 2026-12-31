@@ -293,6 +293,33 @@ class Window(unittest.TestCase):
         self.assertEqual(e.at, 0)
 
     @COCONUT
+    def test_a_built_in_node_made_of_nodes_opens_and_can_become_your_own(self):
+        e = self.editor
+        used = self.add("rewrite", 300, 0)
+        e.enter(used)
+        self.assertEqual((e.board.pages.currentIndex(), len(e.levels), e.doc.title), (0, 2, "rewrite"))  # A graph, not source.
+        self.assertIn("ask", {box.type for box in e.graph.boxes})
+        before = e.graph
+        e.canvas.choose(next(name for name, box in e.graph.names.items() if box.type == "strip"))
+        e.remove()
+        self.assertEqual(e.graph, before)
+        self.assertIn("built in", e.board.message.text())
+        self.assertEqual((e.save_button.text(), e.unsaved()), ("Make it your own", ["journal"]))
+        e.leave()
+        self.assertEqual((e.at, e.graph.names[used].type), (0, "rewrite"))
+        self.assertFalse((mine.folder() / ".built-in").exists())
+        e.enter(used)
+        e.save_button.click()
+        e.ask.field.setText("polish")
+        e.ask.submit()
+        self.settle()
+        self.assertEqual((e.doc.title, e.level.readonly), ("polish", False))
+        e.alter(e.graph.set_results([*e.graph.results, Result("first", Link(INTO, "text"))]))
+        e.leave()
+        self.assertEqual(e.graph.names[used].type, "polish")
+        self.assertEqual([out.key for out in e.graph.outputs(used, e.specs)], ["text", "first"])
+
+    @COCONUT
     def test_a_node_that_is_not_saved_yet_keeps_its_name(self):
         e = self.editor
         e.new_node()

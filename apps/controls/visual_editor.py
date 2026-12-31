@@ -48,6 +48,7 @@ class Level:
     key: object = None           # What the last change was about, so that typing is one step back and not twenty.
     moved: bool = False
     box: str = ""                # The node it was entered through.
+    readonly: bool = False       # A built-in node. It can be looked at, and copied.
     place: object = None         # Where to put it in the graph before this one, once it is saved.
 
 
@@ -419,13 +420,15 @@ class VisualEditor(QWidget):
                 button = Button(level.doc.title, lambda index=index: self.leave(index), "crumb", name=f"Back to {level.doc.title}")
                 button.setFont(font(15, 600))
                 self.crumbs.addWidget(button)
-        dirty = self.dirty()
-        self.dot.setText("unsaved" if dirty else "")
-        self.save_button.setText("Save" if dirty else "Saved")
-        self.save_button.setObjectName("" if dirty else "saved")
+        dirty, fixed = self.dirty(), self.level.readonly
+        self.dot.setText("unsaved" if dirty else "built in" if fixed else "")
+        self.save_button.setText("Make it your own" if fixed else "Save" if dirty else "Saved")
+        self.save_button.setFixedWidth(150 if fixed else 84)
+        self.save_button.setAccessibleName("Make it your own" if fixed else "Save")
+        self.save_button.setObjectName("" if dirty or fixed else "saved")
         self.save_button.style().unpolish(self.save_button)
         self.save_button.style().polish(self.save_button)
-        self.save_button.setEnabled(dirty)
+        self.save_button.setEnabled(dirty or fixed)
         self.use_button.setVisible(self.doc.entry)
         self.back_step.setEnabled(bool(self.level.undo))
         self.forward_step.setEnabled(bool(self.level.redo))
@@ -447,6 +450,11 @@ class VisualEditor(QWidget):
     def alter(self, graph, *, key=None, select=None, focus=None):
         """Take a new graph as the present one, and keep the old one for undo."""
         level = self.level
+        if level.readonly:
+            self.say("This node is built in. Make it your own to change it.", GOLD)
+            self.properties.shape_shown = None
+            QTimer.singleShot(0, self, self.refresh)  # What was typed or ticked goes back.
+            return
         if graph == self.graph and set(self.boxes_of(graph)) <= set(self.doc.places):
             return
         if key is None or key != level.key:
@@ -732,11 +740,15 @@ class VisualEditor(QWidget):
             self.board.pages.setCurrentIndex(1)
             self.board.source.setFocus()
             return
-        path = spec.path
+        path = spec.path or mine.folder() / ".built-in" / f"{spec.id}.coco"  # Never written. It only has to differ from others.
         if any(level.doc.path == path for level in self.levels[:self.at + 1]):
             return
         try:
-            level = self.kept.get(path) or Level(store.open_graph(path))
+            if spec.path is None:
+                level = Level(store.Document(path, spec.flow.graph, self.specs | spec.flow.specs), readonly=True)
+                level.doc.text = store.source(level.doc)
+            else:
+                level = self.kept.get(path) or Level(store.open_graph(path))
         except (NodeProblem, OSError) as error:
             self.say(str(error), RED)
             return
@@ -744,7 +756,8 @@ class VisualEditor(QWidget):
         self.remember_view()
         self.settle_level()
         self.levels, self.at = [*self.levels[:self.at + 1], level], self.at + 1
-        self.kept[path] = level
+        if not level.readonly:
+            self.kept[path] = level
         self.specs_again()
         self.show_level()
 
@@ -782,7 +795,7 @@ class VisualEditor(QWidget):
         index = self.at - 1 if index is None or isinstance(index, bool) else index
         while self.at > max(index, 0):
             level = self.level
-            if (self.dirty() or not level.doc.path.exists()) and not self.save():
+            if not level.readonly and (self.dirty() or not level.doc.path.exists()) and not self.save():
                 return
             self.settle_level()
             self.remember_view()
@@ -840,8 +853,30 @@ class VisualEditor(QWidget):
         self.ask.open("Save as a node", "A copy of this graph goes into My nodes. This one stays as it is.", "Save node", make,
                       self.graph.name if not self.doc.entry else "my_node")
 
+    def own(self):
+        """Copy a built-in node into My nodes, use the copy where the node was, and go on inside it."""
+        kind, box, graph, places = self.graph.name, self.level.box, self.graph, dict(self.doc.places)
+
+        def make(name):
+            check_name(name, taken=store.catalogue())
+            path = store.save(store.Document(mine.folder() / f"{name}.coco", replace(graph, name=name), self.specs, places))
+            if self.at:
+                self.levels, self.at = self.levels[:self.at], self.at - 1
+                self.specs_again()
+                self.show_level()
+                if box in self.graph.names and self.graph.names[box].type == kind and not self.level.readonly:
+                    self.alter(self.graph.change(box, name), select=[box])
+                self.open_kind(self.specs[name], box)
+            else:
+                self.open(path)
+            self.say(f"{name} is yours. Change what you like.")
+        self.ask.open("Make it your own", f"A copy of {self.specs[kind].title} goes into My nodes and takes its place here.", "Make a copy", make, f"my_{kind}")
+
     def save(self):
         """Write what is shown. False when it could not be saved."""
+        if self.level.readonly:
+            self.own()
+            return False
         doc = self.doc
         try:
             store.save(doc)
@@ -1135,13 +1170,13 @@ class VisualEditor(QWidget):
         first = self.levels[0]
         if first.doc.entry:
             for level in self.levels[1:self.at + 1]:  # A node inside runs from its file.
-                if self.dirty(level) or not level.doc.path.exists():
+                if not level.readonly and (self.dirty(level) or not level.doc.path.exists()):
                     store.save(level.doc)
             if self.at:
                 self.specs_again()
             return store.python(first.doc), first.doc.path.with_suffix(".py"), tuple(level.box for level in self.levels[1:self.at + 1])
         # A node on its own gets the words in its first input, and everything it returns is shown.
-        if self.dirty() or not self.doc.path.exists():
+        if not self.level.readonly and (self.dirty() or not self.doc.path.exists()):
             store.save(self.doc)
             self.specs_again()
         spec = self.specs[self.graph.name]
