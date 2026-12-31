@@ -33,6 +33,29 @@ class Presets:
             return []
         return sorted(p.name for p in self.presets.iterdir() if not p.name.startswith('.') and (p.is_dir() or executable(p)))
 
+    def processor_names(self):
+        """Keep support files in Studio, out of the dictation and History pickers.
+
+        An existing selection stays visible even if its last step was removed.
+        """
+        from . import chain
+        active = self.preset()
+        def can_select(name):
+            path = self.presets / name
+            try:
+                if name == active or not path.is_dir() or chain.has_manifest(path):
+                    return True
+                for child in path.iterdir():
+                    if child.name.startswith('.'):
+                        continue
+                    if executable(child):
+                        return True
+                return False
+            except OSError:
+                # Keep the normal explanation for a folder that cannot be read.
+                return True
+        return [name for name in self.preset_names() if can_select(name)]
+
     def preset(self):
         """Display name of the active preset, or None for raw."""
         if not os.path.lexists(self.active_preset):

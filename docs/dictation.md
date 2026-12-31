@@ -64,7 +64,7 @@ Provider, mode and exact model are separate choices. After stop processes a reco
 
 Set capture limits, speech detection and sound gates where available. In Segmented mode you can also tune the cuts. Switching between providers keeps drafts while this page is open. Reset defaults loads the built-in values for the visible provider and mode. **Use for dictation** saves just that selection and its displayed settings. If another editor changed the settings, reopen the page to load them. Changes apply to future recordings.
 
-**Pipeline** switches the processing used for dictation. **Edit** beside it opens the current timeline. **Studio** opens the full library, including shared scripts and pipelines that are not selected. **Words on screen** controls the display during recognition. Use **Privacy** to hide the last dictation on the home page or stop saving future dictations. **History** lets you copy a result or its original words even after using the clipboard for something else.
+**Post-processor** chooses how to process the transcript. **Edit** beside it and **Studio** both open the [native post-processor editor](../post/README.md) with the active selection and the files it uses. **Words on screen** controls the display during recognition. Use **Privacy** to hide the last dictation on the home page or stop saving future dictations. **History** lets you copy a result or its original words even after using the clipboard for something else.
 
 **API keys** reports which providers have a key and lets you add or replace one without displaying the stored value. The menu also controls read-aloud voices, phone input, sounds and installed Number One assistants. Opening it never turns on an assistant.
 
@@ -188,9 +188,13 @@ Use `gruve filters --classic` to open the rofi manager for Neovim, NeoPi and the
 
 In the classic manager, manual creation opens an executable Python stage in Neovim. The editor and NeoPi actions launch `alacritty` with `nvim` or `npi-nightly`. For prompt-based authoring, import a dedicated NeoProxy inference key from a terminal with `PYTHONPATH=core/python python3 -m gruve.core.signin.keys neoproxy` (hidden input, or pipe one token line). Never put a key in a prompt, script, or command argument. The client verifies `https://127.0.0.1:8800/v1/responses` with `$XDG_CONFIG_HOME/neoproxy/tls/root-ca.crt` (default `~/.config`). It requests GPT-6.3 Astra at medium reasoning and priority service. Prompt edits send selected filter source to the model; review the diff and treat generated executables as code running under your account.
 
-### Filter Studio
+### Post-processor Studio
 
-For the selected pipeline, choose **Edit** beside **Pipeline** on the home page. For another pipeline, choose **Studio** and open a name with Enter. Ctrl+N creates a new pipeline. The **More** menu in Studio can duplicate, rename, move to Trash or restore an entry. A referenced file or pipeline may need to be removed from its users first.
+In the native **Studio**, press Ctrl+N to name a post-processor and pick a starting function. Check the graph and function filenames, then choose **Create and edit**. Select a node to edit its source. Select a wire to see its Python assignment. Right-click to insert a function. Ctrl+Enter runs the draft on test text. Ctrl+S saves its files. **Apply** changes the selection for dictation. See the [walkthrough](../post/README.md) for a first script, examples and model calls.
+
+### Existing recording steps
+
+For an older selection that runs several steps, choose **Edit recording steps**. For a single existing script this command is in the document menu beside **Apply**. These controls describe that sequence.
 
 The upper rows are settings. **Speech to text** selects capture, speech detection and recognition. **Words on screen** controls the shared display. **Luna** belongs to this pipeline. The numbered rows below run in order. **Deliver** shows what happens to the result. Where available the waveform uses the last saved levels. The blocks illustrate the current mode, without measuring latency or reconstructing exact pauses.
 
@@ -252,13 +256,9 @@ Add a local executable, another preset, or a built-in text operation. For exampl
 
 Saving writes `presets/<name>/.chain.json` (or `presets/.<name>.chain.json` for a standalone executable). This explicit order replaces filename ordering. Only listed stages run; an empty chain passes text through. To resume filename ordering, remove the manifest after checking which executables that will enable. Prompt edits can still modify existing scripts; use the studio to add or reorder stages. Restart an older daemon while idle before using visual chains, since it won't recognize the manifest.
 
-### Voice commands in Neovim
+### Vim editing
 
-These optional final actions live under `shape/vim/examples`. Fresh installations keep them out of the pipeline list. To use one, copy its folder into `~/.config/gruve/presets/` and select it after reviewing the executable. Choose `vim-jev` (OpenRouter `typesafe/jev-1.16`) or `vim-luna` (OpenAI `gpt-6-luna` on Decisions). Both send each utterance and operation descriptions to the selected provider. For phrase-by-phrase commands, pair with **Parakeet phrases**; **Parakeet** waits for stop. Each segment stands alone: “never mind” can cancel the current instruction, not an edit already committed. “Go back” requests undo and “retry” requests redo. Test on a scratch buffer first: classifiers can misinterpret speech.
-
-The model chooses one label, not key sequences. Try “delete three words”, “go to line 512”, “delete to the top”, or “ROT thirteen three lines above”. Explicit requests to generate code route the spoken request to GPT-6.1 Terra via NeoProxy, then insert the response as text, not editor commands. No editor contents are sent. The final action has a 210-second budget. It requires Python `msgpack`, X11 `xdotool`, and a focused normal-mode Neovim TUI (tested in Alacritty directly and in tmux). A focus, buffer, cursor or content change during inference cancels the edit.
-
-Optional `mappings.json` beside `90-vim.action` maps spoken descriptions to built-in operations or explicitly trusted normal-mode mappings. For example: `{"remove through start":"delete_to_top","format this buffer":{"keys":"<leader>cf"}}`. Configure only mappings you trust to run. Neither the complete Neovim config nor arbitrary model-generated keys are used.
+Studio’s Vim keys edit the open file. They work without a provider, a voice command or a post-processor. Old command launchers targeting a separate Neovim window are no longer shipped. If you installed a custom terminal action, it still runs only when selected.
 
 ## Delivery: the filesystem is the configuration
 

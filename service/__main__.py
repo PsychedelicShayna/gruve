@@ -27,6 +27,9 @@ def main():
     migrate = sub.add_parser('migrate', help='Show the move into GRUVE folders. Add --apply when idle.')
     migrate.add_argument('--apply', action='store_true')
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
+    post = sub.add_parser('post', help='Run a Python post-processor on stdin without pasting')
+    post.add_argument('file', type=Path)
+    post.add_argument('--trace', action='store_true', help='Print the intermediate values as JSON')
     hold = sub.add_parser('hold', help='Keep a stopped dictation in history and release the next paste')
     hold.add_argument('id', type=int, help='Queue number from gruve status')
     for command, help_text in (('menu', 'Open GRUVE voice controls'),
@@ -75,6 +78,18 @@ def main():
     usage.add_argument('json', help='Optional usage object, e.g. input_tokens/output_tokens')
     args = parser.parse_args()
     try:
+        if args.command == 'post':
+            import asyncio
+            from ..post.files import program
+            from ..post.worker import execute, output
+            entry = args.file.resolve(strict=True)
+            plan = program(entry.parent, entry)
+            reply = asyncio.run(execute(plan, sys.stdin.read(), trace=args.trace))
+            if args.trace:
+                print(json.dumps(reply, ensure_ascii=False, indent=2))
+            elif (text := output(reply)) is not None:
+                sys.stdout.write(text)
+            return 0
         if args.command == 'migrate':
             from .migrate import migrate
             for line in migrate(apply=args.apply, runtime=args.runtime):

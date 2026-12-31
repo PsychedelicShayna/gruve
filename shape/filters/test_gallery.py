@@ -311,13 +311,12 @@ class LibraryTests(TestCase):
             conflict.chmod(0o600)
             self.assertEqual(len(self.doc(owner)['entries']), 2)
 
-    def test_retire_only_stock_command_folders_and_restore_them_unchanged(self):
-        actions = EXAMPLES.parents[1]/'vim/examples'
+    def test_retire_old_command_folders_and_restore_them_unchanged(self):
         for name in ['vim-jev', 'vim-luna']:
             path = self.home.presets/name
             path.mkdir()
             action = path/'90-vim.action'
-            data = (actions/name/action.name).read_bytes()
+            data = b'#!/usr/bin/env python3\n# legacy terminal action\n'
             action.write_bytes(data)
             action.chmod(0o700)
             doc = self.doc(name)

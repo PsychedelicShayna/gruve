@@ -1,0 +1,631 @@
+"""Exercise the native controls with a real Python worker and synthetic dictation only."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+try:
+    from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    raise unittest.SkipTest("PySide6 is optional")
+
+from ...post import studio, syntax
+from ...post.diagram import Wire
+from ...service.pipeline import Home
+from .graph_reference import ModelDialog, at_cursor, calls, definition
+from .graph_studio import Studio
+from .launcher_stand_in import Recorder
+from .session import Session
+from .ui import Shell
+
+
+class Workspace(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = Home(root/"config")
+        self.home.ensure()
+        self.home.select_preset("cleanup-haiku")
+        self.files = self.home.presets
+        self.session = Session(self.home, root/"run", root/"state"/"recording.json")
+        self.session.state.parent.mkdir(exist_ok=True)
+        self.session.state.write_text("{}")
+        self.session.run = self.inline
+        self.recorder = Recorder(self.session)
+        self.shell = Shell(self.session)
+        self.shell.screen_area = QRect(0, 0, 992, 823)
+        from .script_editor import services
+        services(self.shell).wants_vim = False
+        self.shell.open(Studio)
+        self.shell.show()
+        self.page = self.shell.current
+        self.addCleanup(self.close)
+        self.settle()
+
+    def inline(self, task, done=None, *, finally_=None, failed=None, **kwargs):
+        try:
+            result = task()
+        except (OSError, ValueError, RuntimeError) as error:
+            (failed or self.shell.warn)(str(error))
+        else:
+            if done:
+                done(result)
+        finally:
+            if finally_:
+                finally_()
+
+    def settle(self):
+        for _ in range(4):
+            self.app.processEvents()
+            self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def close(self):
+        self.page.confirm = lambda *_: True
+        self.shell.close()
+        self.shell.deleteLater()
+        self.settle()
+
+    def copy(self, demo="inbox"):
+        self.page.file_action("example", demo)
+        self.assertTrue(self.page.doc.readonly)
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("Notebook", True)):
+            self.page.save_button.click()
+        self.settle()
+        self.assertEqual(self.page.doc.path, self.files/"Notebook.post.py")
+        self.assertFalse(self.page.doc.readonly)
+        return self.page
+
+    def test_private_run_shows_wire_values_and_never_changes_live_settings(self):
+        p = self.page
+        self.assertEqual(p.doc.owner, "cleanup-haiku")
+        self.assertEqual(p.source.doc.path, self.files / "cleanup-haiku" / "10-cleanup.py")
+        self.assertEqual(p.source.tabs.tabText(1), "system-prompt.md")
+        p.file_action("example", "inbox")
+        p.bench.go.click()
+        self.assertIn("pencil", p.bench.output.toPlainText())
+        p.diagram_action("pick", ("notes", 0))
+        self.assertIn("hand drawn", p.bench.output.toPlainText())
+        self.assertNotIn("pencil", p.bench.output.toPlainText())
+        p.bench.details.click()
+        self.assertIn('"position": 2', p.bench.output.toPlainText())
+        p.bench.input.setPlainText("Another note")
+        self.assertFalse(p.bench.copy.isEnabled())
+        self.assertFalse(p.canvas.receipts)
+        self.assertFalse(self.recorder.sent)
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+
+    def test_previews_follow_the_test_panel_and_stay_out_of_tooltips(self):
+        p = self.page
+        p.file_action("example", "inbox")
+        p.bench.input.setPlainText("Return tomorrow. Blue   pencil. Call today.")
+        p.bench.go.click()
+        labels = lambda: {key: text for key, (text, _) in p.canvas.receipts.items()}
+        self.assertEqual(labels()["notes"], "Note · Blue pencil.")
+        self.assertEqual(labels()["dates"], "1/2  Calendar · Return tomorrow.")
+        self.assertNotIn("notes/format_line", labels())
+        self.assertIn("2 values", p.canvas.blocks["dates"].toolTip())
+        self.assertNotIn("Blue", p.canvas.blocks["notes"].toolTip())
+        p.test.click()
+        self.assertFalse(labels())
+        p.arrange_nodes()
+        p.bench.results.emit(p.bench.reply["events"])  # A background run can also finish while hidden.
+        self.assertFalse(labels())
+        p.test.click()
+        self.assertEqual(labels()["notes"], "Note · Blue pencil.")
+        p.bench.input.setPlainText("Fresh text")
+        self.assertFalse(labels())
+        self.assertNotIn("2 values", p.canvas.blocks["dates"].toolTip())
+
+    def test_short_previews_keep_fields_private_and_distinguish_zero_results(self):
+        p = self.page
+        p.file_action("example", "inbox")
+        events = [{"name": name, "state": "value", "text": value, "data": {"hidden": "private"}}
+                  for name, value in (("said", "abc" * 400), ("notes", ""), ("dates", None))]
+        events.extend({"name": key, "state": "done"} for key in p.canvas.blocks)
+        p.canvas.receipts_for(events)
+        labels = {key: text for key, (text, _) in p.canvas.receipts.items()}
+        self.assertEqual(labels["dates"], "No text")
+        self.assertEqual(labels["notes"], "Empty text")
+        self.assertEqual(labels["sort"], "No output")
+        self.assertLess(len(labels["said"]), 180)
+        self.assertNotIn("private", repr(labels))
+
+    def test_wire_focuses_the_assignment_and_non_callable_files_stay_in_the_tree(self):
+        p = self.copy()
+        script = self.files / "standalone.py"
+        script.write_text("print('A script without a function')\n")
+        p.refresh()
+        p.diagram_action("pick", ("dates", 0))
+        self.settle()
+        self.assertIs(p.source.doc, p.doc)
+        row = p.source.code.surface.find_caret_place()[0]
+        self.assertTrue(p.doc.source.splitlines()[row].startswith("dates = "))
+        self.assertIn(script, p.sidebar.tree.items)
+        self.assertFalse(p.is_node(p.sidebar.tree.items[script].entry))
+        self.assertTrue(p.is_node(p.sidebar.tree.items[p.node_path(p.canvas.diagram.names["dates"])].entry))
+
+    def test_edit_an_arrival_from_a_wire_save_and_select_the_program(self):
+        p = self.copy()
+        p.diagram_action("pick", ("dates", 0))
+        p.inputs.rule.setCurrentIndex(p.inputs.rule.findData("first"))
+        p.inputs.rule.activated.emit(p.inputs.rule.currentIndex())
+        self.assertIn("when='first'", p.doc.source)
+        self.assertTrue(p.doc.dirty)
+        self.assertFalse(p.apply_button.isEnabled())
+        p.undo.click()
+        self.assertNotIn("when='first'", p.doc.source)
+        p.redo.click()
+        p.save_button.click()
+        self.assertEqual(p.doc.path.read_text(), p.doc.source)
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+        p.bench.go.click()
+        self.assertNotIn("pencil", p.bench.output.toPlainText())
+        p.apply_button.click()
+        self.assertEqual(self.home.preset(), p.doc.name)
+        self.assertEqual(self.home.resolve().step_info[0]["kind"], "graph")
+
+    def test_mouse_move_and_wire_round_trip(self):
+        p = self.copy()
+        v = p.canvas
+        block = v.blocks["notes"]
+        start = v.mapFromScene(block.mapToScene(QPointF(70, 43)))
+        end = start + QPoint(-24, 18)
+        before = block.pos()
+        source = p.doc.source
+        QTest.mousePress(v.viewport(), Qt.LeftButton, pos=start)
+        QTest.mouseMove(v.viewport(), end)
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, pos=end)
+        self.settle()
+        self.assertNotEqual(before, block.pos())
+        self.assertEqual(source, p.doc.source)
+        self.assertTrue(p.layout_path(p.doc).is_file())
+        self.assertEqual(self.session.state.read_text(), "{}")
+        origin = v.blocks["said"]
+        start = v.mapFromScene(origin.mapToScene(origin.output()))
+        end = v.mapFromScene(block.mapToScene(block.input()))
+        QTest.mousePress(v.viewport(), Qt.LeftButton, pos=start)
+        QTest.mouseMove(v.viewport(), end)
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, pos=end)
+        self.settle()
+        self.assertEqual(syntax.read(p.doc.source).diagram.names["notes"].wires,
+                         (Wire("sort", "note"), Wire("said")))
+        self.assertEqual(p.doc.focus, ("notes", 1))
+        p.inputs.cut.click()
+        self.assertEqual(syntax.read(p.doc.source).diagram.names["notes"].wires, (Wire("sort", "note"),))
+        p.diagram_action("connect", ("notes", "sort"))
+        self.assertIn("back into itself", self.shell.footer.text())
+
+    def test_saving_preserves_automatic_flow_until_a_node_is_dragged(self):
+        p = self.page
+        p.visit(studio.make_processor(self.home, "Journal"))
+        count, summary = self.files / "count.py", self.files / "summary.py"
+        for path in (count, summary):
+            path.write_text(studio.STARTER)
+        p.attach(count, origin="said")
+        p.save()
+        self.settle()
+        p.doc.focus = "deliver"
+        p.attach(summary)
+        self.assertLess(p.canvas.blocks["summary"].x(), p.canvas.blocks["deliver"].x())
+        self.assertFalse(p.layout_path(p.doc).exists())
+        p.canvas.blocks["count"].moveBy(17, 35)
+        p.moved()
+        manual = p.canvas.positions()
+        p.save()
+        p.reload_unchanged()
+        self.assertEqual(p.canvas.positions(), manual)
+        p.arrange_nodes()
+        p.reload_unchanged()
+        self.assertFalse(p.doc.positions)
+        self.assertNotEqual(p.canvas.positions(), manual)
+        # Opening a default layout written by an older Studio also permits reflow.
+        p.moved()
+        self.assertTrue(p.doc.positions)
+        p.reload_unchanged()
+        self.assertFalse(p.doc.positions)
+
+    def test_a_local_function_becomes_a_real_node_and_is_saved_independently(self):
+        p = self.page
+        function = self.files/"clean.py"
+        function.write_text(studio.NEW_FUNCTION)
+        p.open_processor(None)
+        p.sidebar.action.emit("attach", function)
+        self.assertEqual(p.canvas.diagram.names["deliver"].wires, (Wire("clean"),))
+        p.bench.load("  Test me    ")
+        p.bench.go.click()
+        self.assertEqual(p.bench.output.toPlainText(), "Test me")
+        self.assertFalse(p.doc.path.exists())
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("Quick notes", True)):
+            p.save_button.click()
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+        self.assertEqual(p.doc.path.name, "Quick notes.post.py")
+        self.assertEqual(p.doc.path.read_text(), p.doc.source)
+
+    def test_wire_to_new_function_retains_the_existing_paste_and_returns_to_the_draft(self):
+        p = self.page
+        p.open_processor(None)
+        original = p.doc
+        p.canvas.blocks["deliver"].setSelected(True)
+        point = p.canvas.blocks["deliver"].sceneBoundingRect().center()
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("stats", True)):
+            p.new_document("function", add_to=original, origin="said", point=point)
+        self.assertEqual(p.source.doc.path.name, "stats.py")
+        self.assertIs(p.doc, original)
+        self.assertTrue(p.canvas.isVisible())
+        self.assertTrue(p.source.isVisible())
+        for _ in range(100):
+            if not p.busy:
+                break
+            QTest.qWait(20)
+        self.assertIs(p.doc, original)
+        self.assertEqual(p.canvas.diagram.names["deliver"].wires, (Wire("said"),))
+        self.assertEqual(p.canvas.diagram.names["stats"].wires, (Wire("said"),))
+        self.assertEqual(p.canvas.diagram.outputs, ("deliver", "stats"))
+        self.assertFalse(p.canvas.blocks["stats"].collidesWithItem(p.canvas.blocks["deliver"]))
+
+    def test_refusing_a_fork_insert_does_not_leave_a_file(self):
+        p = self.copy()
+        self.assertEqual(p.doc.focus, "sort")
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("greet", True)):
+            p.safe(lambda: p.new_document("function", add_to=p.doc))
+        self.assertIn("wire", self.shell.footer.text())
+        self.assertFalse((self.files / "greet.py").exists())
+        self.assertFalse(p.doc.dirty)
+
+    def test_new_function_and_insert_edge_succeed_or_fail_together(self):
+        p = self.page
+        p.visit(studio.make_processor(self.home, "Journal"))
+        before = p.doc.source
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText", return_value=("greet", True)):
+            with patch.object(studio, "insert", side_effect=ValueError("cannot attach")):
+                with self.assertRaisesRegex(ValueError, "cannot attach"):
+                    p.new_document("function", add_to=p.doc)
+            self.assertFalse((self.files / "greet.py").exists())
+            with patch("gruve.post.library.save", side_effect=OSError("full")):
+                with self.assertRaisesRegex(OSError, "full"):
+                    p.new_document("function", add_to=p.doc)
+            self.assertEqual(p.doc.source, before)
+            p.new_document("function", add_to=p.doc)
+            self.assertEqual(p.source.doc.path, self.files / "greet.py")
+            self.assertEqual(p.source.doc.source, p.source.doc.path.read_text())
+            self.assertIn("greet.py", p.doc.source)
+
+    def test_the_next_new_file_belongs_to_the_folder_just_created(self):
+        p = self.page
+        p.sidebar.reveal(self.files)
+        with patch("gruve.apps.controls.graph_actions.QInputDialog.getText",
+                   side_effect=[("functions", True), ("greet", True)]):
+            p.file_action("new", "folder")
+            self.settle()
+            p.file_action("new", "function")
+        self.assertEqual(p.doc.path, self.files / "functions" / "greet.py")
+        self.assertTrue(p.doc.path.is_file())
+
+    def test_node_reselection_reads_external_changes_but_protects_a_draft(self):
+        p = self.page
+        p.visit(studio.make_processor(self.home, "Journal"))
+        self.settle()
+        code = self.files / "Journal.py"
+
+        def reselect():
+            p.file_action("browse", p.doc.path)
+            p.file_action("browse", code)
+            self.settle()
+
+        changed = "def process(v): return v.map(str.upper)\n"
+        code.write_text(changed)
+        reselect()
+        self.assertEqual(p.source.code.text(), changed)
+        draft = changed.replace("upper", "title")
+        p.source.code.replace_all(draft)
+        self.settle()
+        code.write_text(studio.STARTER)
+        reselect()
+        self.assertEqual(p.source.code.text(), draft)
+        p.save()
+        self.assertIn("Duplicate", self.shell.footer.text())
+        self.assertEqual(code.read_text(), studio.STARTER)
+
+    def test_unsaved_prompt_read_directly_from_disk_cannot_give_a_misleading_test_result(self):
+        p = self.page
+        prompt = self.files / "Journal.md"
+        prompt.write_text("before")
+        disk = ("from pathlib import Path\ndef process(value):\n"
+                "    return value.with_text(Path(__file__).with_suffix('.md').read_text())\n")
+        p.visit(studio.make_processor(self.home, "Journal", source=disk))
+        self.settle()
+        p.file_action("browse", prompt)
+        p.source.code.replace_all("after")
+        self.settle()
+        p.bench.load("some words")
+        p.test_file()
+        self.assertIn("Save Journal.md", self.shell.footer.text())
+        self.assertNotIn("before", p.bench.output.toPlainText())
+        p.save()
+        p.test_file()
+        self.assertEqual(p.bench.output.toPlainText(), "after")
+
+    def test_a_changed_file_does_not_overwrite_the_outside_edit(self):
+        p = self.copy()
+        p.diagram_action("remove", "dates")
+        p.doc.path.write_text("# Out of date")
+        p.save_button.click()
+        self.assertIn("changed on disk", self.shell.footer.text())
+        self.assertEqual(p.doc.path.read_text(), "# Out of date")
+        self.assertTrue(p.doc.dirty)
+        self.assertFalse(p.busy)
+
+    def test_source_and_canvas_reuse_the_same_file_no_execution_on_view(self):
+        from .script_editor import services
+        services(self.shell).wants_vim = False
+        p = self.copy()
+        p.display_selection(p.doc.path)
+        p.layout_mode("source")
+        p.source.code.set_vim(False)
+        self.settle()
+        self.assertTrue(p.page.isHidden())
+        self.assertEqual(p.doc.source.count("serial"), 1)
+        p.source.code.replace_all(p.doc.source.replace("serial", "first"))
+        self.settle()
+        p.sync_diagram()
+        p.layout_mode("split")
+        self.assertTrue(p.doc.graph)
+        self.assertEqual(p.canvas.diagram.names["dates"].when, "first")
+        self.assertTrue(p.doc.dirty)
+        p.diagram_action("open", "notes")
+        self.assertEqual(p.doc.path.name, "line.post.py")
+        self.assertTrue(p.doc.graph)
+        p.previous()
+        self.assertTrue(p.doc.dirty)
+        self.assertEqual(p.canvas.diagram.names["dates"].when, "first")
+        self.assertFalse(self.recorder.sent)
+
+    def test_source_form_is_local_to_the_recognized_constructor(self):
+        self.assertEqual(calls(studio.NEW_FUNCTION), ())
+        line = "    model = Model('openai', name='gpt-6-luna', tier='priority')"
+        source = "from gruve.post import Model\nif True:\n" + line + "\n"
+        call = at_cursor(source, 2, 14)
+        dialog = ModelDialog(self.page, call)
+        dialog.provider.setCurrentText("anthropic")
+        updated = call.rewrite(source, dialog.options())
+        self.assertEqual(calls(updated)[0].options["provider"], "anthropic")
+        self.assertIn("claude-haiku-5-5", updated)
+        self.assertEqual(calls("m = Model('openai', name_from_env())"), ())
+        self.assertEqual(calls("from another import Model\n" + line.strip()), ())
+        self.assertEqual(calls(source + "Model = something_else\n"), ())
+        alias = source.replace("import Model", "import Model as Pick").replace("Model(", "Pick(")
+        self.assertEqual(calls(alias)[0].rewrite(alias, dialog.options()), updated.replace(
+            "import Model", "import Model as Pick").replace("Model(", "Pick("))
+        adapter = (self.files / "cleanup-haiku" / "10-cleanup.py").read_text()
+        call, = calls(adapter)
+        self.assertEqual(call.rewrite(adapter, ModelDialog(self.page, call).options()), adapter)
+        self.assertEqual(definition("ask")[0].name, "models.py")
+
+    def test_model_form_offers_appropriate_providers_for_scores_and_text(self):
+        def providers(dialog):
+            return [dialog.provider.itemText(i) for i in range(dialog.provider.count())]
+        text = ModelDialog(self.page, calls(studio.NEW_MODEL)[0])
+        self.assertEqual(providers(text), ["openai", "anthropic"])
+        scoring, = calls(studio.NEW_SCORE)
+        dialog = ModelDialog(self.page, scoring)
+        self.assertEqual(providers(dialog), ["openai", "openrouter"])
+        self.assertEqual(dialog.options(), {"provider": "openai", "model": "gpt-6-luna"})
+        dialog.provider.setCurrentText("openrouter")
+        modified = scoring.rewrite(studio.NEW_SCORE, dialog.options())
+        self.assertIn("typesafe/jev-1.16", modified)
+        self.assertNotIn("effort=", modified)
+        dialog.provider.setCurrentText("openai")
+        self.assertEqual(dialog.model.count(), 1)
+        self.assertEqual(dialog.model.currentText(), "gpt-6-luna")
+
+    def test_create_edit_test_and_save_linked_code_without_leaving_the_graph(self):
+        p = self.page
+        p.sidebar.create.click()
+        p.creator.name.setText("My notes")
+        self.assertEqual(p.creator.entry.text(), "My notes.post.py")
+        self.assertEqual(p.creator.function.text(), "My notes.py")
+        p.creator.create.click()
+        self.settle()
+        graph, code = self.files/"My notes.post.py", self.files/"My notes.py"
+        self.assertEqual(p.doc.path, graph)
+        self.assertEqual(p.source.doc.path, code)
+        self.assertIn(code.name, graph.read_text())
+        self.assertEqual(p.source.code.text(), code.read_text())
+        p.source.code.replace_all("def process(value): return value.map(str.title)\n")
+        self.settle()
+        p.bench.load("test input")
+        p.test_file()
+        self.assertEqual(p.bench.output.toPlainText(), "Test Input")
+        self.assertEqual(code.read_text(), studio.STARTER)
+        self.assertFalse(p.apply_button.isEnabled())
+        p.canvas.scene().clearSelection()
+        p.canvas.blocks["said"].setSelected(True)
+        self.settle()
+        self.assertEqual(p.source.doc.path, graph)
+        p.canvas.scene().clearSelection()
+        p.canvas.blocks["My_notes"].setSelected(True)
+        self.settle()
+        self.assertEqual(p.source.doc.path, code)
+        self.assertIn("str.title", p.source.code.text())
+        p.save()
+        self.assertIn("str.title", code.read_text())
+        self.assertTrue(p.apply_button.isEnabled())
+        p.apply_button.click()
+        self.assertEqual(self.home.preset(), graph.name)
+
+    def test_follow_node_files_keep_an_unrelated_edit_out_of_save_and_reload_just_the_open_file(self):
+        p = self.page
+        first = studio.make_processor(self.home, "Journal")
+        second = studio.make_processor(self.home, "Letters")
+        p.refresh()
+        p.visit(first)
+        self.settle()
+        code = self.files / "Journal.py"
+        p.source.code.replace_all("def process(v): return v.map(str.title)\n")
+        self.settle()
+        p.source.tabs.setCurrentIndex(0)
+        self.settle()
+        self.assertIs(p.source.doc, first)
+        p.file_action("browse", code)
+        self.assertIs(p.doc, first)
+        self.assertEqual(p.source.doc.path, code)
+        p.canvas.scene().clearSelection()
+        p.canvas.blocks["said"].setSelected(True)
+        self.settle()
+        self.assertIs(p.source.doc, first)
+        self.assertIn("Unsaved", p.tag.text())
+        self.assertFalse(p.apply_button.isEnabled())
+        p.file_action("browse", second.path)
+        self.assertFalse(p.save_button.isEnabled())
+        self.assertTrue(p.apply_button.isEnabled())
+        p.previous()
+        p.sidebar.tree.itemClicked.emit(p.sidebar.tree.items[code], 0)
+        self.settle()
+        self.assertIs(p.doc, first)
+        self.assertEqual(p.canvas.selected_key(), "Journal")
+        self.assertIn("str.title", p.source.code.text())
+        p.confirm = lambda *_: True
+        p.reload_file()
+        self.assertIs(p.doc, first)
+        self.assertEqual(p.source.code.text(), studio.STARTER)
+        self.assertFalse(p.save_button.isEnabled())
+        self.assertTrue(p.apply_button.isEnabled())
+
+    def test_can_leave_a_half_typed_binding_and_fix_it_later(self):
+        p = self.page
+        first = studio.make_processor(self.home, "Journal")
+        other = p.doc
+        p.visit(first)
+        p.display_selection(first.path)
+        incomplete = first.source + "broken = (\n"
+        p.source.code.replace_all(incomplete)
+        self.settle()
+        p.sync_diagram()
+        self.assertTrue(p.page.isHidden())
+        self.assertFalse(p.bench.go.isEnabled())
+        p.visit(other)
+        p.previous()
+        self.settle()
+        self.assertIs(p.doc, first)
+        self.assertEqual(p.source.code.text(), incomplete)
+        self.assertTrue(p.page.isHidden())
+        p.source.code.replace_all("#!/usr/bin/env python3\ndef process(value): return value\n")
+        self.settle()
+        p.sync_diagram()
+        self.assertIn("paste", p.drawing_error)
+        self.assertFalse(p.bench.go.isEnabled())
+        p.source.code.replace_all(first.original)
+        self.settle()
+        p.sync_diagram()
+        self.assertFalse(p.page.isHidden())
+        self.assertTrue(p.bench.go.isEnabled())
+        self.assertIn("Journal", p.canvas.blocks)
+
+    def test_new_shortcut_from_prompt_keeps_the_open_file_intact(self):
+        p = self.page
+        p.source.tabs.setCurrentIndex(1)
+        self.settle()
+        prompt = p.source.doc
+        self.assertEqual(prompt.path.name, "system-prompt.md")
+        surface = p.source.code.surface
+        surface.setFocus()
+        QTest.keyClick(surface, Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
+        self.settle()
+        self.assertTrue(p.creating())
+        self.assertTrue(p.creator.name.hasFocus())
+        p.creator.name.setText("Meeting notes")
+        QTest.keyClick(p.creator.name, Qt.Key_N, Qt.ControlModifier | Qt.ShiftModifier)
+        self.settle()
+        self.assertEqual(p.creator.name.text(), "Meeting notes")
+        p.creator.cancel.click()
+        self.assertIs(p.source.doc, prompt)
+        self.assertEqual(p.source.code.text(), prompt.original)
+
+    def test_creator_names_files_without_leaving_fragments_or_resetting_the_previous_file(self):
+        p = self.page
+        before = p.doc
+        previous = set(self.files.iterdir())
+        p.sidebar.create.click()
+        self.assertTrue(p.creating())
+        p.creator.start.setCurrentIndex(p.creator.start.findData("score"))
+        self.assertEqual(p.creator.entry.text(), "Decision score.post.py")
+        p.creator.name.setText("My custom name")
+        p.creator.start.setCurrentIndex(p.creator.start.findData("blank"))
+        self.assertEqual(p.creator.function.text(), "My custom name.py")
+        p.creator.name.setText("../outside")
+        self.assertFalse(p.creator.create.isEnabled())
+        p.creator.name.setText("file.post")
+        self.assertFalse(p.creator.create.isEnabled())
+        p.creator.name.setText("Notes")
+        self.assertTrue(p.creator.create.isEnabled())
+        p.creator.cancel.click()
+        self.assertFalse(p.creating())
+        self.assertIs(p.doc, before)
+        self.assertEqual(set(self.files.iterdir()), previous)
+        p.make.click()
+        self.assertEqual(p.creator.function.text(), "cleanup-haiku/10-cleanup.py")
+        self.assertTrue(p.creator.start.isHidden())
+        p.creator.name.setText("Copy")
+        p.creator.create.click()
+        self.assertEqual(p.doc.path, self.files/"Copy.post.py")
+        self.assertIs(p.source.doc, before)
+        self.assertFalse((self.files/"Copy.py").exists())
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+
+    def test_a_selection_with_no_single_entry_has_no_invented_graph(self):
+        p = self.page
+        folder = self.files / "several"
+        folder.mkdir()
+        for name in ("a.py", "b.py"):
+            script = folder / name
+            script.write_text("#!/usr/bin/env python3\ndef transform(text): return text.strip()\n")
+            script.chmod(0o700)
+        p.refresh()
+        untouched = set(p.docs)
+        p.open_processor("several")
+        self.assertFalse(p.creating())
+        self.assertEqual(set(p.docs), untouched)
+        self.assertTrue(p.existing.isVisible())
+        p.existing.click()
+        self.settle()
+        steps = self.shell.current
+        self.assertEqual(steps.name, "several")
+        steps.library_changed()
+        self.shell.back()
+        self.settle()
+        self.assertTrue(p.existing.isVisible())
+        self.assertEqual(p.step_name.text(), "several")
+
+    def test_no_clipping_at_the_reported_window_size(self):
+        p = self.copy("reading-card")
+        # Qt can change pane sizes as the controls settle, without a splitter drag.
+        p.workspace.setSizes([210, 160])
+        self.settle()
+        p.canvas.fit()
+        p.workspace.setSizes([155, 215])
+        self.settle()
+        for key in (None, "headline", "card", ("card", 0)):
+            if isinstance(key, str):
+                p.file_action("browse", p.node_path(p.canvas.diagram.names[key]))
+                self.assertEqual(p.canvas.selected_key(), key)
+            else:
+                p.diagram_action("pick", key)
+            self.settle()
+            self.assertLessEqual(p.inner.width(), p.viewport().width())
+            self.assertLessEqual(p.inner.height(), p.viewport().height())
+            self.assertGreater(p.canvas.width(), 500)
+            self.assertGreaterEqual(p.canvas.height(), 112)
+            for block in p.canvas.blocks.values():
+                rect = p.canvas.mapFromScene(block.sceneBoundingRect()).boundingRect()
+                self.assertTrue(p.canvas.viewport().rect().contains(rect), (key, rect))
+            self.assertTrue(p.source.code.isVisible())
+            self.assertGreater(p.source.code.height(), 100)
+            self.assertGreater(p.bench.input.width(), 150)

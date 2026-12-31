@@ -150,8 +150,10 @@ def clean(text, *, provider, model, prompt, effort='low', thinking='disabled', t
         raise CleanupError('Malformed cleanup reply') from None
 
 
-def instructions(script):
-    return Path(script).resolve().with_name('system-prompt.md').read_text(encoding='utf-8')
+def instructions(script, relative='system-prompt.md'):
+    """Read a prompt relative to the script, including a shared parent folder."""
+    from ...core.files import read_prompt
+    return read_prompt(Path(script).resolve().parent / relative)
 
 
 def _expired(*_):

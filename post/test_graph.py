@@ -1,0 +1,152 @@
+"""Contracts the editor, terminal and recorder must agree on."""
+import asyncio
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from . import Value, source
+from .diagram import Wire
+from .runtime import Runtime
+from .syntax import HEADER, FOOTER, create, read
+
+
+class Values(unittest.TestCase):
+    def test_absence_is_not_none_in_a_value(self):
+        self.assertEqual(Value("one").map(lambda _: None), Value(None))
+        self.assertIsNone(Value("one").bind(lambda _: None))
+        self.assertEqual(Value("").map(lambda _: "present").text, "present")
+        self.assertEqual(Value().map(str.upper).text, None)
+
+    def test_even_nested_data_cannot_leak_mutation_between_copies(self):
+        start = [dict(items=[1, "two"])]
+        item = Value(data={"rows": start})
+        start.clear()
+        self.assertEqual(item.data["rows"][0]["items"], (1, "two"))
+        with self.assertRaises(TypeError):
+            item.data["rows"][0]["items"] = "oops"
+        self.assertNotIn("new", item.data)
+        self.assertEqual(item.with_data(new=3).data["new"], 3)
+
+    def test_real_python_round_trip_retain_notes_and_spacing(self):
+        text = HEADER + "said = source()\n# shared\ncleaned  = node( 'é.py', said )  # keep\nprocess = graph(cleaned)\n" + FOOTER
+        doc = read(text)
+        self.assertEqual(doc.write(doc.diagram), text)
+        changed, key = doc.diagram.add(origin="cleaned", kind="paste")
+        self.assertEqual(key, "deliver")
+        self.assertIn("# shared\ncleaned  = node( 'é.py', said )  # keep", doc.write(changed))
+        self.assertEqual(read(doc.write(changed)).diagram, changed)
+        self.assertTrue(callable(source))
+
+    def test_graph_editing_reorders_bindings_and_rejects_duplicate_wires_and_cycles(self):
+        diagram = read(create()).diagram
+        diagram, left = diagram.add("left.py", "said")
+        diagram, right = diagram.add("right.py", "said")
+        diagram = diagram.with_wires(left, (Wire(right),))
+        self.assertLess(create(diagram).index("right ="), create(diagram).index("left ="))
+        with self.assertRaisesRegex(ValueError, "already"):
+            diagram.with_wires(left, (Wire(right), Wire(right)))
+        with self.assertRaisesRegex(ValueError, "itself"):
+            diagram.with_wires(right, (Wire(left),))
+        self.assertEqual(read(create(diagram.rename(right, "other"))).diagram.names[left].wires, (Wire("other"),))
+
+    def test_only_a_small_subset_is_editable_and_inspection_does_not_execute_calls(self):
+        for line in ("print('do not run')", "n = node(open('x'), said)", "n = node('x.py', said[1])",
+                     "n = node('x.py', said, when='later')", "n = other(said)", "n = node('a', said); x=1"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                read(HEADER + f"said = source()\n{line}\nprocess = graph(said)\n" + FOOTER)
+
+
+class Calls(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.engine = Runtime(self.root, trace=True)
+        self.write("identity.py", "def process(v): return v")
+        self.write("wait.py", "import asyncio\nasync def process(v):\n    await asyncio.sleep(.04)\n    return v.with_text('late')")
+
+    def write(self, name, text):
+        path = self.root / name
+        path.write_text(text + "\n")
+        return path
+
+    def graph(self, body, name="test.post.py"):
+        return self.write(name, HEADER + "said = source()\n" + body + "\n" + FOOTER)
+
+    async def run_graph(self, body):
+        path = self.graph(body)
+        self.assertEqual(read(path.read_text()).diagram, self.engine.load(path).diagram)
+        async with asyncio.timeout(3):
+            return await self.engine.evaluate(path, Value("speech"))
+
+    async def test_first_winner_cancels_only_unneeded_work(self):
+        result = await self.run_graph("""slow = node('wait.py', said)
+pick = node('identity.py', slow, said, when='first')
+process = graph(pick)""")
+        self.assertEqual([v.text for v in result.values], ["speech"])
+        self.assertTrue(any(e["name"] == "slow" and e["state"] == "withdrawn" for e in result.events))
+        self.assertIsNone(result.delivery)
+
+    async def test_loser_also_needed_elsewhere_must_finish(self):
+        result = await self.run_graph("""slow = node('wait.py', said)
+pick = node('identity.py', slow, said, when='first')
+keep = node('identity.py', slow)
+process = graph(pick, keep)""")
+        self.assertEqual([v.text for v in result.values], ["speech", "late"])
+
+    async def test_all_settles_silent_wires_and_collects_in_wire_order(self):
+        self.write("silence.py", "def process(v): return None")
+        self.write("join.py", "def process(v): return v.with_text('/'.join(x.text for x in v.inputs))")
+        result = await self.run_graph("""slow = node('wait.py', said)
+quiet = node('silence.py', said)
+joined = node('join.py', slow, quiet, said, when='all')
+process = graph(joined)""")
+        self.assertEqual(result.values[0].text, "late/speech")
+        self.assertEqual([v.origin for v in result.values[0].history()], ["joined", "slow", "said"])
+
+    async def test_simultaneous_and_queued_arrivals_behave_differently(self):
+        self.write("split.py", "def process(v): return v.with_text('late'), v.with_text('early')")
+        self.write("pause.py", "import asyncio\nasync def process(v):\n    if v.text=='late': await asyncio.sleep(.04)\n    return v")
+        result = await self.run_graph("""split = node('split.py', said)
+parallel = node('pause.py', split)
+queued = node('pause.py', split, when='serial')
+process = graph(parallel, queued)""")
+        self.assertEqual([v.text for v in result.values], ["early", "late", "late", "early"])
+
+    async def test_many_ports_mask_unmatched_outputs_and_preserve_metadata(self):
+        self.write("tag.py", "def process(v): return v.with_data(count=7).to('green','blue')")
+        result = await self.run_graph("""tagged = node('tag.py', said)
+left = node('identity.py', tagged['green'])
+right = node('identity.py', tagged['blue'])
+hidden = node('missing.py', tagged['red'])
+process = graph(left, right, hidden)""")
+        self.assertEqual([v.origin for v in result.values], ["left", "right"])
+        self.assertEqual([v.data["count"] for v in result.values], [7, 7])
+
+    async def test_nested_graph_reused_in_one_interpreter_with_distinct_values(self):
+        self.write("detail.py", "import os\ndef process(v): return v.with_data(pid=os.getpid()).map(str.upper)")
+        self.graph("accent = node('detail.py', said)\nprocess = graph(accent)", "nested.post.py")
+        result = await self.run_graph("""slow = node('wait.py', said)
+a = node('nested.post.py', said)
+b = node('nested.post.py', slow)
+deliver = paste(a)
+process = graph(deliver, b)""")
+        import os
+        self.assertEqual([v.text for v in result.values], ["SPEECH", "LATE"])
+        self.assertEqual({v.data["pid"] for v in result.values}, {os.getpid()})
+        self.assertEqual(result.delivery, "SPEECH")
+        self.assertIn("a/accent", [e["name"] for e in result.events])
+        self.assertIn("b/accent", [e["name"] for e in result.events])
+        self.assertIn("b/accent", [v.origin for v in result.values[1].history()])
+
+    async def test_double_paste_rejected_and_no_effect_on_terminal(self):
+        with self.assertRaises(ExceptionGroup):
+            await self.run_graph("a = paste(said)\nb = paste(said)\nprocess = graph(a, b)")
+        path = self.graph("a = paste(said)\nprocess = graph(a)", "runner.py")
+        out = subprocess.run([sys.executable, "-BP", path], input="test", text=True, capture_output=True, timeout=5)
+        self.assertEqual((out.returncode, out.stdout), (0, "test\n"), out.stderr)
+
+    async def test_cycle_across_files_and_directory_escape_fail(self):
+        for other in ("test.post.py", "../outside.py"):
+            with self.assertRaises(ExceptionGroup):
+                await self.engine.evaluate(self.graph(f"out = node('{other}', said)\nprocess = graph(out)"), Value("x"))

@@ -24,7 +24,9 @@ def _adapter(path, identity):
         source = source_files.read(path, expected=identity)
         info = source_files.model_info(source)
         if info:
-            prompt = path.with_suffix('.md').name if source_files.paired_prompt(source) else 'system-prompt.md'
+            from ...post.files import references
+            prompt = next((ref.path for ref in references(source) if ref.kind in ('local', 'prompt')),
+                          path.with_suffix('.md').name)
             return info, prompt
     return None, None
 
@@ -36,6 +38,8 @@ def adapter(path, identity):
 
 def describe(stage, identity):
     name = label(stage)
+    if stage.suffix == ".post.py":
+        return dict(name=name, kind="graph" if stage.graph else "function", providers=stage.providers)
     if isinstance(stage, Luna):
         return dict(name=name, kind='luna', provider='openai', model='gpt-6-luna')
     if not isinstance(stage, Path):

@@ -21,6 +21,8 @@ def legacy_stages(target: Path) -> tuple[Path, ...]:
     if target.is_dir():
         files = sorted(p for p in target.iterdir() if not p.name.startswith('.'))
         stages = tuple(p for p in files if executable(p))
+        if any(p.name.endswith(".post.py") for p in stages):
+            raise ValueError("Select the graph directly instead of running its directory.")
         if any(p.suffix == '.action' and not executable(p) for p in files):
             raise ValueError('action stage must be executable')
     elif executable(target):
@@ -89,6 +91,11 @@ class Transform:
 def preset_stages(target: Path) -> tuple[Path | Transform | Luna, ...]:
     from . import chain
 
+    if target.name.endswith(".post.py") and target.is_file():
+        from ...post.files import program
+        if chain.has_manifest(target):
+            raise ValueError("A Python post-processor cannot also have a step manifest.")
+        return (program(target.parent, target),)
     if chain.has_manifest(target):
         return chain.resolve(target)
     if target.is_symlink() and chain.has_manifest(target.resolve()):

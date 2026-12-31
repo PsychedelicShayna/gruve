@@ -4,6 +4,7 @@ A failing or empty text stage falls back to the raw transcript. A terminal
 action owns delivery instead; its pipeline never falls back to pasting.
 """
 from dataclasses import dataclass, field
+from functools import lru_cache
 import hashlib
 import stat
 from time import monotonic
@@ -31,6 +32,19 @@ def stamp(path):
         return None
 
 
+@lru_cache(maxsize=256)
+def _shared_prompts(stage, ident):
+    # Keep only literal dependency paths in the cache. Never load a program to inspect it.
+    if not ident or stage.suffix != '.py' or not isinstance(ident[0], int) or ident[3] > 16 * 1024:
+        return ()
+    from ..post.files import references
+    try:
+        text = source_files.read(stage, expected=ident)
+        return tuple(stage.parent / r.path for r in references(text) if r.kind == 'prompt' and '\0' not in r.path)
+    except (OSError, ValueError, RecursionError):
+        return ()
+
+
 def stage_identity(stage):
     if not isinstance(stage, Path):
         return None
@@ -38,7 +52,9 @@ def stage_identity(stage):
     # own same-stem file. Track both, including for legacy aliases.
     prompt = stage.with_name('system-prompt.md')
     alternate = stage.with_suffix('.md')
-    return stamp(stage), stamp(prompt), stamp(alternate) if alternate != prompt else None
+    ident = stamp(stage)
+    return (ident, stamp(prompt), stamp(alternate) if alternate != prompt else None,
+            tuple(map(stamp, _shared_prompts(stage, ident))))
 
 
 @dataclass(frozen=True)
@@ -129,6 +145,7 @@ class Execution:
         self.ready = self.delivering = self.locked = False
         self.trace = []
         self.raw_fallback = False
+        self.retained = None
 
     def start_live(self):
         self.live_started = True
@@ -137,6 +154,8 @@ class Execution:
     def reason(self, candidate):
         if self.delivering:
             return 'Delivery has already started.'
+        if self.retained is not None:
+            return 'This post-processor finished without a paste.'
         if self.locked:
             return 'This listener has already processed speech.'
         if self.plan.action != candidate.action:
@@ -155,7 +174,7 @@ class Execution:
 
     def result(self):
         return dict(started_preset=self.original.preset, preset=self.plan.preset,
-                    delivery=self.plan.delivery_name,
+                    delivery=None if self.retained is not None else self.plan.delivery_name,
                     editing=self.plan.luna.mode if self.plan.luna else 'off',
                     plan_revision=self.plan.plan_revision, step_info=self.plan.step_info,
                     trace=list(self.trace), raw_fallback=self.raw_fallback)
@@ -207,6 +226,23 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
                 execution.record(stage, began, 'skipped' if edited is None else 'ok')
             continue
         await publish(pipeline=f'processing {stage.name}')
+        if stage.suffix == ".post.py":
+            from ..post.worker import execute, output
+            try:
+                reply = await execute(stage, processed)
+            except Exception:
+                # A graph owns its effects. An error must never turn its input into a paste.
+                execution.record(stage, began, 'failed')
+                execution.retained = ("Processing failed", text)
+                execution.ready = True
+                return "Post-processor failed. No paste was requested from GRUVE."
+            execution.record(stage, began, 'ok')
+            processed = output(reply)
+            if not reply["delivery"]:
+                execution.retained = ("Processed" if processed is not None else "No text output", processed or "")
+                execution.ready = True
+                return None
+            continue
         try:
             output = await run_stage(stage, processed, expected)
         except Exception as exc:

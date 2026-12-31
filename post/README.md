@@ -1,0 +1,87 @@
+# Python post-processors
+
+Open **Studio** in the native GRUVE menu. **Edit** beside the selected post-processor opens the same workspace. **Post-processor** is the quick picker for dictation.
+
+## Make a post-processor from scratch
+
+1. In **Studio**, choose **+ New post-processor** or press Ctrl+Shift+N. Name it `Journal`, pick **Tidy spaces** and choose **Create and edit**. The two filenames in the preview are the files GRUVE writes. Nothing gets selected for dictation yet.
+2. In **Split**, select the middle node. Its **Journal.py** tab contains the function. Replace its return line with `return value.with_text("Entry · " + value.text.title())`. Enter `violet notebook` as the test input. Press Ctrl+Enter and copy the result, `Entry · Violet Notebook`.
+3. Open the **Journal.post.py** tab to see the wiring. Right-click the wire into **Paste in order** and choose **Insert on wire** to add another function. A new file is created immediately. The wiring and subsequent code edits stay in the draft until saved.
+4. Press Ctrl+S to save the entry and its edited dependencies. **Apply** selects the saved entry for dictation. If an active post-processor already uses a file you edited, saving affects its future runs too. The menu shows the current and next selections separately when they differ.
+
+If you change post-processors while recording, **Apply now** switches this take and later ones while the affected steps can still change. **Start with next recording** leaves this take alone. If a step that would change has already started, GRUVE says why the current take must keep it and offers **Apply to next recording**. The picker shows both names. Type `post.py` in its search box to find Python entries.
+
+**Run** uses the open entry and the edited Python and prompt files linked through GRUVE. A script that opens files itself reads the disk. For a same-name Markdown file opened directly with `Path(__file__).with_suffix(".md")`, Studio asks you to save the prompt before running. To test just one function, right-click its node and choose **Run just this file**. The test status names the file that ran.
+
+While **Test** is open, the bottom of each node shows a short preview of its output. `1/3` means the first of three results. Select the node to read the full text, or hover over it for the count and elapsed time. **{ }** shows additional fields. Closing **Test** hides the previews. Changing the input clears the result.
+
+For a multi-output example, choose **Examples → Inbox** and press **Run**. Select a wire to see the value that travelled along it. **Make a copy** creates a graph and its functions folder. Change the dates node from **One at a time** to **First only** to drop the second calendar entry. **Reading card** demonstrates a join and one held paste. Both examples work offline.
+
+For a past take, open **History**, choose the original words or saved result, optionally highlight a passage, then open **Post-processor…**. Pick a saved processor and press **Run**. Inspect **Changes** or **Copy output**. Replays leave the saved take, active selection and delivery queue alone. If processing failed and history was enabled, choose **Original** and try a different post-processor. Studio can also load a take into **Test** to try a draft.
+
+Run only scripts you trust. A test holds GRUVE's own paste request. Python runs with your permissions and can contact providers, incur charges, modify files or operate other programs itself.
+
+## What the canvas edits
+
+A graph is an ordinary Python file. The connections live in its function calls. Only visual placement is stored separately. Drag nodes to arrange them, drag an output dot to an input to connect them, or drop the wire on blank space to start a new branch. **+ Node** can insert a function ahead of a single Paste destination. Select a wire to name its port, change input order or disconnect it.
+
+```python
+#!/usr/bin/env python3
+from gruve.post import graph, node, paste, run, source
+
+said = source()
+formatted = node("format_note.py", said)
+deliver = paste(formatted)
+process = graph(deliver)
+
+if __name__ == "__main__":
+    run(process)
+```
+
+Save the following function beside it as `format_note.py`.
+
+```python
+from gruve.post import Value
+
+
+def process(value: Value) -> Value:
+    return value.map(str.strip).with_data(kind="note")
+```
+
+For the drawable part, keep the import, one assignment per binding, the final `process = graph(...)` and the main guard. The editor parses that form without importing user code. Use any Python in a function file. It can also have an `async def process(value)`. Existing `transform(text)` functions can receive plain text. Another graph can be a node using the same relative-path syntax.
+
+- A function can return a Value, several Values as a tuple, or None to send nothing. `Value(None)` sends an arrival without text. Empty text is distinct from both.
+- `value.data` holds immutable JSON-like fields. `value.inputs` holds the immediate inputs. Walk `value.history()` for earlier results. Use `value.to("note")` and `item["note"]` to send and receive a named output. An unqualified wire gets every arrival.
+- **Return** chooses what the graph returns. Only those nodes and their dependencies run. Returning text alone keeps it available without pasting. A reachable `paste(...)` requests one ordered delivery. Multiple paste requests fail the take. A graph failure never causes GRUVE to paste the unprocessed transcript.
+
+| Input rule | Python | What runs |
+| --- | --- | --- |
+| Each arrival | `each` | A separate call per value. Calls can overlap. |
+| One at a time | `serial` | Calls in arrival order, waiting for each one to finish. |
+| First only | `first` | One call on the first value. Shared work continues for other consumers. |
+| Join all | `all` | Wait for every connected input to finish. Run once with the values in wire order in `.inputs`. No values means no call. |
+
+Each take runs in one Python worker. Synchronous calls use threads. Cancelling their results cannot undo an external action or forcibly stop an already-running Python thread. Module globals are shared between calls to the same file in that worker.
+
+## Files, prompts and models
+
+**Files** shows the real presets folder. Double-click a folder to expand it. A top-level executable `.post.py` is a selectable post-processor. New functions and prompts are support files. **+ File** creates them individually. A single click on a linked file keeps the graph open. Use **Open file** in its context menu or press Enter to work on it separately. Select a node for its code, a wire for the corresponding assignment or **Enter graph** for a nested graph. Drag the divider to resize either pane.
+
+Older selections can refer to a folder. For a single executable, Studio shows the exact file and the path taken by dictation. **Make graph** creates a new entry linked to the existing function. **Edit recording steps** opens the sequence for an older selection. Empty folders and folders of support files stay out of the picker.
+
+**Move to Trash** hands one file or empty folder to your desktop. Restore it in the file manager. The editor protects active selections and recognized links. It cannot infer every use by arbitrary Python.
+
+A path such as `prompt("../shared.md")` is relative to the file containing that call. Moving a file through Studio updates recognized literal GRUVE references. Check calculated paths and custom file access yourself. **Show uses** lists direct links. Studio refreshes unedited files when you select their nodes. If another program edits a file that has a draft, right-click the file and choose **Duplicate** to keep your version before reloading.
+
+Double-click a literal `Model(...)` in Source or choose **Model…**. **Update draft** changes only that call. The form suggests providers for `ask` or `score` when the file uses one of them. Model names remain editable. **Reference** has snippets and opens the installed definitions.
+
+- **Rewrite text** uses `ask` with OpenAI or Anthropic.
+- **Decision score** uses `score` with OpenAI or OpenRouter. It keeps the original text and attaches a probability to `value.data["question"]`. Inspect it with **{ }**. Your Python chooses how to act on the score.
+
+Both use GRUVE’s saved provider keys and can incur charges.
+
+Try a top-level file from the repository root or with the installed command. The trace includes the test text and intermediate values.
+
+```sh
+printf '%s' 'Return the book tomorrow. I liked it.' | gruve post post/examples/inbox.post.py --trace
+```

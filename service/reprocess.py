@@ -55,6 +55,10 @@ async def process(home, plan, text):
         if inspect(home, plan.name) != plan:
             raise ValueError("The post-processor changed. Reload it before running.")
         for step, expected in zip(plan.steps, plan.identities):
+            if step.suffix == ".post.py":
+                from ..post.worker import execute, output
+                value = output(await execute(step, text))
+                return value, monotonic() - started
             if step.suffix == '.action':
                 raise ValueError("History cannot run a delivery command.")
             if isinstance(step, Luna):

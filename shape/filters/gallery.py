@@ -54,8 +54,13 @@ def _entries(path, candidates=None):
             try:
                 entry['model'], prompt_name = inspection.adapter(item, chain._identity(item))
                 if entry['model']:
-                    expected = item.with_name(prompt_name)
-                    entry['prompt'] = expected.name
+                    expected = item.parent / prompt_name
+                    if not expected.resolve().is_relative_to(path.parent.resolve()):
+                        raise ValueError('The prompt is outside this library')
+                    if expected.parent == item.parent:
+                        entry['prompt'] = expected.name
+                    else:
+                        entry['prompt_reference'] = prompt_name
                     if expected.is_symlink() or not expected.is_file() or executable(expected):
                         entry['problem'] = f'Missing or invalid prompt · {expected.name}'
             except (OSError, ValueError, RecursionError):
@@ -241,7 +246,8 @@ class Library(_Index):
                    stages=row['stages'], files=[_link(n, [p], source_files.python_script(p))
                                                 for n, p in local.items()],
                    presets=[_link(n, self.resolver.compiled[self.paths[n]][0], r['kind'] == 'python')
-                            for n, r in self.rows.items() if n != name and not r['error'] and r['editing'] == 'off'])
+                            for n, r in self.rows.items() if n != name and not r['error'] and r['editing'] == 'off'
+                            and not n.endswith(".post.py")])
         return {**row, **doc, 'entries': row['files'], 'stamp': row['revision'],
                 'references': {k: r['revision'] for k, r in self.rows.items() if k != name}}
 

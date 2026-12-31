@@ -311,7 +311,7 @@ class ChoiceTests(LauncherCase):
         page = self.chooser()
         self.assertFalse(page.method.isVisible() or page.method.isEnabled())
         self.assertEqual(page.picker.entry().end, "Ctrl + Shift + V")
-        self.assertIn("Then Ctrl + Shift + V", page.picker.currentItem().text())
+        self.assertIn("Delivery · Ctrl + Shift + V", page.picker.currentItem().text())
         page.process.click()
         self.assertTrue(page.method.isVisible() and page.method.isEnabled())
         page.method.setCurrentIndex(page.method.findData("type"))
@@ -471,6 +471,25 @@ class SlowTests(LauncherCase):
 
 
 class TimelineOwnerTests(LauncherCase):
+    def test_apply_explains_graph_delivery_instead_of_repeating_the_filename(self):
+        from ...post.studio import make_processor
+        name = make_processor(self.home, "Journal").path.name
+        self.recorder.record()
+        page = self.chooser(name)
+        row = page.picker.entry()
+        self.assertEqual(row.spoken().count(name), 1)
+        self.assertIn("Delivery · Paste if requested", row.spoken())
+        self.assertIn("Python graph", row.spoken())
+        page.apply_named(name)
+        sheet = self.shell.current
+        self.assertIsInstance(sheet, ApplyPage)
+        self.assertEqual(sheet.title, "Apply post-processor")
+        self.assertIn("paste", sheet.steps.text())
+        self.assertNotIn(name, sheet.steps.text())
+        sheet.decision.next_only.click()
+        self.assertEqual(self.recorder.take.plan.preset, "cleanup-luna")
+        self.assertEqual(self.home.preset(), name)
+
     def test_apply_named_lands_at_once_when_nothing_needs_a_decision(self):
         page = self.chooser()
         page.edit_named("cleanup-haiku")
@@ -545,26 +564,32 @@ class RealTimelineTests(LauncherCase):
         self.recorder.record()
         page = self.chooser("cleanup-haiku")
         page.edit.click()
-        timeline = self.shell.current
-        timeline.apply.click()
+        studio = self.shell.current
+        self.assertEqual(studio.doc.owner, "cleanup-haiku")
+        self.assertEqual(studio.doc.path, self.home.presets/"cleanup-haiku"/"10-cleanup.py")
+        studio.apply_button.click()
+        for _ in range(100):
+            if self.shell.current is not studio:
+                break
+            QTest.qWait(15)
         self.assertIsInstance(self.shell.current, ApplyPage)
         self.assertEqual(self.home.preset(), "cleanup-luna")
         QTest.keyClick(self.shell.current.decision.use, ENTER)
-        self.assertIs(self.shell.current, timeline)
+        self.assertIs(self.shell.current, studio)
         self.assertEqual(self.recorder.take.plan.preset, "cleanup-haiku")
-        self.assertFalse(timeline.apply.isVisible())
+        self.assertFalse(studio.apply_button.isEnabled())
         self.shell.back()
         self.assertIs(self.shell.current, page)
         self.assertEqual(self.marks(page, "cleanup-haiku"), ["In use"])
 
     def test_the_rows_follow_a_method_chosen_in_its_deliver_step(self):
         page = self.chooser("cleanup-haiku")
-        page.edit.click()
+        page.edit_named("cleanup-haiku")
         self.shell.current.set_delivery("type")
         self.shell.back()
         self.assertEqual(self.home.input_method(), "type")
         self.assertEqual(page.picker.entry().end, "Type the text")
-        self.assertIn("then Type the text", page.strip.next.accessibleName())
+        self.assertIn("Type the text", page.strip.next.accessibleName())
         self.assertFalse(self.recorder.applied)
 
 

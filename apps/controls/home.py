@@ -17,7 +17,7 @@ from ...core.engines import PROVIDERS, RECOGNITION
 from ...hear.envelope import checked
 
 
-Pipelines, StudioHome = later("pipelines", "Pipelines"), later("launcher_studio", "StudioHome")
+Pipelines, Studio = later("pipelines", "Pipelines"), later("graph_studio", "Studio")
 
 
 class Row(Button):
@@ -76,11 +76,11 @@ class Menu(Page):
         self.body.addLayout(self.links)
         self.current_id = None
         self.aux_busy = False
-        self.more = Button("Edit   ›", self.edit, name="Edit pipeline")
-        self.nav(11, "Pipeline", Pipelines, "switch apply processing off cleanup action delivery paste raw words",
+        self.more = Button("Edit   ›", self.edit, name="Edit post-processor")
+        self.nav(11, "Post-processor", Pipelines, "pipeline switch apply processing off cleanup action delivery paste raw words",
                  MINT, extra=self.more)
-        self.nav("studio", "Studio", StudioHome, "edit create new pipelines scripts python prompts filters steps "
-                 "timeline gallery library rename duplicate trash")
+        self.nav("studio", "Studio", Studio, "edit create new pipelines scripts python prompts filters steps "
+                 "graph nodes wires timeline gallery library rename duplicate files reference")
         for name, glyph, hints in (
             ("Provider", 0, "speech dictation " + " ".join(PROVIDERS.values())),
             ("Mode", 7, "segmented streaming after stop pause recording timing microphone detector volume VAD"),
@@ -127,21 +127,19 @@ class Menu(Page):
             self.links.addWidget(row)
 
     def edit(self):
-        self.shell.open(Pipelines)
-        if self.shell.current is not self and self.home.preset():
-            self.shell.current.editor()
+        self.shell.open(Studio, self.home.preset())
 
     def settings(self):
         self.rows["Words on screen"].update_value("On" if (self.home.root / "show-words").exists() else "Off")
-        self.names = self.home.preset_names()
-        self.rows["Studio"].update_value(f"{len(self.names)} pipelines and scripts")
+        self.names = self.home.processor_names()
+        self.rows["Studio"].update_value("Graphs, files and tests")
         self.pipelines(self.session.data)
         self.latest(self.session.entries)
 
     def pipelines(self, data):
         """Name the recording in front and the next one separately. They can differ after a switch."""
         take, name = recording(data), pipeline_name(self.home.preset())
-        self.rows["Pipeline"].update_value(name)
+        self.rows["Post-processor"].update_value(name)
         self.now.setVisible(bool(take))
         if take:
             self.now.setText(f"{heading(take)}: {single(pipeline_name(take.get('preset')), 22)}")
@@ -210,7 +208,7 @@ class Menu(Page):
         for row in self.rows.values():
             terms = row.terms + " " + row.value.text().casefold()
             row.setVisible(all(word in terms for word in query))
-        self.more.setVisible(not self.rows["Pipeline"].isHidden())
+        self.more.setVisible(not self.rows["Post-processor"].isHidden())
         self.find_pipelines(query)
         self.empty.setVisible(not self.matches())
 

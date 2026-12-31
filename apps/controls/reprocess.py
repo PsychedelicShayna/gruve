@@ -16,6 +16,9 @@ def disclosure(plan):
     providers = {"anthropic": "Anthropic", "openai": "OpenAI", "xai": "xAI"}
     steps, warnings = [], []
     for step in plan.info:
+        if step["kind"] in ("graph", "function"):
+            steps.append("  ·  ".join([step["name"], *step.get("providers", ())]))
+            continue
         if step["kind"] in ("provider", "luna"):
             name = providers.get(step["provider"], step["provider"])
             steps.append(f"{name} · {step['model']}")
@@ -24,7 +27,7 @@ def disclosure(plan):
     kinds = {item["kind"] for item in plan.info}
     if kinds & {"provider", "luna"}:
         warnings.append("Run sends text to the listed providers. Usage may be billed.")
-    if "custom" in kinds:
+    if kinds & {"custom", "graph", "function"}:
         warnings.append("Custom scripts run with your permissions. They can send data or act on your desktop.")
     if "luna" in kinds:
         warnings.append("Luna sees only this text.")
@@ -130,7 +133,7 @@ class Reprocess(Page):
             self.processors.setEnabled(bool(names))
             self.review()
 
-        self.run(lambda: (home.preset_names(), home.preset()), populate,
+        self.run(lambda: (home.processor_names(), home.preset()), populate,
                  failed=self.description.setText, button=self.reload)
 
     def review(self, *_):
@@ -185,6 +188,9 @@ class Reprocess(Page):
                 self.message("Cancelled", GOLD)
                 return
             self.output, seconds = answer
+            if self.output is None:
+                self.message(f"No text output  ·  {seconds:.2f} s", MINT)
+                return
             self.result.setPlainText(self.output)
             self.copy_output.setEnabled(True)
             self.diff.setEnabled(max(len(text), len(self.output)) <= 24000)

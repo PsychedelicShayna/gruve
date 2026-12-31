@@ -55,7 +55,8 @@ class TimelineTests(unittest.TestCase):
         self.picker = shell.current
         shell.show()
         self.addCleanup(self.close)
-        self.picker.editor()
+        # Compatibility view for step lists, also offered under Studio's document actions.
+        self.picker.edit_named("my-test")
         self.timeline = shell.current
         self.assertIsInstance(self.timeline, Timeline)
         self.assertEqual(self.timeline.chart.key, 0)
