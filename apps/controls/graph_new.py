@@ -10,7 +10,10 @@ from PySide6.QtWidgets import (
 )
 
 from ...post import migrate, studio
+from ...nodes import store
+from ...nodes.spec import NodeProblem
 from ...post import files as post_files
+from ...shape.filters import stages
 from .graph_code import file_icon
 from .theme import (
     INK, MUTED, RED, VIOLET, Button, Elided, box, caption, font, glyph_icon, label, line, rule,
@@ -18,6 +21,7 @@ from .theme import (
 
 # Key: title, source for the first function, what it does, and the files beside the graph.
 STARTS = {
+    "visual": ("Nodes and wires", None, "Drag nodes, connect them, set them in a sidebar. No code.", ()),
     "blank": ("Blank function", "from gruve.post import Transcript\n\n\ndef process(said: Transcript) -> Transcript:\n    return said\n",
               "Passes text through until you edit it.", ("edit.py",)),
     "tidy": ("Tidy spaces", studio.STARTER, "Collapses repeated spaces and line breaks.", ("edit.py",)),
@@ -28,7 +32,7 @@ STARTS = {
     "race": ("First usable reply · Luna or Haiku", None, "Two model calls race. Both may be billed.",
              ("luna.py", "haiku.py", "clean.md")),
 }
-NAMES = {"blank": "untitled", "tidy": "tidy-words", "model": "rewrite-text", "score": "decision-score",
+NAMES = {"visual": "untitled", "blank": "untitled", "tidy": "tidy-words", "model": "rewrite-text", "score": "decision-score",
          "race": "first-clean-reply"}
 # A dialog belongs to the window, not to the page. The page is a scroll area, and the theme makes every
 # child of a scroll area's child transparent, which took the fill from a dialog's own buttons.
@@ -222,7 +226,7 @@ class Create(QWidget):
 
     def begin(self):
         self.fallback.setChecked(False)
-        self.options["blank"].radio.setChecked(True)
+        self.options["visual"].radio.setChecked(True)
         self.suggest_name()
         self.preview()
         self.name.setFocus()
@@ -266,7 +270,8 @@ class Create(QWidget):
             while row.layout() and row.layout().count():
                 if widget := row.layout().takeAt(0).widget():
                     widget.deleteLater()
-        rows = [(None, f"presets/{name or '…'}/", "folder"), (page.root / post_files.ENTRY, post_files.ENTRY, "graph")]
+        graph = stages.DRAWING if start == "visual" else post_files.ENTRY
+        rows = [(None, f"presets/{name or '…'}/", "folder"), (page.root / graph, graph, "graph")]
         rows += [(page.root / item, item, role) for item, role in self.contents()]
         for path, title, role in rows:
             picture = label("")
@@ -301,6 +306,11 @@ class Create(QWidget):
         fallback = self.delay.value() if self.fallback.isChecked() else None
 
         def make():
+            if start == "visual":
+                try:
+                    return store.create(page.root, name).path
+                except NodeProblem as error:
+                    raise ValueError(str(error)) from None
             if start.startswith("example:"):
                 return studio.example_copy(home, name, start.partition(":")[2])
             return studio.make_processor(home, name, source=STARTS[start][1], race=start == "race",

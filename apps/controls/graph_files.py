@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...post.files import is_graph
+from ...shape.filters.stages import DRAWING
 from .graph_canvas import MIME
 from .graph_code import file_icon
 from .theme import GLYPHS, GOLD, MINT, MUTED, VIOLET, Button, Segmented, box, font, glyph_icon, label
@@ -38,14 +39,14 @@ WIDTH, NARROW = 300, 264
 def role_of(path, folder=False, processor=False):
     if folder:
         return "processor" if processor else "folder"
-    if is_graph(path):
+    if is_graph(path) or path.name == DRAWING:
         return "graph"
     return {".py": "function", ".md": "prompt", ".txt": "prompt", ".action": "action"}.get(path.suffix, "file")
 
 
 def rank(path, folder):
     """Inside a folder: the graph, its nodes, its prompts, everything else, then sub-folders."""
-    order = 4 if folder else 0 if is_graph(path) else {".py": 1, ".md": 2, ".txt": 2}.get(path.suffix, 3)
+    order = 4 if folder else 0 if is_graph(path) or path.name == DRAWING else {".py": 1, ".md": 2, ".txt": 2}.get(path.suffix, 3)
     return order, path.name.casefold()
 
 
@@ -198,7 +199,7 @@ class Sidebar(QFrame):
         self.setStyleSheet(STYLE)
         self.setMinimumWidth(NARROW)
         layout = box(self, vertical=True, gap=8, margin=10)
-        self.tabs = Segmented([("files", GLYPHS["folder"] + "  Files"), ("docs", GLYPHS["book"] + "  Docs"),
+        self.tabs = Segmented([("files", GLYPHS["folder"] + "  Files"), ("nodes", "Nodes"), ("docs", GLYPHS["book"] + "  Docs"),
                                ("chat", GLYPHS["chat"] + "  Chat")], "Left column")
         self.tabs.setFixedHeight(CONTROL)
         self.tabs.chosen.connect(self.tab)
@@ -209,6 +210,8 @@ class Sidebar(QFrame):
         self.pages = {"files": folder, "docs": reference, "chat": chat}
         for widget in self.pages.values():
             self.stack.addWidget(widget)
+        self.titles = {key: button.text() for key, button in self.tabs.buttons.items()}
+        self.tabs.buttons["nodes"].hide()  # Only a graph made of nodes has a use for it.
         column = box(folder, vertical=True, gap=8)
         # Creating belongs to Files. Chat creates by conversation, and Docs creates nothing.
         self.create = Button(GLYPHS["add"] + "  Post-processor", lambda: self.action.emit("new", None),
@@ -273,6 +276,23 @@ class Sidebar(QFrame):
     def current(self):
         return self.tabs.key
 
+    def add_nodes(self, palette):
+        self.pages["nodes"] = palette
+        self.stack.addWidget(palette)
+
+    def show_nodes(self, shown):
+        """The Nodes tab comes and goes with a graph made of nodes."""
+        button = self.tabs.buttons["nodes"]
+        for key, other in self.tabs.buttons.items():  # Four words fit, and four words with pictures do not.
+            other.setText(self.titles[key].split()[-1] if shown else self.titles[key])
+        if shown and button.isHidden():
+            button.show()
+            self.tab("nodes")
+        elif not shown and not button.isHidden():
+            button.hide()
+            if self.current() == "nodes":
+                self.tab("files")
+
     def find(self):
         self.tab("files")
         self.search.setFocus()
@@ -326,6 +346,8 @@ class Sidebar(QFrame):
                 paths.setdefault(part, None)
         folders = {p for p, e in paths.items() if (e.folder if e else p not in drafts)}
         processors = {p.parent for p in paths if is_graph(p)}
+        drawn = {p.parent for p in paths if p.name == DRAWING}
+        paths = {p: e for p, e in paths.items() if not (is_graph(p) and p.parent in drawn)}  # Made from the drawing.
         unsaved = {part for path in drafts for part in (path, *path.parents)}
         opened = next((part for part in (current, *current.parents) if part.parent == root), None) \
             if current and current.is_relative_to(root) and current != root else None

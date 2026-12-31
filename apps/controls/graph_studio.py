@@ -34,6 +34,8 @@ from .graph_new import Create
 from .graph_reference import Reference
 from .graph_run import Bench
 from .launcher_apply import Owner
+from .visual_studio import KEYS as DRAWN_KEYS
+from .visual_studio import Drawn
 from .theme import GLYPHS, GOLD, INK, MINT, MUTED, VIOLET, Button, Elided, Segmented, box, font, label, line
 
 MODES = (("graph", "Graph"), ("both", "Both"), ("code", "Code"))
@@ -119,7 +121,7 @@ class Split(QSplitter):
         return Handle(self.orientation(), self)
 
 
-class Studio(Actions, Owner):
+class Studio(Drawn, Actions, Owner):
     title = "Studio / Post-processors"
     width_hint = 1570
     height_hint = 986
@@ -284,13 +286,15 @@ class Studio(Actions, Owner):
         self.watch.fileChanged.connect(lambda _: self.settle.start())
         tree, canvas = self.sidebar.tree, self.canvas
         for key, callback, scope in (
-                ("Ctrl+S", self.save, self), ("Ctrl+Return", self.enter, self), ("F5", self.test_file, self),
+                ("Ctrl+S", self.either("save", self.save), self), ("Ctrl+Return", self.either("run", self.enter), self),
+                ("F5", self.either("run", self.test_file), self),
                 # Ctrl+N is Vim completion in the editor. Keep it elsewhere.
                 ("Ctrl+Shift+N", self.new_processor, self), ("Ctrl+N", self.new_processor, self),
                 ("F12", self.definition, self),
                 ("Ctrl+Z", self.undo_edit, self.page), ("Ctrl+Shift+Z", lambda: self.undo_edit(True), self.page),
                 ("Alt+1", lambda: self.sidebar.tab("files"), self), ("Alt+2", lambda: self.sidebar.tab("docs"), self),
                 ("Alt+3", lambda: self.sidebar.tab("chat"), self),
+                ("Alt+4", lambda: self.drawing_open() and self.sidebar.tab("nodes"), self),
                 ("Ctrl+1", lambda: self.view.pick("graph"), self), ("Ctrl+2", lambda: self.view.pick("both"), self),
                 ("Ctrl+3", lambda: self.view.pick("code"), self),
                 ("Ctrl+D", lambda: self.tree_key("copy"), tree), ("F2", lambda: self.tree_key("rename"), tree),
@@ -440,6 +444,8 @@ class Studio(Actions, Owner):
     def keys(self):
         """The keys that do something right now, for what has the focus. A key that is refused is not named."""
         part, d = self.part(), self.doc
+        if self.drawing_open() and part not in ("chat", "tree"):
+            return DRAWN_KEYS
         editing = self.editing()
         runs = editing and self.bench.isVisible() and self.bench.go.isEnabled()
         save = ("Ctrl+S  Save",) if editing and self.unsaved and not d.readonly else ()
@@ -593,6 +599,8 @@ class Studio(Actions, Owner):
             if target is None or not os.path.lexists(target):
                 raise ValueError("Choose a post-processor on the left, or create one.")
             self.open_path(checked(self.root, target))
+            if self.drawing_open():
+                return
             if self.doc is None or self.folder_of(self.doc.path) not in (target, None) and self.doc.path != target:
                 raise ValueError("This folder has no Python or prompt file to edit here.")
         except (OSError, ValueError, RecursionError) as error:
@@ -661,6 +669,7 @@ class Studio(Actions, Owner):
         if doc.path not in self.docs and doc.graph:
             self.read_positions(doc)
         self.book.setCurrentWidget(self.desk)
+        self.sidebar.show_nodes(False)
         self.docs[doc.path] = doc
         self.doc = doc
         self.render()
@@ -873,6 +882,7 @@ class Studio(Actions, Owner):
 
     def status(self):
         d = self.doc
+        self.drawing_status()
         if not d or self.opening:
             return
         name = self.use_name()
@@ -1195,6 +1205,7 @@ class Studio(Actions, Owner):
             return False
         dirty = [self.display_name(doc) for doc in self.docs.values() if doc.dirty or doc.pending and doc.source or
                  (doc is self.source.doc and not doc.readonly and self.source.code.text() != doc.source)]
+        dirty += self.visual.unsaved() if self.visual is not None else []
         return not dirty or self.confirm("Discard unsaved edits?", "\n".join(dirty))
 
     def dispose(self):

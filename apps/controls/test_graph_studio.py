@@ -608,7 +608,10 @@ class Workspace(unittest.TestCase):
         sheet = p.creator
         self.assertTrue(p.creating())
         self.assertTrue(sheet.name.hasFocus())
-        self.assertEqual(sheet.start(), "blank")
+        self.assertEqual(sheet.start(), "visual")  # Dragging nodes comes first. Code is there for who wants it.
+        self.assertEqual(sheet.creates[:2], ["presets/untitled/", "main.graph.coco"])
+        sheet.options["blank"].radio.setChecked(True)
+        self.settle()
         self.assertEqual(sheet.creates[:2], ["presets/untitled/", self.entry])
         # Every start says what it makes at both sizes, and Chat is one link away, beside the buttons.
         self.assertTrue(all(option.detail.isVisible() for option in sheet.options.values()))
@@ -640,6 +643,30 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.home.preset(), "journal")
         self.assertEqual(p.use_button.text(), self.use)
         self.assertTrue(p.use_button.isEnabled())
+
+    def test_a_new_graph_of_nodes_opens_on_its_canvas_with_a_nodes_tab(self):
+        p = self.page
+        p.sidebar.create.click()
+        self.settle()
+        p.creator.name.setText("drawn")
+        QTest.keyClick(p.creator.name, Qt.Key_Return)
+        self.settle()
+        self.assertTrue(p.drawing_open())
+        self.assertEqual({path.name for path in (self.files / "drawn").iterdir() if path.suffix != ".json"}, {"main.graph.coco", "main.graph.py"})
+        self.assertEqual(p.sidebar.current(), "nodes")
+        self.assertFalse(p.sidebar.tabs.buttons["nodes"].isHidden())
+        self.assertIn("Space  Find a node", p.hint)
+        self.assertEqual(p.visual.graph.boxes, ())
+        self.assertEqual(self.home.preset(), "journal")  # Looking at a graph does not use it.
+        p.visual.add("paste")
+        self.assertTrue(p.visual.unsaved())
+        p.visual.save()
+        self.assertFalse(p.visual.unsaved())
+        p.open_path(self.files / "journal")  # Python opens as before, and the tab goes away with the canvas.
+        self.settle()
+        self.assertFalse(p.drawing_open())
+        self.assertTrue(p.sidebar.tabs.buttons["nodes"].isHidden())
+        self.assertEqual(p.sidebar.current(), "files")
 
     def test_clone_asks_only_for_a_name_and_copies_a_folder_or_a_loose_script(self):
         p = self.page
@@ -1517,7 +1544,8 @@ class Workspace(unittest.TestCase):
         for button in (column.create, column.node):
             self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()) + 12)
         self.assertEqual([button.text().split()[-1] for button in column.tabs.buttons.values()],
-                         ["Files", "Docs", "Chat"])
+                         ["Files", "Nodes", "Docs", "Chat"])
+        self.assertTrue(column.tabs.buttons["nodes"].isHidden())  # It comes with a graph made of nodes.
         # Mint is for the step that commits. Starting something new is a plain button.
         self.assertEqual(column.create.objectName(), "")
         self.assertEqual({p.bench.go.objectName(), p.chat.go.objectName()}, {"primary"})
@@ -1760,7 +1788,7 @@ class SmallWindow(Workspace):
         # The Creates box has no room here. One line above the buttons says the same.
         self.assertFalse(sheet.side.isVisible())
         self.assertTrue(sheet.brief.isVisible())
-        self.assertEqual(sheet.brief.text(), f"Creates untitled/ with {self.entry} and edit.py")
+        self.assertEqual(sheet.brief.text(), "Creates untitled/ with main.graph.coco")
 
 
 if __name__ == "__main__":
