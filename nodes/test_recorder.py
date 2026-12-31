@@ -1,4 +1,5 @@
 """A graph made with the nodes, as the recorder runs it: pinned, in its own process, then pasted."""
+import asyncio
 import json
 from pathlib import Path
 import subprocess
@@ -130,6 +131,21 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         states = {(event["name"], event["state"]) for event in problem.exception.events}
         self.assertTrue({("pasted", "done"), ("broken_1", "error")} <= states, states)
         self.assertEqual((await self.fail(self.pin(doc))).events, [])  # A recording keeps no trace.
+
+    async def test_a_node_that_is_given_up_does_not_hold_back_the_rest(self):
+        self.own("slow", "import time; time.sleep(20); return text")
+        doc = store.create(self.home.presets, "hurry")
+        graph, specs = doc.graph, doc.specs
+        for kind, values in (("slow", {}), ("time_limit", {"seconds": .05}), ("fallback", {}), ("paste", {})):
+            graph, name = graph.add(specs[kind], values=values)
+            graph = graph.connect(link if kind != "slow" else SAID, name, graph.sockets(name, specs)[0].key, specs)
+            if kind == "fallback":
+                graph = graph.connect(SAID, name, graph.sockets(name, specs)[1].key, specs)
+            link = Link(name, graph.outputs(name, specs)[0].key) if kind != "paste" else None
+        doc.graph = graph
+        store.save(doc)
+        async with asyncio.timeout(10):
+            self.assertEqual((await execute(self.pin(doc), "my words"))["delivery"], "my words")
 
     async def fail(self, plan):
         with self.assertRaises(Failed) as problem:

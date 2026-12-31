@@ -7,11 +7,13 @@ choice: `when` sends its value on or sends nothing.
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
+from contextlib import suppress
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from enum import Enum
 import inspect
 from pathlib import Path
+from threading import Thread
 from time import monotonic
 
 from . import types
@@ -193,7 +195,7 @@ async def execute(flow, given: dict, prefix="") -> dict:
         elif getattr(spec.run, "quick", False):
             made = spec.run(*args, **settings)
         else:
-            made = await asyncio.to_thread(spec.run, *args, **settings)
+            made = await beside(spec.run, *args, **settings)
         if not spec.outputs:
             return {}
         if len(spec.outputs) == 1:
@@ -233,6 +235,29 @@ async def execute(flow, given: dict, prefix="") -> dict:
         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
+async def beside(function, *args, **settings):
+    """Run a plain function in a thread. Nobody can stop it there, so when it is given up, nothing waits for it any more."""
+    loop, context = asyncio.get_running_loop(), copy_context()
+    answer = loop.create_future()
+
+    def settle(made, error):
+        if not answer.done():
+            answer.set_exception(error) if error else answer.set_result(made)
+
+    def work():
+        made = error = None
+        try:
+            made = context.run(function, *args, **settings)
+        except Exception as problem:
+            error = RuntimeError("StopIteration") if isinstance(problem, StopIteration) else problem  # No future takes that one.
+        except BaseException as problem:  # Such as exit() in a node that somebody wrote.
+            error = RuntimeError(type(problem).__name__)
+        with suppress(RuntimeError):  # The run is over.
+            loop.call_soon_threadsafe(settle, made, error)
+    Thread(target=work, daemon=True, name=getattr(function, "__name__", "node")).start()
+    return await answer
+
+
 def lacking(spec, args):
     """The first input that needs a value and is given None. The node then does not run, here as anywhere."""
     ports = [*spec.inputs, *[spec.several] * (len(args) - len(spec.inputs))] if spec.several else spec.inputs
@@ -270,7 +295,7 @@ async def apply(spec, args, index=0):
         for port, value in zip(spec.inputs, args):
             if value is not None and not types.holds(value, port.type):
                 raise NodeProblem(f"{spec.title}: {port.name} takes {port.type}, and received {types.name_of(value)}.")
-        made = await asyncio.to_thread(spec.run, *args)
+        made = await beside(spec.run, *args)
     return made[spec.outputs[0].name] if len(spec.outputs) == 1 and spec.flow is not None else made
 
 
