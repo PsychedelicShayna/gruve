@@ -63,6 +63,17 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         store.save(doc)
         return doc
 
+    def chain(self, name, *steps):
+        """These nodes one after the other, each reading the one before it."""
+        doc, link = store.create(self.home.presets, name), SAID
+        for step in steps:
+            kind, values = step if isinstance(step, tuple) else (step, None)
+            doc.graph, box = doc.graph.add(doc.specs[kind], values=values)
+            doc.graph = doc.graph.connect(link, box, doc.graph.sockets(box, doc.specs)[0].key, doc.specs)
+            link = Link(box, next((out.key for out in doc.graph.outputs(box, doc.specs)), ""))
+        store.save(doc)
+        return doc
+
     def pin(self, doc):
         return program(self.home.presets, doc.path.with_suffix(".py"))
 
@@ -135,15 +146,8 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_node_that_is_given_up_does_not_hold_back_the_rest(self):
         self.own("slow", "import time; time.sleep(20); return text")
-        doc = store.create(self.home.presets, "hurry")
-        graph, specs = doc.graph, doc.specs
-        for kind, values in (("slow", {}), ("time_limit", {"seconds": .05}), ("fallback", {}), ("paste", {})):
-            graph, name = graph.add(specs[kind], values=values)
-            graph = graph.connect(link if kind != "slow" else SAID, name, graph.sockets(name, specs)[0].key, specs)
-            if kind == "fallback":
-                graph = graph.connect(SAID, name, graph.sockets(name, specs)[1].key, specs)
-            link = Link(name, graph.outputs(name, specs)[0].key) if kind != "paste" else None
-        doc.graph = graph
+        doc = self.chain("hurry", "slow", ("time_limit", {"seconds": .05}), "fallback", "paste")
+        doc.graph = doc.graph.connect(SAID, doc.graph.boxes[2].name, "answer_2", doc.specs)
         store.save(doc)
         async with asyncio.timeout(10):
             self.assertEqual((await execute(self.pin(doc), "my words"))["delivery"], "my words")
@@ -225,6 +229,23 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         drawing.write_text(drawing.read_text() + "\n")
         with self.assertRaisesRegex(ValueError, "outer.coco was edited after it was compiled"):
             self.pin(doc)
+
+    async def test_a_node_that_changes_while_a_recording_starts_or_runs(self):
+        beta, now = self.nodes / "beta.py", self.root / "now"
+        change = f"from pathlib import Path\nif Path({str(now)!r}).exists(): Path({str(beta)!r}).write_text('def beta(text: str) -> str: return \"new\"')\n"
+        self.own("beta", "return text + ' old'")
+        alpha = "def alpha(text: str) -> str:\n"
+        (self.nodes / "alpha.py").write_text(alpha + "    " + change.replace("\n", "\n    ") + "return text\n")
+        doc = self.chain("late", "alpha", "split", ("for_each", {"node": "beta"}), "join_items", "paste")
+        plan = self.pin(doc)
+        now.touch()  # The first node changes the second one while the graph runs. The recording stays what it was.
+        self.assertEqual((await execute(plan, "said"))["delivery"], "said old")
+        now.unlink()
+        self.own("beta", "return text + ' old'")
+        (self.nodes / "alpha.py").write_text(change + alpha + "    return text\n")
+        plan = self.pin(doc)
+        now.touch()  # And here while it is read, after the check that nothing has changed.
+        self.assertEqual(str(await self.fail(plan)), "A node was changed while this was starting. Nothing was run.")
 
     def test_the_companies_are_known_without_running_the_graph(self):
         doc = self.graph((None,))

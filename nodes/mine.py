@@ -25,13 +25,20 @@ FAULTS = (NodeProblem, OSError, ValueError, SyntaxError, NameError, TypeError, A
 _folder: Path | None = None
 _loaded: dict[Path, tuple] = {}
 _opening: list[Path] = []
+_held = False
 
 
 def use(folder):
     """Say where the nodes are. The worker and the editor do this before they open a graph."""
-    global _folder
-    _folder = Path(folder)
+    global _folder, _held
+    _folder, _held = Path(folder), False
     _loaded.clear()
+
+
+def hold():
+    """Stay with the nodes that are loaded now. A recording runs what was checked, whatever happens to the files."""
+    global _held
+    _held = True
 
 
 def folder() -> Path:
@@ -67,6 +74,8 @@ def _stat(path):
 def find(name) -> Node:
     """The node with this name. Read again when its file, or a node inside it, has changed."""
     source, python = folder() / f"{name}.coco", folder() / f"{name}.py"
+    if _held and source in _loaded:
+        return _loaded[source][1]
     if source in _opening:
         raise NodeProblem(f"{name} contains itself: " + " → ".join(path.stem for path in (*_opening[_opening.index(source):], source)) + ".")
     stamp = _stamp(source, python)

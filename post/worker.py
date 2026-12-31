@@ -13,8 +13,8 @@ import traceback
 from ..core.files import prompt_drafts
 from ..core.process import run
 from .files import checked, program
-from .runtime import Runtime
-from .transcript import Transcript, plain
+from .runtime import Runtime, drawn
+from .transcript import NodeError, Transcript, plain
 
 
 class Failed(ValueError):
@@ -92,6 +92,11 @@ async def evaluate(root, entry, data, stream=None):
 
     token = prompt_drafts.set(prompts)
     try:
+        if data["revision"] and drawn(engine.load(entry)):
+            # Every node is in memory now. What was read must be what was recorded, also when a file changed just then.
+            if program(root, entry).revision != data["revision"]:
+                raise NodeError("A node was changed while this was starting. Nothing was run.")
+            sys.modules["gruve.nodes.mine"].hold()
         outcome = await engine.evaluate(entry, Transcript(data["text"]), release=release if data.get("early") else None)
     except Exception as error:
         if stream and stream.closed:
@@ -122,7 +127,6 @@ def explain(error, root):
     # Return only a type and a source location to the recorder or editor. The library's own errors
     # are the exception: they say what to change, and without them the cause cannot be found.
     from .endpoints import PostError
-    from .transcript import NodeError
     written = (NodeError, nodes.NodeProblem) if (nodes := sys.modules.get("gruve.nodes.spec")) else NodeError
     if isinstance(error, written):
         return str(error)
