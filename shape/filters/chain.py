@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .source_files import identity, python_script
-from .stages import Luna, Program, Transform, is_graph, legacy_stages, post_entry
+from .stages import ENTRY, Luna, Program, Transform, is_graph, legacy_stages, post_entry
 from ...core.files import executable, save as save_file
 from ...deliver.input_methods import DEFAULT_INPUT
 
@@ -154,6 +154,17 @@ def before_graph(path, entry, stages=None):
         raise ValueError("Only Luna live editing can run before a Python post-processor. "
                          "Its other steps belong in the graph.")
     return (_luna(luna),) if luna else ()
+
+
+def live_graph(path, name=ENTRY):
+    """Whether the saved list is Luna and then this graph. No other list may accompany a graph.
+
+    An earlier library has other names for the graph.
+    """
+    try:
+        return bool(before_graph(path, path / name))
+    except ValueError:
+        return False
 
 
 def _files(path):

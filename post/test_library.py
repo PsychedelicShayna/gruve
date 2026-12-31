@@ -1,4 +1,5 @@
 """The tree, graph, recorder and worker must agree after a file move."""
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 from ..service.pipeline import Home, stage_identity
 from ..shape.filters import chain, library, stages
-from . import studio, syntax, worker
+from . import author, studio, syntax, worker
 from .files import ENTRY, identity, program
 from .library import entries, mkdir, move, save, trash, uses
 
@@ -116,6 +117,34 @@ class Files(unittest.IsolatedAsyncioTestCase):
             self.change(entry, other/entry.name)
         self.change(folder, self.root/"Diary")
         self.assertEqual(stages.preset_stages(self.root/"Diary")[0], stages.Luna("apply", True, False))
+
+    def test_no_list_but_luna_may_accompany_a_graph(self):
+        """Saving, drafting, moving and removing all accept the same single form."""
+        luna, graph = dict(type="luna", mode="apply", repairs=True, context=False), dict(type="file", name=ENTRY)
+        text = syntax.create(syntax.read(syntax.create()).diagram.add(origin="said", kind="paste")[0])
+        folder = mkdir(self.home, self.root, "Box")
+        (folder/"notes.md").write_text("Notes")
+        context = author.collect(self.root, (folder,), {})
+        for steps in ([], [luna], [graph], [graph, luna], [luna, graph, dict(type="trim")], [luna, luna, graph],
+                      [dict(type="trim"), graph], [luna, dict(type="file", name="notes.md")]):
+            chain.manifest(folder).write_text(json.dumps(dict(version=1, stages=steps)))
+            with self.subTest(steps):
+                self.assertFalse(chain.live_graph(folder))
+                with self.assertRaises(ValueError):
+                    save(self.home, folder/ENTRY, text, None)
+                self.assertFalse((folder/ENTRY).exists())
+                with self.assertRaisesRegex(ValueError, "already runs"):
+                    author._place(context, folder/ENTRY)
+                with self.assertRaisesRegex(ValueError, "step list"):
+                    self.change(folder, self.folder/"Box")
+                with self.assertRaisesRegex(ValueError, "step list"):
+                    trash(self.home, next(e for e in entries(self.root) if e.path.name == "notes.md"), self.fail)
+        chain.write(chain.manifest(folder), folder, [luna, graph])
+        self.assertEqual(author._place(context, folder/ENTRY), folder/ENTRY)
+        save(self.home, folder/ENTRY, text, None)
+        self.change(folder, self.folder/"Box")
+        self.assertEqual(stages.preset_stages(self.folder/"Box", root=self.root)[0], stages.Luna("apply", True, False))
+        self.assertIn("Notes/Box", self.home.processor_names())
 
     def test_no_lost_edits_links_or_clobbers(self):
         stamp = save(self.home, self.graph, self.draft, None)

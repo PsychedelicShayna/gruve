@@ -169,7 +169,7 @@ def _place(context, path):
         library.destination(root, root, folder.name)
     elif os.path.lexists(path) or path in context.unsaved:
         raise ValueError(f"{name} exists but is not attached. Attach it to change it.")
-    elif is_graph(path) and folder.is_dir() and (chain.has_manifest(folder) or any(
+    elif is_graph(path) and folder.is_dir() and (chain.has_manifest(folder) and not chain.live_graph(folder) or any(
             executable(p) for p in folder.iterdir() if not p.name.startswith("."))):
         # The recorder refuses a graph beside other executables, so the folder would stop working.
         raise ValueError(f"{folder.name} already runs its own scripts. Ask for a new post-processor instead.")

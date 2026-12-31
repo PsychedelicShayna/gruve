@@ -226,7 +226,7 @@ def trash(home, entry, move_to_trash):
         if path.parent != root:
             _keep_graph(path)
         if chain.has_manifest(path) or (path.parent != root and chain.has_manifest(path.parent)
-                                        and not stages.post_entry(path.parent)):
+                                        and not chain.live_graph(path.parent)):
             raise ValueError("This item is part of a step list. Remove it from the list first.")
         if links := uses(root, path):
             raise ValueError(f"{links[0].relative_to(root)} uses this file. Remove that link first.")
@@ -288,7 +288,8 @@ def move_many(home, changes):
                 chain.check_unreferenced(home, old.name)
             elif not folder:
                 _keep_graph(old)
-            if chain.has_manifest(old) and (not folder or new.parent != root):
+            if (chain.has_manifest(old) and (not folder or new.parent != root)
+                    and not (folder and chain.live_graph(old))):
                 raise ValueError("This entry uses a step list. Keep the original in place and use a graph copy.")
             if not folder and old.stat().st_mode & 0o111 and not is_graph(old):
                 for parent in (old.parent, new.parent):
