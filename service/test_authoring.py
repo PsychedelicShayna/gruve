@@ -260,6 +260,7 @@ class Authoring(unittest.TestCase):
         made = self.call("draft", name="Notes", request="Only strip.")
         self.assertIn("Book/edit.py", made["sent"]["files"])
         self.assertEqual((made["active"], made["affects"]), (False, ["Book", "Notes"]))
+        self.assertIn("Book is active", made["warning"])  # Before anything is saved.
         self.assertIn("Book is active", self.call("save", draft=made["draft"])["warning"])
 
     def test_a_broken_one_can_be_repaired(self):

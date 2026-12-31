@@ -170,6 +170,8 @@ def change(home, folder, request, old, writer):
     result.update(draft=key, active=old.row["selected"], providers=sorted(companies), models=sorted(named),
                   changes=[dict(file=str(path), new=path not in context.files) for path in staged],
                   affects=profiles.users(home, staged), note=NOTE)
+    if home.preset() in result["affects"]:  # Also when it only links to one of these files.
+        result["warning"] = f"{home.preset()} is active and uses these files. Saving changes its next recording."
     text = "".join(diffs.values())
     result["diff"] = text[:SHOWN]
     if len(text) > SHOWN:
