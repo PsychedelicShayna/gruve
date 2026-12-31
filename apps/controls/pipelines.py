@@ -11,6 +11,7 @@ from .launcher_rows import Entry, NowNext, Picker, Search, Switch, badges, entry
 from .launcher_status import delivery_name, listener_busy, pipeline_name, recording
 from .theme import Button, Choice, GOLD, MINT, box, caption, label, line
 from ...shape.filters import gallery
+from ...shape.filters.stages import ENTRY
 
 __all__ = ("COMMAND", "Pipelines", "delivery_name", "listener_busy", "pipeline_name")
 
@@ -240,7 +241,8 @@ class Pipelines(Owner):
     def editor(self):
         if self.edit.isEnabled() and (name := self.picker.currentData()):
             from .graph_studio import Studio
-            if self.rows.get(name, {}).get("error") and not name.endswith(".post.py"):
+            graph = (self.home.presets / name / ENTRY).is_file()
+            if self.rows.get(name, {}).get("error") and not graph:
                 self.edit_named(name)
             else:
                 self.shell.open(Studio, name)
