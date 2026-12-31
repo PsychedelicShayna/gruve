@@ -87,12 +87,27 @@ Locking the screen or starting a keyboard dictation disconnects the call.
 The model setting requests a version. The remote service may omit its identity.
 
 The frontend speaks and has one handoff tool, `delegate`. The backend uses
-the operator's native tools (including `task`) plus `end_live_call`. A sign-off
+the operator's native tools (including `task`) plus `end_live_call` and `mute`. A sign-off
 is a contextual decision. A short quotation has to match the latest human
 turn. A new call starts with a new presenter and the same backend session.
 Background jobs continue. The Live session lives in `live/session` next to
 the ordinary session under the profile's conversation start directory.
 Number One model controls and fresh conversations apply to Number One only.
+
+`mute` silences what the frontend says. It keeps listening and handing over what
+it hears. **Mute mic** and `live mute` do the opposite. The same switch is
+`{"live_control":{"action":"speech","muted":true}}` on the profile control socket and
+`{"action":"speech","muted":true}` for `gruve control`. The answer comes once the
+sound server has confirmed it. `live.speech_muted` in the status shows it.
+Every call starts audible.
+
+GRUVE needs `pactl` for this. It mutes the playback stream of the Live NeoPi
+process alone. WirePlumber remembers a mute for all NeoPi processes together, so
+GRUVE unmutes the stream right before a call closes. Two gaps remain. Another
+NeoPi voice that starts while the frontend is muted starts muted too. If the
+voice service is killed during a muted call, the mute stays until the next Live
+call begins, or until you unmute “omp” in the sound mixer. While the silent
+frontend talks, NeoPi can still take quiet speech for an echo and ignore it.
 
 To customize either side, put `live-frontend.md` or `live-backend.md` alongside
 `task-tool.md` in the voice profile. The defaults are [the presenter](live-frontend.md)
