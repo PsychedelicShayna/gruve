@@ -162,6 +162,20 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(10):
             self.assertEqual((await execute(self.pin(doc), "my words"))["delivery"], "my words")
 
+    async def test_stopping_a_graph_stops_the_program_it_runs(self):
+        began, late = self.root / "began", self.root / "late"
+        script = f"sh -c 'touch {began}; (sleep 1; touch {late}) & wait'"
+        doc = self.chain("program", ("run_program", {"command": script}), "paste")
+        run = asyncio.create_task(execute(self.pin(doc), "x"))
+        async with asyncio.timeout(20):
+            while not began.exists():
+                await asyncio.sleep(.02)
+        run.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await run
+        await asyncio.sleep(1.3)
+        self.assertFalse(late.exists())
+
     async def refused(self, plan):
         with self.assertRaises(Failed) as problem:
             await execute(plan, "x")

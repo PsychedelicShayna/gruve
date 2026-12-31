@@ -53,7 +53,7 @@ async def execute(plan, text, *, trace=False, supervise=None):
 
 
 async def launch(root, file, text, *, revision="", draft=None, linked=None, trace=True, on_output=None):
-    """Use stdin for source and speech. Kill the whole worker group on timeout or cancellation."""
+    """Use stdin for source and speech. On timeout or cancellation, kill the whole worker group and what it started."""
     if revision and (draft is not None or linked):
         raise ValueError("A recording must run its saved version.")
     payload = dict(text=text, revision=revision, trace=trace, draft=draft, early=on_output is not None,
@@ -63,7 +63,7 @@ async def launch(root, file, text, *, revision="", draft=None, linked=None, trac
     # land in the library before that, so give the trial an empty one.
     with (nullcontext(folder) if folder.is_dir() else tempfile.TemporaryDirectory(prefix="gruve-trial-")) as cwd:
         raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
-                        json.dumps(payload, ensure_ascii=False), 90, cwd=cwd, private=True, on_output=on_output)
+                        json.dumps(payload, ensure_ascii=False), 90, cwd=cwd, private=True, on_output=on_output, family=True)
     reply = json.loads(raw)
     if reply.get("error"):
         raise Failed(reply["error"], reply.get("events", ()))
