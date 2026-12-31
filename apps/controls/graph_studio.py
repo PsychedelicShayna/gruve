@@ -16,7 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QFileSystemWatcher, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QSplitter, QSplitterHandle, QStackedWidget, QWidget,
+    QApplication, QFrame, QSplitter, QSplitterHandle, QStackedWidget, QToolTip, QWidget,
 )
 
 from ...core import files
@@ -43,16 +43,12 @@ CHAT_LEAST = 360  # Narrower than this, the composer can no longer show its cont
 GAP = "     "
 # The footer names the keys of whatever has the focus, so it never promises a key that does something else.
 KEYS = {
-    "canvas": ("Enter  Open code", "Del  Remove from graph", "Ctrl+D  Duplicate", "F  Zoom to fit",
-               "Ctrl+Enter  Run test"),
-    "editor": ("Ctrl+S  Save", "Ctrl+Enter  Run test", "F12  Definition", "Ctrl+1 2 3  View"),
-    "tree": ("Enter  Open", "F2  Rename", "Ctrl+D  Duplicate", "Del  Move to Trash", "Ctrl+K  Find"),
     "chat": ("Enter  Send", "Shift+Enter  New line", "Esc  Stop a request"),
     "test": ("Enter  Run test", "Ctrl+S  Save", "Esc  Back"),
     "new": ("Enter  Create and open", "Esc  Cancel"),
     "review": ("Enter  Use as draft", "Esc  Back to chat"),
     "request": ("Enter  Send", "Esc  Back to chat"),
-    "other": ("Ctrl+K  Find file", "Alt+1 2 3  Files, Docs, Chat", "Ctrl+S  Save", "Ctrl+Shift+N  New"),
+    "other": ("Ctrl+K  Find file", "Alt+1 2 3  Files, Docs, Chat", "Ctrl+Shift+N  New"),
 }
 USE = 159         # The last header slot keeps this width whatever it says, so nothing beside it moves.
 STYLE = """
@@ -146,6 +142,7 @@ class Studio(Actions, Owner):
         self.layouts = {}  # The split positions of each left tab, for this session.
         self.body.setAlignment(Qt.AlignmentFlag(0))
         self.setStyleSheet(STYLE)
+        QToolTip.setFont(font(12))  # Tooltips are windows of their own and would use the system's face.
         self.side = Split(Qt.Horizontal, 12)
         self.side.reset.connect(lambda: self.arrange_columns(reset=True))
         self.body.addWidget(self.side, 1)
@@ -295,6 +292,11 @@ class Studio(Actions, Owner):
             shortcut = QShortcut(QKeySequence(key), scope)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(callback)
+        # Esc leaves a page that is only read, such as the guide, for what was open before it.
+        self.leave = QShortcut(QKeySequence("Esc"), self.source)
+        self.leave.setContext(Qt.WidgetWithChildrenShortcut)
+        self.leave.activated.connect(self.previous)
+        self.leave.setEnabled(False)
         QApplication.instance().focusChanged.connect(self.focus_moved)
         self.refresh()
         if new or not (name or self.active):
@@ -402,8 +404,8 @@ class Studio(Actions, Owner):
         except RuntimeError:  # The window closed while the focus was on its way out.
             pass
 
-    def keys_for(self):
-        """Which keys to name: those of the sheet that is open, else those of the part that has the focus."""
+    def part(self):
+        """The sheet that is open, else the part of the page that has the focus."""
         if self.creating():
             return "new"
         if self.reviewing():
@@ -415,8 +417,48 @@ class Studio(Actions, Owner):
                 return name
         return "other"
 
+    def keys(self):
+        """The keys that do something right now, for what has the focus. A key that is refused is not named."""
+        part, d = self.part(), self.doc
+        editing = self.editing()
+        runs = editing and self.bench.isVisible() and self.bench.go.isEnabled()
+        save = ("Ctrl+S  Save",) if editing and self.unsaved and not d.readonly else ()
+        test = ("Ctrl+Enter  Run test",) if runs else ()
+        if part == "editor" and editing:
+            if d.readonly or self.source.doc and self.source.doc.readonly:
+                back = next((self.docs[p] for p in reversed(self.trail) if p in self.docs), None)
+                return (*((f"Esc  Back to {self.label_of(back)}",) if back else ()), "Ctrl+K  Find file",
+                        "Alt+1 2 3  Files, Docs, Chat")
+            return (*(save or ("Ctrl+S  Save",)), *test, "F12  Definition",
+                    *(("Ctrl+1 2 3  View",) if d.graph else ()))
+        if part == "canvas" and editing and d.graph:
+            key = self.canvas.selected_key()
+            node = None if key is None or isinstance(key, tuple) else self.canvas.diagram.names.get(key)
+            change = self.canvas.editable
+            if isinstance(key, tuple):
+                return (*(("Del  Disconnect",) if change else ()), "F  Zoom to fit", *test)
+            if node is None:
+                return (*(("Right-click  Add a node",) if change else ()), "F  Zoom to fit", *test, *save)
+            function = node.kind == "node"
+            return (*(("Enter  Open code",) if function else ()),
+                    *(("Del  Remove from graph",) if change and node.kind != "source" else ()),
+                    *(("Ctrl+D  Duplicate",) if change and function else ()),
+                    "F  Zoom to fit", *test)
+        if part == "tree":
+            tree = self.sidebar.tree
+            item = tree.marked or tree.currentItem()
+            path = getattr(item, "path", None)
+            if path is None:
+                return ("Ctrl+K  Find file", "Ctrl+Shift+N  New")
+            if is_graph(path):  # The graph keeps its name and its place: it is what makes the folder run.
+                return ("Enter  Open", "Ctrl+K  Find file")
+            return ("Enter  Open", "F2  Rename", "Ctrl+D  Duplicate", "Del  Move to Trash", "Ctrl+K  Find file")
+        if part in KEYS and part != "other":
+            return KEYS[part]
+        return (*KEYS["other"][:2], *save, KEYS["other"][2])
+
     def show_keys(self):
-        keys = KEYS[self.keys_for()]
+        keys = self.keys()
         self.hint = GAP.join(keys[:4] if self.small() else keys)
         if self.shell.current is self and not self.shell.expire.isActive():
             self.shell._hint()
@@ -702,28 +744,51 @@ class Studio(Actions, Owner):
                 found.append(other)
         return found
 
+    def in_use(self):
+        return self.doc is not None and bool(self.use_name()) and self.use_name() == self.active
+
     def use_title(self):
-        active = self.doc is not None and bool(self.use_name()) and self.use_name() == self.active
-        if active:
-            return GLYPHS["dot"] + "  In use"
-        return "Use for dictation" if self.top.width() >= 700 else "Use"
+        # The button that changes what dictation runs always says so in full.
+        return GLYPHS["dot"] + "  In use" if self.in_use() else "Use for dictation"
 
     def fit_header(self):
-        """A short header gives up words in a fixed order: the unsaved count, the view names' room,
-        the words of the last button, and only then letters of the name."""
+        """A short header gives up room in a fixed order: the remark, the word "unsaved", the room around
+        the view names, the slots of controls that are not shown, and only then letters of the name.
+        "Use for dictation" is never shortened."""
+        d = self.doc
         wide = self.top.width()
-        self.view.setFixedWidth(204 if wide >= 700 else 168)
-        self.save_button.setFixedWidth(84 if wide >= 700 else 62)
-        self.use_button.setFixedWidth(USE if wide >= 700 else 96)
-        self.icon.setVisible(wide >= 520)
+        full = wide >= 700
+        fixed = not d or not d.readonly
+        self.view.setFixedWidth(204 if full else 168)
+        self.save_button.setFixedWidth(84 if full else 62)
+        # Beside a half-width chat in the small window only "In use", which is short, gets a short slot.
+        self.use_button.setFixedWidth(96 if wide < 560 and self.in_use() else USE)
         self.use_button.setText(self.use_title())
+        self.icon.setVisible(wide >= 520)
         self.show_tag()
-        # A remark is shown where the whole name is, never in place of its letters.
-        spare = self.name_row.width() - self.heading.sizeHint().width() - 10
+        if d is not None:  # Under 560 px a file with nothing to save gives that slot to the name.
+            self.save_button.setVisible(not d.readonly and (wide >= 560 or bool(self.unsaved)))
+        slots = (self.view, self.save_button, self.use_button)
+        room = wide - 4 - sum(w.sizeHint().width() + 10 for w in (self.icon, self.tag) if not w.isHidden())
+        shown = sum(w.width() + 10 for w in slots if not w.isHidden())
+        kept = sum(w.width() + 10 for w in slots if w.isHidden()) if fixed and wide >= 560 else 0
+        name = self.heading.sizeHint().width()
+        link = self.offer.sizeHint().width() + 10 if self.offer.text() else 0
+        # An empty slot is kept so that Save and Use stay where they are, unless the name needs it.
+        keep = room - shown - kept >= name + link
+        for widget in slots:
+            policy = widget.sizePolicy()
+            if policy.retainSizeWhenHidden() != keep:
+                policy.setRetainSizeWhenHidden(keep)
+                widget.setSizePolicy(policy)
+        room -= shown + (kept if keep else 0)
+        self.heading.least = max(40, min(name, room))
+        self.heading.updateGeometry()
+        offer = bool(link) and room - name >= link
+        self.offer.setVisible(offer)
+        spare = room - name - (link if offer else 0) - 10
         self.remark.setMaximumWidth(max(90, spare))
-        self.remark.setVisible(bool(self.remark.text()) and spare >= 90
-                               and wide >= (560 if "Luna" in self.remark.text() else 700))
-        self.offer.setVisible(bool(self.offer.text()) and wide >= 560)
+        self.remark.setVisible(bool(self.remark.text()) and spare >= 90)
 
     def live(self, folder):
         """The Luna step saved in front of this folder's graph, read once per look at the library."""
@@ -772,16 +837,15 @@ class Studio(Actions, Owner):
         self.icon.setStyleSheet(f"background:transparent; color:{MUTED if d.readonly else VIOLET if whole else GOLD}")
         # A script folder has no graph to draw, and a loose file is not in a folder yet. Say which, once.
         live = self.live(folder) if whole else None
-        self.remark.setText(f"Luna live editing · {live.mode}" if live else
+        self.remark.setText(("Luna live preview" if live.mode == "preview" else "Luna live editing") if live else
                             "" if d.readonly or whole or not inside else
                             "runs as a script, no graph" if folder else "loose file, not in a folder yet")
-        self.remark.paint(VIOLET if live else MUTED)
         self.remark.setToolTip(f"Luna runs before this graph on every dictation. {live.disclosure()}"
                                if live else "")
         back = next((self.docs[p] for p in reversed(self.trail) if p in self.docs), None) if d.readonly else None
         loose = inside and not folder and not d.pending and d.python and self.callable
         self.offer.setText(f"{GLYPHS['back']}  Back to {self.label_of(back)}" if back else
-                           "Clone into a post-processor…" if loose else "")
+                           "Make a post-processor…" if loose else "")
         # Links to the first modified file are stable while typing inside it.
         # Recompute on a change of entry, reload, or change of the modified set.
         key = (id(d), tuple(self.source_paths), *(id(item) for item in changed))
@@ -807,10 +871,7 @@ class Studio(Actions, Owner):
                                    "Save first. Dictation uses the saved files." if count else
                                    f"Use {name} for your next dictation")
         self.view.setVisible(d.graph)
-        for widget in (self.view, self.save_button, self.use_button):
-            policy = widget.sizePolicy()  # A page that is only read has no use for the three empty slots.
-            policy.setRetainSizeWhenHidden(not d.readonly)
-            widget.setSizePolicy(policy)
+        self.leave.setEnabled(d.readonly and any(p in self.docs for p in self.trail))
         self.view.show_choice(self.mode if d.graph else "code")
         python = d.python and (d.graph or self.callable) and (not d.readonly or
                                                               d.path.is_relative_to(studio.EXAMPLES))
@@ -825,6 +886,7 @@ class Studio(Actions, Owner):
         if self.sidebar.current() == "chat":
             self.chat.set_target()
         self.fit_header()
+        self.show_keys()
 
     def label_of(self, doc):
         folder = self.folder_of(doc.path) if doc.path.is_relative_to(self.root) else None
@@ -862,7 +924,7 @@ class Studio(Actions, Owner):
             self.opening = False
         self.display_selection()
         self.layout_mode(self.mode)
-        self.initial.setFocus()
+        (self.initial if self.source.reader.isHidden() else self.source.reader).setFocus()
 
     def sync_editor(self, text):
         doc = self.source.doc
@@ -956,6 +1018,7 @@ class Studio(Actions, Owner):
             self.bench.inspect(key)
         if not self.opening:
             self.follow.start()
+        self.show_keys()
 
     def follow_selection(self):
         self.flush(self.display_selection)

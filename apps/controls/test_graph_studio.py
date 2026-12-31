@@ -567,7 +567,7 @@ class Workspace(unittest.TestCase):
         loose.chmod(0o700)
         p.refresh_from_disk()
         offer = next(item for item in self.flat(graph_menus.tree(p, [self.row(loose)]))
-                     if item.title == "Clone into a post-processor…")
+                     if item.title == "Make a post-processor…")
         with answer(1):
             offer.run()
         self.settle()
@@ -709,7 +709,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(titles(menus["graph"])[1:], [["Open", "Test this graph", "Chat about this file", "Find uses"]])
         self.assertEqual(titles(menus["loose"])[1:3], [
             ["Open", "Test this file", "Chat about this file", "Find uses"],
-            ["Clone into a post-processor…", "Move into"]])
+            ["Make a post-processor…", "Move into"]])
         self.assertEqual(titles(menus["several"]), [["2 items"], ["Chat about 2 items"], ["Move 2 items to Trash"]])
         self.assertEqual(titles(menus["empty"]), [["Library"], ["New post-processor…"], ["Refresh from disk"]])
         self.assertEqual(titles(menus["heading"]), [["Loose files"], ["Sort into folders…"], ["Refresh from disk"]])
@@ -781,7 +781,7 @@ class Workspace(unittest.TestCase):
         self.assertTrue(chain.live_graph(self.folder))
         p.refresh_from_disk()
         self.settle()
-        self.assertEqual(p.remark.text(), "Luna live editing · apply")
+        self.assertEqual(p.remark.text(), "Luna live editing")
         self.assertTrue(p.remark.isVisible())
         self.assertIn("OpenAI", p.remark.toolTip())
         self.assertNotIn(manifest, p.sidebar.tree.items)  # A hidden file is not a file of the post-processor.
@@ -798,14 +798,14 @@ class Workspace(unittest.TestCase):
         copy = self.files / "journal-copy"
         self.assertEqual(p.doc.path, copy / self.entry, self.said())
         self.assertTrue(chain.live_graph(copy))
-        self.assertEqual(p.remark.text(), "Luna live editing · apply")
+        self.assertEqual(p.remark.text(), "Luna live editing")
         with patch.object(graph_actions.QInputDialog, "getText", return_value=("diary", True)):
             p.rename(copy)
         self.settle()
         renamed = self.files / "diary"
         self.assertTrue(chain.live_graph(renamed), self.said())
         self.assertEqual(p.doc.path, renamed / self.entry)
-        self.assertEqual(p.remark.text(), "Luna live editing · apply")
+        self.assertEqual(p.remark.text(), "Luna live editing")
         p.sidebar.tree.setCurrentItem(self.row(renamed))
         p.tree_key("trash")
         self.settle()
@@ -1208,6 +1208,102 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
             self.assertIn("Enter  Send", p.hint)
             self.assertNotIn("Open code", p.hint)
 
+    def test_the_footer_never_names_a_key_that_would_be_refused(self):
+        p = self.page
+        self.shell.activateWindow()
+        tree = p.sidebar.tree
+        tree.setFocus()
+        self.settle()
+        if not tree.hasFocus():
+            self.skipTest("This platform gives no keyboard focus to a window that was not shown by a person.")
+        tree.setCurrentItem(self.row(self.graph))
+        self.settle()
+        for words in ("F2", "Ctrl+D", "Del"):  # The graph file keeps its name and place.
+            self.assertNotIn(words, p.hint)
+        self.assertIn("Enter  Open", p.hint)
+        QTest.keyClick(tree, Qt.Key_Delete)
+        self.settle()
+        self.assertTrue(self.graph.exists())
+        tree.setCurrentItem(self.row(self.folder / "edit.py"))
+        self.settle()
+        self.assertIn("F2  Rename", p.hint)
+        tree.setCurrentItem(self.row(self.graph))
+        p.sidebar.mark(self.row(self.folder / "edit.py"))  # A menu is about the row it was opened on.
+        self.assertIn("F2  Rename", p.hint)
+        p.sidebar.mark(None)
+        self.assertNotIn("F2", p.hint)
+        p.canvas.setFocus()
+        p.canvas.scene().clearSelection()
+        self.settle(30)
+        self.assertNotIn("Del", p.hint)
+        self.assertIn("F  Zoom to fit", p.hint)
+        p.canvas.blocks["said"].setSelected(True)  # The transcript cannot be removed or opened.
+        self.settle(30)
+        self.assertNotIn("Del", p.hint)
+        self.assertNotIn("Open code", p.hint)
+        p.canvas.blocks["edit"].setSelected(True)
+        p.canvas.blocks["said"].setSelected(False)
+        self.settle(30)
+        self.assertIn("Del  Remove from graph", p.hint)
+        p.reference.names.setCurrentRow(0)
+        p.reference.jump.click()
+        self.settle(30)
+        self.assertEqual(p.doc.path.name, "AUTHORING.md")
+        for words in ("Ctrl+S  Save", "Run test", "View"):
+            self.assertNotIn(words, p.hint)
+        self.assertIn("Esc  Back to journal", p.hint)
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Escape)
+        self.settle(30)
+        self.assertEqual(p.doc.path, self.graph)
+        self.assertIs(self.shell.current, p)
+        p.doc = None
+        p.show_blank()
+        self.settle()
+        self.assertNotIn("Ctrl+S  Save", p.hint)
+
+    def test_a_click_on_a_node_keeps_the_keyboard_on_the_graph(self):
+        p = self.page
+        self.shell.activateWindow()
+        p.canvas.setFocus()
+        self.settle()
+        if not p.canvas.hasFocus():
+            self.skipTest("This platform gives no keyboard focus to a window that was not shown by a person.")
+        code = self.folder / "edit.py"
+        before = code.read_text()
+        block = p.canvas.blocks["edit"]
+        spot = p.canvas.mapFromScene(block.mapToScene(QPointF(60, 20)))
+        p.canvas.scene().clearSelection()
+        self.settle(30)
+        QTest.mouseClick(p.canvas.viewport(), Qt.LeftButton, Qt.NoModifier, spot)
+        self.settle(60)
+        self.assertEqual(p.source.doc.path, code)  # The click showed the node's code,
+        self.assertTrue(p.canvas.hasFocus(), QApplication.focusWidget())  # and the keys stayed with the node.
+        self.assertIn("Del  Remove from graph", p.hint)
+        with patch.object(graph_menus, "show") as shown:
+            p.canvas.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, spot, p.canvas.mapToGlobal(spot)))
+        self.settle(60)
+        self.assertTrue(shown.called)
+        self.assertTrue(p.canvas.hasFocus(), QApplication.focusWidget())
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_D, Qt.ControlModifier)  # Vim would scroll,
+        self.settle(60)
+        self.assertEqual(p.source.code.text(), before)
+        self.assertIn("edit_copy", p.canvas.blocks, self.said())
+        p.canvas.scene().clearSelection()
+        p.canvas.blocks["edit"].setSelected(True)
+        self.settle(60)
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Delete)  # and would delete a character.
+        self.settle(60)
+        self.assertNotIn("edit", p.canvas.blocks, self.said())
+        self.assertEqual(p.docs[code].source, before)
+        p.canvas.blocks["edit_copy"].setSelected(True)
+        self.settle(60)
+        self.assertTrue(p.canvas.hasFocus())
+        QTest.keyClick(p.canvas, Qt.Key_Return)  # Enter is the way into the code.
+        self.settle(60)
+        focus = QApplication.focusWidget()
+        self.assertTrue(focus is p.source.code or p.source.code.isAncestorOf(focus), focus)
+        self.assertIn("Ctrl+S  Save", p.hint)
+
     def test_right_click_marks_a_row_without_selecting_or_opening_it(self):
         p = self.page
         other = studio.make_processor(self.home, "terminal").path.parent
@@ -1252,7 +1348,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
 class SmallWindow(Workspace):
     """The same behaviour in the smallest window that Studio is asked to fit."""
     size = QRect(0, 0, 972, 791)
-    use, insert = "Use", "Insert"
+    insert = "Insert"
 
     def test_the_small_window_shortens_labels_instead_of_clipping_them(self):
         p = self.page
@@ -1264,19 +1360,30 @@ class SmallWindow(Workspace):
         p.refresh_from_disk()
         p.open_path(other.parent)
         self.settle(20)
-        # The buttons give up their words before the name loses letters. This name is too long even then.
-        self.assertEqual(p.use_button.text(), "Use")
+        # The button that changes what dictation runs keeps all of its words. The long name gives way.
+        self.assertEqual(p.use_button.text(), "Use for dictation")
+        self.assertGreaterEqual(p.use_button.width(), p.use_button.fontMetrics().horizontalAdvance("Use for dictation") + 12)
         self.assertLess(p.heading.width(), p.heading.sizeHint().width())
         p.open_path(self.graph)
         self.settle(20)
         self.assertEqual(p.heading.width(), p.heading.sizeHint().width())
+        loose = self.files / "lone.py"  # A short name is never cut while there is free room beside it.
+        loose.write_text(studio.STARTER)
+        loose.chmod(0o700)
+        p.refresh_from_disk()
+        p.open_path(loose)
+        self.settle(20)
+        self.assertEqual(p.heading.width(), p.heading.sizeHint().width())
+        self.assertEqual(p.offer.text(), "Make a post-processor…")
+        self.assertTrue(p.offer.isVisible())
+        self.assertGreaterEqual(p.offer.width(), p.offer.sizeHint().width())
         p.open_path(other.parent)
         self.settle(20)
         self.check_fit()
         p.sidebar.tab("chat")
         self.settle(20)
         self.check_fit()
-        self.assertEqual(p.use_button.text(), "Use")
+        self.assertEqual(p.use_button.text(), "Use for dictation")
         self.assertGreaterEqual(p.side.sizes()[0], 360)
         chat = p.chat
         for widget in (chat.add, chat.go, chat.preview, chat.may):

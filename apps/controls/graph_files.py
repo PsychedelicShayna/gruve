@@ -222,6 +222,8 @@ class Sidebar(QFrame):
         self.search.textChanged.connect(self.filter)
         column.addWidget(self.search)
         self.tree = tree = Tree("Post-processors and their files")
+        tree.currentItemChanged.connect(
+            lambda *_: hasattr(self.page, "sidebar") and not self.page.departed and self.page.show_keys())
         tree.root = self.root
         tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         tree.setDragDropMode(QAbstractItemView.DragDrop)
@@ -431,6 +433,7 @@ class Sidebar(QFrame):
     def mark(self, item=None):
         self.tree.marked = item
         self.tree.viewport().update()
+        self.page.show_keys()
 
     def keyboard_menu(self):
         item = self.tree.currentItem()

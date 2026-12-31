@@ -109,7 +109,6 @@ def fill(menu, groups, bounds):
                 caption = QLabel(metrics.elidedText(item.title, Qt.ElideMiddle, WIDE) if item.name
                                  else item.title.upper())
                 caption.setFont(font(12, 600) if item.name else font(11, 700, spacing=1.2))
-                caption.setToolTip(item.title)
                 caption.setStyleSheet(f"background:transparent; color:{'#c9d4e3' if item.name else MUTED}; "
                                       f"padding:{'5px 10px 5px 7px' if item.name else '6px 10px 3px 7px'}")
                 action = QWidgetAction(menu)
@@ -335,7 +334,7 @@ def tree(page, rows):
                    for item in page.sidebar.tree.items.values() if item.role in ("processor", "folder") and item.entry
                    and item.path.parent == page.root]
         return [title, first,
-                [Item("Clone into a post-processor…", lambda: page.clone(path), enabled=runs),
+                [Item("Make a post-processor…", lambda: page.clone(path), enabled=runs),
                  Item("Move into", sub=[folders])],
                 names, undo, trash]
     graph = page.doc if page.doc and page.doc.graph and not page.doc.readonly and not page.drawing_error else None

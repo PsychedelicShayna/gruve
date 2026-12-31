@@ -176,7 +176,7 @@ class Actions:
         self.reload_unchanged()
         self.refresh()
         self.status()
-        self.shell.notify("Read the library from disk again. Drafts are still open.")
+        self.shell.notify("Files refreshed. Unsaved changes kept.")
 
     def reveal(self, path):
         self.sidebar.tab("files")

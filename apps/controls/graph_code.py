@@ -3,7 +3,7 @@ import re
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor, QTextFormat
-from PySide6.QtWidgets import QDialog, QFrame, QLabel, QMenu, QTabBar, QTextBrowser
+from PySide6.QtWidgets import QApplication, QDialog, QFrame, QLabel, QMenu, QTabBar, QTextBrowser
 
 from ..editor import CodeEditor
 from ...post.files import references
@@ -205,7 +205,12 @@ class Source(QFrame):
                         shape.setBottomMargin(8 if level or not block.textList() else shape.bottomMargin())
                         QTextCursor(block).setBlockFormat(shape)
                     block = block.next()
+            # Opening a file closes the editor's find bar, which hands the keyboard to the editor. Showing
+            # the code of a node that was clicked must not do that: Del and Ctrl+D still belong to the node.
+            holder = QApplication.focusWidget()
             self.code.open(document.source, lang, document.path.name, read_only=document.readonly, wrap=True)
+            if holder is not None and holder is not self.code and not self.code.isAncestorOf(holder):
+                holder.setFocus()
             if document.dirty:
                 self.code.mark_saved(document.original)
             if cursor != (0, 0):
