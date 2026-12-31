@@ -1264,8 +1264,9 @@ class Workspace(unittest.TestCase):
         self.assertEqual(calls(source + "endpoints = something_else\n"), ())
         alias = source.replace("Transcript, endpoints", "Transcript, endpoints as to").replace("endpoints.OPENAI_RESPONSES", "to.OPENAI_RESPONSES")
         self.assertIn("await to.ANTHROPIC_MESSAGES.send(chat, model=", calls(alias)[0].rewrite(alias, dialog.options()))
-        # The older helper is not offered a form here any more.
-        self.assertEqual(calls((self.files / "cleanup-haiku" / "10-cleanup.py").read_text()), ())
+        # The supplied cleaners write their request out, so they get the same form.
+        shipped, = calls((self.files / "cleanup-haiku" / "10-cleanup.py").read_text())
+        self.assertEqual((shipped.options["endpoint"], shipped.options["model"]), ("ANTHROPIC_MESSAGES", "claude-haiku-5-5"))
         self.assertEqual(definition("send")[0].name, "endpoints.py")
         self.assertEqual(definition("ask")[0].name, "judges.py")
         self.assertEqual(definition("endpoints"), (Path(catalog.__file__).with_name("endpoints.py").resolve(), 0))

@@ -10,6 +10,7 @@ from time import monotonic
 
 from .concurrent import deferred_work
 from .diagram import Graph
+from .endpoints import PostError
 from ..shape.filters.stages import ENTRY
 from . import signature
 from .transcript import Carried, NodeError, Transcript, carry, named, own, payload, plain
@@ -61,10 +62,6 @@ class Runtime:
             source = self.drafts[path] if path in self.drafts else path.read_bytes()
             exec(compile(source, str(path), "exec", dont_inherit=True), namespace)
             function = namespace.get("process")
-            if function is None and callable(transform := namespace.get("transform")):
-                # Existing GRUVE text functions can participate without a second interpreter.
-                def function(value):
-                    return value.with_text(transform(value.text))
             if not callable(function):
                 raise NodeError(f"{path.name} needs a function: def process(said: Transcript) -> Transcript:")
             if not isinstance(function, Graph) and (problem := getattr(self.signature(path), "problem", "")):
@@ -396,18 +393,38 @@ class Runtime:
 
 
 def run(process):
-    """Run a file with text on stdin. A terminal prints results and never injects keys."""
+    """Try a file in a terminal, or run it as one step: echo "some words" | python clean.py.
+
+    The words come from stdin and the result goes to stdout. Nothing is pasted. A failure is one
+    line on stderr and exit status 1, so a caller can tell it from an answer.
+    """
     import json
     import sys
-    value = Transcript(sys.stdin.read())
-    result = process(value)
-    if inspect.isawaitable(result):
-        async def finish(awaitable):
-            async with deferred_work():
-                return await awaitable
-        result = asyncio.run(finish(result))
-    if inspect.isgenerator(result):
-        result = list(result)
+    text = sys.stdin.read()
+    if not text.strip():
+        raise SystemExit("No words on stdin.")
+    if isinstance(process, Graph):
+        wanted = ()
+    else:
+        wanted = signature.members(next(iter(signature.read(Path(process.__code__.co_filename).read_text(encoding="utf-8")).takes), ""))
+    said = text if "str" in wanted and "Transcript" not in wanted else Transcript(text)
+
+    async def finish(awaitable):
+        async with deferred_work():
+            return await awaitable
+
+    try:
+        result = process(said)
+        if inspect.isawaitable(result):
+            result = asyncio.run(finish(result))
+        if inspect.isgenerator(result):
+            result = list(result)
+    except (PostError, NodeError, OSError) as error:
+        raise SystemExit(f"{type(error).__name__}: {error}") from None
+    lines = []
     for item in (result if isinstance(result, (list, tuple)) else () if result is None else (result,)):
         item = carry(item)
-        print(item.text if item.text is not None else json.dumps(plain(item.data), ensure_ascii=False))
+        lines.append(item.text if item.text is not None else json.dumps(plain(item.data), ensure_ascii=False))
+    if lines:
+        # A pipe gets exactly the text. A terminal also gets a line end.
+        print("\n".join(lines), end="\n" if sys.stdout.isatty() else "")

@@ -816,7 +816,7 @@ class Actions:
                 raise ValueError("A graph cannot call itself.")
             content = self.buffer(file).source if create is None else create
             if file.suffix != ".py" or not studio.callable_source(content):
-                raise ValueError("Choose a graph or a file with a process function or transform(text).")
+                raise ValueError("Choose a graph or a file with a process function.")
             if create is not None:
                 made[file] = create
             elif file.parent != d.path.parent and not file.is_relative_to(d.path.parent):

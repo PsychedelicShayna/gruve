@@ -70,11 +70,9 @@ class ModelForm(QWidget):
         return 'tier' if self.details.get('provider') == 'openai' else 'thinking'
 
     def _choose(self, setting, value):
-        overrides = self.details.get('overrides', {})
-        if value and (value != self.details.get(setting) or setting in overrides):
+        if value and value != self.details.get(setting):
             # Qt tells twice about a typed name that is in the list, and that must stay one change.
-            self.details = {**self.details, setting: value,
-                            'overrides': {key: name for key, name in overrides.items() if key != setting}}
+            self.details = {**self.details, setting: value}
             self.chosen.emit({setting: value})
 
     def _choose_model(self):
@@ -85,16 +83,14 @@ class ModelForm(QWidget):
         self.details, provider = details, details['provider']
         self.service.setText(SERVICES[provider])
         self.list_models(details['model'])
-        variables = sorted(details.get('overrides', {}).values())
-        self.tell(f'{" and ".join(variables)} can still change this. A choice here ends that.' if variables else
-                  f'Uses your {SERVICES[provider]} key each time it runs.')
+        self.tell(f'Uses your {SERVICES[provider]} key each time it runs.')
         self.prompt.setText(f'Edit {prompt}' if prompt else 'Edit the prompt')
         self.prompt.setVisible(bool(prompt))
 
     def list_models(self, text):
         """Offer the provider's saved list and what this script's model supports. Keep `text` in the field."""
         details, provider = self.details, self.details['provider']
-        # The older cleanup script takes only names of this form.
+        # This form writes only names of the usual form. Others can be written in the code.
         self.entries = [entry for entry in catalog.models(provider) if source_files._model_id(provider, entry.id)]
         self.model.blockSignals(True)
         self.model.clear()

@@ -28,13 +28,12 @@ def bindings(tree):
     """Direct imports safe to offer as editable GRUVE calls, including aliases.
 
     Prefer missing a dynamic link to rewriting a different Python function that
-    happens to be called prompt, node or instructions.
+    happens to be called prompt or node.
     """
     return calls.bound(tree, {
         "gruve.post": ("node", "prompt", "graph"),
         "gruve.post.diagram": ("node", "graph"),
         "gruve.post.prompts": ("prompt",),
-        "gruve.shape.filters.cleanup": ("instructions",),
     })
 
 
@@ -54,14 +53,7 @@ def references(text):
             continue
         name = names.get(call.func.id)
         arg = call.args[0]
-        if name == "instructions" and isinstance(arg, ast.Name) and arg.id == "__file__":
-            if len(call.args) == 1 and not call.keywords:
-                name, arg, value = "local", call, "system-prompt.md"
-            elif len(call.args) == 2 and isinstance(call.args[1], ast.Constant):
-                name, arg, value = "prompt", call.args[1], call.args[1].value
-            else:
-                continue
-        elif name in ("node", "prompt") and isinstance(arg, ast.Constant):
+        if name in ("node", "prompt") and isinstance(arg, ast.Constant):
             value = arg.value
         else:
             continue
@@ -107,7 +99,7 @@ def describe_text(path, text):
     if graph:
         syntax.read(text).diagram.validate(runnable=True)
     functions = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    if not graph and not functions.intersection(("process", "transform")):
+    if not graph and not "process" in functions:
         raise NodeError(f"{path.name} needs a function: def process(said: Transcript) -> Transcript:")
     if not graph and "process" in functions and (problem := signature.read(text).problem):
         raise NodeError(f"{path.name}: {problem}")

@@ -74,8 +74,8 @@ def process(v) -> Transcript:
 
     async def test_trial_sees_the_edited_function_and_prompt_without_publishing_either(self):
         saved = program(self.root, self.entry)
-        for code in (self.child.read_text(), "from gruve.shape.filters.cleanup import instructions\n"
-                     "def process(v) -> Transcript: return v.with_text(instructions(__file__, 'format.md') + v.text)"):
+        for code in (self.child.read_text(), "from gruve.post import prompt as read\n"
+                     "def process(v) -> Transcript: return v.with_text(read('format.md') + v.text)"):
             linked = {self.child: code.replace("+ v.text", "+ v.text.upper()"), self.prompt: "draft · "}
             reply = await launch(self.root, self.entry, "two", draft=self.entry.read_text(), linked=linked)
             self.assertEqual(output(reply), "draft · TWO")

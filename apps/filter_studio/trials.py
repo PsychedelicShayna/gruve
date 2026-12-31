@@ -13,12 +13,14 @@ from . import nodes
 from ...core.files import executable
 from ...core.paths import PACKAGE
 from ...core.process import remember
-from ...shape.filters import chain, cleanup, gallery, inspection, source_files
+from ...post.endpoints import PostError
+from ...shape.filters import chain, gallery, inspection, source_files
 from ...shape.filters.stages import Luna, Transform
 
 _MAX_TEXT = 256 * 1024
 _MAX_FILES = 4 * 1024 * 1024
 _MAX_TRACE = 4 * 1024 * 1024
+TIMEOUT = 55   # Seconds for one real test, as a whole.
 _SERVICES = {'openai': 'OpenAI', 'anthropic': 'Anthropic'}
 
 
@@ -203,8 +205,6 @@ def review(source, prompt, sample):
     details = source_files.model_info(source)
     if not details:
         raise ValueError('An online test requires a recognized cleanup script')
-    for setting, variable in details.get('overrides', {}).items():
-        details[setting] = os.getenv(variable, details[setting])
     source_files.validate_settings(details)
     prompt = _check_text(prompt)
     sample = _check_text(sample).strip()
@@ -228,10 +228,10 @@ _COMMAND = (sys.executable, '-BPS', '-m', 'gruve.apps.filter_studio.trials')
 
 def _transmit(request, cancelled):
     # Limit the whole exchange, including DNS and stalled event streams.
-    # The native GUI worker cannot install the normal cleanup alarm. A private
+    # The native GUI worker cannot install an alarm. A private
     # pipe also keeps the sample, instructions and credentials out of argv.
     payload = json.dumps(asdict(request), ensure_ascii=False).encode()
-    deadline = monotonic() + cleanup.TIMEOUT
+    deadline = monotonic() + TIMEOUT
     env = {key: os.environ[key] for key in ('HOME', 'XDG_CONFIG_HOME') if key in os.environ}
     env.update(PYTHONPATH=PACKAGE, LC_ALL='C.UTF-8', PATH='/usr/bin')
     with subprocess.Popen(_COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -263,18 +263,29 @@ def _transmit(request, cancelled):
 
 
 def _call(request):
-    options = dict(tier=request.tier) if request.provider == 'openai' else dict(thinking=request.thinking)
-    return _check_text(cleanup.clean(request.sample, provider=request.provider, model=request.model,
-                                     prompt=request.prompt, effort=request.effort, **options))
+    """The same steps as a recognised script. source_files.model_info only accepts scripts that do exactly this."""
+    import asyncio
+    from ...post import Conversation, endpoints
+    from ...shape.filters.prelude import unwrap_transcript
+    chat = Conversation(system=request.prompt)
+    chat.append_user(f'<transcript>\n{request.sample}\n</transcript>')
+    if request.provider == 'openai':
+        sending = endpoints.OPENAI_RESPONSES.send(chat, model=request.model, effort=request.effort, tier=request.tier)
+    else:
+        sending = endpoints.ANTHROPIC_MESSAGES.send(chat, model=request.model, effort=request.effort, thinking=request.thinking)
+    text = unwrap_transcript(asyncio.run(sending).text)
+    if not text:
+        raise ValueError('No text returned')
+    return _check_text(text)
 
 
 if __name__ == '__main__':
     # Even if Studio exits, an endless provider stream cannot orphan a worker.
-    signal.setitimer(signal.ITIMER_REAL, cleanup.TIMEOUT)
+    signal.setitimer(signal.ITIMER_REAL, TIMEOUT)
     try:
         request = Review(**json.loads(sys.stdin.buffer.read(4 << 20)))
         reply = {'text': _call(request)}
-    except cleanup.CleanupError as exc:
+    except PostError as exc:
         reply = {'error': str(exc)}
     except (ValueError, OSError, TypeError):
         reply = {'error': 'Invalid sample or provider result'}

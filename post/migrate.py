@@ -566,6 +566,86 @@ def convert_node(text):
     return node.convert()
 
 
+def _old_cleaner(source):
+    """(details, arguments, call) of a script that calls the removed clean(), exactly as GRUVE wrote it. Else None."""
+    if (not isinstance(source, str) or len(source) > 16 * 1024
+            or 'gruve' not in source or 'cleanup' not in source):
+        return None
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    body = tree.body[int(ast.get_docstring(tree) is not None):]
+    imports = []
+    while body and isinstance(body[0], (ast.Import, ast.ImportFrom)):
+        imports.append(ast.unparse(body.pop(0)))
+    local = 'from gruve.shape.filters.cleanup import clean, instructions, run'
+    shared = 'from gruve.shape.filters.cleanup import clean, run'
+    if (not set(imports).intersection((local, shared))
+            or set(imports) - {local, shared, 'from pathlib import Path', 'import os'}):
+        return None
+    if len(body) != 2 or not isinstance(body[0], ast.FunctionDef) or body[0].name != 'transform':
+        return None
+    function, main = body
+    if (function.decorator_list or getattr(function, 'type_params', None)
+            or function.returns is not None and ast.unparse(function.returns) != 'str'
+            or ast.unparse(function.args) != 'text: str'
+            or len(function.body) != 1 or not isinstance(function.body[0], ast.Return)
+            or ast.unparse(main) != "if __name__ == '__main__':\n    raise SystemExit(run(transform))"):
+        return None
+    call = function.body[0].value
+    if (not isinstance(call, ast.Call) or ast.unparse(call.func) != 'clean'
+            or len(call.args) != 1 or ast.unparse(call.args[0]) != 'text'):
+        return None
+    args = {item.arg: item.value for item in call.keywords}
+    if len(args) != len(call.keywords):
+        return None
+    prompt = args.pop('prompt', None)
+    linked = (isinstance(prompt, ast.Call) and ast.unparse(prompt.func) == 'instructions'
+              and not prompt.keywords and len(prompt.args) == 2 and ast.unparse(prompt.args[0]) == '__file__'
+              and isinstance(prompt.args[1], ast.Constant) and isinstance(prompt.args[1].value, str))
+    if prompt is None or not linked and ast.unparse(prompt) not in (
+            'instructions(__file__)', "Path(__file__).with_suffix('.md').read_text(encoding='utf-8')"):
+        return None
+    if ((linked or ast.unparse(prompt) == 'instructions(__file__)') and local not in imports
+            or ast.unparse(prompt).startswith('Path(') and 'from pathlib import Path' not in imports):
+        return None
+    if set(args) - {'provider', 'model', 'tier', 'effort', 'thinking'}:
+        return None
+    details, overrides = {}, {}
+    for key, value in args.items():
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            details[key] = value.value
+        elif key in ('effort', 'thinking') and ast.unparse(value) == {
+                'effort': "os.getenv('CLEANUP_EFFORT', 'low')",
+                'thinking': "os.getenv('CLEANUP_THINKING', 'disabled')"}[key] and 'import os' in imports:
+            overrides[key] = value.args[0].value
+            details[key] = value.args[1].value
+        else:
+            return None
+    if details.get('provider') not in ('openai', 'anthropic'):
+        return None
+    if not source_files._model_id(details['provider'], details.get('model', '')):
+        return None
+    # Both provider functions accept the same call signature. A hand-edited
+    # provider change can leave a harmless option from the previous service.
+    unused = 'thinking' if details['provider'] == 'openai' else 'tier'
+    if unused in details:
+        details['ignored'] = [unused]
+        details.pop(unused)
+        overrides.pop(unused, None)
+    if any(k in details and details[k] not in values for k, values in source_files._OPTIONS.items()):
+        return None
+    if details['provider'] == 'openai':
+        details.setdefault('tier', 'priority')
+    else:
+        details.setdefault('thinking', 'disabled')
+    details.setdefault('effort', 'low')
+    if overrides:
+        details['overrides'] = overrides
+    return details, args, call
+
+
 _SCRIPT = '''from gruve.post import {names}
 from gruve.shape.filters.prelude import unwrap_transcript
 
@@ -588,7 +668,7 @@ def convert_script(text, name):
     form for it used. The node does what clean() did: one system prompt, the words between
     <transcript> tags as the one user turn, and the tags taken off the answer.
     """
-    parsed = source_files._template(text)
+    parsed = _old_cleaner(text)
     if not parsed:
         return None
     details, _, call = parsed

@@ -20,8 +20,8 @@ def populate(home):
         chain.manifest(path).write_text(json.dumps(dict(version=1, stages=stages)), encoding='utf-8')
 
     template = (root / 'cleanup-luna' / '10-cleanup.py').read_text(encoding='utf-8')
-    shared = template.replace('import clean, instructions, run', 'import clean, run\nfrom pathlib import Path')
-    shared = shared.replace("instructions(__file__)", "Path(__file__).with_suffix('.md').read_text(encoding='utf-8')")
+    shared = template.replace('endpoints, prompt, run', 'endpoints, run\nfrom pathlib import Path')
+    shared = shared.replace('prompt("system-prompt.md")', "Path(__file__).with_suffix('.md').read_text(encoding='utf-8')")
     program(root / 'shared.py', shared)
     program(root / 'standalone', '#!/usr/bin/env python3\nimport sys\nsys.stdout.write(sys.stdin.read())\n')
     order(root / 'standalone', [dict(type='file', name='self'), dict(type='trim')])

@@ -74,7 +74,7 @@ def callable_source(text):
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
         return False
-    if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in ("process", "transform")
+    if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "process"
            for n in tree.body):
         return True
     try:
@@ -317,7 +317,7 @@ def make_processor(home, name, *, use=None, folder=None, source=STARTER, race=Fa
     else:
         function = checked(root, use)
         if function.suffix != ".py" or not callable_source(source_files.read(function)):
-            raise ValueError("Choose a Python file with a process function or transform(text).")
+            raise ValueError("Choose a Python file with a process function.")
     base = syntax.read(initial())
     diagram, key = insert(base.diagram, os.path.relpath(function, group), "said")
     changes[entry] = base.write(diagram)
@@ -360,9 +360,7 @@ def duplicate_processor(home, owner, name):
             for ref in sorted(references(text), key=lambda r: r.start, reverse=True):
                 asset = targets[Path(os.path.abspath(path.parent / ref.path))]
                 link = os.path.relpath(asset, target.parent)
-                # Make the filename in older instructions(__file__) calls explicit.
-                literal = f"{ref.callee}(__file__, {link!r})" if ref.kind == "local" else repr(link)
-                raw = raw[:ref.start] + literal.encode() + raw[ref.end:]
+                raw = raw[:ref.start] + repr(link).encode() + raw[ref.end:]
             text = raw.decode()
         copies[target] = text
     if targets[old] != entry:

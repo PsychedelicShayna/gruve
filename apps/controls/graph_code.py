@@ -191,7 +191,7 @@ class Source(QFrame):
             self.locked.setVisible(document.readonly)
             cursor = document.cursor
             if cursor == (0, 0) and document.python and not document.graph:
-                match = re.search(r"^(?:async )?def (?:process|transform)\s*\(", document.source, re.M)
+                match = re.search(r"^(?:async )?def process\s*\(", document.source, re.M)
                 if match and document.source.count("\n", 0, match.start()) > 6:
                     cursor = document.cursor = (document.source.count("\n", 0, match.start()), 0)
             page = document.readonly and document.path.suffix == ".md"

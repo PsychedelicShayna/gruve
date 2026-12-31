@@ -2,12 +2,11 @@
 from pathlib import Path
 
 from ..editor import EditorServices
-from ...shape.filters import cleanup
+from ...shape.filters import prelude
 
 # Expose only public library definitions to Pyright. Never bind the user's configuration folder.
-LIBRARIES = {f'gruve/shape/filters/{name}.py': Path(cleanup.__file__).with_name(name + '.py')
-             for name in ('cleanup', 'prelude')}
-_POST = Path(cleanup.__file__).resolve().parents[2] / 'post'
+LIBRARIES = {'gruve/shape/filters/prelude.py': Path(prelude.__file__)}
+_POST = Path(prelude.__file__).resolve().parents[2] / 'post'
 LIBRARIES.update({f'gruve/post/{file}.py': _POST / f'{file}.py'
                   for file in ('__init__', 'transcript', 'conversation', 'endpoints', 'judges', 'prompts', 'signature',
                                'diagram', 'runtime', 'concurrent')})

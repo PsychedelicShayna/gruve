@@ -352,7 +352,7 @@ process = graph(deliver, b)""")
             await self.run_graph("a = paste(said)\nb = paste(said)\nprocess = graph(a, b)")
         path = self.graph("a = paste(said)\nprocess = graph(a)", "runner.py")
         out = subprocess.run([sys.executable, "-BP", path], input="test", text=True, capture_output=True, timeout=5)
-        self.assertEqual((out.returncode, out.stdout), (0, "test\n"), out.stderr)
+        self.assertEqual((out.returncode, out.stdout), (0, "test"), out.stderr)
 
     async def test_cycle_across_files_directory_escape_and_a_graph_under_another_name_fail(self):
         self.graph("accent = node('identity.py', said)\nprocess = graph(accent)", "inner.py")

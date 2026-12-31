@@ -196,7 +196,7 @@ class Projects(unittest.IsolatedAsyncioTestCase):
         folder = self.root / name
         first = (self.root / "cleanup-haiku" / "system-prompt.md").read_bytes()
         self.assertEqual(first, (folder / "system-prompt.md").read_bytes())
-        self.assertIn("instructions(__file__, 'system-prompt.md')", (folder/"10-cleanup.py").read_text())
+        self.assertIn("prompt('system-prompt.md')", (folder/"10-cleanup.py").read_text())
         self.assertTrue((folder / ENTRY).is_file())
         self.assertFalse(os.access(folder / "10-cleanup.py", os.X_OK))
         plan = choices.review(self.home, name)

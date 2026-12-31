@@ -255,7 +255,7 @@ def _updates(root, moves):
         if Path(os.path.abspath(script.parent / ref.path)) == asset:
             continue
         relative = os.path.relpath(asset, script.parent)
-        substitute = f"{ref.callee}(__file__, {relative!r})" if ref.kind == "local" else repr(relative)
+        substitute = repr(relative)
         sources[entry] = text
         changes.setdefault(entry, []).append((ref.start, ref.end, substitute.encode()))
     for entry, edits in changes.items():
