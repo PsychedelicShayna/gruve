@@ -69,7 +69,12 @@ class Block(QGraphicsItem):
         super().__init__()
         self.box, self.view = box, view
         self.shade = color(box)
-        self.height = max(H, 22 + 16 * len(box.wires))
+        # What the node's own first line declares. None for a graph, a paste or a file that cannot be read.
+        self.declared = view.reader(box) if box.kind == "node" else None
+        self.ports = self.declared.named if self.declared else ()
+        self.problem = self.declared.problem if self.declared else ""
+        self.terminal = bool(self.declared and self.declared.terminal)
+        self.height = max(H, 22 + 16 * max(len(box.wires), len(self.ports)), 34 + 16 * len(self.ports))
         self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemSendsGeometryChanges)
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.OpenHandCursor)
@@ -79,6 +84,12 @@ class Block(QGraphicsItem):
         help_text = f"{box.name} · {box.path or self.sub}"
         if box.kind == "node":
             help_text += "\nDouble-click to open the file"
+        if self.problem:
+            help_text = f"{self.problem}\n{help_text}"
+        elif self.terminal:
+            help_text += "\nReturns None: nothing leaves this node"
+        elif self.ports:
+            help_text += "\nOutputs: " + ", ".join(self.ports)
         self.hint = help_text
         self.setToolTip(self.hint)
 
@@ -89,8 +100,20 @@ class Block(QGraphicsItem):
         n = max(len(self.box.wires), 1)
         return QPointF(0, self.height / 2 + (index - (n - 1) / 2) * 16)
 
-    def output(self):
+    def output(self, port=""):
+        """Where a wire leaves: the dot of a named output, or the middle for a plain one."""
+        if port in self.ports:
+            return QPointF(W, 38 + 16 * self.ports.index(port))
         return QPointF(W, self.height / 2)
+
+    def output_at(self, point):
+        """The output under a point of this block: its name, "" for the plain one, or None."""
+        if self.terminal or self.problem:
+            return None
+        for port in self.ports or ("",):
+            if (point - self.output(port)).manhattanLength() <= (9 if self.ports else 17):
+                return port
+        return None
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.ItemPositionHasChanged:
@@ -99,6 +122,8 @@ class Block(QGraphicsItem):
 
     def status(self):
         """The second line: what the last test left here, or when this node runs."""
+        if self.problem:
+            return self.problem, RED
         if stat := self.view.receipts.get(self.box.name):
             return stat
         if self.box.name not in self.view.live:
@@ -145,9 +170,19 @@ class Block(QGraphicsItem):
                 p.setPen(pen(self.shade, 1.6))
                 p.setBrush(QColor(SURFACE))
                 p.drawEllipse(self.input(i), 4, 4)
-        p.setBrush(QColor(self.shade))
-        p.setPen(pen(SURFACE, 2))
-        p.drawEllipse(self.output(), 5, 5)
+        if len(getattr(self.declared, "inputs", ())) > 1 and not brief:
+            for i, name in enumerate(self.declared.inputs[:len(self.box.wires)]):
+                spot = self.input(i)
+                ink(p, QRectF(spot.x() + 8, spot.y() - 8, 90, 16), name, 10, MUTED)
+        if self.terminal or self.problem:
+            return  # Nothing leaves a node that returns None, and nothing is known about a broken one.
+        for port in self.ports or ("",):
+            spot = self.output(port)
+            if port and not brief:
+                ink(p, QRectF(W - 128, spot.y() - 8, 118, 16), port, 10, INK, 500, align=Qt.AlignRight)
+            p.setBrush(QColor(self.shade))
+            p.setPen(pen(SURFACE, 2))
+            p.drawEllipse(spot, 5 if not port else 4.5, 5 if not port else 4.5)
 
 
 class Cable(QGraphicsPathItem):
@@ -162,7 +197,8 @@ class Cable(QGraphicsPathItem):
         self.update_path()
 
     def update_path(self):
-        self.setPath(curve(self.start.mapToScene(self.start.output()), self.end.mapToScene(self.end.input(self.index))))
+        self.setPath(curve(self.start.mapToScene(self.start.output(self.wire.port)),
+                           self.end.mapToScene(self.end.input(self.index))))
 
     def shape(self):
         pen = QPainterPathStroker()
@@ -218,6 +254,7 @@ class Canvas(QGraphicsView):
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.diagram = None
+        self.reader = lambda box: None  # Studio sets this: the Signature of a node's file, or None.
         self.blocks, self.receipts, self.paths = {}, {}, []
         self.links = defaultdict(list)
         self.snap = self.lead = self.pan = self.drag = None
@@ -289,6 +326,10 @@ class Canvas(QGraphicsView):
         if fit:
             self.fit()
             QTimer.singleShot(0, self, self.fit)
+
+    def stale(self):
+        """Whether a node's file now declares other inputs or outputs than the ones drawn."""
+        return any(block.box.kind == "node" and self.reader(block.box) != block.declared for block in self.blocks.values())
 
     def positions(self):
         return {key: (round(block.x()), round(block.y())) for key, block in self.blocks.items()}
@@ -394,9 +435,9 @@ class Canvas(QGraphicsView):
         point = self.mapToScene(pos)
         if self.editable and event.button() == Qt.LeftButton and isinstance(item, Block):
             relative = item.mapFromScene(point)
-            if (relative-item.output()).manhattanLength() <= 17:
+            if (port := item.output_at(relative)) is not None:
                 ghost = self.scene().addPath(QPainterPath(), pen(item.shade, 2.5))
-                self.lead = (item, ghost)
+                self.lead = (item, ghost, port)
                 self.viewport().setCursor(Qt.CrossCursor)
                 return
         if event.button() == Qt.LeftButton and isinstance(item, Block):
@@ -427,13 +468,13 @@ class Canvas(QGraphicsView):
                 self.drag_to(event.globalPosition())
             return
         if self.lead:
-            item, ghost = self.lead
+            item, ghost, port = self.lead
             point = self.mapToScene(pos)
             self.snap = self.target(point)
             if self.snap:
                 end = self.blocks[self.snap]
                 point = end.mapToScene(end.input())
-            ghost.setPath(curve(item.mapToScene(item.output()), point))
+            ghost.setPath(curve(item.mapToScene(item.output(port)), point))
             self.viewport().update()
             return
         if self.pan is not None:
@@ -462,13 +503,13 @@ class Canvas(QGraphicsView):
             self.moving = False
             return
         if self.lead:
-            block, ghost = self.lead
+            block, ghost, port = self.lead
             target = self.target(self.mapToScene(event.position().toPoint()))
             self.scene().removeItem(ghost)
             self.lead = self.snap = None
             self.viewport().unsetCursor()
             if target:
-                self.action.emit("connect", (block.box.name, target))
+                self.action.emit("connect", ((block.box.name, port) if port else block.box.name, target))
             else:
                 self.action.emit("add", (block.box.name, self.mapToScene(event.position().toPoint())))
             return

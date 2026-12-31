@@ -240,6 +240,7 @@ class Studio(Actions, Owner):
         self.page = QWidget()
         above = box(self.page, vertical=True, gap=0)
         self.canvas = Canvas()
+        self.canvas.reader = self.declared
         self.stage = Stage(self.canvas)
         self.inputs = Inputs(self.is_nested)
         above.addWidget(self.stage, 1)
@@ -1006,11 +1007,23 @@ class Studio(Actions, Owner):
                 self.redraw.start()
             else:
                 self.callable = doc.python and studio.callable_source(text)
+        elif doc.python:
+            self.redeclare()
         self.source.files(self.source_paths, doc.path)
         if was != doc.dirty:
             self.sidebar.fill(self.items, self.active_path, self.doc.path)
             self.sidebar.reveal(doc.path)
         self.status()
+
+    def redeclare(self):
+        """Draw the nodes again when the file of one now declares other inputs or outputs."""
+        if self.canvas.diagram is None or self.drawing_error or not self.canvas.stale():
+            return
+        was_opening, self.opening = self.opening, True
+        try:
+            self.canvas.show_diagram(self.canvas.diagram, self.canvas.positions(), self.canvas.selected_key(), fit=False)
+        finally:
+            self.opening = was_opening
 
     def sync_diagram(self, *, force=False):
         self.redraw.stop()
