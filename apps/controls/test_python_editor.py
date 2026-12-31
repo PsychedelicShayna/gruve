@@ -217,4 +217,18 @@ class CheckingTests(ScriptPageCase):
         self.assertIn('promppt', ' '.join(problem[2] for problem in page.code.problems))
         self.assertEqual(page.code.services.language_server.libraries.keys(), {
             'gruve/shape/filters/cleanup.py', 'gruve/post/__init__.py', 'gruve/post/diagram.py',
-            'gruve/post/value.py', 'gruve/post/models.py', 'gruve/post/runtime.py'})
+            'gruve/post/value.py', 'gruve/post/models.py', 'gruve/post/runtime.py',
+            'gruve/shape/filters/prelude.py', 'gruve/post/concurrent.py'})
+
+    def test_pyright_resolves_the_post_processor_imports_used_by_cleanup(self):
+        page = self.open('cleanup-haiku', dict(type='file', name='10-cleanup.py'))
+        self.wait(lambda: page.code.checker.state == 'ready', 20)
+        source = ('from gruve.post import Model, Value, ask, prompt, race\n'
+                  'from gruve.shape.filters.prelude import unwrap_transcript\n'
+                  'def process(value: Value) -> Value:\n'
+                  '    return value.with_text(unwrap_transcript(value.text or ""))\n')
+        self.write(source + 'does_not_exist()\n')
+        self.wait(lambda: any('does_not_exist' in p[2] for p in page.code.problems), 20)
+        self.assertFalse([p[2] for p in page.code.problems if 'does_not_exist' not in p[2]])
+        self.write(source)
+        self.wait(lambda: not page.code.problems, 20)
