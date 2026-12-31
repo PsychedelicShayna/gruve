@@ -20,7 +20,7 @@ LEGIBLE = 11  # A node's title is never drawn smaller than this on screen, howev
 BRIEF = .62   # Below this scale a node shows its title alone. Two lines would no longer fit in it.
 MARGIN = 24   # Free pixels around a fitted graph.
 W, H = 218, 54
-ROWS, ROW = 58, 16   # Where a node's output lines start below its two text lines, and how tall one is.
+ROWS, ROW = 60, 19   # Where a node's output lines start below its two text lines, and how tall one is.
 DX, DY = 290, 96
 MIME = "application/x-gruve-function"
 COLORS = {"source": MINT, "node": SKY, "paste": GOLD}
@@ -186,9 +186,9 @@ class Block(QGraphicsItem):
         if not brief:
             for index, row in enumerate(self.rows):
                 name, _, kind = row.partition(": ") if self.ports else ("", "", row)
-                line = QRectF(13, ROWS + ROW * index - 8, W - 26, 16)
+                line = QRectF(13, ROWS + ROW * index - 9, W - 26, 18)
                 # The type is muted and the name is not, so "story: str" reads as a name with its type.
-                ink(p, line, kind if not name else f"{name}: {kind}", 10, MUTED if self.terminal else INK, 500, align=Qt.AlignRight)
+                ink(p, line, kind if not name else f"{name}: {kind}", 12, MUTED if self.terminal else INK, 600, align=Qt.AlignRight)
         if self.terminal:
             return  # Nothing leaves a node that returns None.
         for port in self.ports or ("",):
@@ -226,7 +226,8 @@ class Cable(QGraphicsPathItem):
 
     def tag(self):
         center = self.path().pointAtPercent(.5)
-        return QRectF(center.x()-35, center.y()-11, 70, 22)
+        wide = min(160, max(70, 9 * len(self.wire.port or "") + 18))   # Room for the whole name of the output.
+        return QRectF(center.x() - wide / 2, center.y()-11, wide, 22)
 
     def boundingRect(self):
         rect = self.path().boundingRect().adjusted(-10,-10,10,10)

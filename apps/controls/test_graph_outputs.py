@@ -9,7 +9,7 @@ except ImportError:
     raise unittest.SkipTest("PySide6 is optional")
 
 from ...post import signature, syntax
-from .graph_canvas import Canvas
+from .graph_canvas import ROW, Canvas
 
 GRAPH = syntax.HEADER + """said = source()
 route = node("route.py", said)
@@ -60,7 +60,7 @@ class DeclaredOutputs(unittest.TestCase):
         # A node grows so that every line is inside it, and the dot of an output is on its line.
         route = self.canvas.blocks["route"]
         self.assertGreaterEqual(route.height, route.output("other").y() + 6)
-        self.assertEqual(route.output("other").y() - route.output("roleplay").y(), 16)
+        self.assertEqual(route.output("other").y() - route.output("roleplay").y(), ROW)
         self.files["join.py"] = "def process(said: Transcript, hint: str | None) -> float: ...\n"
         self.canvas.show_diagram(syntax.read(GRAPH).diagram)
         self.assertEqual(self.canvas.blocks["join"].rows, ("float",))
