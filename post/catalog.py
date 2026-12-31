@@ -84,7 +84,7 @@ def _anthropic(item):
 
 def _openai(item):
     # This list gives an id, a date and an owner. It does not say what a model can do.
-    return Entry(item["id"], None, item.get("created"))
+    return Entry(item["id"], "", item.get("created"))
 
 
 def _openrouter(item):
