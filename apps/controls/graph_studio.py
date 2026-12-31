@@ -823,8 +823,10 @@ class Studio(Actions, Owner):
         kept = sum(w.width() + 10 for w in slots if w.isHidden()) if fixed and wide >= 560 else 0
         name = self.heading.sizeHint().width()
         link = self.offer.sizeHint().width() + 10 if self.offer.text() else 0
-        # An empty slot is kept so that Save and Use stay where they are, unless the name needs it.
-        keep = room - shown - kept >= name + link
+        # An empty slot is kept so that Save and Use stay where they are, unless the name needs it, or the
+        # words that say what a folder without a graph is.
+        words = self.remark.fontMetrics().horizontalAdvance(self.remark.text()) + 24 if self.remark.text() and (not d or not d.graph) else 0
+        keep = kept > 0 and room - shown - kept >= name + link + words
         for widget in slots:
             policy = widget.sizePolicy()
             if policy.retainSizeWhenHidden() != keep:
@@ -893,7 +895,7 @@ class Studio(Actions, Owner):
                                  if p.is_file() and not p.name.startswith(".") and os.access(p, os.X_OK))
             except OSError:
                 pass
-        kind = (f"runs {scripts[0]} as a script, no graph" if len(scripts) == 1 else
+        kind = (f"runs {scripts[0]}, no graph" if len(scripts) == 1 else
                 f"runs {len(scripts)} scripts in order, no graph" if scripts else
                 "files only, nothing here runs for dictation")
         self.remark.setText(("Luna live preview" if live.mode == "preview" else "Luna live editing") if live else

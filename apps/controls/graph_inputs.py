@@ -80,6 +80,7 @@ class Inputs(QFrame):
         wide = self.width()
         self.runs.setVisible(self.timed and wide >= 440)  # Without the word the box beside it says nothing.
         self.trial.setVisible(self.function and wide >= 560)
+        self.trial.setText("Test this node" if wide >= 700 else "Test node")
         self.rule.setFixedWidth(188 if wide >= 700 else 150)
 
     def select(self, diagram, key, readonly):

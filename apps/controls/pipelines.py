@@ -20,7 +20,7 @@ class Pipelines(Owner):
     title = "Post-processor"
     width_hint = 660
     height_hint = 768
-    hint = "↑ ↓  Choose     ↵  Use for dictation     ⇧↵  Start with next recording     Ctrl O  Edit"
+    hint = "↵  Use for dictation     ⇧↵  Start with next recording     Ctrl O  Edit"
 
     def __init__(self, shell, name=None):
         super().__init__(shell)
@@ -56,7 +56,7 @@ class Pipelines(Owner):
         space = self.raw.sizePolicy()
         space.setRetainSizeWhenHidden(True)  # The list keeps its size when the switch moves.
         self.raw.setSizePolicy(space)
-        self.create = Button("+  New post-processor", self.new, name="New post-processor")
+        self.create = Button("+  Post-processor", self.new, name="New post-processor")
         self.duplicate = Button("Duplicate…", self.copy_processor, name="Duplicate post-processor")
         self.duplicate.setToolTip("Copy the saved graph, functions and linked prompts into a new folder")
         self.body.addLayout(line((self.raw, 1), self.duplicate, self.create, gap=10))

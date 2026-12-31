@@ -181,7 +181,10 @@ class Workspace(unittest.TestCase):
         p.sidebar.activated(self.row(scripts))
         self.settle()
         self.assertIs(p.book.currentWidget(), p.desk)
-        self.assertEqual(p.remark.text(), "runs 10-cleanup.py as a script, no graph")
+        self.assertEqual(p.remark.text(), "runs 10-cleanup.py, no graph")
+        # The words that say what the folder is are read in full, also in the small window.
+        self.assertTrue(p.remark.isVisible())
+        self.assertGreaterEqual(p.remark.width(), p.remark.fontMetrics().horizontalAdvance(p.remark.text()))
         self.assertEqual(bold(), ["cleanup-haiku"])
         self.assertTrue(p.use_button.isVisible())
         # A folder of files that nothing runs says that, and offers no way to dictate with it.
@@ -189,6 +192,9 @@ class Workspace(unittest.TestCase):
         self.settle()
         self.assertEqual(p.doc.path, loose / "haiku.py")
         self.assertEqual(p.remark.text(), "files only, nothing here runs for dictation")
+        # The words that say what the folder is are read in full, also in the small window.
+        self.assertTrue(p.remark.isVisible())
+        self.assertGreaterEqual(p.remark.width(), p.remark.fontMetrics().horizontalAdvance(p.remark.text()))
         self.assertFalse(p.use_button.isVisible())
         self.assertEqual(bold(), ["unsorted"])
         self.assertEqual(p.sidebar.path(), loose / "haiku.py")  # The green row is the open file.
@@ -242,7 +248,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.home.preset(), "cleanup-haiku")
         self.assertEqual(self.row(scripts).badge, "in use")
         self.assertEqual(self.row(self.folder).badge, "")
-        self.assertIn("script", p.remark.text())
+        self.assertIn("runs 10-cleanup.py", p.remark.text())
         self.assertFalse(p.bench.scope.isVisible())
         place = p.use_button.mapTo(p, QPoint(0, 0))
         p.open_path(loose)
@@ -531,6 +537,7 @@ class Workspace(unittest.TestCase):
         self.assertTrue(p.bench.showing(), self.said())
         self.assertEqual(p.bench.output.toPlainText(), "QUIET WORDS")
         said = p.bench.status.text()  # What ran, what dictation would do with it, and that nothing was pasted.
+        self.assertGreaterEqual(p.bench.status.width(), p.bench.status.fontMetrics().horizontalAdvance(said))
         self.assertTrue(said.startswith("Whole graph  ·  would paste 1 result"), said)
         self.assertIn("nothing was pasted", said)
         self.assertEqual(code.read_text(), studio.STARTER)

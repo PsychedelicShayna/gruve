@@ -272,6 +272,7 @@ class Review(QWidget):
         super().resizeEvent(event)
         # Beside a half-width chat in a small window the diff needs the full width, so the list goes above it.
         stacked = self.width() < 560
+        self.badge.setVisible(not stacked)  # There the provider would be two letters. It is named on the left.
         if stacked == (self.columns.direction() == QBoxLayout.TopToBottom):
             return
         self.columns.setDirection(QBoxLayout.TopToBottom if stacked else QBoxLayout.LeftToRight)
@@ -459,6 +460,26 @@ class Review(QWidget):
         self.explain.clear()
 
 
+class Tick(QCheckBox):
+    """A tick box whose long path is shortened in the middle, so it never widens the conversation."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.full = text
+        self.setFont(font(12))
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+    def text(self):
+        return self.full
+
+    def minimumSizeHint(self):
+        return QSize(60, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(self.full, Qt.ElideMiddle, max(20, self.width() - 30)))
+
+
 class Card(QFrame):
     """One reply. With changes it lists each file by folder and offers to use, review or discard them.
 
@@ -522,9 +543,8 @@ class Card(QFrame):
             self.headings.append(head.text())
             rows.addWidget(head)
             for path in reply.outside:
-                tick = QCheckBox(context.name(path))
-                tick.setFont(font(12))
-                tick.setToolTip("Include this file when the proposal is used")
+                tick = Tick(context.name(path))
+                tick.setToolTip(f"{context.name(path)}\nInclude this file when the proposal is used")
                 tick.toggled.connect(lambda on, path=path: self.include(path, on))
                 self.ticks[path] = tick
                 used = path in reply.touches(page.active_path)  # The one that dictation runs is named as such.

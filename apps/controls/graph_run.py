@@ -5,7 +5,7 @@ import json
 from time import monotonic
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QFrame, QLineEdit, QPlainTextEdit, QSizePolicy
+from PySide6.QtWidgets import QFrame, QLineEdit, QPlainTextEdit, QSizePolicy, QWidget
 
 from ...post import worker
 from ...post.studio import DEMOS
@@ -73,9 +73,10 @@ class Bench(QFrame):
         for widget in (self.details, self.copy, self.shut):
             widget.setFont(font(13, 500))
             widget.setFixedHeight(CONTROL)
-        top = box(self.drawer, vertical=True, gap=6, margin=(11, 7, 11, 8))
-        top.addLayout(line(caption("Show"), self.picker, (self.status, 1), self.details, self.copy, self.shut,
-                           gap=8))
+        self.top = top = box(self.drawer, vertical=True, gap=6, margin=(11, 7, 11, 8))
+        self.strip = line(caption("Show"), self.picker, (self.status, 1), self.details, self.copy, self.shut, gap=8)
+        self.gap = None  # Stands where the status was while the status has a line of its own.
+        top.addLayout(self.strip)
         top.addWidget(self.output, 1)
         self.drawer.setFixedHeight(150)
         self.drawer.hide()
@@ -156,7 +157,22 @@ class Bench(QFrame):
         # The promise that a test never pastes is the part of the hint that must not be cut off.
         self.input.setPlaceholderText("Test phrase (never pasted)" if small or tight else
                                       "Test phrase. Never pasted. Model calls are real.")
-        self.drawer.setFixedHeight(118 if small else 150)
+        # What ran and what dictation would do with it is read in full. Where the row of controls leaves
+        # no room for it, it takes a line of its own under them.
+        apart = small or tight
+        if apart != (self.gap is not None):
+            if apart:
+                self.strip.removeWidget(self.status)
+                self.gap = QWidget()
+                self.strip.insertWidget(2, self.gap, 1)
+                self.top.insertWidget(1, self.status)
+            else:
+                self.top.removeWidget(self.status)
+                self.strip.removeWidget(self.gap)
+                self.gap.deleteLater()
+                self.gap = None
+                self.strip.insertWidget(2, self.status, 1)
+        self.drawer.setFixedHeight(138 if small else 150)
         self.picker.setFixedWidth(120 if small or tight else 190)
 
     def close_drawer(self):
