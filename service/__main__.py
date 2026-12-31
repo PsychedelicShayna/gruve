@@ -41,6 +41,7 @@ def main():
         if command == "menu":
             from .native import PAGES
             picker.add_argument("--page", choices=PAGES, help="Open a native controls page")
+            picker.add_argument("--profile", help="Show this post-processor on the Studio page")
     studio = sub.add_parser('studio', help='Edit a pipeline in Filter Studio')
     studio.add_argument('name')
     studio.add_argument('--python', action='store_true', help='Open the Python node editor')

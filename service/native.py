@@ -216,7 +216,8 @@ def canvas(port=CANVAS_PORT):
     return {"canvas": "already running" if existing else "started", "url": url, "viewer": "requested"}
 
 
-def menu(runtime, page):
+def menu(runtime, page, profile=None):
+    """Open a page. On the Studio page a post-processor can be shown."""
     if page not in PAGES:
         raise ValueError("Unknown menu page.")
     tool = Path.home() / ".local/bin/gruve"
@@ -224,28 +225,33 @@ def menu(runtime, page):
         raise RuntimeError("The native GRUVE menu is unavailable.")
     entry = current(runtime)
     if not entry:
-        detach([str(tool), "menu", "--page", page])
+        detach([str(tool), "menu", "--page", page, *([f"--profile={profile}"] if profile else [])])
         until = time.monotonic() + 8
         while not current(runtime):
             if time.monotonic() >= until:
                 raise RuntimeError("No menu window registered. Check the desktop session.")
             time.sleep(0.07)
-        return {"menu": "opened", "page": page}
-    return open_page(runtime, entry, page)
+        return {"menu": "opened", "page": page, **({"profile": profile} if profile else {})}
+    return open_page(runtime, entry, page, profile)
 
 
-def open_page(runtime, entry, page):
+def open_page(runtime, entry, page, profile=None):
     """An existing menu may own an unsaved draft. Navigate in the same process."""
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(4)
         s.connect(str(runtime / f"menu-{entry[0]}.sock"))
         if peer(s) != (int(entry[0]), os.getuid()):
             raise RuntimeError("Menu changed while opening.")
-        s.sendall(json.dumps({"page": page}).encode() + b"\n")
+        s.sendall(json.dumps({"page": page, "profile": profile}).encode() + b"\n")
         with s.makefile("rb") as f:
-            answer = json.loads(f.readline(4096))
+            try:
+                answer = json.loads(f.readline(4096))
+            except TimeoutError:
+                raise RuntimeError("The GRUVE window did not finish opening this page. Look at it first.") from None
         if answer.get("error"):
             raise RuntimeError(answer["error"])
+        if profile and answer.get("profile") != profile:  # A window from before this was possible.
+            raise RuntimeError(f"Studio is open but did not show {profile}. Close the GRUVE window and try again.")
         return answer
 
 

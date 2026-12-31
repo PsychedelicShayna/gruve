@@ -43,14 +43,14 @@ def launch(args, home):
     elif args.command == "filters":
         dialog.open(Pipelines)
     elif getattr(args, "page", None):
-        navigate(dialog, args.page)
+        navigate(dialog, args.page, args.profile)
     x11 = app.platformName() == "xcb"
     with register(args.runtime, dialog.winId()) as running:
         if running is not None:
             session.close()
             if running and getattr(args, "page", None):
                 from ...service.native import open_page
-                open_page(args.runtime, running, args.page)
+                open_page(args.runtime, running, args.page, args.profile)
                 return 0
             if running and x11 and _x11("getwindowpid", running[1]) == running[0]:
                 _x11("windowactivate", running[1])
