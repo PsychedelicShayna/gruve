@@ -191,6 +191,10 @@ class Checks(unittest.TestCase):
                          "OPENAI_RESPONSES does not take thinking=. Leave it out. Use effort= for reasoning. It takes model, "
                          "effort, tier, max_tokens, store, previous, cache, timeout, headers and body. To send a field in "
                          "the provider's own words, use body={...}.")
+        # The plain word and the name as the tables print it mean the member.
+        for written in (Effort.HIGH, "high", "HIGH"):
+            self.assertEqual(OPENROUTER_COMPLETIONS.request(chat(), model="m", effort=written).body["reasoning"], {"effort": "high"})
+        self.assertIn("effort='enormous' is not a value of Effort. Choose one of Effort.NONE,", self.refused(OPENAI_RESPONSES, model="m", effort="enormous"))
         self.assertEqual(self.refused(ANTHROPIC_MESSAGES, model="claude-haiku-5-5", tier=Tier.PRIORITY),
                          "ANTHROPIC_MESSAGES does not take tier=Tier.PRIORITY. It takes Tier.AUTO or Tier.STANDARD_ONLY. "
                          'To send it anyway, use body={"service_tier": "priority"}.')

@@ -124,7 +124,7 @@ Each endpoint adds its own. Its `send` lists exactly these, so the editor comple
 | `OPENROUTER_RESPONSES` | all seven | none | none | none | `max_tokens` |
 | `XAI_COMPLETIONS` | none | none | none | none | `max_tokens` |
 
-- The values are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY`, `Speed.FAST`. Type `Effort.` and the editor lists them.
+- The values are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY`, `Speed.FAST`. Import the class and type `Effort.` and the editor lists them. The table leaves the class name out to stay narrow.
 - `max_tokens=` is the longest answer allowed, a whole number.
 - `store=True` lets OpenAI keep the answer. `previous=reply.id` continues from it, and then the conversation holds only the new turns.
 - The saved model list narrows `effort=` and `thinking=` for a model it knows. A model it does not know is never refused by GRUVE.
@@ -247,6 +247,8 @@ async def process(said: str) -> str:
 
 `prompt("system-prompt.md")` reads the file beside this node. It is only a file read.
 `Path("system-prompt.md").read_text()` does the same.
+The file must exist, so create it with the node. For a short instruction, write the text instead:
+`Conversation(system="Shorten this. Return only the text.")`.
 
 The graph that runs it and pastes the result:
 

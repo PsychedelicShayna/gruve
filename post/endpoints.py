@@ -346,6 +346,9 @@ def _choice(kind, value, setting):
     try:
         return kind(value)
     except ValueError:
+        # "HIGH" for Effort.HIGH is what the tables print, so it means the same.
+        if isinstance(value, str) and value.upper() in kind.__members__:
+            return kind[value.upper()]
         names = ", ".join(f"{kind.__name__}.{item.name}" for item in kind)
         raise Unsupported(f"{setting}={value!r} is not a value of {kind.__name__}. Choose one of {names}.") from None
 

@@ -286,6 +286,19 @@ class Examples(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fast.model, "claude-haiku-5-5")
         self.assertEqual(fast.turns[-3:], [("user", saved[-2]["content"]), ("assistant", saved[-1]["content"]), ("user", "take 11")])
 
+    async def test_a_prompt_file_that_is_missing_is_named_with_what_to_do(self):
+        folder = self.folder("cleaner")
+        (folder / "system-prompt.md").unlink()
+        with StandIn() as provider, self.assertRaises(ExceptionGroup) as caught:
+            await self.run_folder(folder, "words")
+        error = caught.exception
+        while isinstance(error, ExceptionGroup):
+            error = error.exceptions[0]
+        self.assertEqual(str(error),
+                         'clean.py reads system-prompt.md, and there is no such file in cleaner/. Create it, '
+                         'or write the text in the code: Conversation(system="...").')
+        self.assertEqual(provider.requests, [])
+
     async def test_8_whoever_comes_second_to_a_locked_file_waits_and_no_turn_is_lost(self):
         from . import Conversation, lock
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
