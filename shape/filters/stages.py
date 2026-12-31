@@ -109,9 +109,7 @@ def preset_stages(target: Path, *, root=None) -> tuple[Path | Transform | Luna, 
 
     if entry := post_entry(target):
         from ...post.files import program
-        if chain.has_manifest(target):
-            raise ValueError("A Python post-processor cannot also have a step manifest.")
-        return (program(root or target.parent, entry),)
+        return (*chain.before_graph(target, entry), program(root or target.parent, entry))
     if chain.has_manifest(target):
         return chain.resolve(target)
     if target.is_symlink() and chain.has_manifest(target.resolve()):

@@ -3,14 +3,13 @@ import fcntl
 import hashlib
 import json
 import os
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from .source_files import identity, python_script
 from .stages import Luna, Transform, legacy_stages, post_entry
-from ...core.files import executable
+from ...core.files import executable, save as save_file
 from ...deliver.input_methods import DEFAULT_INPUT
 
 _MAX_STAGES = 128
@@ -131,6 +130,32 @@ def _read(path):
     return stages
 
 
+def luna_step(stages):
+    """The Luna step that starts these stages, if there is one."""
+    return stages[0] if stages and stages[0]['type'] == 'luna' else None
+
+
+def _luna(step):
+    return Luna(step['mode'], step['repairs'], step['context'])
+
+
+def before_graph(path, entry, stages=None):
+    """The Luna step in front of a graph, or nothing. A graph owns every step after that.
+
+    Without `stages`, read what is saved. A saved list exists only to hold Luna.
+    """
+    saved = stages is None
+    if saved:
+        if not has_manifest(path):
+            return ()
+        stages = _read(path)
+    luna = luna_step(stages)
+    if stages[1 if luna else 0:] != [{'type': 'file', 'name': entry.name}] or saved and not luna:
+        raise ValueError("Only Luna live editing can run before a Python post-processor. "
+                         "Its other steps belong in the graph.")
+    return (_luna(luna),) if luna else ()
+
+
 def _files(path):
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError('Cannot chain a symlinked preset')
@@ -150,6 +175,14 @@ def _walk_error(error):
     raise error
 
 
+def write(target, path, stages):
+    """Save the steps of `path` in `target`, which can be a draft of its manifest."""
+    if path.is_file():
+        stages = [{'type': 'file', 'name': 'self'} if s['type'] == 'file' else s for s in stages]
+    content = json.dumps({'version': 1, 'stages': stages}, ensure_ascii=False, indent=2)
+    save_file(target, content + '\n')
+
+
 class _Resolver:
     """Compile references once per resolution, including repeated subchains."""
 
@@ -162,10 +195,11 @@ class _Resolver:
     def expand(self, path, stages=None, ancestors=(), *, files=None):
         if entry := post_entry(path):
             from ...post.files import program
-            if ancestors or stages is not None or has_manifest(path):
+            if ancestors:
                 raise ValueError("Use node() in a graph to call another Python post-processor.")
-            self.sources[path] = _read(path), _files(path)
-            self.compiled[path] = (program(self.home.presets, entry),), 1
+            before = before_graph(path, entry, stages)
+            self.sources[path] = _read(path) if stages is None else stages, _files(path)
+            self.compiled[path] = (*before, program(self.home.presets, entry)), 1
             return self.compiled[path]
         if path in ancestors:
             raise ValueError(f'Circular filter reference: {path.name}')
@@ -203,7 +237,7 @@ class _Resolver:
             elif kind == 'luna':
                 if index:
                     raise ValueError('Luna can only run once, before the other filters')
-                result.append(Luna(stage['mode'], stage['repairs'], stage['context']))
+                result.append(_luna(stage))
             else:
                 result.append(Transform(**stage))
             if len(result) > _MAX_STAGES:
@@ -335,18 +369,10 @@ def save(home, name, revision, stages):
                     proposed.expand(candidate)
                 except ValueError as exc:
                     raise ValueError(f'Would break filter {candidate.name!r}: {exc}') from exc
-        if path.is_file():
-            stages = [{'type': 'file', 'name': 'self'} if s['type'] == 'file' else s for s in stages]
-        dest = manifest(path)
-        with tempfile.NamedTemporaryFile('w', dir=dest.parent, prefix='.chain-', encoding='utf-8',
-                                         delete=False) as temp:
-            try:
-                json.dump({'version': 1, 'stages': stages}, temp, ensure_ascii=False, indent=2)
-                temp.write('\n')
-                temp.flush()
-                os.replace(temp.name, dest)
-            finally:
-                Path(temp.name).unlink(missing_ok=True)
+        if post_entry(path) and not luna_step(stages):
+            manifest(path).unlink(missing_ok=True)
+        else:
+            write(manifest(path), path, stages)
         # Changing this step requires explicit consent in the native editor.
         # Saving unrelated steps must not approve a selection made elsewhere.
         if after and isinstance(after[0], Luna) and after[:1] != before[:1] and home.preset() == name:

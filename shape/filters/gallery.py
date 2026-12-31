@@ -4,7 +4,6 @@ Each folder is its own document. Links refer to other documents, not copies.
 A full library scan resolves each dependency once, even in a diamond graph.
 """
 import hashlib
-import json
 import os
 import shutil
 import stat
@@ -14,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
 from . import chain, inspection, library, source_files
-from .stages import Luna
+from .stages import Luna, post_entry
 from ...core import files
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
@@ -331,13 +330,6 @@ def _prepare(path, doc, changes):
     return prepared
 
 
-def _write_manifest(target, path, stages):
-    if path.is_file():
-        stages = [{'type': 'file', 'name': 'self'} if s['type'] == 'file' else s for s in stages]
-    content = json.dumps({'version': 1, 'stages': stages}, ensure_ascii=False, indent=2)
-    files.save(target, content + '\n')
-
-
 def _check_plan(view, doc, proposed, fileset, *, native, allow_luna, allow_action):
     """Validate in memory, including all healthy parents that will use the new version."""
     path = view.paths[doc['name']]
@@ -419,10 +411,13 @@ def _stage(temp, path, prepared, proposed, write_order):
             pairs.append((draft, target))
     if write_order:
         if folder and prepared:
-            _write_manifest(chain.manifest(staged), path, proposed)
+            chain.write(chain.manifest(staged), path, proposed)
+        elif post_entry(path) and not chain.luna_step(proposed):
+            # A graph has a list only while Luna runs before it.
+            pairs.append((chain.manifest(path), temp / '.order'))
         else:
             manifest = temp / '.order'
-            _write_manifest(manifest, path, proposed)
+            chain.write(manifest, path, proposed)
             pairs.append((manifest, chain.manifest(path)))
     if folder and prepared:
         pairs.append((staged, path))
@@ -510,7 +505,7 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
          separate_preview=False):
     """Commit one document. Capture legacy order before adding a file to a folder."""
     with chain.lock(home, shared=True):
-        view = Library(home)
+        view = Library(home, include_graphs=True)
         plan = draft(view, name, stamp, stages, changes, references)
         doc, proposed, prepared = plan.document, plan.stages, plan.edits
         path = view.paths[name]
@@ -519,6 +514,8 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
         if direct and any(source is None and target.resolve() == direct
                           for target, source, _ in prepared.values()):
             raise ValueError('This file is selected directly. Switch pipelines before removing it.')
+        if prepared and post_entry(path):
+            raise ValueError('Edit the files of a Python post-processor in Studio.')
         write_order = proposed != doc['stages'] or bool(path.is_dir() and doc['legacy'] and prepared)
         if not prepared and not write_order:
             return doc
@@ -547,13 +544,13 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
                 shutil.copy2(target, entry / 'files' / filename, follow_symlinks=False)
                 pairs.append((entry, _trash_root(home) / entry.name))
         with chain.lock(home):
-            final = Library(home)
+            final = Library(home, include_graphs=True)
             if (name not in final.paths or final.stamp(name) != stamp
                     or any(t not in final.paths or final.stamp(t) != references[t] for t in plan.introduced)
                     or snapshot is not None and _inventory(path) != snapshot):
                 raise Changed('The pipeline changed while preparing the save')
             with _publish(pairs, replacing=replacing, guard=home if prepared else None):
-                result = Library(home).document(name)
+                result = Library(home, include_graphs=True).document(name)
                 if approval:
                     # Last fallible step. A failed read above rolls the files back
                     # without disturbing the original selection's approval.
@@ -572,13 +569,14 @@ def _checked(home, name, stamp):
     return view.paths[name]
 
 
-def create(home, name):
+def create(home, name, stages=()):
     """An empty order is deliberate. Adding a file does not schedule it."""
+    chain._validate(list(stages))
     with chain.lock(home), TemporaryDirectory(dir=home.presets, prefix='.new-') as directory:
         target = library.new_path(home, name)
         staged = Path(directory) / 'pipeline'
         staged.mkdir(mode=0o700)
-        _write_manifest(staged / '.chain.json', staged, [])
+        chain.write(staged / '.chain.json', staged, list(stages))
         library.rename(staged, target)
         return Library(home).document(name)
 
