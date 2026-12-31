@@ -141,7 +141,7 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
             await launch(self.home.presets, doc.path.with_suffix(".py"), "my words")
         states = {(event["name"], event["state"]) for event in problem.exception.events}
         self.assertTrue({("pasted", "done"), ("broken_1", "error")} <= states, states)
-        failed = await self.fail(self.pin(doc))
+        failed = await self.refused(self.pin(doc))
         self.assertEqual((str(failed), failed.events), ("Broken: ValueError", []))  # A recording keeps no trace, and no words.
 
     async def test_a_node_that_is_given_up_does_not_hold_back_the_rest(self):
@@ -152,7 +152,7 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(10):
             self.assertEqual((await execute(self.pin(doc), "my words"))["delivery"], "my words")
 
-    async def fail(self, plan):
+    async def refused(self, plan):
         with self.assertRaises(Failed) as problem:
             await execute(plan, "x")
         return problem.exception
@@ -240,12 +240,13 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         plan = self.pin(doc)
         now.touch()  # The first node changes the second one while the graph runs. The recording stays what it was.
         self.assertEqual((await execute(plan, "said"))["delivery"], "said old")
+        self.assertIn("new", beta.read_text())
         now.unlink()
         self.own("beta", "return text + ' old'")
         (self.nodes / "alpha.py").write_text(change + alpha + "    return text\n")
         plan = self.pin(doc)
         now.touch()  # And here while it is read, after the check that nothing has changed.
-        self.assertEqual(str(await self.fail(plan)), "A node was changed while this was starting. Nothing was run.")
+        self.assertEqual(str(await self.refused(plan)), "A node was changed while this was starting. Nothing was run.")
 
     def test_the_companies_are_known_without_running_the_graph(self):
         doc = self.graph((None,))
