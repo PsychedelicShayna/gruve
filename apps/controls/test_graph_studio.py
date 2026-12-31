@@ -653,17 +653,18 @@ class Workspace(unittest.TestCase):
 
         def answer(code):
             def show(dialog):
-                dialogs.append(([dialog.steps.item(i).text() for i in range(dialog.steps.count())],
-                                dialog.apply.text(), dialog.apply.isEnabled(), dialog.warning.text()))
+                dialogs.append((dialog.rows, dialog.apply.text(), dialog.apply.isEnabled(),
+                                dialog.heading.text()))
                 return code
             return patch.object(graph_new.Tidy, "exec", show)
 
         with answer(0):
             p.sidebar.tidy.click()
         self.settle()
-        rows, button, enabled, _ = dialogs[-1]
-        self.assertEqual(len(rows), 1)
-        self.assertIn("notes.py → unsorted/notes.py", rows[0])
+        rows, button, enabled, heading = dialogs[-1]
+        # One row in three columns: the file, where it goes, and why. The title says the same in words.
+        self.assertEqual([row[:2] for row in rows], [["notes.py", "→  unsorted/notes.py"]])
+        self.assertEqual(heading, "Move 1 loose file to unsorted/")
         self.assertEqual((button, enabled), ("Move 1 file", True))
         self.assertTrue(loose.is_file())
         # A draft that is not saved yet is not on disk, so it survives the move and stays open.
@@ -699,15 +700,17 @@ class Workspace(unittest.TestCase):
         seen = []
 
         def show(dialog):
-            seen.append((dialog.apply.isEnabled(), dialog.steps.item(0).text(), dialog.warning.text()))
+            seen.append((dialog.apply.isEnabled(), dialog.rows[0][2], dialog.warning.text()))
             return 1  # Even if the dialog were accepted, a plan with a conflict is never applied.
         with patch.object(graph_new.Tidy, "exec", show):
             p.sidebar.tidy.click()
         self.settle()
         (enabled, first, warning), = seen
         self.assertFalse(enabled)
-        self.assertIn("already exists", first)
-        self.assertIn("1 file cannot move", warning)
+        self.assertEqual(first, "cannot move")
+        self.assertEqual(warning, f"journal{migrate.OLD} cannot move. A graph with this name already exists "
+                                  "in journal/.\nNothing moves until it can. Rename it or move it in your "
+                                  "file manager, then sort again.")
         self.assertTrue(old.is_file() and loose.is_file())
         # An edit to a saved file would be moved or relinked under its own draft, so it also waits.
         old.unlink()

@@ -5,15 +5,15 @@ Each names the real folders and files before anything is written.
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QDoubleSpinBox, QFrame, QLineEdit, QListWidget, QListWidgetItem,
-    QRadioButton, QScrollArea, QSizePolicy, QWidget,
+    QButtonGroup, QCheckBox, QDialog, QDoubleSpinBox, QFrame, QLineEdit, QRadioButton, QScrollArea,
+    QSizePolicy, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from ...post import migrate, studio
 from ...post import files as post_files
 from .graph_code import file_icon
 from .theme import (
-    MUTED, RED, STYLE, VIOLET, Button, Elided, box, caption, font, glyph_icon, label, line, rule,
+    INK, MUTED, RED, VIOLET, Button, Elided, box, caption, font, glyph_icon, label, line, rule,
 )
 
 # Key: title, source for the first function, what it does, and the files beside the graph.
@@ -30,12 +30,8 @@ STARTS = {
 }
 NAMES = {"blank": "untitled", "tidy": "tidy-words", "model": "rewrite-text", "score": "decision-score",
          "race": "first-clean-reply"}
-# A dialog is a window of its own, and its plain buttons would otherwise lose their fill.
-DIALOG = STYLE + """
-QPushButton#plain {background:#283444; border:1px solid #3a485b;}
-QPushButton#plain:hover {background:#324359;}
-QPushButton#plain:focus {border:1px solid #b8caff;}
-"""
+# A dialog belongs to the window, not to the page. The page is a scroll area, and the theme makes every
+# child of a scroll area's child transparent, which took the fill from a dialog's own buttons.
 SHEET = """
 QFrame#sheet {background:#19212d; border:1px solid #303e51; border-radius:10px;}
 QFrame#option {background:transparent; border:1px solid transparent; border-radius:7px;}
@@ -323,11 +319,10 @@ class Clone(QDialog):
     """One question: what the copy is called. The copy gets its own files, so the original is untouched."""
 
     def __init__(self, page, origin):
-        super().__init__(page)
+        super().__init__(page.window())
         self.page, self.origin = page, origin
         self.setWindowTitle(f"GRUVE · Clone {origin.name}")
         self.setObjectName("shell")
-        self.setStyleSheet(DIALOG)
         self.setFixedWidth(440)
         body = box(self, vertical=True, gap=10, margin=20)
         title = Elided(f"Clone {origin.name}", 16, weight=700)
@@ -347,7 +342,7 @@ class Clone(QDialog):
         body.addWidget(self.message)
         self.go = Button("Clone and open   ↵", self.accept, "primary", name="Clone and open")
         self.go.setDefault(True)
-        self.stop = Button("Cancel   Esc", self.reject, "plain", name="Cancel")
+        self.stop = Button("Cancel   Esc", self.reject, name="Cancel")
         for button in (self.go, self.stop):
             button.setFont(font(13, 600))
             button.setFixedHeight(30)
@@ -379,35 +374,61 @@ class Tidy(QDialog):
     """Show what tidying would move. Nothing moves before the button is pressed, and then all of it or none."""
 
     def __init__(self, page, layouts):
-        super().__init__(page)
+        super().__init__(page.window())
         self.page, self.layouts, self.plan, self.conflicts, self.ready = page, layouts, [], [], False
         self.setWindowTitle("GRUVE · Sort loose files into folders")
         self.setObjectName("shell")
-        self.setStyleSheet(DIALOG)
-        self.setMinimumSize(720, 440)
+        self.setFixedWidth(780)
         body = box(self, vertical=True, gap=12, margin=20)
-        body.addWidget(label("Sort loose files into folders", 16, weight=700))
+        self.heading = label("Sort loose files into folders", 16, weight=700)
+        body.addWidget(self.heading)
         self.about = label("", 13, MUTED, wrap=True)
         body.addWidget(self.about)
-        self.steps = QListWidget()
+        # One row for each file: what it is, where it goes and why, in three columns that line up.
+        self.steps = QTreeWidget()
         self.steps.setAccessibleName("Planned moves")
+        self.steps.setColumnCount(3)
+        self.steps.setHeaderLabels(["File", "Goes to", "Why"])
+        self.steps.setRootIsDecorated(False)
         self.steps.setFont(font(13))
-        self.steps.setWordWrap(True)
+        self.steps.header().setFont(font(11, 600))
         self.steps.setFocusPolicy(Qt.NoFocus)
-        body.addWidget(self.steps, 1)
+        self.steps.setSelectionMode(QTreeWidget.NoSelection)
+        self.steps.setTextElideMode(Qt.ElideMiddle)
+        self.steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.steps.setStyleSheet("""
+            QTreeWidget {background:#111822; border:1px solid #2c394b; border-radius:8px; padding:4px;}
+            QTreeWidget::item {padding:5px 8px 5px 2px; border:0;}
+            QHeaderView {background:#111822; border:0;}
+            QHeaderView::section {background:#111822; color:#8f9db1; border:0; padding:5px 8px 5px 6px;}
+        """)
+        body.addWidget(self.steps)
         self.warning = label("", 13, RED, wrap=True)
         body.addWidget(self.warning)
         self.apply = Button("Move files", self.accept, "primary")
-        self.close_button = Button("Cancel   Esc", self.reject, "plain", name="Cancel")
+        self.close_button = Button("Cancel   Esc", self.reject, name="Cancel")
         for button in (self.apply, self.close_button):
             button.setFont(font(13, 600))
             button.setFixedHeight(30)
         body.addLayout(line(None, self.close_button, self.apply))
         self.read()
+        for words in (self.about, self.warning):  # A wrapped label asks for too much height until its width is known.
+            words.setFixedHeight(words.heightForWidth(740))
+        self.adjustSize()
+
+    @staticmethod
+    def obstacle(move, root):
+        """Why one file cannot move, in words about her files and not about the conversion."""
+        folder = move.target.parent.relative_to(root)
+        if move.target.exists() or "exists" in move.conflict:
+            what = "A graph" if move.kind == "graph" else "A file"
+            return f"{what} with this name already exists in {folder}/"
+        return move.conflict[:1].upper() + move.conflict[1:]
 
     def read(self):
         self.apply.setEnabled(False)
         self.warning.hide()
+        root = self.page.root
         try:
             self.plan = migrate.plan(self.page.home)
         except (OSError, ValueError, RuntimeError) as error:
@@ -418,29 +439,55 @@ class Tidy(QDialog):
         # What cannot move comes first, because it has to be dealt with before anything moves.
         moves = sorted(self.plan, key=lambda move: not move.conflict)
         self.conflicts = [move for move in moves if move.conflict]
+        self.rows = []
         for move in moves:
-            row = QListWidgetItem(move.describe(), self.steps)
-            if move.conflict:
-                row.setForeground(QColor(RED))
+            # The reason a file cannot move is a sentence, so it is written out under the list.
+            why = "cannot move" if move.conflict else move.describe(root).partition(" · ")[2]
+            words = [str(move.source.relative_to(root)), f"→  {move.target.relative_to(root)}", why]
+            row = QTreeWidgetItem(self.steps, words)
+            self.rows.append(words)
+            for column, text in enumerate(words):
+                row.setToolTip(column, text)
+                row.setForeground(column, QColor(RED if move.conflict else INK if column < 2 else MUTED))
         if not moves:
+            self.heading.setText("No loose files")
             self.about.setText("Every file is already in a folder. Nothing to move.")
             self.steps.hide()
+            self.apply.hide()
             self.close_button.setText("Close")
             return
         count = len(moves)
-        self.about.setText("Each loose file moves into a folder, and the links between files are rewritten to match. "
-                           "Either all of it happens or none of it. Nothing has moved yet.")
-        self.apply.setText(f"Move {count} file{'s' if count != 1 else ''}")
+        files = lambda n: "1 file" if n == 1 else f"{n} files"
+        # With nothing that uses the files there is nothing to sort by: they go to one folder together.
+        unsorted = {move.target.parent for move in moves} if all(m.kind == "unsorted" for m in moves) else set()
+        if len(unsorted) == 1:
+            self.heading.setText(f"Move {'1 loose file' if count == 1 else f'{count} loose files'} "
+                                 f"to {next(iter(unsorted)).relative_to(root)}/")
+            self.about.setText("Nothing uses these files, so there is no post-processor to put them with. "
+                               "They move together or not at all. Nothing has moved yet.")
+        else:
+            self.about.setText("Each loose file moves into the folder of what uses it, and the links between files "
+                               "are rewritten to match. They move together or not at all. Nothing has moved yet.")
+        self.apply.setText(f"Move {files(count)}")
+        for column in (0, 1):
+            self.steps.resizeColumnToContents(column)
+            self.steps.setColumnWidth(column, min(self.steps.columnWidth(column) + 14, 290))
+        self.steps.setFixedHeight(min(len(moves), 10) * 30 + 42)  # As tall as its rows, up to ten.
         if self.conflicts:
             many = len(self.conflicts)
-            self.warning.setText(f"{many} file{'s' if many != 1 else ''} cannot move yet, shown in red. "
-                                 "Rename or move them in your file manager, then sort again.")
+            self.reasons = [f"{move.source.relative_to(root)} cannot move. {self.obstacle(move, root)}."
+                            for move in self.conflicts]
+            self.advice = (("Nothing moves until it can. Rename it or move it in your file manager, "
+                            if many == 1 else
+                            f"Nothing moves until all {many} can. Rename or move them in your file "
+                            "manager, ") + "then sort again.")
+            self.warning.setText("\n".join(self.reasons + [self.advice]))
             self.warning.show()
         # A saved file with unsaved edits would be moved or relinked underneath its own draft.
         edited = sorted(d.path.name for d in self.page.docs.values() if d.dirty and not d.pending)
         if edited and not self.conflicts:
             self.warning.setText(f"Save or discard your changes to {edited[0]} first. "
-                                 "Tidying rewrites saved files, and an open edit would fall behind.")
+                                 "Sorting rewrites saved files, and an open edit would fall behind.")
             self.warning.show()
         self.ready = not self.conflicts and not edited
         self.apply.setEnabled(self.ready)
@@ -451,4 +498,3 @@ class Tidy(QDialog):
             return None
         migrate.apply(self.page.home, self.plan, layouts=self.layouts)
         return len(self.plan)
-
