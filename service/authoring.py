@@ -4,7 +4,7 @@ A model writes the files. The code is checked but never run here, and nothing he
 post-processor active. A new one is saved in a folder of its own. A change to existing files waits
 as a private draft until save() is called with its id.
 
-This is the only module that uses the authoring backend, post/author.py.
+The authoring backend is post/author.py, which Studio's chat uses too.
 """
 
 import asyncio
@@ -16,7 +16,6 @@ import secrets
 
 from ..core.files import save as save_file
 from ..post import author, files, library, models, studio
-from ..post.files import ENTRY
 from ..shape.filters import chain, stages
 from . import profiles, settings
 
@@ -128,8 +127,7 @@ def create(home, request, name, old, writer):
         return dict(result, next="Nothing was written. The summary answers or asks something.")
     if tuple(proposal.created) != (folder,) or any(path.parent != folder for path in staged):
         refuse(f"It did not keep to the new folder {name}.")
-    library.publish(home, folder, folder / ENTRY, {path: doc.source for path, doc in staged.items()},
-                    originals={path: item.stamp for path, item in context.files.items()}, live=luna)
+    author.save(home, staged.values(), live=luna)
     result.update(profiles.saved(home, name), written=sorted(map(str, staged)), note=NOTE)
     if outside := [file for file in result.get("files", ()) if not file.startswith(f"{folder}/")]:
         result["shares"] = outside  # A later change to these changes the new one too.
@@ -207,7 +205,15 @@ def save(home, folder, key):
         if now != stamps.get(path):
             raise ValueError(f"{path.relative_to(root)} changed after this draft was made. "
                              "Nothing was written. Make a new draft.")
-    library.save_many(home, changes, entry=stages.post_entry(root / name))
+    docs = []
+    for path, (text, stamp) in changes.items():
+        doc = studio.open_file(root, path) if stamp else studio.Document(path, text, None)
+        doc.stamp = stamp  # A change since the check above is refused under the library's lock.
+        doc.edit(text)
+        docs.append(doc)
+    if entry := stages.post_entry(root / name):  # Also when the draft only changes one of its functions.
+        files.validate_edits(root, entry, {doc.path: doc.source for doc in docs})
+    author.save(home, docs)
     file.unlink(missing_ok=True)
     affected = profiles.users(home, changes)
     result = dict(profiles.saved(home, name), written=sorted(map(str, changes)), summary=record["summary"],

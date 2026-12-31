@@ -93,8 +93,11 @@ def save(home, file, text, expected):
     return save_many(home, {file: (text, expected)})[file]
 
 
-def save_many(home, changes, *, entry=None):
-    """Publish linked edits together. Keep the old files until the whole change passes."""
+def save_many(home, changes, *, entry=None, live=None):
+    """Publish linked edits together. Keep the old files until the whole change passes.
+
+    `live` is a Luna step to run before the one new graph among them.
+    """
     root = home.presets
     with chain.lock(home, timeout=.5), ExitStack() as stack:
         if any(expected is not None for _, expected in changes.values()):
@@ -104,6 +107,7 @@ def save_many(home, changes, *, entry=None):
 
         def discard():
             for folder in created:
+                chain.manifest(folder).unlink(missing_ok=True)
                 folder.rmdir()
         stack.callback(discard)  # Runs after the staged files are gone, and only if the save failed.
         for file, (text, expected) in changes.items():
@@ -130,6 +134,9 @@ def save_many(home, changes, *, entry=None):
                     raise ValueError(f"{file.name} changed while saving. Reload it first.")
                 library.rename(pending, file, exchange=expected is not None)
                 published.append((file, pending, expected is not None))
+            if live:
+                folder, = created  # Never set on a post-processor that exists already.
+                chain.write(chain.manifest(folder), folder, [live, {"type": "file", "name": ENTRY}])
             for file, (_, expected) in staged.items():
                 if expected is None and is_graph(file):
                     # A folder of scripts cannot also become a graph by gaining this file.

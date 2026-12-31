@@ -146,6 +146,17 @@ class Files(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stages.preset_stages(self.folder/"Box", root=self.root)[0], stages.Luna("apply", True, False))
         self.assertIn("Notes/Box", self.home.processor_names())
 
+    def test_a_new_graph_is_saved_with_its_live_editing_or_not_at_all(self):
+        luna = dict(type="luna", mode="apply", repairs=True, context=False)
+        docs = [studio.from_processor(self.root, "")]
+        folder = docs[0].path.parent
+        with patch.object(chain, "before_graph", side_effect=ValueError("no")), self.assertRaises(ValueError):
+            author.save(self.home, docs, live=luna)
+        self.assertFalse(folder.exists())
+        self.assertEqual(author.save(self.home, docs, live=luna), (folder,))
+        self.assertTrue(chain.live_graph(folder))
+        self.assertIsNone(self.home.preset())
+
     def test_no_lost_edits_links_or_clobbers(self):
         stamp = save(self.home, self.graph, self.draft, None)
         self.graph.write_text("# changed\n")

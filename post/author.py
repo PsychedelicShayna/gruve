@@ -181,10 +181,11 @@ def _place(context, path):
     return path
 
 
-def save(home, docs):
+def save(home, docs, *, live=None):
     """Write drafts to the library in one step. A new post-processor gets its folder and an executable graph.
 
     Studio and callers without a review screen share this. It selects nothing for dictation.
+    `live` is a Luna step to run before the one new graph, for a copy that keeps live editing.
     Returns the folders that became post-processors.
     """
     # save_many creates a folder when it meets the new graph, so that file has to come first.
@@ -201,7 +202,7 @@ def save(home, docs):
                 missing = Path(error.filename)
                 what = "a file that is missing" if missing == entry.parent else f"{missing.name}, which is missing"
                 raise ValueError(f"{entry.parent.name} uses {what}.") from None
-    stamps = library.save_many(home, {d.path: (d.source, d.stamp) for d in docs})
+    stamps = library.save_many(home, {d.path: (d.source, d.stamp) for d in docs}, live=live)
     for doc in docs:
         doc.stamp, doc.original = stamps[doc.path], doc.source
     return created
