@@ -946,6 +946,8 @@ class Chat(QWidget):
             path = entry.path
             if entry.folder or path.suffix not in EDITABLE or entry.kind in ("Link", "Protected"):
                 continue
+            if page.drawing_of(path):  # Made from a graph of nodes. A change to it would be lost with the next save there.
+                continue
             item = menus.Item(path.name, lambda path=path: self.attach([path]), tick(path), icon=file_icon(path))
             if path.parent == page.root:
                 loose.append(item)
@@ -958,7 +960,8 @@ class Chat(QWidget):
             whole = page.entry_of(folder) is not None
             folders.append(menus.Item(f"{mark}  {folder.relative_to(page.root)}", sub=[
                 [menus.Item("Whole folder", lambda folder=folder: self.attach([folder]),
-                            GLYPHS["check"] if folder in self.reads else "")], [item for _, item in rows]],
+                            GLYPHS["check"] if folder in self.reads else "")] if not page.drawing_of(folder) else [],
+                [item for _, item in rows]],
                 icon=glyph_icon("graph" if whole else "folder", VIOLET if whole else GOLD, 16)))
         page.popup([[menus.Item("Add to what the model reads", header=True), *folders],
                     [menus.Item("Loose files", sub=[loose])] if loose else []],

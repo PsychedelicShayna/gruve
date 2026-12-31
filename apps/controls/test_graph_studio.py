@@ -658,6 +658,12 @@ class Workspace(unittest.TestCase):
         self.assertIn("Space  Find a node", p.hint)
         self.assertEqual(p.visual.graph.boxes, ())
         self.assertEqual(self.home.preset(), "journal")  # Looking at a graph does not use it.
+        (self.files / "drawn/system.md").write_text("Be brief.")
+        p.refresh()
+        with patch.object(p, "popup") as popup:  # Chat may change the prompt, and not the file that the drawing writes.
+            p.chat.add_menu()
+        folder = next(item for item in popup.call_args.args[0][0] if item.title.endswith("drawn"))
+        self.assertEqual([item.title for group in folder.sub for item in group], ["system.md"])
         p.visual.add("paste")
         self.assertTrue(p.visual.unsaved())
         p.visual.save()
