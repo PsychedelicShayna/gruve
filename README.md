@@ -11,6 +11,7 @@ Every folder is named for what it does.
 | [`hear`](hear) | records, finds speech and silence, and contains the [listener](hear/listener/README.md) |
 | [`transcribe`](transcribe) | speech to text, with providers in `cloud` and models on this computer in `local` |
 | [`shape`](shape) | changes the text before it is used: filters, writing styles, Vim commands |
+| [`nodes`](nodes/README.md) | the visual editor's nodes: what each one does, how a graph is saved and how it runs |
 | [`deliver`](deliver) | puts text where it belongs: pasting, typing, the clipboard. [`desk`](deliver/desk) presses keys and takes pictures in one window |
 | [`converse`](converse) | conversations with a model or a coding agent, and the first parts of an assistant that needs no hands |
 | [`sound`](sound) | the short sounds that say where things stand, and the player that `speak` uses |
@@ -25,6 +26,7 @@ Still to come: `apps/overlay`, for an assistant that needs no hands.
 ## Start here
 
 - [Dictation](docs/dictation.md): press a key, speak, press again, and the text is pasted
+- [Nodes](nodes/README.md): decide what happens to a dictation by dragging nodes and connecting them
 - [Listening](docs/listening.md): leave the microphone open, and every phrase is handled as you finish it
 - [Speaking](speak/README.md): have selected text read aloud
 - [Phone](link/README.md): use a phone as the microphone

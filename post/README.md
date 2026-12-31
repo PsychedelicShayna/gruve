@@ -2,6 +2,8 @@
 
 A post-processor is a folder. GRUVE runs it on the words of each dictation.
 
+This page is about writing one in Python. To build one by dragging nodes, without code, read [Nodes](../nodes/README.md).
+
 - `main.graph.py` wires the nodes together. Studio draws it.
 - Every other `.py` file is a node: one function called `process`.
 - Text files beside them are prompts and state. A run starts in this folder, so `Path("memory.json")` is a file in it.
