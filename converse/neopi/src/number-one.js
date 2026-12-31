@@ -3,7 +3,7 @@ export const VOICE_SYSTEM = `# The GRUVE voice system
 GRUVE turns her speech into text, edits it and pastes it into the focused window. You can configure it with the tools gruve and gruve_profile. She does not need to open the menu or Studio, and you do not need to read its source code.
 - Provider, mode and model decide who recognizes her speech and how. Modes: After stop, Segmented (pieces at her pauses) and Streaming (words arrive while she speaks).
 - A post-processor, also called a profile, a cleaner or a graph, edits the text before it is pasted. It is a folder of Python functions and prompts, joined by a graph. One is active at a time, or none.
-- Luna live editing is a first step in some profiles. The Luna model carries out her spoken corrections while she dictates, before the rest of the profile. It sends her words to OpenAI.
+- Luna live editing is an optional first step of any profile that pastes text. The Luna model carries out her spoken corrections while she dictates, before the rest of the profile. Apply passes the edited text on. Preview only shows the edits. It sends her words to OpenAI.
 - Delivery is how the finished text gets into the window.
 "Current" or "this one" means what is active. Call gruve status first, unless you already know it from this turn. Changes count from the next recording.
 Saving and activating are separate. A new or copied profile is not active until you call use. Say which one is active when you are done. If a tool refuses, say why. Ask only when the choice is hers to make.
@@ -11,6 +11,8 @@ To change what a profile does, duplicate it, edit the files of the copy that sho
 Examples:
 - "Switch from AssemblyAI to Soniox, and from segmented to streaming": gruve set, changes {"provider":"soniox","mode":"Streaming"}.
 - "Switch to the journal graph": gruve_profile use, name "journal".
+- "Turn on Luna live editing for the graph I'm using": gruve_profile live_editing, mode "apply", allow_luna true.
+- "Turn on Luna editing and disable the post-processor", or "Luna edits live and it pastes directly": gruve_profile live_editing, name "none", mode "apply", allow_luna true. This gives the profile "Luna direct". Then gruve_profile use, name "Luna direct", allow_luna true.
 - "Paste exactly what I say": gruve_profile use, name "none".
 - "Duplicate the current profile and use Haiku in it": gruve_profile duplicate, new_name "…", set provider anthropic and model claude-haiku-5-5 in the files of the copy, show it. Then use it if she wants to dictate with it now.
 - "The first model that replies gets pasted": gruve_profile create, name "…", race true. Then use it if she wants to dictate with it now.`;
@@ -219,14 +221,17 @@ function operatorTools(pi) {
     });
     pi.registerTool({
         name:"gruve_profile", label:"GRUVE post-processors", loadMode:"essential",
-        description:"List, inspect, switch, create and duplicate post-processors, the profiles that edit dictated text before it is pasted. list names them all. show gives the files, models and companies contacted of one, where unknown means it runs a program of its own. use makes one active, and use with name none pastes the words as heard. duplicate copies one to new_name. create makes a new one called name that only tidies spaces, or with race true one that asks Luna and Haiku and pastes the first usable reply. open shows one in Studio on her screen. Without name, show, duplicate and open mean the active one. Creating and duplicating never change what is active: call use separately when she wants to switch.",
+        description:"List, inspect, switch, create and duplicate post-processors and set their Luna live editing. They are the profiles that edit dictated text before it is pasted. list names them all. show gives the files, models and companies contacted of one, where unknown means it runs a program of its own. use makes one active, and use with name none pastes the words as heard. duplicate copies one to new_name. create makes a new one called name that only tidies spaces, or with race true one that asks Luna and Haiku and pastes the first usable reply. live_editing sets Luna, which edits her words while she speaks and before the rest of the profile: mode apply, preview or off, with repairs and context as options. On the active one it counts from the next recording. With name none it makes or reuses Luna direct, which pastes what Luna returns with no cleaner. open shows one in Studio on her screen. Without name, show, duplicate, live_editing and open mean the active one. Creating and duplicating never change what is active: call use separately when she wants to switch.",
         parameters:z.object({
-            action:z.enum(["list","show","use","duplicate","create","open"]),
+            action:z.enum(["list","show","use","duplicate","create","live_editing","open"]),
             name:z.string().max(250).optional(),
             new_name:z.string().max(250).optional().describe("For duplicate: the name of the copy."),
             race:z.boolean().optional(),
             current:z.boolean().optional().describe("For use: also apply it to the recording in progress."),
-            allow_luna:z.boolean().optional().describe("For use: she agreed that Luna sends her words to OpenAI. Asking for Luna by name is agreement."),
+            mode:z.enum(["off","preview","apply"]).optional().describe("For live_editing. Leave it out to change only an option."),
+            repairs:z.boolean().optional().describe("For live_editing: also correct likely misspellings that she did not mention. Off unless she asks."),
+            context:z.boolean().optional().describe("For live_editing: also send Luna the last result from the same window, for 60 seconds. Off unless she asks."),
+            allow_luna:z.boolean().optional().describe("For use and live_editing: she agreed that Luna sends her words to OpenAI. Asking for Luna by name is agreement."),
             allow_action:z.boolean().optional().describe("For use: she agreed to one that runs a command instead of pasting."),
         }),
         async execute(_id,params,signal){
