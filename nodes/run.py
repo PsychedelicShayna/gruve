@@ -66,7 +66,7 @@ def called(name, graph, specs):
     return spec.title if name == base or name.removeprefix(base + "_").isdigit() else f"{name} ({spec.title})"
 
 
-def problems(flow, path=()):
+def problems(flow, path=(), inside=()):
     """Everything that keeps this graph from running, also inside its nodes, as (box, sentence)."""
     typing = resolve(flow.graph, flow.specs)
     for (box, _), sentence in typing.problems.items():
@@ -74,14 +74,14 @@ def problems(flow, path=()):
             flow.graph.names[box].type in flow.specs else box
         yield " / ".join((*path, where)), sentence
     for kind, spec in flow.specs.items():
-        if spec.flow is not None and len(path) < 32:
-            yield from problems(spec.flow, (*path, spec.title))
+        if spec.flow is not None and kind not in inside:
+            yield from problems(spec.flow, (*path, spec.title), (*inside, kind))
 
 
-async def execute(flow, given: dict, prefix="", depth=0) -> dict:
+async def execute(flow, given: dict, prefix="", inside=()) -> dict:
     """Run a graph with these inputs and return its outputs by name."""
     graph, specs, run = flow.graph, flow.specs, here()
-    if depth > 64:
+    if flow.spec.id in inside:  # Nodes may be nested as deep as anyone likes, only never in a circle.
         raise NodeProblem(f"{flow.spec.title} contains itself.")
     loop = asyncio.get_running_loop()
     values = {}
@@ -133,7 +133,7 @@ async def execute(flow, given: dict, prefix="", depth=0) -> dict:
             if run.calls > 20000:
                 raise NodeProblem("This run has started more than 20,000 nodes. Check for a node that repeats itself.")
             run.tell(name, "running")
-            made = await call(box, spec, sockets, arrived, name + "/", depth)
+            made = await call(box, spec, sockets, arrived, name + "/")
             result = dict(made)
             for out in outs:
                 if out.kept and spec.early and out.kept in waited:  # It did not wait for every input. Hand on what is there.
@@ -163,7 +163,7 @@ async def execute(flow, given: dict, prefix="", depth=0) -> dict:
             futures[box.name].exception()
             raise error from None
 
-    async def call(box, spec, sockets, arrived, prefix, depth):
+    async def call(box, spec, sockets, arrived, prefix):
         fixed = [s for s in sockets if not s.property]
         args = [arrived.get(s.key) for s in fixed]
         while args and args[-1] is None and fixed[len(args) - 1].optional and fixed[len(args) - 1].link is None:
@@ -176,7 +176,7 @@ async def execute(flow, given: dict, prefix="", depth=0) -> dict:
                 settings[item.name] = box.values[item.name]
         if spec.flow is not None:
             names = [port.name for port in spec.inputs]
-            return await execute(spec.flow, {**dict(zip(names, args)), **settings}, prefix, depth + 1)
+            return await execute(spec.flow, {**dict(zip(names, args)), **settings}, prefix, (*inside, flow.spec.id))
         if spec.early:
             args = [arrived[s.key] for s in fixed if s.key in arrived]
         if inspect.iscoroutinefunction(spec.run):
@@ -194,6 +194,8 @@ async def execute(flow, given: dict, prefix="", depth=0) -> dict:
         kinds = {out.key: out.type for out in graph.outputs(box.name, specs)}
         for port in spec.outputs:
             kind = resolved.carries.get(Link(box.name, port.name), kinds[port.name])
+            if port.type.startswith("=") and port.type[1:] in box.dynamic:  # The type itself came in over a wire.
+                kind = settings.get(port.type[1:]) or "Any"
             if made.get(port.name) is not None and not types.holds(made[port.name], kind):
                 raise NodeProblem(f"{port.name} was declared as {types.certain(kind)}, and is {types.name_of(made[port.name])}.")
         return made
