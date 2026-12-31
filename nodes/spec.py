@@ -82,6 +82,7 @@ class Spec:
     path: object = None          # The file, for a node of your own.
     owner: object = field(default=None, compare=False, repr=False)  # What is called in the code.
     early: bool = False          # It is given its inputs as they arrive, to choose among them.
+    lost: str = ""               # Why this node is not there. It is still drawn, so that it can be replaced.
 
     def field(self, name):
         return next((item for item in self.fields if item.name == name), None)

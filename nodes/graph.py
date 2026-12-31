@@ -294,6 +294,67 @@ class Graph:
             made = made.with_box(replace(box, wires=tuple(map(swap, box.wires)), dynamic={k: swap(v) for k, v in box.dynamic.items()}))
         return made, tuple(fresh.values())
 
+    def follow(self, old, new):
+        """Keep the wires when a node inside has other sockets now. They are matched by name."""
+        boxes = []
+        for box in self.boxes:
+            was, now = old.get(box.type), new.get(box.type)
+            if was is None or now is None or was.inputs == now.inputs and was.fields == now.fields:
+                boxes.append(box)
+                continue
+            names = [now.inputs[n].name if was.lost and n < len(now.inputs) and port.name == f"input_{n + 1}" else port.name
+                     for n, port in enumerate(was.inputs)]  # A node that was gone and is back: then only the order is known.
+            held = {**dict(zip(names, box.wires)), **box.dynamic}
+            fields = {item.name for item in now.fields}
+            inputs = [port.name for port in now.inputs]
+            boxes.append(replace(
+                box, wires=(*(held.get(name) for name in inputs), *box.wires[len(names):]),
+                values={k: v for k, v in box.values.items() if k in fields},
+                dynamic={k: v for k, v in held.items() if k in fields and (k in box.dynamic or v is not None)},
+                keep=tuple(k for k in box.keep if k in fields or k in inputs or k not in held)))
+        made = replace(self, boxes=tuple(boxes))
+        there = {Link(name, out.key) for name in (INTO, *(b.name for b in boxes if b.type in new)) for out in made.outputs(name, new)}
+        return made.without({link for link, _, _ in made.links() if link not in there})
+
+    def pack(self, names, title, typing):
+        """Take these boxes out into a graph of their own. Returns that graph, and where its sockets are wired.
+
+        What came from outside becomes an input, and what is used outside becomes an output.
+        """
+        inside = {name for name in names if name in self.names}
+        params, given, results, used = [], {}, [], {}
+        carried = lambda link: typing.carries.get(link, "Any")
+        for link, target, _ in self.links():
+            if target in inside and link.box not in inside and link not in given:
+                name, index = link.port if link.box == INTO or link.port not in ("value", "result", "text") else link.box, 2
+                base = name
+                while name in {p.name for p in params} | inside:
+                    name, index = f"{base}_{index}", index + 1
+                given[link] = name
+                params.append(Param(name, carried(link)))
+            elif link.box in inside and target not in inside and link not in used:
+                name, index = link.port, 2
+                while name in {r.name for r in results}:
+                    name, index = f"{link.port}_{index}", index + 1
+                used[link] = name
+                results.append(Result(name, link))
+        move = lambda link: Link(INTO, given[link]) if link in given else link
+        boxes = tuple(replace(self.names[box.name], wires=tuple(map(move, box.wires)), dynamic={k: move(v) for k, v in box.dynamic.items()})
+                      for box in self.boxes if box.name in inside)
+        return Graph(title, "", tuple(params), boxes, tuple(results) or None), given, used
+
+    def swap(self, names, spec, given, used):
+        """Put one box of this kind where the packed boxes were."""
+        made, name = self.add(spec)
+        wires = {value: link for link, value in given.items()}
+        box = replace(made.names[name], wires=tuple(wires.get(port.name) for port in spec.inputs))
+        made = made.with_box(box)
+        move = lambda link: Link(name, used[link]) if link in used else link
+        boxes = tuple(b if b.name in names or b.name == name else replace(
+            b, wires=tuple(map(move, b.wires)), dynamic={k: move(v) for k, v in b.dynamic.items()}) for b in made.boxes)
+        made = replace(made, boxes=boxes, results=made.results and tuple(replace(r, link=move(r.link)) for r in made.results))
+        return made.remove(*names), name
+
     def set_params(self, params):
         """Change what goes in. Wires follow a rename by position when the number stays the same."""
         params = tuple(params)
@@ -329,8 +390,10 @@ def passed(key, taken):
 def check_name(name, used=(), taken=()):
     if not name.isidentifier() or keyword.iskeyword(name) or name.startswith("_"):
         raise NodeProblem(f"{name!r} cannot be a name. Use letters, digits and _, and start with a letter.")
-    if name in (INTO, BACK) or name in taken:
+    if name in taken:
         raise NodeProblem(f"{name} is the name of a node type. Choose another.")
+    if name in (INTO, BACK, "node", "nodes", "outputs", "unwired"):
+        raise NodeProblem(f"{name} already means something in a graph. Choose another.")
     if name in used:
         raise NodeProblem(f"There is already something named {name}.")
 
@@ -359,6 +422,8 @@ def resolve(graph: Graph, specs) -> Typing:
         if spec is None:
             problems[box.name, ""] = f"There is no node named {box.type}."
             continue
+        if spec.lost:
+            problems[box.name, ""] = spec.lost
         bound, uncertain = {}, False
         sockets = graph.sockets(box.name, specs)
         for socket in sockets:

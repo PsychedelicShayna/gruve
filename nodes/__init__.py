@@ -16,8 +16,20 @@ from .build import node, outputs, primitive
 from .prelude import Endpoint
 from .spec import INPUT, By, NodeProblem, unwired
 
+
+class _Nodes:
+    """Every node by its name, also where something else in a graph has that name: `nodes.text("hey")`."""
+
+    def __getattr__(self, name):
+        if name in _nodes:
+            return _nodes[name]
+        from . import mine
+        return getattr(mine, name)
+
+
+nodes = _Nodes()
 globals().update(_nodes)
 globals().update({item.__name__: item for item in _prelude.CHOICES})
 
-__all__ = ["Any", "By", "Endpoint", "INPUT", "NodeProblem", "node", "outputs", "primitive", "unwired", *_nodes,
+__all__ = ["Any", "By", "Endpoint", "INPUT", "NodeProblem", "node", "nodes", "outputs", "primitive", "unwired", *_nodes,
            *(item.__name__ for item in _prelude.CHOICES)]

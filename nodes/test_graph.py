@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from ..post.stand_in import StandIn
-from . import Method, Provider, compiler, mine, store, types
+from . import Method, Provider, compiler, mine, presets, store, types
 from .code import check, load, same, write
 from .graph import INTO, Graph, Link, Param, Result, accepts, resolve
 from .run import Host, host, start
@@ -259,6 +259,112 @@ class Library(unittest.TestCase):
         store.save(doc)
         self.assertEqual(asyncio.run(mine.find("middle")(" a ")), {"clean": " a "})
         self.assertIn("tidy", specs)
+
+    def test_nesting_has_no_limit(self):
+        self.make("n0", "strip", "clean")
+        for depth in range(1, 40):
+            self.make(f"n{depth}", f"n{depth - 1}", "clean")
+        self.assertEqual(asyncio.run(mine.find("n39")("  deep  ")), {"clean": "deep"})
+
+    def test_a_graph_opens_without_a_node_that_is_gone_and_does_not_run(self):
+        self.make("tidy", "strip", "clean", "original")
+        doc = store.create(self.root, "journal")
+        doc.graph, box = doc.graph.add(doc.specs["tidy"])
+        doc.graph, end = doc.graph.add(doc.specs["paste"])
+        doc.graph = doc.graph.connect(Link(INTO, "transcript"), box, "text", doc.specs).connect(Link(box, "original"), end, "content", doc.specs)
+        store.save(doc)
+        self.assertEqual(store.users(self.root, "tidy"), ["journal"])
+        source, kept = self.root / "nodes/tidy.coco", {}
+        for path in (source, source.with_suffix(".py")):
+            kept[path] = path.read_text()
+            path.unlink()
+        lost = store.open_graph(doc.path)
+        self.assertIn("no node named tidy", store.problems(lost)[box, ""])
+        self.assertEqual(lost.graph.names[end].wires, (Link(box, "original"),))
+        store.save(lost)  # The rest of the work can still be saved, and it still says what is missing.
+        with self.assertRaisesRegex(NodeProblem, "no node named tidy"):
+            load(doc.path.with_suffix(".py").read_text(), doc.path)
+        for path, text in kept.items():
+            path.write_text(text)
+        back = store.open_graph(doc.path)
+        self.assertTrue(same(back.graph, doc.graph))
+        self.assertEqual(store.problems(back), {})
+
+    def test_a_graph_opens_when_a_node_inside_lost_what_it_used(self):
+        self.make("tidy", "strip", "clean", "original")
+        self.make("middle", "tidy", "clean", "original")
+        inner = store.open_graph(self.root / "nodes/tidy.coco")
+        inner.graph = inner.graph.set_results(inner.graph.results[:1])
+        store.save(inner)
+        doc = store.open_graph(self.root / "nodes/middle.coco")
+        self.assertIn("no longer has an output named original", " ".join(store.problems(doc).values()))
+        with self.assertRaises(NodeProblem):
+            mine.find("middle")
+
+    def test_wires_follow_a_node_whose_inputs_change(self):
+        self.make("tidy", "strip", "clean")
+        doc = self.make("middle", "tidy", "clean")
+        before = store.catalogue()
+        inner = store.open_graph(self.root / "nodes/tidy.coco")
+        inner.graph = inner.graph.set_params([Param("first", "str | None"), *inner.graph.params])
+        store.save(inner)
+        after = store.catalogue()
+        box = doc.graph.boxes[0].name
+        self.assertEqual(doc.graph.follow(before, after).names[box].wires, (None, Link(INTO, "text")))
+
+    def test_some_boxes_become_one_node_and_the_result_is_the_same(self):
+        specs = store.catalogue()
+        graph, one = Graph("shout", params=(Param("text"),)).add(specs["strip"])
+        graph, two = graph.add(specs["change_case"])
+        graph, end = graph.add(specs["length"])
+        graph = graph.connect(Link(INTO, "text"), one, "text", specs)
+        graph = graph.connect(Link(one, "text"), two, "text", specs).connect(Link(two, "text"), end, "text", specs)
+        inner, given, used = graph.pack([one, two], "both", resolve(graph, specs))
+        store.save(store.Document(self.root / "nodes/both.coco", inner, specs))
+        specs = store.catalogue()
+        made, fresh = graph.swap([one, two], specs["both"], given, used)
+        self.assertEqual({box.type for box in made.boxes}, {"both", "length"})
+        self.assertEqual(resolve(made, specs).problems, {})
+        self.assertEqual(made.names[end].wires[0].box, fresh)
+
+    def test_a_preset_keeps_values_choices_and_which_properties_are_inputs(self):
+        spec = store.catalogue()["paste"]
+        presets.save("paste", "Terminal", {"method": Method.CTRL_SHIFT_V})
+        self.assertEqual(presets.load(spec, "Terminal"), {"method": Method.CTRL_SHIFT_V})
+        presets.save("paste", "Wired", {"method": INPUT, "gone": 3})
+        self.assertEqual(presets.load(spec, "Wired"), {"method": INPUT})
+        self.assertEqual(presets.names("paste"), ["Terminal", "Wired"])
+        presets.forget("paste", "Terminal")
+        self.assertEqual(presets.names("paste"), ["Wired"])
+
+    def test_a_type_that_comes_in_over_a_wire_is_checked(self):
+        specs, file = store.catalogue(), self.root / "thing.json"
+        file.write_text('{"a": 1}')
+        doc = store.create_node("read")
+        graph, kind = doc.graph.add(specs["text"], values={"value": "list[str]"})
+        graph, box = graph.add(specs["load_json"], values={"file": str(file), "type": INPUT})
+        graph = graph.set(box, "type", INPUT)
+        graph = graph.connect(Link(kind, "text"), box, "type", specs).set_results([Result("found", Link(box, "value"))])
+        doc.graph = graph
+        store.save(doc)
+        with self.assertRaisesRegex(NodeProblem, "declared as"):
+            asyncio.run(mine.find("read")("x"))
+
+    def test_an_input_may_have_the_name_of_a_node_inside(self):
+        self.make("tidy", "strip", "clean")
+        doc = store.create_node("greet")
+        doc.graph = doc.graph.set_params([Param("text"), Param("tidy")])
+        graph, hello = doc.graph.add(doc.specs["text"], values={"value": "Hello "})
+        graph, joined = graph.add(doc.specs["join"])
+        graph, cleaned = graph.add(doc.specs["tidy"])
+        graph = graph.connect(Link(INTO, "tidy"), cleaned, "text", doc.specs)
+        graph = graph.connect(Link(hello, "text"), joined, graph.sockets(joined, doc.specs)[0].key, doc.specs)
+        graph = graph.connect(Link(cleaned, "clean"), joined, graph.sockets(joined, doc.specs)[1].key, doc.specs)
+        doc.graph = graph.set_results([Result("greeting", Link(joined, "text"))])
+        store.save(doc)
+        self.assertIn('nodes.text(', doc.text)
+        self.assertTrue(same(store.open_graph(doc.path).graph, doc.graph))
+        self.assertIn("you", asyncio.run(mine.find("greet")("x", " you "))["greeting"])
 
     def test_a_new_post_processor_starts_empty_and_keeps_its_layout(self):
         doc = store.create(self.root / "presets", "journal")

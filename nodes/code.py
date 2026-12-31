@@ -8,6 +8,7 @@
 
 `x |> f` puts one wire into f. `(x, y) |*> f` puts one wire into each input. `f$(a=1)` sets a property,
 and `f$(a=x)` reads it from a wire. `x |?> f` runs f only when there is something in x.
+Where an input or a result has the name of a node, that node is written as `nodes.text`.
 """
 from __future__ import annotations
 
@@ -57,6 +58,11 @@ class Writer:
         self.uses = {}
         for link, target, key in graph.links():
             self.uses.setdefault(link.box, []).append((link, target, key))
+        self.names = {*(item.name for item in graph.params), *(box.name for box in graph.boxes)}
+
+    def kind(self, box):
+        """The node as it is called. An input named `text` would otherwise hide the node with that name."""
+        return f"nodes.{box.type}" if box.type in self.names else box.type
 
     def link(self, link):
         if link is None:
@@ -99,8 +105,8 @@ class Writer:
         """The parts of the pipe that ends in this box."""
         spec, wires, settings = self.specs[box.type], self.given(box), self.settings(box)
         if not wires:
-            return [f"{box.type}({settings})"]
-        call = f"{box.type}$({settings})" if settings else box.type
+            return [f"{self.kind(box)}({settings})"]
+        call = f"{self.kind(box)}$({settings})" if settings else self.kind(box)
         if len(wires) == 1:
             link = wires[0]
             source = self.graph.names.get(link.box) if link else None

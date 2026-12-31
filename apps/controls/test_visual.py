@@ -1,0 +1,326 @@
+"""The visual editor, used with the mouse and the sidebar, without a display, the network or a key."""
+import asyncio
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+try:
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QContextMenuEvent, QMouseEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QCheckBox, QLineEdit
+except ImportError:
+    raise unittest.SkipTest("PySide6 is optional")
+
+from ...nodes import Effort, Method, compiler, mine, presets, store
+from ...nodes.graph import BACK, INTO, Link, Result
+from ...nodes.spec import NodeProblem
+from . import graph_menus
+from .visual_editor import VisualEditor
+
+TURNS = "list[dict[str, str]]"
+COCONUT = unittest.skipIf(compiler.interpreter() is None, "Coconut is not installed")
+
+
+def titles(groups):
+    return [item.title for group in groups for item in group if item]
+
+
+class Window(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.addCleanup(setattr, mine, "_folder", None)
+        self.presets = self.root / "presets"
+        self.presets.mkdir()
+        self.enterContext(patch("gruve.apps.controls.model_list.Lister.ask", lambda *_, **__: None))
+        self.editor = e = VisualEditor(self.presets)
+        self.addCleanup(self.close)
+        e.resize(1500, 900)
+        e.show()
+        e.show_document(store.Document(self.presets / "journal" / store.ENTRY, store.Graph(), store.catalogue()))
+        self.settle()
+
+    def close(self):
+        self.editor.close()
+        self.editor.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def settle(self, wait=0):
+        self.app.processEvents()
+        if wait:
+            QTest.qWait(wait)
+
+    # What a hand does ------------------------------------------------------------------------
+
+    def add(self, kind, x, y, **values):
+        self.editor.add(kind, QPointF(x, y))
+        name = self.editor.selection[0]
+        for key, value in values.items():
+            self.editor.alter(self.editor.graph.set(name, key, value))
+        self.settle()
+        return name
+
+    def spot(self, name, key, out):
+        canvas = self.editor.canvas
+        item = canvas.items_by[name]
+        plug = next(p for p in item.plugs if p.key == key and p.out == out)
+        return canvas.mapFromScene(item.pos() + plug.at)
+
+    def head(self, name):
+        canvas = self.editor.canvas
+        item = canvas.items_by[name]
+        return canvas.mapFromScene(item.pos() + QPointF(item.width / 2, 14))
+
+    def wire(self, source, out, target, key):
+        self.editor.canvas.fit()
+        view, start, end = self.editor.canvas.viewport(), self.spot(source, out, True), self.spot(target, key, False)
+        for kind, button, held, at in (
+                (QEvent.MouseButtonPress, Qt.LeftButton, Qt.LeftButton, start),
+                *((QEvent.MouseMove, Qt.NoButton, Qt.LeftButton, start + (end - start) * step / 4) for step in range(1, 5)),
+                (QEvent.MouseButtonRelease, Qt.LeftButton, Qt.NoButton, end)):
+            self.app.sendEvent(view, QMouseEvent(kind, QPointF(at), QPointF(view.mapToGlobal(at)), button, held, Qt.NoModifier))
+        self.settle()
+
+    def click(self, name, button=Qt.LeftButton):
+        QTest.mouseClick(self.editor.canvas.viewport(), button, Qt.NoModifier, self.head(name))
+        self.settle()
+
+    def press(self, name):
+        found = [w for w in self.editor.properties.findChildren(QAbstractButton) if w.isVisible() and w.accessibleName() == name]
+        self.assertEqual(len(found), 1, name)
+        QTest.mouseClick(found[0], Qt.LeftButton)
+        self.settle()
+
+    def write(self, name, text):
+        found = next(w for w in self.editor.findChildren(QLineEdit) if w.isVisible() and w.accessibleName() == name)
+        found.setFocus()
+        found.selectAll()
+        QTest.keyClicks(found, text)
+        QTest.keyClick(found, Qt.Key_Return)
+        self.settle()
+
+    def menu(self, position):
+        """The menu that a right click opens here, as its titles."""
+        with patch.object(graph_menus, "show") as show:
+            view = self.editor.canvas.viewport()
+            self.app.sendEvent(view, QContextMenuEvent(QContextMenuEvent.Mouse, position, view.mapToGlobal(position)))
+        self.assertTrue(show.called)
+        return show.call_args.args[1]
+
+    def choose(self, groups, title):
+        next(item for group in groups for item in group if item and item.title == title).run()
+        self.settle()
+
+    # Tests -----------------------------------------------------------------------------------
+
+    def test_a_wire_is_dragged_and_one_that_does_not_fit_is_refused(self):
+        e = self.editor
+        loaded, said = self.add("load_json", 0, 200), self.add("append_user", 420, 0)
+        self.wire(INTO, "transcript", said, "text")
+        self.assertIn(Link(INTO, "transcript"), e.graph.names[said].wires)
+        self.wire(loaded, "value", said, "conversation")
+        self.assertEqual(e.graph.names[said].wires, (Link(loaded, "value"), Link(INTO, "transcript")))
+        pasted, before = self.add("paste", 800, 300), e.graph
+        self.wire(loaded, "value", pasted, "content")
+        self.assertEqual(e.graph, before)
+        self.assertIn(TURNS, e.board.message.text())
+        self.assertIn("takes str", e.board.message.text())
+        e.step_back()
+        self.assertNotIn(pasted, e.graph.names)
+        e.step_forward()
+        self.assertIn(pasted, e.graph.names)
+
+    def test_a_property_is_an_input_and_a_value_again(self):
+        e = self.editor
+        field = self.add("get_field", 300, 0)
+        e.alter(e.graph.set(field, "field", "content"))
+        plugs = lambda: [p.key for p in e.canvas.items_by[field].plugs if not p.out]
+        self.assertNotIn("field", plugs())
+        self.press("Field · Input")
+        self.assertIn("field", plugs())
+        self.assertIn((field, "field"), e.typing.problems)
+        value = self.add("text", 0, 200, value="content")
+        self.wire(value, "text", field, "field")
+        self.assertEqual(e.graph.names[field].dynamic, {"field": Link(value, "text")})
+        self.assertNotIn((field, "field"), e.typing.problems)
+        self.click(field)
+        self.press("Field · Value")
+        self.assertNotIn("field", plugs())
+        self.assertEqual(e.graph.names[field].values["field"], "content")
+
+    def test_a_preset_is_saved_and_put_on_another_node(self):
+        e = self.editor
+        one = self.add("endpoint", 0, 0, model="claude-haiku-5-5", reasoning=Effort.HIGH, max_tokens=2000)
+        e.switch(one, "max_tokens", True)
+        e.keep_preset(one, "Careful")
+        two = self.add("endpoint", 0, 300)
+        self.assertNotEqual(e.graph.names[two].values.get("model"), "claude-haiku-5-5")
+        menu = e.preset_menu(two)
+        self.choose(menu, "Careful")
+        self.assertEqual(e.graph.names[two].values["model"], "claude-haiku-5-5")
+        self.assertEqual(e.graph.names[two].values["reasoning"], Effort.HIGH)
+        self.assertEqual(e.graph.names[two].dynamic, {"max_tokens": None})
+        self.assertTrue(e.canvas.hasFocus() or not e.isActiveWindow())  # So that Delete means the node.
+        self.assertNotIn("Careful", store.source(e.doc))  # The code has the values and never a preset.
+        e.forget_preset(two, "Careful")
+        self.assertEqual(presets.names("endpoint"), [])
+
+    def test_a_ticked_input_comes_out_again(self):
+        e = self.editor
+        said = self.add("append_user", 300, 0)
+        tick = next(w for w in e.properties.findChildren(QCheckBox) if w.accessibleName() == "Pass text through")
+        QTest.mouseClick(tick, Qt.LeftButton)
+        self.settle()
+        self.assertEqual(e.graph.names[said].keep, ("text",))
+        pasted = self.add("paste", 700, 0)
+        self.wire(said, "text", pasted, "content")
+        self.assertEqual(e.graph.names[pasted].wires, (Link(said, "text"),))
+
+    def test_a_click_shows_a_card_and_a_double_click_goes_inside(self):
+        e = self.editor
+        pasted = self.add("paste", 400, 0)
+        e.canvas.fit()
+        e.canvas.choose()
+        self.click(pasted)
+        self.assertTrue(e.canvas.card.isVisible())
+        self.assertEqual(e.canvas.card.title.text(), "Paste")
+        self.assertEqual(e.selection, [pasted])
+        self.assertEqual((e.board.pages.currentIndex(), len(e.levels)), (0, 1))  # Nothing opened.
+        QTest.mouseDClick(e.canvas.viewport(), Qt.LeftButton, Qt.NoModifier, self.head(pasted))
+        self.settle()
+        self.assertEqual(e.board.pages.currentIndex(), 1)
+        self.assertIn("content: str -> None", e.board.source.toPlainText())
+        self.assertTrue(e.board.source.isReadOnly())
+        e.leave()
+        self.assertEqual(e.board.pages.currentIndex(), 0)
+
+    def test_a_right_click_offers_what_can_be_done_there(self):
+        e = self.editor
+        said = self.add("append_user", 420, 0)
+        self.wire(INTO, "transcript", said, "text")
+        e.canvas.fit()
+        node = self.menu(self.head(said))
+        for title in ("Show definition", "Pass inputs through", "Duplicate", "Remove"):
+            self.assertIn(title, titles(node))
+        self.assertIn("Add a node that gives this…", titles(self.menu(self.spot(said, "conversation", False))))
+        a, b = self.spot(INTO, "transcript", True), self.spot(said, "text", False)
+        wire = self.menu((a + b) / 2)
+        self.assertIn("Insert a node here…", titles(wire))
+        self.assertIn("Find a node…", titles(self.menu(QPoint(8, e.canvas.viewport().height() - 8))))
+        self.choose(wire, "Insert a node here…")
+        offered = {e.finder.list.item(i).text() for i in range(e.finder.list.count())}
+        self.assertIn("Strip", offered)
+        self.assertNotIn("Load JSON", offered)
+        e.finder.chosen.emit("strip")
+        self.settle()
+        middle = e.graph.names[said].wires[1].box
+        self.assertEqual(e.graph.names[middle].type, "strip")
+        self.assertGreater(e.doc.places[middle][0], e.doc.places[INTO][0])
+        self.assertGreater(e.doc.places[said][0], e.doc.places[middle][0])
+
+    @COCONUT
+    def test_a_node_of_your_own_goes_inside_another_and_that_one_inside_a_third(self):
+        e = self.editor
+
+        def fresh(name, kind, *wires):
+            e.new_node(QPointF(300, 200))
+            e.ask.field.setText(name)
+            e.ask.submit()
+            self.assertEqual(e.doc.title, name)
+            inner = self.add(kind, 350, 0)
+            self.wire(INTO, "text", inner, e.sockets(inner)[0].key)
+            outs = [out.key for out in e.graph.outputs(inner, e.specs)]
+            e.connected(Link(inner, outs[0]), BACK, "result")
+            e.connected(Link(inner, outs[1]) if len(outs) > 1 else Link(INTO, "text"), BACK, "+")
+            self.assertEqual(e.typing.problems, {})
+            e.leave()
+            self.settle()
+            self.assertEqual(e.at, 0)
+            return e.selection[0]
+
+        fresh("tidy", "strip")
+        with self.assertRaises(NodeProblem):  # Its name is taken from now on.
+            store.create_node("tidy")
+        fresh("middle", "tidy")
+        used = fresh("outer", "middle")
+        self.assertEqual(e.graph.names[used].type, "outer")
+        self.assertEqual(asyncio.run(mine.find("outer")("  hey ")), dict(zip(
+            [out.key for out in e.graph.outputs(used, e.specs)], ("hey", "  hey "))))
+        for inside in ("outer", "middle", "tidy"):  # And the way back in, one double click at a time.
+            e.enter(next(name for name, box in e.graph.names.items() if box.type == inside))
+            self.assertEqual(e.doc.title, inside)
+        e.leave(0)
+        self.assertEqual(e.at, 0)
+
+    @COCONUT
+    def test_a_node_that_is_not_saved_yet_keeps_its_name(self):
+        e = self.editor
+        e.new_node()
+        e.ask.field.setText("tidy")
+        e.ask.submit()
+        e.new_node()
+        e.ask.field.setText("tidy")
+        e.ask.submit()
+        self.assertTrue(e.ask.isVisible())
+        self.assertIn("already open", e.ask.note.text())
+        self.assertEqual(len(e.levels), 2)
+
+    @COCONUT
+    def test_a_graph_is_saved_as_coconut_and_opens_unchanged(self):
+        e = self.editor
+        cleaned, pasted = self.add("strip", 300, 0), self.add("paste", 600, 0, method=Method.CTRL_SHIFT_V)
+        self.wire(INTO, "transcript", cleaned, "text")
+        self.wire(cleaned, "text", pasted, "content")
+        self.assertTrue(e.save())
+        self.assertFalse(e.dirty())
+        self.assertIn("transcript |> strip |> paste$(method=Method.CTRL_SHIFT_V)", e.doc.path.read_text())
+        places = {name: (round(x, 1), round(y, 1)) for name, (x, y) in e.doc.places.items()}
+        other = VisualEditor(self.presets)
+        self.addCleanup(other.deleteLater)
+        other.open(e.doc.path.parent)
+        self.assertEqual(store.source(other.doc), store.source(e.doc))
+        self.assertEqual(other.doc.places, places)
+        self.assertFalse(other.dirty())
+
+    @COCONUT
+    def test_a_graph_opens_without_a_node_that_is_gone(self):
+        e = self.editor
+        doc = store.create_node("tidy")
+        graph, box = doc.graph.add(doc.specs["strip"])
+        doc.graph = graph.connect(Link(INTO, "text"), box, "text", doc.specs).set_results([Result("clean", Link(box, "text"))])
+        store.save(doc)
+        e.specs_again()
+        used, pasted = self.add("tidy", 300, 0), self.add("paste", 600, 0)
+        self.wire(INTO, "transcript", used, "text")
+        self.wire(used, "clean", pasted, "content")
+        self.assertTrue(e.save())
+        with patch.object(e, "say") as say:
+            e.trash(e.specs["tidy"])
+        self.assertIn("used in journal", say.call_args.args[0])
+        doc.path.unlink()
+        doc.path.with_suffix(".py").unlink()
+        e.specs_again()  # It went while the graph was open.
+        e.refresh()
+        self.assertIn("no node named tidy", e.typing.problems[used, ""])
+        self.assertEqual(e.graph.names[pasted].wires, (Link(used, "clean"),))
+        other = VisualEditor(self.presets)  # And it is gone when the graph is opened.
+        self.addCleanup(other.deleteLater)
+        other.resize(1500, 900)
+        other.open(e.doc.path.parent)
+        self.assertIn("no node named tidy", " ".join(other.typing.problems.values()))
+        self.assertNotIn("tidy", {spec.id for spec in other.offered()})
+        other.canvas.choose(next(name for name, box in other.graph.names.items() if box.type == "tidy"))
+        other.remove()
+        self.assertTrue(other.save())
+        self.assertNotIn("tidy", other.doc.path.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

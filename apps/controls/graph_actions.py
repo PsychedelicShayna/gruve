@@ -55,6 +55,9 @@ class Actions:
                 menu.aboutToHide.connect(lambda: self.sidebar.mark(None))
         elif action == "new":
             self.new_processor()
+        elif action == "node" and self.drawing_open():
+            self.sidebar.tab("nodes")
+            self.visual.palette_list.search.setFocus()
         elif action == "node":
             self.safe(self.node_menu)
         elif action == "tidy":
@@ -125,6 +128,9 @@ class Actions:
         if path.is_relative_to(studio.EXAMPLES) or path in self.docs and self.docs[path].readonly:
             self.visit(self.buffer(path) if path.is_relative_to(studio.EXAMPLES) else self.docs[path])
             return
+        if folder := self.drawing_of(path):
+            self.open_drawing(folder)
+            return
         cached = self.docs.get(path)
         if cached and cached.outdated and cached is not self.doc:
             self.docs.pop(path)
@@ -146,7 +152,7 @@ class Actions:
             return
         folder = self.folder_of(path)
         home = self.entry_of(folder) if folder else None
-        if home and home != path and not (path.name == post_files.ENTRY):
+        if home and home != path and not (path.name == post_files.ENTRY) and not self.drawing_of(folder):
             graph = self.buffer(home)
             if graph.graph:
                 if self.doc is not graph or not self.editing():
@@ -366,7 +372,8 @@ class Actions:
     def created(self, path, name):
         """A new folder is on disk. Show it, and say that dictation does not use it yet."""
         self.sidebar.search.clear()
-        self.sidebar.tab("files")
+        if not self.drawing_of(path):
+            self.sidebar.tab("files")
         self.refresh()
         self.open_path(path)
         self.session.saved.emit()
@@ -405,6 +412,8 @@ class Actions:
             self.book.setCurrentWidget(self.desk)
             self.layout_mode(self.mode)
             self.initial.setFocus()
+        elif self.visual is not None and self.visual.levels:
+            self.open_drawing(self.visual.levels[0].doc.path.parent)
         elif self.items:
             self.show_blank()
         else:
