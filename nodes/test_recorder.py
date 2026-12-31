@@ -118,6 +118,16 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
             await self.deliver("hey", before_delivery=before)
         self.assertEqual((self.pasted(), kept), ([], ["hey\nhey"]))
 
+    async def test_a_changed_method_stops_before_the_first_paste(self):
+        self.graph((Method.TYPE,), (None,))
+        self.home.select_preset("notes")
+        execution = Execution(self.home.resolve())
+        method = self.home.inputs / "chosen"
+        method.write_text(method.read_text() + "# changed\n")
+        with self.assertRaisesRegex(RuntimeError, "changed after selection"):
+            await self.deliver("hey", execution=execution)
+        self.assertEqual(self.pasted(), [])
+
     async def test_a_deleted_builtin_method_is_restored(self):
         self.graph((Method.CTRL_V,))
         self.home.select_preset("notes")
