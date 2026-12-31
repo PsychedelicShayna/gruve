@@ -881,7 +881,7 @@ class Workspace(unittest.TestCase):
         chat.set_target()
         self.assertEqual([chat.may.itemText(i) for i in range(chat.may.count())],
                          ["Only journal", "A new post-processor", "Nothing, just answer"])
-        self.assertEqual(chat.count.text(), "Sends 2 files to OpenAI")
+        self.assertEqual(chat.count.text(), "Sends 2 files to OpenAI…")
         self.assertTrue(chat.empty.isVisible())
         self.assertEqual([button.kind for button in chat.starters], ["none", "new", "new"])
         chat.starters[0].click()
@@ -892,12 +892,25 @@ class Workspace(unittest.TestCase):
         p.refresh_from_disk()
         chat.attach([other / "edit.py"])
         self.assertEqual(chat.reads, [self.folder, other / "edit.py"])
-        self.assertEqual(chat.count.text(), "Sends 3 files to OpenAI")
+        self.assertEqual(chat.count.text(), "Sends 3 files to OpenAI…")
         chat.input.setPlainText("Make it shorter")
         chat.preview.click()
         self.settle()
         self.assertTrue(p.reviewing())
         self.assertTrue(chat.isVisible() and chat.input.isVisible())  # The conversation stays beside the review.
+        # One bright Send while the request is read: the one beside it. The other leads back.
+        self.assertEqual((chat.go.text(), chat.go.objectName()), ("Back to editing", ""))
+        self.assertEqual(chat.reader.send.text(), "Send to OpenAI   ↵")
+        chat.go.click()
+        self.settle()
+        self.assertFalse(p.reviewing())
+        self.assertFalse(self.provider.sent)
+        self.assertEqual((chat.go.text(), chat.go.objectName()), ("Send   ↵", "primary"))
+        chat.input.clear()
+        self.assertTrue(chat.count.isEnabled())  # What would be sent can be read before a word is typed.
+        chat.input.setPlainText("Make it shorter")
+        chat.count.click()
+        self.settle()
         groups = [chat.reader.files.topLevelItem(i) for i in range(chat.reader.files.topLevelItemCount())]
         self.assertEqual([(g.text(0), [g.child(i).text(0) for i in range(g.childCount())]) for g in groups],
                          [("journal", [self.entry, "edit.py"]), ("terminal", ["edit.py"]),
@@ -928,7 +941,7 @@ class Workspace(unittest.TestCase):
         self.ask("Start over")
         self.assertNotIn("previous", self.provider.sent[-1][1])
 
-    def test_a_reply_outside_the_limit_cannot_be_used_and_one_inside_becomes_unsaved_drafts(self):
+    def test_files_outside_the_limit_are_left_out_unless_ticked_and_the_one_in_use_is_named(self):
         p = self.page
         chat = p.chat
         p.sidebar.tab("chat")
@@ -941,24 +954,72 @@ class Workspace(unittest.TestCase):
         self.assertIsNone(self.ask("Tidy"))
         self.assertEqual(chat.input.toPlainText(), "Tidy")
         self.assertFalse(any(doc.dirty for doc in p.docs.values()))
-        # A file that was sent for reading can come back changed. The chosen limit still bars it.
+        # A file that was sent for reading can come back changed. The limit was the open folder, so that
+        # file is listed apart, and one click on Use as draft takes only what the request allowed.
         chat.attach([other / "edit.py"])
         card = self.ask("Tidy")
-        self.assertIn("terminal/edit.py", card.state.text())
-        self.assertFalse(card.take.isEnabled())
-        chat.use(card)
+        self.assertEqual(card.reply.outside, (other / "edit.py",))
+        self.assertEqual(card.headings[0], "Changes  ·  journal, in use for dictation  ·  1 file")
+        self.assertTrue(card.headings[1].startswith("Outside “May change”"))
+        self.assertIn("journal, which is in use for dictation", card.state.text())
+        self.assertIn("1 file outside “May change” is left out", card.state.text())
+        self.assertEqual([tick.text() for tick in card.ticks.values()], ["terminal/edit.py"])
+        self.assertFalse(card.ticks[other / "edit.py"].isChecked())
+        self.assertTrue(card.take.isEnabled())
+        card.review.click()
+        self.settle()
+        rows = {}
+        for index in range(chat.reader.files.topLevelItemCount()):
+            group = chat.reader.files.topLevelItem(index)
+            rows.update({group.child(i).path: group.child(i) for i in range(group.childCount())})
+        self.assertEqual({path.parent.name: row.text(1).strip() for path, row in rows.items()},
+                         {"journal": "changed", "terminal": "outside"})
+        self.assertEqual(rows[other / "edit.py"].checkState(0), Qt.Unchecked)
+        self.assertEqual(chat.reader.count.text(), "1 file changed, 1 left out")
+        self.assertIn("in use for dictation", chat.reader.warning.text())
+        self.assertFalse(chat.reader.explain.isVisible())  # The reply's words are in the conversation beside it.
+        rows[other / "edit.py"].setCheckState(0, Qt.Checked)  # Ticking it here ticks it on the card too.
+        self.assertTrue(card.ticks[other / "edit.py"].isChecked())
+        self.assertEqual(chat.reader.count.text(), "2 files changed")
+        card.ticks[other / "edit.py"].setChecked(False)
+        self.assertEqual(card.reply.included, set())
+        chat.back()
+        card.take.click()
+        self.settle()
         self.assertNotIn(other / "edit.py", p.docs)
-        self.assertFalse(any(doc.dirty for doc in p.docs.values()))
+        self.assertTrue(p.docs[code].dirty)
+        self.assertEqual([path for path, doc in p.docs.items() if doc.dirty], [code])
+        self.assertIn("1 file outside “May change” was left out", card.state.text())
+        self.assertFalse(card.take.isEnabled())
+        p.discard_changes(code)
+        self.settle()
+        # Ticked, the outside file is used as well, and it is still only a draft.
+        card = self.ask("Tidy again")
+        card.ticks[other / "edit.py"].setChecked(True)
+        self.assertNotIn("left out", card.state.text())
+        card.take.click()
+        self.settle()
+        self.assertTrue(p.docs[other / "edit.py"].dirty)
+        self.assertEqual((other / "edit.py").read_text(), studio.STARTER)
+        for path in (code, other / "edit.py"):
+            p.discard_changes(path)
+        self.settle()
+        # With nothing allowed, nothing can be used until a file is ticked.
+        chat.limit("none")
+        card = self.ask("Just tell me")
+        self.assertEqual(len(card.reply.outside), 2)
+        self.assertFalse(card.take.isEnabled())
+        chat.limit("folder")
         self.provider.reply("Shorter.", {"journal/edit.py": "def process(v): return v\n"})
         card = self.ask("Tidy only here")
         self.assertTrue(card.take.isEnabled(), card.state.text())
+        self.assertEqual(card.reply.outside, ())
         card.review.click()
         self.settle()
         self.assertTrue(p.reviewing())
         self.assertIn("+def process(v): return v", chat.reader.source.toPlainText())
         self.assertNotIn("+++", chat.reader.source.toPlainText())
         self.assertEqual((chat.reader.title.text(), chat.reader.count.text()), ("Review 1 file", "1 file changed"))
-        self.assertEqual(chat.reader.explain.text(), "Shorter.")
         QTest.keyClick(chat.reader.files, Qt.Key_Return)  # Enter takes the highlighted step.
         self.settle()
         self.assertFalse(p.reviewing())
@@ -987,7 +1048,10 @@ class Workspace(unittest.TestCase):
         folder = chat.reader.files.topLevelItem(0)
         self.assertEqual((folder.text(0), folder.text(1).strip(), folder.childCount()), ("journal-terse", "new", 2))
         self.assertEqual(chat.reader.count.text(), "2 new files")
-        self.assertEqual(chat.reader.accept.text(), "Use as drafts")
+        self.assertEqual(chat.reader.accept.text(), "Use as draft")
+        self.assertEqual(card.headings, ["New  ·  journal-terse  ·  2 files"])
+        self.assertTrue(card.busy.isVisible() and not card.take.isVisible())  # Its buttons are in the review now.
+        self.assertNotIn("@@", chat.reader.source.toPlainText())
         chat.back()
         card.take.click()
         self.settle()
@@ -1009,10 +1073,22 @@ class Workspace(unittest.TestCase):
         self.assertEqual(draft.words, "Shorten it")
         self.assertIn("only inside journal/", json.loads(draft.payload)["request"])
         proposal = asyncio.run(talk.ask("writer", draft))
-        self.assertEqual(talk.record(draft, proposal), [])
+        self.assertEqual(talk.record(draft, proposal).outside, ())
         other = self.files / "elsewhere" / "edit.py"
+        inside = self.folder / "edit.py"
+        stray = author.Proposal(draft.context, "Moved.", {other: "x", inside: "y"})
+        reply = talk.record(draft, stray)
+        self.assertEqual((reply.inside, reply.outside), ((inside,), (other,)))
+        self.assertEqual(list(reply.chosen().changes), [inside])  # What is used leaves the stray file out,
+        reply.include(other)
+        self.assertEqual(list(reply.chosen().changes), [other, inside])  # until it is included by hand.
+        reply.include(other, False)
+        reply.include(self.files / "never-proposed.py")
+        self.assertEqual(list(reply.chosen().changes), [inside])
+        self.assertEqual(reply.touches(self.folder), [inside])  # An existing file of the folder in use.
+        self.assertEqual(reply.touches(other.parent), [])
+        self.assertEqual(reply.touches(None), [])
         stray = author.Proposal(draft.context, "Moved.", {other: "x"})
-        self.assertEqual(talk.record(draft, stray), [other])
         self.assertEqual(Scope("none").outside(stray), [other])
         whole = author.Proposal(draft.context, "", {other: "x", other.with_name(self.entry): "y"})
         self.assertEqual(whole.created, (other.parent,))
@@ -1396,9 +1472,33 @@ class SmallWindow(Workspace):
         self.assertEqual(p.use_button.text(), "Use for dictation")
         self.assertGreaterEqual(p.side.sizes()[0], 360)
         chat = p.chat
-        for widget in (chat.add, chat.go, chat.preview, chat.may):
+        # A short window folds the list of files into one line, and Edit… unfolds it.
+        self.assertTrue(chat.compact() and chat.brief.isVisible() and not chat.add.isVisible())
+        self.assertIn("1 source", chat.sources.text())
+        chat.unfold.click()
+        self.settle()
+        self.assertTrue(chat.add.isVisible())
+        self.assertEqual(chat.unfold.text(), "Done")
+        for widget in (chat.add, chat.go, chat.count, chat.may):
             area = QRect(widget.mapTo(chat, QPoint(0, 0)), widget.size())
             self.assertTrue(chat.rect().contains(area), (widget.accessibleName(), area))
+        chat.unfold.click()
+        small = chat.input.height()
+        chat.input.setPlainText("one\ntwo\nthree\nfour")  # The box grows with what is typed.
+        self.assertGreater(chat.input.height(), small)
+        chat.input.clear()
+        self.assertEqual(chat.input.height(), small)
+        # A proposal that waits keeps its buttons in sight under the conversation.
+        self.provider.reply("Shorter.", {f"{other.parent.name}/luna.py": "def process(v): return v\n"})
+        chat.input.setPlainText("Shorten it")
+        chat.go.click()
+        self.settle(60)
+        self.assertTrue(chat.pinned.isVisible(), self.said())
+        self.assertEqual(chat.pin_words.text(), "1 file proposed")
+        chat.pin_drop.click()
+        self.settle()
+        self.assertFalse(chat.pinned.isVisible())
+        self.assertFalse(any(doc.dirty for doc in p.docs.values()))
         p.sidebar.tab("files")
         p.new_processor()
         self.settle(20)

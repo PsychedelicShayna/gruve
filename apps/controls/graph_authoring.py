@@ -2,12 +2,13 @@
 
 The Chat tab drives this, and so can anything else that wants a model to draft post-processors,
 such as a voice assistant. It decides what is sent, states the limit the person chose, and
-says whether a reply stayed inside that limit. It never writes a file: `Proposal.stage` makes
+sorts a reply's files into those inside that limit and those outside it. Files outside are left
+out of what is used unless the person includes them one by one. It never writes a file: `Proposal.stage` makes
 unsaved drafts in the caller's open documents, and saving those is the caller's own step.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from ...post import author
 
@@ -42,6 +43,35 @@ class Scope:
         return list(proposal.changes)
 
 
+@dataclass
+class Reply:
+    """A proposal, sorted by the limit its request stated.
+
+    `inside` files are used as they come. `outside` files broke the limit: each is left out until the
+    person includes it, so one click can never change something the request did not allow.
+    """
+    proposal: object
+    inside: tuple
+    outside: tuple
+    included: set = field(default_factory=set)
+
+    def include(self, path, wanted=True):
+        if path in self.outside:
+            (self.included.add if wanted else self.included.discard)(path)
+
+    def chosen(self):
+        """The part of the proposal that would become drafts now."""
+        keep = {*self.inside, *self.included}
+        return replace(self.proposal, changes={p: text for p, text in self.proposal.changes.items() if p in keep})
+
+    def touches(self, folder):
+        """Existing files of `folder` that this reply changes, such as those of the post-processor in use."""
+        if folder is None:
+            return []
+        known = self.proposal.context.files
+        return [p for p in self.proposal.changes if p in known and (p == folder or p.is_relative_to(folder))]
+
+
 @dataclass(frozen=True)
 class Draft:
     """A request that is ready to send, exactly as a preview shows it."""
@@ -70,9 +100,10 @@ class Conversation:
         return await author.generate(writer, draft.context, draft.payload)
 
     def record(self, draft, proposal):
-        """Remember the exchange. Returns the files that break the limit, which bar using the reply."""
+        """Remember the exchange. Returns the reply with its files sorted by the limit of the request."""
         self.turns.append((draft.words, proposal.summary))
-        return draft.scope.outside(proposal) if proposal.changes else []
+        outside = tuple(draft.scope.outside(proposal))
+        return Reply(proposal, tuple(p for p in proposal.changes if p not in outside), outside)
 
     def clear(self):
         self.turns.clear()

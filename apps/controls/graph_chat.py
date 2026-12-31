@@ -21,7 +21,7 @@ from .graph_code import file_icon
 from .graph_files import EDITABLE, rank
 from .session import Trial
 from .theme import (
-    GLYPHS, GOLD, MINT, MUTED, RED, SKY, VIOLET, Button, Choice, Elided, box, caption, font, glyph_icon, label, line,
+    GLYPHS, GOLD, INK, MINT, MUTED, RED, SKY, VIOLET, Button, Choice, Elided, box, caption, font, glyph_icon, label, line,
     rule,
 )
 
@@ -174,7 +174,8 @@ class Review(QWidget):
         self.badge.least = 0
         self.back = Button("Back", chat.back, "link", name="Back to chat")
         self.back.setToolTip("Back to the chat   Esc")
-        self.reject = Button("Discard", lambda: chat.discard(self.card))
+        self.reject = Button("Discard", lambda: chat.discard(self.card), "link")
+        self.reject.setStyleSheet(f"color:{RED}")  # Red words, as on the reply's own card.
         self.accept = Button("Use as draft", lambda: chat.use(self.card), "primary")
         self.send = Button("Send request", lambda: chat.dispatch(*self.sending), "primary")
         for button in (self.back, self.reject, self.accept, self.send):
@@ -197,6 +198,9 @@ class Review(QWidget):
             QTreeWidget::branch {background:transparent; image:none; border-image:none;}
             QTreeWidget::branch:selected {background:#213b39;}
             QTreeWidget::branch:hover:!selected {background:#212c3a;}
+            QTreeWidget::indicator {width:13px; height:13px; border:1px solid #5a6b84; border-radius:3px;
+                                    background:#111822;}
+            QTreeWidget::indicator:checked {background:#82e6c1; border-color:#82e6c1;}
         """)
         outer.addWidget(frame, 1)
         whole = box(frame, vertical=True, gap=0, margin=1)
@@ -204,7 +208,8 @@ class Review(QWidget):
         self.explain.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.explain.setContentsMargins(13, 11, 13, 11)
         whole.addWidget(self.explain)
-        whole.addWidget(rule())
+        self.under = rule()
+        whole.addWidget(self.under)
         self.columns = columns = box(gap=0)
         whole.addLayout(columns, 1)
         aside = box(vertical=True, gap=6, margin=(8, 9, 8, 8))
@@ -226,8 +231,9 @@ class Review(QWidget):
         self.files.setUniformRowHeights(True)
         self.files.setTextElideMode(Qt.ElideMiddle)
         self.files.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.files.setFixedWidth(232)
+        self.files.setFixedWidth(256)
         self.files.currentItemChanged.connect(self.show_file)
+        self.files.itemChanged.connect(self.ticked)
         aside.addWidget(self.files, 1)
         columns.addLayout(aside)
         self.split = split = QFrame()
@@ -277,7 +283,7 @@ class Review(QWidget):
             self.files.setFixedHeight(152)
             self.split.setFixedHeight(1)
         else:
-            self.files.setFixedWidth(232)
+            self.files.setFixedWidth(256)
             self.split.setFixedWidth(1)
 
     def eventFilter(self, watched, event):
@@ -306,27 +312,47 @@ class Review(QWidget):
         size = len(context.files)
         self.count.setText(("1 file" if size == 1 else f"{size} files") + " to send")
         self.explain.setText(f"These files, your request and the GRUVE guide go to {WRITERS[writer].name}."
-                             + (f" The last {len(previous)} exchange{'s' if len(previous) != 1 else ''} go along."
-                                if previous else ""))
+                             + ("" if not previous else " The last exchange goes along." if len(previous) == 1
+                                else f" The last {len(previous)} exchanges go along."))
         self.warning.setText("Check the files for private content. This uses your provider key and may incur charges.")
-        self.send.setText("Send to " + writer.split(" · ")[0])
+        self.send.setText("Send to " + writer.split(" · ")[0] + "   ↵")
         self.fill("Review request", writer, pages, set())
 
     def show_changes(self, card):
         self.outgoing, self.card = False, card
         draft, context = card.proposal, card.context
         fresh = {p for p in draft.changes if p not in context.files}
-        size, new = len(draft.changes), len(fresh)
-        files = lambda n: "1 file" if n == 1 else f"{n} files"
-        self.count.setText(f"{new} new file{'s' if new != 1 else ''}" if new == size else
-                           files(size) + " changed" if not new else f"{files(size - new)} changed, {new} new")
-        pages = [(context.name(p), text, p) for p, text in draft.changes.items()]
-        self.explain.setText(draft.summary or "No explanation came with this reply.")
-        self.warning.setText(card.problem or "Using this changes your drafts only. Read the Python before you run it. "
+        self.warning.setText("Using this changes your drafts only. Read the Python before you run it. "
                              "Save writes the files.")
-        self.accept.setText("Use as draft" if size == 1 else "Use as drafts")
-        self.fill(f"Review {files(size)}", card.writer, pages, fresh)
-        self.accept.setEnabled(not card.problem)
+        pages = [(context.name(p), text, p) for p, text in draft.changes.items()]
+        size = len(draft.changes)
+        self.fill(f"Review {'1 file' if size == 1 else f'{size} files'}", card.writer, pages, fresh)
+        self.tally()
+
+    def tally(self):
+        """What Use as draft would take now. Files outside the request's limit count only when ticked."""
+        card = self.card
+        if card is None:
+            return
+        reply, known = card.reply, card.context.files
+        chosen = reply.chosen().changes
+        new = sum(p not in known for p in chosen)
+        files = lambda n: "1 file" if n == 1 else f"{n} files"
+        left = len(reply.outside) - len(reply.included)
+        self.count.setText((f"{new} new file{'s' if new != 1 else ''}" if new == len(chosen) and new else
+                            files(len(chosen)) + " changed" if not new else
+                            f"{files(len(chosen) - new)} changed, {new} new")
+                           + (f", {left} left out" if left else ""))
+        self.accept.setEnabled(bool(chosen) and card.open)
+        if card.live is not None and any(p in chosen for p in reply.touches(card.live)):
+            self.warning.setText(f"This changes {card.live.name}, which is in use for dictation. "
+                                 "Dictation follows it as soon as you save.")
+
+    def ticked(self, item, column):
+        path = getattr(item, "path", None)
+        if self.card is not None and path in self.card.reply.outside:
+            self.card.include(path, item.checkState(0) == Qt.Checked)
+            self.tally()
 
     def fill(self, title, writer, pages, created):
         chat, root = self.chat, self.chat.page.root
@@ -335,6 +361,9 @@ class Review(QWidget):
         self.title.setText(title)
         self.badge.setText(writer)
         changes = not self.outgoing and any(path for _, _, path in pages)
+        # A request says where it goes. A reply's own words are in the conversation beside this page.
+        self.explain.setVisible(self.outgoing)
+        self.under.setVisible(self.outgoing)
         self.send.setVisible(self.outgoing)
         self.reject.setVisible(not self.outgoing)
         self.accept.setVisible(changes)
@@ -359,11 +388,20 @@ class Review(QWidget):
                                                   "new" if not self.outgoing and not folder.exists() else "")
                 parent = groups[folder]
             row = QTreeWidgetItem(parent, [path.name if path else name])
-            row.page = index
+            row.page, row.path = index, path
             row.setIcon(0, file_icon(path) if path else glyph_icon("prompt", MUTED, 16))
             row.setToolTip(0, name)
-            if path in created:
+            reply = None if self.outgoing or self.card is None else self.card.reply
+            if reply is not None and path in reply.outside:
+                # Not allowed by the request: named as such, and used only when ticked.
+                row.setFlags(row.flags() | Qt.ItemIsUserCheckable)
+                row.setCheckState(0, Qt.Checked if path in reply.included else Qt.Unchecked)
+                row.setToolTip(0, f"{name}  ·  outside “May change”. Tick it to include it.")
+                self.tag(row, "outside", RED)
+            elif path in created:
                 self.tag(row, "new")
+            elif reply is not None:
+                self.tag(row, "changed", GOLD)
             first = first or row
         tree.expandAll()
         tree.blockSignals(False)
@@ -371,6 +409,7 @@ class Review(QWidget):
         self.show_file()
         chat.page.book.setCurrentWidget(self)
         chat.page.show_keys()
+        chat.sync()
         tree.setFocus()
 
     def heading(self, title, icon, tag=""):
@@ -386,10 +425,10 @@ class Review(QWidget):
         return row
 
     @staticmethod
-    def tag(row, words):
+    def tag(row, words, color=MINT):
         row.setText(1, words + " ")
         row.setFont(1, font(11, 500))
-        row.setForeground(1, QColor(MINT))
+        row.setForeground(1, QColor(color))
         row.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
 
     def show_file(self, *_):
@@ -406,7 +445,10 @@ class Review(QWidget):
         if show_diff:
             # The two header lines of a diff only repeat the name that is shown above it.
             lines = self.card.proposal.diff(path).splitlines(True)
-            source = "".join(lines[2:] if len(lines) > 1 and lines[0].startswith("---") else lines)
+            lines = lines[2:] if len(lines) > 1 and lines[0].startswith("---") else lines
+            if path not in self.card.context.files:  # All of a new file is new. Its line numbers say nothing.
+                lines = [text for text in lines if not text.startswith("@@")]
+            source = "".join(lines)
         self.source.setPlainText(source)
 
     def clear(self):
@@ -418,11 +460,16 @@ class Review(QWidget):
 
 
 class Card(QFrame):
-    """One reply. With changes it lists each file and offers to review, use or discard them."""
+    """One reply. With changes it lists each file by folder and offers to use, review or discard them.
 
-    def __init__(self, chat, context, proposal, writer, problem):
+    Files that the request did not allow are listed apart and are left out until they are ticked.
+    """
+
+    def __init__(self, chat, context, reply, writer, limit=""):
         super().__init__()
-        self.chat, self.context, self.proposal, self.writer, self.problem = chat, context, proposal, writer, problem
+        proposal = reply.proposal
+        self.chat, self.context, self.reply, self.proposal, self.writer = chat, context, reply, proposal, writer
+        self.done = False
         self.setObjectName("reply")
         column = box(self, vertical=True, gap=9, margin=(12, 10, 12, 11))
         words = label(proposal.summary or "No explanation came with this reply.", 13, wrap=True)
@@ -431,7 +478,8 @@ class Card(QFrame):
         column.addWidget(words)
         self.words = words
         self.state = label("", 12, MUTED, wrap=True)
-        self.review = self.take = self.drop = None
+        self.review = self.take = self.drop = self.busy = None
+        self.ticks = {}
         if not proposal.changes:
             self.state.hide()
             column.addWidget(self.state)
@@ -440,39 +488,105 @@ class Card(QFrame):
         inner.setObjectName("card")
         column.addWidget(inner)
         rows = box(inner, vertical=True, gap=6, margin=(11, 9, 11, 10))
-        created = proposal.created
-        head = caption("Proposed new post-processor" if created else "Proposed changes")
-        rows.addWidget(head)
+        page, created = chat.page, proposal.created
+        self.live = page.active_path if reply.touches(page.active_path) else None
+        folders = {}
+        for path in reply.inside:
+            folders.setdefault(path.parent, []).append(path)
+        self.headings = []
+        for folder, paths in folders.items():
+            new = folder in created or not folder.exists() and all(p not in context.files for p in paths)
+            count = "1 file" if len(paths) == 1 else f"{len(paths)} files"
+            name = str(folder.relative_to(page.root)) if folder != page.root else "loose files"
+            used = folder == self.live
+            # A new folder and a change to a folder that exists are different things. So is the one in use.
+            head = label(f"{'New' if new else 'Changes'}  ·  {name}{', in use for dictation' if used else ''}  ·  {count}",
+                         12, GOLD if used else MINT if new else INK, 600, wrap=True)
+            head.setMinimumWidth(1)
+            self.headings.append(head.text())
+            rows.addWidget(head)
+            for path in paths:
+                fresh = path not in context.files
+                sign = label("+" if fresh else "~", 13, MINT if fresh else GOLD, 600)
+                sign.setFixedWidth(12)
+                title = Elided(path.name, 12)
+                title.setToolTip(context.name(path))
+                rows.addLayout(line(sign, (title, 1), label("new" if fresh else "changed", 12,
+                                                             MUTED if fresh else GOLD), gap=8))
+        if reply.outside:
+            rows.addWidget(rule())
+            head = label(f"Outside “May change”  ·  left out unless you tick {'it' if len(reply.outside) == 1 else 'them'}",
+                         12, RED, 600, wrap=True)
+            head.setMinimumWidth(1)
+            head.setToolTip(f"The request allowed: {limit}" if limit else "")
+            self.headings.append(head.text())
+            rows.addWidget(head)
+            for path in reply.outside:
+                tick = QCheckBox(context.name(path))
+                tick.setFont(font(12))
+                tick.setToolTip("Include this file when the proposal is used")
+                tick.toggled.connect(lambda on, path=path: self.include(path, on))
+                self.ticks[path] = tick
+                used = path in reply.touches(page.active_path)  # The one that dictation runs is named as such.
+                rows.addLayout(line((tick, 1), label("new" if path not in context.files else
+                                                     "changed, in use" if used else "changed", 12,
+                                                     MUTED if path not in context.files else GOLD), gap=8))
         rows.addWidget(rule())
-        for path in proposal.changes:
-            new = path not in context.files
-            sign = label("+" if new else "~", 13, MINT if new else GOLD, 600)
-            sign.setFixedWidth(12)
-            name = Elided(context.name(path), 12)
-            name.setToolTip(context.name(path))
-            rows.addLayout(line(sign, (name, 1), label("new" if new else "changed", 12, MUTED), gap=8))
-        rows.addWidget(rule())
-        self.review = Button("Review changes", lambda: chat.review(self))
         self.take = Button("Use as draft", lambda: chat.use(self), "primary")
+        self.review = Button("Review", lambda: chat.review(self), name="Review changes")
         self.drop = Button("Discard", lambda: chat.discard(self), "link")
         self.drop.setStyleSheet(f"color:{RED}")
+        self.busy = label("Reviewing  →", 12, SKY, 600)  # While its review is open, the buttons are over there.
+        self.busy.setFixedHeight(30)
+        self.busy.hide()
         for button in (self.review, self.take, self.drop):
             button.setFont(font(13, 600))
             button.setFixedHeight(30)
-        self.take.setEnabled(not problem)
-        # The usual next step comes first, and Discard is never beside it. The row wraps in a narrow pane.
+        # The usual next step comes first, and Discard is never beside it.
         buttons = Flow(7)
-        for button in (self.take, self.review, self.drop):
+        for button in (self.take, self.review, self.drop, self.busy):
             buttons.addWidget(button)
         rows.addLayout(buttons)
-        self.state.setVisible(bool(problem))
-        if problem:
-            self.settle(problem, GOLD, keep=True)
         column.addWidget(self.state)
+        self.refresh()
 
     @property
     def open(self):
-        return bool(self.take and self.review.isEnabled())
+        return bool(self.take) and not self.done
+
+    def include(self, path, wanted):
+        """Take a file that broke the limit into what is used, or leave it out again."""
+        self.reply.include(path, wanted)
+        tick = self.ticks.get(path)
+        if tick is not None and tick.isChecked() != wanted:
+            tick.blockSignals(True)
+            tick.setChecked(wanted)
+            tick.blockSignals(False)
+        self.refresh()
+        self.chat.sync()
+
+    def refresh(self):
+        """Say what one click on Use as draft would do now."""
+        if not self.take or self.done:
+            return
+        reply = self.reply
+        chosen = reply.chosen().changes
+        left = len(reply.outside) - len(reply.included)
+        reviewing = self.chat.reader.card is self
+        for button in (self.take, self.review, self.drop):
+            button.setVisible(not reviewing)
+        self.busy.setVisible(reviewing)
+        self.take.setEnabled(bool(chosen))
+        notes = []
+        if self.live is not None and any(p in chosen for p in reply.touches(self.live)):
+            notes.append(f"This changes {self.live.name}, which is in use for dictation. "
+                         "Dictation follows it as soon as you save.")
+        if left:
+            notes.append(f"{left} file{'s' if left != 1 else ''} outside “May change” "
+                         f"{'is' if left == 1 else 'are'} left out.")
+        self.state.setText(" ".join(notes))
+        self.state.setStyleSheet(f"background:transparent; color:{GOLD}")
+        self.state.setVisible(bool(notes))
 
     def settle(self, text, color=MUTED, *, keep=False):
         """Say what became of the proposal. Unless kept, it can no longer be used."""
@@ -480,8 +594,14 @@ class Card(QFrame):
         self.state.setStyleSheet(f"background:transparent; color:{color}")
         self.state.show()
         if not keep:
+            self.done = True
             for button in (self.review, self.take, self.drop):
                 button.setEnabled(False)
+                button.show()
+            self.busy.hide()
+            for tick in self.ticks.values():
+                tick.setEnabled(False)
+        self.chat.sync()
 
 
 class Chat(QWidget):
@@ -527,6 +647,23 @@ class Chat(QWidget):
         self.talk.addStretch(1)
         self.scroll.setWidget(talk)
         column.addWidget(self.scroll, 1)
+        # In a short window a proposal's buttons scroll out of sight. They wait here until it is answered.
+        self.pinned = QFrame()
+        self.pinned.setObjectName("scope")
+        self.pin_words = Elided("", 12, INK, 600, mode=Qt.ElideRight)
+        self.pin_words.least = 0
+        self.pin_take = Button("Use as draft", lambda: self.use(self.newest()), "primary")
+        self.pin_review = Button("Review", lambda: self.review(self.newest()), name="Review changes")
+        self.pin_drop = Button("Discard", lambda: self.discard(self.newest()), "link")
+        self.pin_drop.setStyleSheet(f"color:{RED}")
+        for button in (self.pin_take, self.pin_review, self.pin_drop):
+            button.setFont(font(12, 600))
+            button.setFixedHeight(26)
+        bar = line((self.pin_words, 1), self.pin_take, self.pin_review, self.pin_drop, gap=6)
+        bar.setContentsMargins(10, 5, 6, 5)
+        self.pinned.setLayout(bar)
+        self.pinned.hide()
+        column.addWidget(self.pinned)
 
         scope = QFrame()
         scope.setObjectName("scope")
@@ -541,7 +678,22 @@ class Chat(QWidget):
         first.setFixedWidth(80)
         second = caption("May change")
         second.setFixedWidth(80)
-        self.pairs = [line(first, (self.chips, 1), gap=8)]
+        # In a short window the list is one line that says how much is read, and unfolds to be edited.
+        self.unfolded = False
+        self.brief = QWidget()
+        self.sources = Elided("", 12, INK, mode=Qt.ElideRight)
+        self.sources.least = 0
+        self.unfold = Button("Edit…", self.toggle_reads, "link", name="Edit what the model reads")
+        self.unfold.setFont(font(12, 500))
+        self.unfold.setFixedHeight(24)
+        short = line((self.sources, 1), self.unfold, gap=6)
+        self.brief.setLayout(short)
+        self.brief.hide()
+        reads = box(vertical=True, gap=5)
+        reads.addWidget(self.brief)
+        reads.addWidget(self.chips)
+        self.pairs = [line(first, gap=8)]
+        self.pairs[0].addLayout(reads, 1)
         grid.addLayout(self.pairs[0])
         self.may = Choice("What the reply may change")
         self.may.setFont(font(13))
@@ -561,21 +713,22 @@ class Chat(QWidget):
         self.input.setFont(font(13))
         self.input.setFixedHeight(68)
         self.input.textChanged.connect(self.changed)
+        self.input.textChanged.connect(self.fit_input)
         self.input.sent.connect(self.send)
         self.input.stopped.connect(self.stop)
         inside.addWidget(self.input)
-        self.count = Elided("", 12, MUTED, mode=Qt.ElideRight)  # Exactly what Send would send, and to whom.
-        self.count.least = 0
-        self.preview = Button("Preview", lambda: self.send(preview=True), "link", name="Preview request")
-        self.preview.setToolTip("Read exactly what would be sent, before sending it")
-        self.preview.setFont(font(12, 500))
-        self.go = Button("Send   ↵", self.send, "primary", name="Send")
+        # Exactly what Send would send, and to whom. It is also the way to read all of it first, at any width.
+        self.count = Button("", lambda: self.send(preview=True), "link", name="Preview request")
+        self.count.setFont(font(12, 500))
+        self.count.setFixedHeight(26)
+        self.preview = self.count
+        self.go = Button("Send   ↵", self.pressed, "primary", name="Send")
         self.cancel = Button("Stop   Esc", self.stop, "danger", name="Stop")
         for button in (self.go, self.cancel):
             button.setFont(font(13, 600))
             button.setFixedHeight(30)
         self.cancel.hide()
-        inside.addLayout(line((self.count, 1), self.preview, self.cancel, self.go, gap=6))
+        inside.addLayout(line(self.count, None, self.cancel, self.go, gap=6))
         self.writer.currentIndexChanged.connect(lambda _: self.draw_chips())
         column.addWidget(composer)
         self.waiting = label("", 12, SKY, wrap=True)
@@ -589,8 +742,64 @@ class Chat(QWidget):
         # In a narrow column a label stands above its field and no longer takes room beside it.
         for pair in self.pairs:
             pair.setDirection(QBoxLayout.TopToBottom if self.width() < 400 else QBoxLayout.LeftToRight)
-        # The narrowest column keeps the count of what is sent. The preview is also on a reply's card.
-        self.preview.setVisible(self.width() >= 400)
+        self.arrange()
+
+    def compact(self):
+        """A short window: the conversation needs the room that the list of files and a tall box would take."""
+        return self.page.shell.height() < 800
+
+    def arrange(self):
+        compact = self.compact()
+        self.brief.setVisible(compact)
+        self.chips.setVisible(not compact or self.unfolded)
+        self.unfold.setText("Done" if self.unfolded else "Edit…")
+        self.fit_input()
+        self.sync()
+
+    def toggle_reads(self):
+        self.unfolded = not self.unfolded
+        self.arrange()
+
+    def fit_input(self):
+        """The box starts small in a short window and grows with what is typed, up to six lines."""
+        lines = max(int(self.input.document().size().height()), 1)
+        least = 2 if self.compact() else 3
+        self.input.setFixedHeight(min(max(lines, least), 6) * self.input.fontMetrics().lineSpacing() + 14)
+
+    def newest(self):
+        """The latest proposal that still waits for an answer."""
+        card = self.cards[-1] if self.cards else None
+        return card if card is not None and card.open else None
+
+    def previewing(self):
+        return hasattr(self, "reader") and self.page.book.currentWidget() is self.reader and self.reader.outgoing
+
+    def pressed(self):
+        if self.previewing():
+            self.back()
+        else:
+            self.send()
+
+    def sync(self):
+        """Bring the buttons into line with what is open: a preview, a review, or a proposal that waits."""
+        if not hasattr(self, "reader"):
+            return
+        previewing = self.previewing()
+        # While the request is read on the right, the one bright Send is the one beside it.
+        self.go.setText("Back to editing" if previewing else "Send   ↵")
+        self.go.setObjectName("" if previewing else "primary")
+        self.go.style().unpolish(self.go)
+        self.go.style().polish(self.go)
+        for card in self.cards:
+            card.refresh()
+        card = self.newest()
+        waiting = card is not None and self.compact() and self.page.book.currentWidget() is not self.reader
+        if waiting:
+            size = len(card.reply.chosen().changes)
+            self.pin_words.setText(f"{'1 file' if size == 1 else f'{size} files'} proposed")
+            self.pin_take.setEnabled(bool(size))
+        self.pinned.setVisible(waiting)
+        self.changed()
 
     def start(self, button):
         """A starter fills in the request and the limit that fits it. Sending stays the person's step."""
@@ -699,17 +908,20 @@ class Chat(QWidget):
         self.chips.updateGeometry()
         self.files = files
         provider = self.writer.currentText().split(" · ")[0]
-        self.count.setText(f"Sends {'no files' if not files else '1 file' if files == 1 else f'{files} files'} "
-                           f"to {provider}")
-        self.preview.setVisible(self.width() >= 400 or self.width() < 100)
-        self.count.setToolTip("Every file under “Reads”, your request and the GRUVE guide go to "
-                              f"{WRITERS[self.writer.currentText()].name}. Nothing else does.")
+        amount = "no files" if not files else "1 file" if files == 1 else f"{files} files"
+        self.count.setText(f"Sends {amount} to {provider}…")
+        self.count.setToolTip("Read exactly what would be sent: every file under “Reads”, your request and the "
+                              f"GRUVE guide go to {WRITERS[self.writer.currentText()].name}. Nothing else does.")
+        sources = len(self.reads)
+        self.sources.setText(f"{'1 source' if sources == 1 else f'{sources} sources'}, {amount}")
+        self.sources.setToolTip(", ".join(str(p.relative_to(page.root)) for p in self.reads))
 
     def add_menu(self):
         """Folder by folder: the whole folder first, then its files. What is read already has a tick."""
         page = self.page
         groups, loose = {}, []
-        tick = lambda path: GLYPHS["check"] if path in self.reads or path.parent in self.reads else ""
+        read = lambda path: path in self.reads or path.parent in self.reads
+        tick = lambda path: GLYPHS["check"] if read(path) else ""
         for entry in sorted(page.items, key=lambda e: (e.path.parent, rank(e.path, e.folder))):
             path = entry.path
             if entry.folder or path.suffix not in EDITABLE or entry.kind in ("Link", "Protected"):
@@ -718,11 +930,16 @@ class Chat(QWidget):
             if path.parent == page.root:
                 loose.append(item)
             else:
-                groups.setdefault(path.parent, []).append(item)
-        folders = [menus.Item(str(folder.relative_to(page.root)), sub=[
-            [menus.Item("Whole folder", lambda folder=folder: self.attach([folder]),
-                        GLYPHS["check"] if folder in self.reads else "")], files])
-            for folder, files in groups.items()]
+                groups.setdefault(path.parent, []).append((path, item))
+        folders = []
+        for folder, rows in groups.items():
+            # A tick for a folder that is read whole, a dash for one that is read in part.
+            mark = GLYPHS["check"] if folder in self.reads else "–" if any(read(path) for path, _ in rows) else " "
+            whole = page.entry_of(folder) is not None
+            folders.append(menus.Item(f"{mark}  {folder.relative_to(page.root)}", sub=[
+                [menus.Item("Whole folder", lambda folder=folder: self.attach([folder]),
+                            GLYPHS["check"] if folder in self.reads else "")], [item for _, item in rows]],
+                icon=glyph_icon("graph" if whole else "folder", VIOLET if whole else GOLD, 16)))
         page.popup([[menus.Item("Add to what the model reads", header=True), *folders],
                     [menus.Item("Loose files", sub=[loose])] if loose else []],
                    self.add.mapToGlobal(self.add.rect().topLeft()), above=True)
@@ -731,8 +948,8 @@ class Chat(QWidget):
 
     def changed(self):
         ready = bool(self.input.toPlainText().strip()) and not self.task
-        self.go.setEnabled(ready)
-        self.preview.setEnabled(ready)
+        self.go.setEnabled(ready or self.previewing())
+        self.count.setEnabled(not self.task)  # What would be sent can be read before a word is typed.
 
     def scope(self):
         """The chosen limit, tied to what is open and selected right now."""
@@ -745,7 +962,7 @@ class Chat(QWidget):
         return Scope("new" if kind == "new" else "none")
 
     def send(self, preview=False):
-        if self.task or not self.input.toPlainText().strip():
+        if self.task or not (preview or self.input.toPlainText().strip()):
             return
         page = self.page
 
@@ -788,15 +1005,10 @@ class Chat(QWidget):
         def done(proposal):
             if not proposal or job.cancelled.is_set():
                 return
-            outside = self.talks.record(draft, proposal)
-            problem = ""
-            if outside:
-                names = ", ".join(draft.context.name(p) for p in outside[:3]) + ("…" if len(outside) > 3 else "")
-                problem = (f"This reply changes {names}, outside “{limit}”. It cannot be used as it is. "
-                           "Widen “May change” and ask again, or discard it.")
-            card = Card(self, draft.context, proposal, title, problem)
+            card = Card(self, draft.context, self.talks.record(draft, proposal), title, limit)
             self.cards.append(card)
             self.talk.insertWidget(self.talk.count() - 1, card)
+            self.sync()
             page.shell.notify("Chat · " + ("Changes ready to review. Nothing is written."
                                            if proposal.changes else "Reply ready"))
 
@@ -857,32 +1069,40 @@ class Chat(QWidget):
         self.cards, self.touched, self.limited = [], False, False
         self.empty.show()
         self.set_target()
+        self.sync()
         self.input.setFocus()
 
     # Proposals -----------------------------------------------------------------------------------
 
     def review(self, card):
-        self.page.flush(lambda: self.reader.show_changes(card))
+        if card is not None:
+            self.page.flush(lambda: self.reader.show_changes(card))
 
     def back(self):
         page = self.page
         self.reader.clear()
         page.show_book()
         page.show_keys()
+        self.sync()
         if page.sidebar.current() == "chat":
             self.input.setFocus()
 
     def discard(self, card):
+        if card is None:
+            return
         if self.page.book.currentWidget() is self.reader:
             self.back()
         card.settle("Discarded. No file changed.")
 
     def use(self, card):
         page = self.page
-        if page.busy or not card.open or card.problem:
+        if card is None or page.busy or not card.open:
+            return
+        chosen = card.reply.chosen()  # Without the files that broke the request's limit, unless they were ticked.
+        if not chosen.changes:
             return
         try:
-            card.proposal.stage(page.docs)
+            chosen.stage(page.docs)
         except (ValueError, OSError) as error:
             if page.book.currentWidget() is self.reader:
                 self.reader.warning.setText(str(error))
@@ -891,7 +1111,8 @@ class Chat(QWidget):
             return
         if page.book.currentWidget() is self.reader:
             self.back()
-        count = len(card.proposal.changes)
-        card.settle(f"Used as {count} unsaved draft{'s' if count != 1 else ''}. Test them, then Save writes the files.",
-                    MINT)
-        page.staged(card.proposal)
+        count, left = len(chosen.changes), len(card.proposal.changes) - len(chosen.changes)
+        card.settle(f"Used as {count} unsaved draft{'s' if count != 1 else ''}. Test them, then Save writes the files."
+                    + (f" {left} file{'s' if left != 1 else ''} outside “May change” "
+                       f"{'was' if left == 1 else 'were'} left out." if left else ""), MINT)
+        page.staged(chosen)
