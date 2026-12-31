@@ -111,7 +111,7 @@ def entry(row, delivery):
         problem = ""
     detail = route(steps, row["editing"])
     terms = " ".join((row["name"], files, kind, detail)).casefold()
-    if detail == row["name"] and kind:
+    if detail == row["name"].rpartition("/")[2] and kind:
         detail, kind = kind, ""
     return Entry(row["name"], detail, "" if problem else ending(plan),
                  "" if problem else destination(steps), problem, kind, terms,
