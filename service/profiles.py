@@ -33,9 +33,13 @@ def kind(home, name):
     return "steps" if chain.has_manifest(path) else "scripts"
 
 
+def opaque(row):
+    return any(step["kind"] in ("custom", "command") for step in row["step_info"])
+
+
 def companies(row):
-    """The model companies that its steps name."""
-    found = []
+    """The model companies that its steps name. A program of its own may contact others."""
+    found = ["unknown"] if opaque(row) else []
     for step in row["step_info"]:
         found += step.get("providers", ())
         if company := step.get("provider"):
@@ -113,8 +117,8 @@ def show(home, name=None):
     except (OSError, ValueError, RecursionError) as error:
         result.setdefault("problem", str(error))
     result["steps"] = [step["name"] for step in row["step_info"]]
-    if any(step["kind"] in ("custom", "command") for step in row["step_info"]):
-        result["note"] = "It runs programs of its own. What they contact is not listed here."
+    if opaque(row):
+        result["note"] = "It runs programs of its own. What they contact is not known here."
     return result
 
 

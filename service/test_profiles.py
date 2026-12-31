@@ -82,6 +82,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(chain.load(self.home, "Tidy two")["stages"], chain.load(self.home, "Tidy")["stages"])
         made = self.call("duplicate", name="Loud", new_name="Loud two")
         self.assertEqual(made["kind"], "scripts")
+        self.assertEqual(made["providers"], ["unknown"])
         self.assertIn("programs of its own", made["note"])
         self.assertEqual((self.home.presets / "Loud two/10-upper").read_text(), SCRIPT)
 
