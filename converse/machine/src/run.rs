@@ -84,6 +84,7 @@ impl Machine {
         self.held.is_some()
             || !self.asks.open.is_empty()
             || self.is_speaking()
+            || self.turn.background
             || self.is_a_worker_running()
             || self.utterances.any_open()
             || self.turn.has_waking_news()

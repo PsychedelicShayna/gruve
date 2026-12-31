@@ -36,6 +36,7 @@ pub struct NeoPi {
     process: Option<Process>,
     /// The optional commands that it said it knows.
     capabilities: Vec<Value>,
+    operator: bool,
     /// Why there are no more frames, and since when.
     ended: Option<(String, Instant)>,
 }
@@ -43,6 +44,28 @@ pub struct NeoPi {
 impl NeoPi {
     /// Needs a running Tokio, which reads the error output.
     pub fn launch(launch: &Launch) -> anyhow::Result<Self> {
+        Self::launch_with_tools(launch, false)
+    }
+
+    /// Enable NeoPi's own agents and local tools for a trusted desktop.
+    pub fn launch_with_tools(launch: &Launch, operator: bool) -> anyhow::Result<Self> {
+        Self::configured(launch, operator, None)
+    }
+
+    /// Only the Live operator can attest a realtime handoff at the provider boundary.
+    pub fn launch_live(launch: &Launch) -> anyhow::Result<Self> {
+        let runtime = launch
+            .working_folder
+            .parent()
+            .context("Missing Live runtime")?;
+        Self::configured(launch, true, Some(runtime.join("converse.sock")))
+    }
+
+    fn configured(
+        launch: &Launch,
+        operator: bool,
+        live_socket: Option<std::path::PathBuf>,
+    ) -> anyhow::Result<Self> {
         ensure!(
             launch.working_folder.is_dir(),
             "there is no folder {}",
@@ -53,13 +76,41 @@ impl NeoPi {
         let folder = tempfile::tempdir().context("making room for the assistant")?;
         let extension = folder.path().join("number-one.js");
         fs::write(&extension, include_str!("number-one.js"))?;
-        let mut command = launch.command()?;
+        let mut command = launch.command(operator, folder.path())?;
+        command.env_remove("GRUVE_OPERATOR");
+        command.env_remove("GRUVE_TASK_GUIDE");
+        command.env_remove("GRUVE_VOICE_SESSIONS");
+        command.env_remove("GRUVE_LIVE_SOCKET");
+        if let Some(path) = live_socket {
+            command.env("GRUVE_LIVE_SOCKET", path);
+        }
+        if operator {
+            command.env("GRUVE_OPERATOR", "1");
+            if let Some((_, guide)) = launch.instructions.split_once("\n## Task tool usage\n") {
+                // Use the very same revision as this session's instructions.
+                let file = folder.path().join("task-tool.md");
+                fs::write(&file, format!("## Task tool usage\n{guide}"))?;
+                command.env("GRUVE_TASK_GUIDE", file);
+            }
+            let voice_config = launch.working_folder.join(".omp/config.yml");
+            if voice_config.is_file() {
+                // A resumed session may restore its old cwd and reload project
+                // settings. CLI overlays remain in effect across that change.
+                command.arg("--config").arg(voice_config);
+                if let Some(session) = &launch.conversation {
+                    command.env("GRUVE_VOICE_SESSIONS", session.folder());
+                }
+            }
+        }
         command.arg("-e").arg(extension);
-        Self::run_in(
-            command,
-            "tools:\n  xdev: false\nbash:\n  enabled: true\n  autoBackground:\n    enabled: false\n",
-            folder,
-        )
+        let settings = if operator {
+            // Make the complete MCP catalog callable directly instead of
+            // requiring a voice model to discover shell-mounted commands.
+            "tools:\n  commands: false\nbash:\n  enabled: true\nasync:\n  enabled: true\n"
+        } else {
+            "tools:\n  xdev: false\nbash:\n  enabled: true\n  autoBackground:\n    enabled: false\n"
+        };
+        Self::run_in(command, settings, folder, operator)
     }
 
     /// Starts any NeoPi, not just the assistant's. The command brings what is special about it, and
@@ -67,15 +118,20 @@ impl NeoPi {
     /// process alone.
     pub fn run(command: Command, settings: &str) -> anyhow::Result<Self> {
         let folder = tempfile::tempdir().context("making room for the settings")?;
-        Self::run_in(command, settings, folder)
+        Self::run_in(command, settings, folder, false)
     }
 
-    fn run_in(mut command: Command, settings: &str, folder: TempDir) -> anyhow::Result<Self> {
+    fn run_in(
+        mut command: Command,
+        settings: &str,
+        folder: TempDir,
+        operator: bool,
+    ) -> anyhow::Result<Self> {
         let settings_file = folder.path().join("settings.yml");
         fs::write(&settings_file, format!("{SETTINGS}{settings}"))
             .context("writing the settings")?;
 
-        complete(&mut command, &settings_file);
+        complete(&mut command, &settings_file, operator);
         let program = command.as_std().get_program().display().to_string();
         let mut child = command
             .spawn()
@@ -85,6 +141,7 @@ impl NeoPi {
         let errors = child.stderr.take().context("no error output")?;
 
         let mut neopi = Self::over(BufReader::new(output), input);
+        neopi.operator = operator;
         neopi.process = Some(Process {
             last_words: LastWords::listen(errors),
             child,
@@ -103,18 +160,20 @@ impl NeoPi {
             input: Box::pin(input),
             process: None,
             capabilities: vec![],
+            operator: false,
             ended: None,
         }
     }
 
-    /// Waits until NeoPi is ready, hands it the tools, and says which events are wanted. Fails if
-    /// the assistant would have any other tool. Returns NeoPi's state.
+    /// Register the selected voice tools without shadowing the operator's
+    /// native task, messaging or session controls.
     pub async fn greet(&mut self, tools: Vec<Value>, events: &[&str]) -> anyhow::Result<Value> {
         self.begin().await?;
 
         // An essential tool is in every request. Others may have to be discovered first.
         let tools: Vec<_> = tools
             .into_iter()
+            .filter(|tool| !self.operator || tool["name"] != "delegate")
             .map(|mut tool| {
                 tool["loadMode"] = json!("essential");
                 tool
@@ -125,6 +184,17 @@ impl NeoPi {
 
         let mut wanted = name_tools(&tools);
         wanted.extend(["bash", "read"]);
+        if self.operator {
+            wanted.extend([
+                "task",
+                "irc",
+                "ctl",
+                "voice_window",
+                "voice_threads",
+                "gruve",
+                "t3_code",
+            ]);
+        }
         let state = self.check_tools(wanted).await?;
         self.choose_events(events).await?;
         Ok(state)
@@ -149,8 +219,8 @@ impl NeoPi {
         Ok(())
     }
 
-    /// Fails unless NeoPi gives the model exactly these tools. It can add some of its own whatever
-    /// it was told, and nobody checks what those do. Returns NeoPi's state.
+    /// The basic assistant must have exactly these tools. The operator needs them
+    /// as a minimum and inherits the rest of the person's configured harness.
     pub async fn check_tools(&mut self, wanted: BTreeSet<&str>) -> anyhow::Result<Value> {
         let state = self
             .request(json!({"type": "get_state", "includeDump": true}))
@@ -160,7 +230,11 @@ impl NeoPi {
             .context("this NeoPi does not say which tools the assistant has")?;
         let given = name_tools(given);
         ensure!(
-            wanted == given,
+            if self.operator {
+                wanted.is_subset(&given) && !given.contains("delegate")
+            } else {
+                wanted == given
+            },
             "the assistant should have the tools {wanted:?}, but NeoPi gives it {given:?}"
         );
         Ok(state)

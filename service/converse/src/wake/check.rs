@@ -1,5 +1,5 @@
-//! A local microphone check. There is no conversation, command socket, target
-//! lookup, history, or assistant. The only output about speech is a count.
+//! Two local listener modes with no NeoPi session. The check only counts
+//! wakes. Dictation dispatches a confirmed start to the ordinary recorder.
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
-use super::{HandsFree, Moment, words};
+use super::{Controls, HandsFree, Moment};
 use crate::clock::Clock;
 use crate::dictation::follow_dictation;
 use crate::handle::{Arrived, Input};
@@ -18,6 +18,7 @@ use crate::hearing::Hearing;
 use crate::listener::{Listener, Report};
 use crate::service::take_lock;
 use crate::{Folders, Handle, launch_listener, players};
+use gruve_steps::Hands;
 
 #[derive(Default, Debug, PartialEq)]
 struct Counts {
@@ -50,7 +51,10 @@ impl Counts {
                     return;
                 };
                 self.speech += 1;
-                if words::final_address(text, false).is_some() {
+                if wake.controls.address(text, false).is_some()
+                    || wake.controls.starts_dictation(text)
+                    || wake.controls.starts_live(text)
+                {
                     if wake.clear(&piece, now.mono_ms, *witness) {
                         self.wakes += 1;
                     } else {
@@ -74,6 +78,30 @@ impl Counts {
 /// Listen in the foreground for a bounded time. Never run alongside another
 /// profile. A lock, session change or lost microphone ends this check.
 pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result<()> {
+    listen(folders, Some(duration)).await
+}
+
+/// No assistant settings, credential, prompt or task host are required here.
+pub async fn dictate(folders: &Folders) -> anyhow::Result<()> {
+    listen(folders, None).await
+}
+
+async fn listen(folders: &Folders, duration: Option<Duration>) -> anyhow::Result<()> {
+    let mut controls = Controls::read(&folders.settings()?)?;
+    if duration.is_some() && folders.settings()?.is_file() {
+        crate::live::read(&folders.settings()?, &mut controls)?;
+    }
+    let desktop = if duration.is_none() {
+        ensure!(
+            controls.dictate.is_some(),
+            "Set [hands_free] dictate in the profile first."
+        );
+        let open =
+            crate::service::find_desktop(folders).context("Dictation needs an X11 desktop")?;
+        Some(Hands::new(open, |_| {}))
+    } else {
+        None
+    };
     folders.create_runtime()?;
     let _lock = take_lock(folders)?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -89,13 +117,22 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
     );
     follow_dictation(&folders.dictation(), handle)?;
     let mut wake = HandsFree {
+        controls,
         enabled: true,
         loading: true,
         ..Default::default()
     };
     wake.screen(screen, clock.now_ms());
+    let phone = wake
+        .controls
+        .phone_during_playback
+        .then(gruve_media::PhoneRoute::default);
     let _players = players::begin(
-        Some(players::for_wake(false, wake.meter_active.clone())),
+        Some(players::for_wake(
+            false,
+            wake.meter_active.clone(),
+            phone.clone(),
+        )),
         sender.downgrade(),
         clock,
     )
@@ -107,14 +144,14 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
         sender.downgrade(),
         clock,
     );
-    println!("Loading local speech recognition. No commands will run. Ctrl+C ends the check.");
+    println!("Loading local speech recognition. Ctrl+C ends listening.");
     listener.start();
     let mut until = Instant::now() + Duration::from_secs(90);
     loop {
         let Arrived { input: next, at_ms } = tokio::select! {
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
-            _ = sleep_until(until) => {
+            _ = sleep_until(until), if duration.is_some() || !wake.ready => {
                 ensure!(!wake.loading, "Local speech recognition did not finish loading. Check the models.");
                 ensure!(wake.ready, "No audio arrived. Check the selected microphone.");
                 break;
@@ -149,11 +186,19 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
                 match envelope.event {
                     Event::MicUp { .. } if !wake.loading && !wake.ready => {
                         wake.ready = true;
-                        until = Instant::now() + duration;
-                        println!(
-                            "Listening for {} seconds. Say “Number One” or “Computer”, then pause.",
-                            duration.as_secs()
-                        );
+                        if let Some(duration) = duration {
+                            until = Instant::now() + duration;
+                            println!(
+                                "Local check for {} seconds. {} No commands run.",
+                                duration.as_secs(),
+                                wake.controls.label()
+                            );
+                        } else {
+                            println!(
+                                "Dictation only. Say “{}” and wait for the recording cue.",
+                                wake.controls.dictate.as_deref().unwrap()
+                            );
+                        }
                     }
                     Event::MicDown { .. } => bail!("The microphone disconnected."),
                     _ => {}
@@ -165,11 +210,14 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
                 hearing.settle(at_ms)
             }
             Input::PcAudio { playing } => {
+                wake.phone = phone.as_ref().and_then(gruve_media::PhoneRoute::generation);
                 wake.observe(&Event::PcAudio { playing }, now);
                 hearing.note_pc_audio(playing);
                 println!(
                     "{}",
-                    if playing {
+                    if wake.phone_playback().is_some() {
+                        "Playback active. Explicit wakes on the phone only."
+                    } else if playing {
                         "Ignoring speech during playback."
                     } else {
                         "Playback quiet."
@@ -192,20 +240,68 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
                     continue;
                 }
             }
+            Input::Screen(state) if duration.is_none() => {
+                wake.screen(state, at_ms);
+                listener.open(state == Screen::Available);
+                continue;
+            }
+            Input::Review(id) if duration.is_none() => {
+                wake.offered(id, now);
+                if let Some(notice) = wake.take_notice() {
+                    println!("{notice}");
+                }
+                continue;
+            }
             Input::Screen(state) if state != Screen::Available => {
                 println!("Desktop unavailable. Ending the microphone check.");
                 break;
             }
             _ => continue,
         };
+        wake.phone = phone.as_ref().and_then(gruve_media::PhoneRoute::generation);
         for seg in wake.expire(at_ms) {
             hearing.discard(seg);
         }
         for event in heard {
-            let names = counts.wakes + counts.ignored;
-            counts.observe(&mut wake, &event, now);
-            if counts.wakes + counts.ignored != names {
-                counts.show();
+            if let Some(hands) = desktop.as_ref() {
+                match &event {
+                    Event::SpeechStart { .. } | Event::SpeechEnd { .. } => {
+                        wake.listen(&event, true, now, || Some(hands.look()));
+                    }
+                    Event::TextSegment {
+                        seg,
+                        text,
+                        witness,
+                        last: true,
+                        ..
+                    } => {
+                        if let Some(piece) = wake.pieces.remove(seg)
+                            && !wake.review_words(&piece, text, *witness, now)
+                            && wake.clear(&piece, at_ms, *witness)
+                            && wake.controls.starts_dictation(text)
+                        {
+                            wake.start_dictation(*seg, piece.target, at_ms);
+                            if let Some(start) = wake.start.take() {
+                                let ok = start.request(&folders.dictation()).await;
+                                wake.start_result(ok);
+                            }
+                            if let Some(notice) = wake.take_notice() {
+                                println!("{notice}");
+                            }
+                        }
+                    }
+                    Event::TextFailed { seg, .. } => {
+                        wake.pieces.remove(seg);
+                        wake.withdraw_review();
+                    }
+                    _ => {}
+                }
+            } else {
+                let names = counts.wakes + counts.ignored;
+                counts.observe(&mut wake, &event, now);
+                if counts.wakes + counts.ignored != names {
+                    counts.show();
+                }
             }
             if let Event::TextSegment {
                 seg, last: true, ..
@@ -215,9 +311,25 @@ pub async fn check_wake(folders: &Folders, duration: Duration) -> anyhow::Result
                 hearing.discard(seg);
             }
         }
+        if duration.is_none()
+            && let Some(review) = wake.review_command(now, hearing.find_going_on().is_some())
+        {
+            let submit = review.submit;
+            let ok = review.finish(&folders.dictation()).await;
+            if submit {
+                println!(
+                    "{}",
+                    if ok {
+                        "Submitted."
+                    } else {
+                        "Unable to confirm Enter."
+                    }
+                );
+            }
+        }
     }
     listener.open(false);
-    if wake.ready {
+    if wake.ready && duration.is_some() {
         counts.show();
         ensure!(
             wake.playing.is_some(),

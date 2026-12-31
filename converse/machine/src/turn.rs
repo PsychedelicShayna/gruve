@@ -81,6 +81,7 @@ pub(crate) struct CurrentOrder {
 #[derive(Debug, Default)]
 pub(crate) struct Turn {
     pub(crate) agent: AgentState,
+    pub(crate) background: bool,
     pub(crate) fresh: Fresh,
     /// Opening a fresh conversation has failed once.
     pub(crate) fresh_failed: bool,
@@ -546,7 +547,16 @@ impl Machine {
     }
 
     pub(crate) fn turn_started(&mut self) {
-        self.begin_turn_if_asked(true);
+        if self.turn.background
+            && self.turn.agent == AgentState::Idle
+            && self.turn.prompts.is_empty()
+        {
+            // An order that was answered meanwhile can have closed the run.
+            self.open_run();
+            self.begin_turn(true);
+        } else {
+            self.begin_turn_if_asked(true);
+        }
     }
 
     /// Whether something that the assistant does now belongs to a turn that still counts.
@@ -830,7 +840,8 @@ impl Machine {
     /// person's word for a worker. The report is due then.
     fn is_work_going_on(&self) -> bool {
         let mut unsent = self.turn.unsent_news.iter();
-        self.is_a_worker_running()
+        self.turn.background
+            || self.is_a_worker_running()
             || self.asks.is_a_worker_asking()
             || self.turn.news_is_due
                 && unsent.any(|item| item.wakes && item.news != News::Unreported)
@@ -1077,6 +1088,7 @@ impl Machine {
     }
 
     pub(crate) fn agent_is_down(&mut self, problem: Problem) {
+        self.turn.background = false;
         self.forget_compaction();
         match self.turn.agent {
             AgentState::Down => return,

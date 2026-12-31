@@ -114,3 +114,39 @@ async fn only_our_tools_exist_and_they_outlive_a_session() {
     neopi.request(json!({"type": "new_session"})).await.unwrap();
     assert_eq!(offer_tools(&mut neopi, &mut requests).await, ours);
 }
+
+#[tokio::test]
+#[ignore = "starts the real NeoPi with a local test provider"]
+async fn operator_offers_native_tasks_and_the_voice_tools_across_sessions() {
+    let folder = tempfile::tempdir().unwrap();
+    let (port, mut requests) = provide("200 OK", ANSWER).await;
+    let mut neopi =
+        NeoPi::launch_with_tools(&launch(folder.path(), port, "", false), true).unwrap();
+    neopi
+        .greet(gruve_orders::tools(), &["agent_end"])
+        .await
+        .unwrap();
+    for fresh in [false, true] {
+        if fresh {
+            neopi.request(json!({"type": "new_session"})).await.unwrap();
+        }
+        let advertised = offer_tools(&mut neopi, &mut requests).await;
+        for name in [
+            "report",
+            "speak",
+            "bash",
+            "read",
+            "task",
+            "irc",
+            "ctl",
+            "wait",
+            "voice_window",
+            "voice_threads",
+            "gruve",
+            "t3_code",
+        ] {
+            assert!(advertised.contains(name), "missing {name}: {advertised:?}");
+        }
+        assert!(!advertised.contains("delegate"), "{advertised:?}");
+    }
+}

@@ -73,11 +73,19 @@ pub struct View {
     preview: bool,
     draft: bool,
     addressed: bool,
+    custom_name: Option<String>,
+    contextual: bool,
+    hush_key: bool,
+    phone_wake: bool,
+    speaking: bool,
     stage: Option<Stage>,
     /// The number of the event with which the utterance went on after an ending.
     reopened_by: Option<u64>,
     is_parked: bool,
     dictating: bool,
+    live_audio: Option<gruve_events::LiveIndicator>,
+    pub(crate) captions: crate::captions::Captions,
+    playing: bool,
     /// When the text goes, once that is known.
     text_until: Option<u64>,
 
@@ -113,10 +121,20 @@ impl View {
             preview: false,
             draft: false,
             addressed: false,
+            custom_name: std::env::var("GRUVE_WAKE_LABEL")
+                .ok()
+                .filter(|name| !name.is_empty()),
+            contextual: std::env::var("GRUVE_REPLY_WINDOW").is_ok_and(|mode| mode == "1"),
+            hush_key: std::env::var("GRUVE_HUSH_KEY").is_ok_and(|mode| mode == "1"),
+            phone_wake: std::env::var("GRUVE_PHONE_WAKE").is_ok_and(|mode| mode == "1"),
+            speaking: false,
             stage: None,
             reopened_by: None,
             is_parked: false,
             dictating: false,
+            live_audio: None,
+            captions: crate::captions::Captions::new(columns),
+            playing: false,
             text_until: None,
             ear: EarState::Asleep,
             window: None,
@@ -160,9 +178,30 @@ impl View {
         self.lines_begun
     }
 
+    pub fn monitor(&self) -> Option<&str> {
+        self.live_audio.as_ref()?.monitor.as_deref()
+    }
+
+    pub fn set_preview_width(&mut self, available: usize) {
+        self.captions.set_columns(available.max(FEWEST_COLUMNS));
+    }
+    pub fn preview_width(&self) -> usize {
+        self.captions.columns()
+    }
+
+    pub(crate) fn live_frame(&self, now: u64) -> Option<crate::Frame> {
+        if self.live_audio.is_none() || self.captions.is_empty() {
+            return None;
+        }
+        self.captions.frame(self.describe_situation(true, now)?)
+    }
+
     /// When the picture changes next: `now_ms` while something moves, `None` if it stays as it
     /// is until another event.
     pub fn next_change(&self, now_ms: u64) -> Option<u64> {
+        if self.live_audio.is_some() && !self.captions.is_empty() {
+            return None;
+        }
         let motions = [
             &self.opacity,
             &self.text_opacity,
@@ -363,6 +402,24 @@ impl View {
                 self.left_behind = self.left_behind.max(self.line.newest());
             }
             Event::Dictation { active } => self.dictate(*active, now),
+            Event::LiveAudio { indicator } => {
+                self.sound = None;
+                if self.live_audio.is_none() || indicator.is_none() {
+                    self.captions.clear();
+                }
+                self.live_audio.clone_from(indicator);
+            }
+            Event::LiveCaption { caption } => {
+                if let Some(turn) = caption {
+                    if self.live_audio.is_some() {
+                        self.captions.put(turn);
+                    }
+                } else {
+                    self.captions.clear();
+                }
+            }
+            Event::VoiceAudible { audible } => self.speaking = *audible,
+            Event::PcAudio { playing } => self.playing = *playing,
 
             Event::UttBegan { utt, from, began } => {
                 if !(self.addressed
@@ -389,7 +446,15 @@ impl View {
             Event::UttRest { utt, rest } => self.rest(*utt, *rest, now),
 
             Event::Ear { state, until_ms } => {
-                if self.preview && matches!(state, EarState::Asleep | EarState::Off) {
+                if self.contextual && *state == EarState::Capturing {
+                    self.notice = None;
+                }
+                if self.preview
+                    && (matches!(state, EarState::Asleep | EarState::Off)
+                        || self.contextual
+                            && !self.draft
+                            && matches!(state, EarState::OpenShort | EarState::OpenLong))
+                {
                     self.preview = false;
                     self.draft = false;
                     self.stage = None;
@@ -421,7 +486,9 @@ impl View {
                 let until = now + NOTICE_MS;
                 self.notice = Some(Notice { status, until });
             }
-            Event::CuePlayed { cue } if self.sounds_heard < NAMED_SOUNDS => {
+            Event::CuePlayed { cue }
+                if self.live_audio.is_none() && self.sounds_heard < NAMED_SOUNDS =>
+            {
                 self.sounds_heard += 1;
                 self.sound = Some(SoundName {
                     name: describe_sound(*cue),
@@ -487,10 +554,24 @@ impl View {
 
     fn start_over(&mut self, snapshot: &Snapshot, now: u64) {
         let sounds_heard = self.sounds_heard;
+        let width = self.captions.columns();
         *self = View::new(self.line.columns);
+        self.set_preview_width(width);
         self.sounds_heard = sounds_heard;
 
         self.ear = snapshot.ear;
+        self.live_audio.clone_from(&snapshot.live_audio);
+        if self.live_audio.is_some() {
+            for caption in snapshot
+                .live_captions
+                .iter()
+                .rev()
+                .take(crate::captions::ROWS)
+                .rev()
+            {
+                self.captions.put(caption);
+            }
+        }
         self.window = snapshot.window_until_ms.map(|until| (now, until));
         self.held = snapshot.held.clone();
         self.run_open = snapshot.run_open;
@@ -519,8 +600,38 @@ impl View {
     }
 
     fn describe_situation(&self, has_text: bool, now: u64) -> Option<StatusLine> {
+        if let Some(call) = &self.live_audio {
+            let tone = if call.listening {
+                Tone::Listening
+            } else {
+                Tone::Waiting
+            };
+            let mut line = StatusLine::new(tone, &call.label).with_hint(if self.hush_key {
+                "Super+End hangs up"
+            } else {
+                "End call in the GRUVE menu"
+            });
+            line.is_outlined = call.listening;
+            return Some(line);
+        }
         if let Some((_, ask)) = self.asks.last() {
             return Some(ask.clone());
+        }
+        if self.speaking && self.contextual && self.playing && self.phone_wake && !self.dictating {
+            let name = self.custom_name.as_deref().unwrap_or("your wake name");
+            return Some(
+                StatusLine::new(Tone::Calm, "speaking")
+                    .with_hint(format!("On the phone, say “{name}, interrupt”")),
+            );
+        }
+        if self.speaking && self.contextual && !self.dictating {
+            return Some(
+                StatusLine::new(Tone::Calm, "speaking").with_hint(if self.hush_key {
+                    "Say “interrupt” or press Super+End to reply"
+                } else {
+                    "Say “interrupt” to reply"
+                }),
+            );
         }
         if let Some(notice) = self.notice.as_ref().filter(|notice| now < notice.until) {
             return Some(notice.status.clone());
@@ -552,20 +663,53 @@ impl View {
             EarState::Capturing => Some(StatusLine::new(Tone::Listening, "listening")),
             EarState::Knocking => Some(StatusLine::new(Tone::Waiting, "waiting for a pause")),
             EarState::Knocked => {
-                let mut status = StatusLine::new(Tone::Waiting, "say “Number One” or “Computer”");
+                let instruction = self.custom_name.as_ref().map_or_else(
+                    || "say “Number One” or “Computer”".to_owned(),
+                    |name| format!("say “{name}”"),
+                );
+                let mut status = StatusLine::new(Tone::Waiting, instruction);
                 status.hint = Some(note.to_owned()).filter(|note| !note.is_empty());
                 Some(status)
             }
+            EarState::OpenShort | EarState::OpenLong if self.contextual => {
+                let mut status = StatusLine::new(Tone::Listening, "listening")
+                    .with_hint("Reply naturally · no wake name needed");
+                status.is_outlined = true;
+                status.closes = self.window;
+                Some(status)
+            }
             EarState::OpenLong => {
-                let mut status = StatusLine::new(Tone::Listening, "your turn");
-                status.hint = Some(note.to_owned()).filter(|note| !note.is_empty());
+                let mut status = StatusLine::new(Tone::Listening, "listening for your answer");
+                status.hint = Some(if note.is_empty() {
+                    "No wake name needed".to_owned()
+                } else {
+                    note.to_owned()
+                });
+                status.closes = self.window;
                 status.is_outlined = true;
                 Some(status)
             }
             EarState::OpenShort => {
-                let mut status = StatusLine::new(Tone::Listening, "anything else?");
+                let mut status = StatusLine::new(Tone::Listening, "short replies only")
+                    .with_hint("Say “explain” or start a new order with “Computer”");
                 status.closes = self.window;
                 Some(status)
+            }
+            _ if self.run_open && self.playing && self.phone_wake => Some(
+                StatusLine::new(Tone::Calm, "working")
+                    .with_hint("Playback active · use a wake phrase on the phone"),
+            ),
+            _ if self.run_open && self.playing => Some(
+                StatusLine::new(Tone::Calm, "working")
+                    .with_hint("Wake names paused during playback"),
+            ),
+            _ if self.run_open && self.ear == EarState::Asleep => {
+                Some(StatusLine::new(Tone::Calm, "working").with_hint(
+                    self.custom_name.as_ref().map_or_else(
+                        || "Say “Computer, steer…” or “Computer, interrupt”".to_owned(),
+                        |name| format!("Say “{name}, steer…” or “interrupt”"),
+                    ),
+                ))
             }
             _ if self.run_open || self.stage == Some(Stage::Sent) => {
                 Some(StatusLine::new(Tone::Calm, "working"))

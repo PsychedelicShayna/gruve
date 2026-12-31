@@ -8,6 +8,7 @@ mod capture;
 mod corner;
 mod encode;
 mod foreign;
+mod hush;
 mod keyboard;
 pub mod paste;
 mod plan;
@@ -24,6 +25,7 @@ use std::sync::atomic::AtomicBool;
 use gruve_events::Step;
 
 pub use corner::{Corner, screen_corner};
+pub use hush::HushKey;
 pub use x11::X11Desk;
 
 pub trait Desk {

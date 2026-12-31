@@ -306,6 +306,9 @@ fn draw_sound(view: &View, now: u64) -> Option<ShownSound> {
 /// Draws one moment. The same input always gives the same picture. `seed` chooses the letters
 /// of speech that is not recognised yet.
 pub fn frame(view: &View, now_ms: u64, seed: u64) -> Frame {
+    if let Some(preview) = view.live_frame(now_ms) {
+        return preview;
+    }
     let mut drawing = Drawing {
         line: &view.line,
         now: now_ms,

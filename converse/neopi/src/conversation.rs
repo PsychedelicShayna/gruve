@@ -54,7 +54,7 @@ impl Conversation {
     }
 
     /// Written beside the old note and then renamed, so that a crash leaves one of the two.
-    pub(crate) fn remember(&self, session_file: &str) -> anyhow::Result<()> {
+    pub fn remember(&self, session_file: &str) -> anyhow::Result<()> {
         let draft = self.folder.join("current.new");
         fs::write(&draft, session_file)
             .and_then(|()| fs::rename(&draft, self.note()))

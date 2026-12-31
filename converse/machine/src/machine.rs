@@ -266,6 +266,17 @@ impl Machine {
     pub(crate) fn obey(&mut self, command: Command) {
         match command {
             Command::Stop => self.stop_everything(),
+            Command::CutIn => self.interrupt_foreground(),
+            Command::YieldVoice => self.forget_speech(),
+            Command::UnsentStatus { resumable } => {
+                let answer = if resumable {
+                    "That request was interrupted before I could send it. Use your wake phrase and say “resume draft” to continue."
+                } else {
+                    "That request was interrupted before I could send it. Please repeat it with a wake name."
+                };
+                self.notify(answer);
+                self.say_local_status(answer);
+            }
             Command::Compact => self.compact(),
             Command::NeverMind => self.never_mind(),
             Command::TryAgain => self.try_again(),
@@ -392,6 +403,12 @@ impl Machine {
                 aborted,
             } => self.prompt_done(*prompt, *error, *aborted),
             Event::TurnStarted => self.turn_started(),
+            Event::AgentBackground { pending } => {
+                // A late frame must not bring back a turn the user has stopped.
+                if !pending || self.turn.agent == crate::turn::AgentState::Running {
+                    self.turn.background = *pending;
+                }
+            }
             Event::TurnEnded { text, error } => self.turn_ended(text, *error),
             Event::AgentRetry { delay_ms, usage } => self.agent_retries(*delay_ms, *usage),
             Event::AgentAlive => self.agent_is_alive(),
@@ -498,6 +515,8 @@ impl Machine {
 
         Snapshot {
             seq: self.seq,
+            live_audio: None,
+            live_captions: Vec::new(),
             ear: self.ear_state(),
             window_until_ms: None,
             utterances: utterances.collect(),

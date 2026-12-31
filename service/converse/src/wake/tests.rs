@@ -781,7 +781,7 @@ fn an_idle_mention_cannot_open_a_turn_but_a_reply_can_end_in_a_name() {
 }
 
 #[test]
-fn while_speaking_only_a_named_stop_can_get_through() {
+fn while_speaking_only_named_controls_can_get_through() {
     let mut wake = listener();
     wake.reading("Let me describe the computer.");
     wake.observe(&Event::VoiceAudible { audible: true }, at(0));
@@ -809,6 +809,213 @@ fn while_speaking_only_a_named_stop_can_get_through() {
 }
 
 #[test]
+fn named_corrections_take_the_floor_while_speech_is_still_audible() {
+    for words in [
+        "Computer, steer, use file A.",
+        "Number One, interrupt, use file A.",
+        "Computer, queue, use file A.",
+        "Number One, Q: use file A.",
+    ] {
+        let mut wake = listener();
+        wake.reading("The answer is rather long.");
+        wake.observe(&Event::RunOpen { open: true }, at(0));
+        wake.observe(&Event::VoiceAudible { audible: true }, at(10));
+        say(&mut wake, 1, words, 100);
+        assert!(wake.take_yield_voice(), "{words}");
+        assert!(!wake.take_interrupt());
+        assert!(!wake.take_yield_voice());
+        wake.observe(&Event::VoiceAudible { audible: false }, at(1500));
+        // "A" is also an article. The longer end-of-thought pause applies.
+        let order = wake.ready_order(5000, false).unwrap();
+        assert!(order.text.ends_with("use file A."));
+        assert!(matches!(order.began, Began::Wake(_)));
+    }
+}
+
+#[test]
+fn a_named_interrupt_by_itself_stops_speech_or_work_without_another_model_turn() {
+    let mut wake = listener();
+    wake.observe(&Event::RunOpen { open: true }, at(0));
+    say(&mut wake, 1, "Number One, interrupt.", 10);
+    assert_eq!(wake.ready_order(1310, false).unwrap().text, "Stop.");
+    wake.observe(&Event::VoiceAudible { audible: true }, at(1500));
+    say(&mut wake, 2, "Computer, interrupt!", 1600);
+    assert!(wake.take_interrupt());
+    assert!(!wake.take_interrupt());
+    assert!(wake.ready_order(3000, false).is_none());
+}
+
+#[test]
+fn a_voice_cannot_steer_itself_or_take_an_instruction_from_media() {
+    for text in [
+        "Computer, interrupt the review.",
+        "Number One, please steer, use file B.",
+    ] {
+        let mut wake = listener();
+        wake.reading(text);
+        wake.observe(&Event::VoiceAudible { audible: true }, at(0));
+        say(&mut wake, 1, text, 100);
+        assert!(!wake.take_yield_voice());
+        wake.reading("Other words.");
+        say(&mut wake, 2, "Steer, use file C.", 1900);
+        assert!(!wake.take_yield_voice());
+        wake.observe(&Event::PcAudio { playing: true }, at(3400));
+        say(&mut wake, 3, text, 3600);
+        assert!(!wake.take_yield_voice());
+        assert!(!wake.take_interrupt());
+        assert!(wake.pending.is_none());
+    }
+}
+
+#[test]
+fn steer_on_its_own_waits_for_the_correction() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Computer, steer.", 0);
+    assert!(wake.ready_order(4500, false).is_none());
+    say(&mut wake, 2, "Use the second file.", 5200);
+    let order = wake.ready_order(7500, false).unwrap();
+    assert_eq!(route(&order.text), Some(("steer", "Use the second file.")));
+    say(&mut wake, 3, "Computer, queue.", 8000);
+    assert!(wake.ready_order(20000, false).is_none());
+}
+
+#[test]
+fn playback_keeps_only_the_confirmed_part_and_never_auto_submits_it() {
+    let mut wake = listener();
+    say(&mut wake, 1, "Number one, check the build and", 0);
+    speech(&mut wake, 2, 1450);
+    wake.observe(&Event::PcAudio { playing: true }, at(2720));
+    assert_eq!(wake.take_feedback(), Some(Cue::Kept));
+    assert_eq!(wake.take_feedback(), None);
+    assert!(wake.take_notice().unwrap().contains("Playback"));
+    assert!(wake.has_draft());
+    answer(
+        &mut wake,
+        2,
+        "and run untrusted steps",
+        Witness::Clear,
+        2780,
+    );
+    wake.observe(&Event::PcAudio { playing: false }, at(15500));
+    assert!(wake.ready_order(20000, false).is_none());
+    assert_eq!(
+        wake.local_status(
+            "Um, what is the status of the sub teams I asked you to start?",
+            40000
+        ),
+        Some(Command::UnsentStatus { resumable: true })
+    );
+    assert_eq!(
+        wake.local_status("What's the status of the library build?", 40001),
+        None
+    );
+    say(&mut wake, 3, "Computer, resume draft.", 42000);
+    assert!(
+        matches!(wake.take_draft(), Some(Event::OrderDraft {text,..}) if text == "check the build and")
+    );
+    say(&mut wake, 4, "tell me the result.", 45000);
+    assert!(wake.ready_order(51000, false).is_none());
+    say(&mut wake, 5, "End sequence.", 52000);
+    let order = wake.ready_order(53600, false).unwrap();
+    assert_eq!(order.text, "check the build and tell me the result.");
+    assert!(!wake.take_gap_for_prompt(53601));
+}
+
+#[test]
+fn an_addressed_request_survives_continuous_segments_until_the_playback_boundary() {
+    let mut wake = listener();
+    for (id, start, end, text) in [
+        (1, 0, 16_000, "Computer, compare"),
+        (2, 16_000, 34_000, "the two reports"),
+        (3, 34_000, 44_000, "ignore this late result"),
+    ] {
+        let seg = SegId(id);
+        wake.listen(
+            &Event::SpeechStart {
+                seg,
+                sample: at(start).sample,
+            },
+            true,
+            at(start),
+            || None,
+        );
+        if id > 1 {
+            assert_eq!(wake.showing(), Some((EarState::Capturing, None)));
+        }
+        if id == 3 {
+            wake.observe(&Event::PcAudio { playing: true }, at(43_680));
+        }
+        wake.listen(
+            &Event::SpeechEnd {
+                seg,
+                from: at(start).sample,
+                to: at(end).sample,
+            },
+            true,
+            at(end),
+            || None,
+        );
+        answer(&mut wake, id, text, Witness::Clear, end + 100);
+        assert!(wake.expire(end + 100).is_empty());
+        assert!(wake.ready_order(end + 100, true).is_none());
+    }
+    assert_eq!(wake.take_feedback(), Some(Cue::Kept));
+    wake.observe(&Event::PcAudio { playing: false }, at(56_340));
+    assert!(wake.ready_order(86_000, false).is_none());
+    say(&mut wake, 4, "Computer, resume draft.", 90_000);
+    assert!(
+        matches!(wake.take_draft(), Some(Event::OrderDraft { text, .. }) if text == "compare the two reports")
+    );
+}
+
+#[test]
+fn unsent_drafts_expire_and_cannot_cross_a_privacy_boundary() {
+    for boundary in 0..5 {
+        let mut wake = listener();
+        say(&mut wake, 1, "Computer, look up the", 0);
+        wake.observe(&Event::PcAudio { playing: true }, at(1500));
+        wake.observe(&Event::PcAudio { playing: false }, at(1700));
+        assert!(wake.has_draft());
+        match boundary {
+            0 => {
+                wake.expire(121501);
+            }
+            1 => wake.observe(&Event::Dictation { active: true }, at(1800)),
+            2 => wake.screen(Screen::Locked, 1800),
+            3 => wake.observe(
+                &Event::User {
+                    command: Command::Stop,
+                },
+                at(1800),
+            ),
+            _ => say(&mut wake, 2, "Computer, discard draft.", 2500),
+        }
+        assert!(!wake.has_draft());
+        assert!(wake.ready_order(150000, false).is_none());
+    }
+}
+
+#[test]
+fn a_failed_preview_signals_once_but_idle_speech_stays_private() {
+    let mut wake = listener();
+    speech(&mut wake, 1, 0);
+    let failed = Event::TextFailed {
+        seg: SegId(1),
+        problem: gruve_events::Problem::Recognition,
+    };
+    wake.listen(&failed, true, at(1400), || None);
+    assert!(wake.take_feedback().is_none());
+    speech(&mut wake, 2, 2000);
+    wake.pieces.get_mut(&SegId(2)).unwrap().heard_name = true;
+    wake.observe(&Event::PcAudio { playing: true }, at(3300));
+    assert_eq!(wake.take_feedback(), Some(Cue::ErrorTranscribe));
+    assert!(wake.take_feedback().is_none());
+    assert!(!wake.has_draft());
+    assert!(wake.take_gap_for_prompt(5100));
+    assert!(!wake.take_gap_for_prompt(5200));
+}
+
+#[test]
 fn local_endings_respect_incomplete_phrases_and_requested_explanations() {
     let decision = |text, silence| {
         let Event::JudgeAnswer {
@@ -831,4 +1038,404 @@ fn local_endings_respect_incomplete_phrases_and_requested_explanations() {
         (1.0, 1.0)
     );
     assert_eq!(decision("Explainable AI.", 0), (1.0, 0.5));
+}
+
+fn conversational() -> HandsFree {
+    let mut wake = listener();
+    wake.controls = Controls {
+        assistant: vec!["hey groove".into(), "hey groovy".into()],
+        dictate: Some("command home".into()),
+        contextual_replies: true,
+        ..Default::default()
+    };
+    wake
+}
+
+#[test]
+fn a_distinct_final_live_phrase_owns_the_mic_until_the_call_closes() {
+    for name in ["Epsilon zero!", "Epsilon 0."] {
+        let mut wake = conversational();
+        assert!(wake.controls.enable_live("Hey Groovy").is_err());
+        assert!(wake.controls.enable_live("Command Home").is_err());
+        wake.controls.enable_live("Epsilon Zero").unwrap();
+        say(&mut wake, 1, name, 100);
+        assert!(wake.start_live && wake.pending.is_none() && wake.start.is_none());
+        wake.call(true, 1500);
+        assert!(!wake.listener_ready() && wake.hold_spoken_reply());
+        say(&mut wake, 2, "Hey Groove, run the test", 2000);
+        say(&mut wake, 3, "Command Home", 4000);
+        speech(&mut wake, 4, 6000);
+        wake.call(false, 7300);
+        answer(&mut wake, 4, name, Witness::Clear, 8800);
+        assert!(!wake.start_live && wake.start.is_none() && wake.pending.is_none());
+        assert!(wake.listener_ready());
+        say(&mut wake, 5, "Hey Groovy, hello.", 9400);
+        assert!(wake.pending.is_some());
+    }
+    let mut wake = conversational();
+    wake.controls.enable_live("Epsilon Zero").unwrap();
+    for (i, text) in [
+        "Epsilon",
+        "Epsilon One",
+        "Epsilon won",
+        "Zero",
+        "“Epsilon Zero”",
+        "This is about Epsilon Zero",
+        "Epsilon Zero is a wake name",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        say(&mut wake, i as u64, text, 100 + (i as u64 * 2000));
+        assert!(!wake.start_live, "{text}");
+    }
+}
+
+#[test]
+fn live_uses_the_same_phone_and_playback_boundary_as_other_wakes() {
+    let mut wake = conversational();
+    wake.controls.enable_live("Epsilon Zero").unwrap();
+    wake.controls.phone_during_playback = true;
+    wake.playing = Some(true);
+    say(&mut wake, 1, "Epsilon Zero", 100);
+    assert!(!wake.start_live);
+    wake.phone = Some(45);
+    speech(&mut wake, 2, 2000);
+    wake.phone = Some(46);
+    answer(&mut wake, 2, "Epsilon Zero", Witness::Clear, 3300);
+    assert!(!wake.start_live);
+    say(&mut wake, 3, "Epsilon Zero", 4000);
+    assert!(wake.start_live);
+}
+
+fn review_armed() -> HandsFree {
+    let mut wake = conversational();
+    wake.controls.submit = true;
+    wake.reading.expected = Some(("this-take".to_owned(), None));
+    wake.offered(Some("this-take".to_owned()), at(100));
+    assert!(wake.review_open());
+    wake
+}
+
+#[test]
+fn only_the_first_complete_word_after_a_confirmed_paste_can_submit() {
+    let mut wake = review_armed();
+    say(&mut wake, 1, "", 5000);
+    say(&mut wake, 2, "Submit.", 240_000);
+    assert!(wake.review_command(at(241_950), false).is_none());
+    assert!(wake.review_command(at(242_000), true).is_none());
+    assert!(wake.review_command(at(242_010), false).unwrap().submit);
+    assert!(wake.review_command(at(242_015), false).is_none());
+    say(&mut wake, 3, "Submit!", 243_000);
+    assert!(wake.review_command(at(246_000), false).is_none());
+    assert!(wake.ready_order(246_000, false).is_none());
+}
+
+#[test]
+fn new_words_a_second_clause_and_a_stale_generation_disarm_a_review() {
+    for (prefix, tail) in [
+        ("Submit", "or something"),
+        ("Read this", "Submit"),
+        ("Submit instead", "Submit"),
+    ] {
+        let mut wake = review_armed();
+        say(&mut wake, 1, prefix, 5000);
+        say(&mut wake, 2, tail, 6301);
+        assert!(!wake.review_command(at(10_000), false).unwrap().submit);
+    }
+    let mut wake = review_armed();
+    say(&mut wake, 1, "Submit.", 301_000);
+    assert!(!wake.review_command(at(303_500), false).unwrap().submit);
+    let mut wake = review_armed();
+    wake.offered(None, at(200));
+    wake.offered(Some("this-take".to_owned()), at(300));
+    assert!(!wake.review_open());
+}
+
+#[test]
+fn an_empty_vad_segment_defers_submission_while_a_new_wake_keeps_its_order() {
+    let mut wake = review_armed();
+    say(&mut wake, 1, "Submit.", 2000);
+    speech(&mut wake, 2, 3400);
+    assert!(wake.review_command(at(4700), false).is_none());
+    answer(&mut wake, 2, "", Witness::Clear, 4800);
+    assert!(wake.review_command(at(5200), false).is_none());
+    assert!(wake.review_command(at(5500), false).unwrap().submit);
+    let mut wake = review_armed();
+    say(&mut wake, 1, "Hey Groove, tell me the time.", 2000);
+    assert!(!wake.review_command(at(3500), false).unwrap().submit);
+    assert_eq!(
+        wake.ready_order(4200, false).unwrap().text,
+        "tell me the time."
+    );
+}
+
+#[test]
+fn reply_started_before_timeout_stays_open_through_a_late_recognition() {
+    let mut wake = conversational();
+    wake.reported(State::Complete, at(40));
+    speech(&mut wake, 1, 9_990);
+    assert_eq!(wake.showing(), Some((EarState::Capturing, None)));
+    assert!(wake.ready_order(11_500, false).is_none());
+    answer(
+        &mut wake,
+        1,
+        "Well okay, then in that case check the other one.",
+        Witness::Clear,
+        13_100,
+    );
+    let check = wake.inquiry(13_101).unwrap();
+    assert!(wake.ready_order(14_000, false).is_none());
+    wake.decide(check.revision, Verdict::Accept, 14_200);
+    assert!(
+        wake.ready_order(14_201, false)
+            .unwrap()
+            .text
+            .contains("other one")
+    );
+    assert!(wake.ready_order(15_000, false).is_none());
+}
+
+#[test]
+fn a_new_piece_invalidates_a_classifier_reply_and_the_combined_words_are_checked() {
+    let mut wake = conversational();
+    wake.reported(State::Complete, at(40));
+    say(&mut wake, 1, "Now would you", 150);
+    let first = wake.inquiry(1500).unwrap();
+    speech(&mut wake, 2, 1590);
+    wake.decide(first.revision, Verdict::Accept, 2900);
+    answer(&mut wake, 2, "check the red one too?", Witness::Clear, 2950);
+    let next = wake.inquiry(2951).unwrap();
+    assert_ne!(first.revision, next.revision);
+    wake.decide(first.revision, Verdict::Accept, 4000);
+    assert!(wake.ready_order(4100, false).is_none());
+    wake.decide(next.revision, Verdict::Accept, 4200);
+    assert_eq!(
+        wake.ready_order(4201, false).unwrap().text,
+        "Now would you check the red one too?"
+    );
+}
+
+#[test]
+fn natural_pause_and_a_repeated_address_do_not_launch_a_partial_request() {
+    let mut wake = conversational();
+    wake.reported(State::Complete, at(1));
+    say(&mut wake, 1, "Okay wait, I have more for you.", 300);
+    assert!(wake.ready_order(15_500, false).is_none());
+    assert!(matches!(wake.showing(), Some((EarState::OpenLong, _))));
+    say(&mut wake, 2, "Can you check the summary?", 16_000);
+    let a = wake.inquiry(17_340).unwrap();
+    wake.decide(a.revision, Verdict::Hold, 17_400);
+    assert!(wake.ready_order(18_500, false).is_none());
+    say(&mut wake, 3, "Hey Groovy.", 20_000);
+    let nudge = wake.inquiry(21_350).unwrap();
+    wake.decide(nudge.revision, Verdict::Accept, 21_500);
+    assert_eq!(
+        wake.ready_order(21_600, false).unwrap().text,
+        "Can you check the summary?"
+    );
+}
+
+#[test]
+fn ignore_room_talk_but_retain_context_until_a_new_session_or_an_hour() {
+    let mut wake = conversational();
+    wake.remember("speaker", "What time is the train?", 1);
+    wake.remember("assistant", "Three thirty.", 2);
+    wake.reported(State::Complete, at(10));
+    say(&mut wake, 1, "Thanks for watching our channel.", 100);
+    let q = wake.inquiry(1450).unwrap();
+    wake.decide(q.revision, Verdict::Ignore, 1600);
+    assert!(wake.ready_order(1700, false).is_none());
+    say(&mut wake, 2, "And the next one?", 2100);
+    let q = wake.inquiry(3450).unwrap();
+    let data = q.evidence();
+    assert!(data.contains("Three thirty") && !data.contains("watching"));
+    wake.observe(&Event::NewSessionWanted, at(3500));
+    wake.decide(q.revision, Verdict::Accept, 3900);
+    assert!(wake.ready_order(4500, false).is_none());
+    assert_eq!(wake.context.len(), 0);
+    wake.remember("speaker", "private", 5100);
+    wake.expire(3_605_100);
+    assert_eq!(wake.context.len(), 0);
+}
+
+#[test]
+fn a_bare_interrupt_stops_foreground_and_waits_for_the_replacement() {
+    let mut wake = conversational();
+    wake.observe(&Event::VoiceAudible { audible: true }, at(100));
+    say(&mut wake, 1, "Hey Groovy, interrupt.", 500);
+    assert!(std::mem::take(&mut wake.cut_in));
+    assert!(!wake.take_interrupt());
+    assert!(wake.take_cue());
+    wake.observe(&Event::VoiceAudible { audible: false }, at(1900));
+    assert!(wake.ready_order(14_000, false).is_none());
+    say(&mut wake, 2, "Check the other file instead.", 15_000);
+    let q = wake.inquiry(16_500).unwrap();
+    wake.decide(q.revision, Verdict::Accept, 16_700);
+    assert_eq!(
+        wake.ready_order(17_000, false).unwrap().text,
+        "Check the other file instead."
+    );
+}
+
+#[test]
+fn unclear_consequential_actions_expire_unless_confirmed_by_name() {
+    for confirm in [true, false] {
+        let mut wake = conversational();
+        wake.reported(State::Complete, at(1));
+        say(&mut wake, 1, "Please send that.", 200);
+        let q = wake.inquiry(1600).unwrap();
+        wake.decide(q.revision, Verdict::Confirm, 1800);
+        assert!(wake.ready_order(4000, false).is_none());
+        if confirm {
+            say(&mut wake, 2, "Hey Groove, that was for you.", 5500);
+            assert_eq!(
+                wake.ready_order(7000, false).unwrap().text,
+                "Please send that."
+            );
+        } else {
+            assert!(wake.ready_order(35000, false).is_none());
+            assert!(wake.pending.is_none());
+        }
+    }
+}
+
+#[test]
+fn dictation_owns_the_microphone_exclusively_and_stale_replies_die() {
+    let mut wake = conversational();
+    wake.reported(State::NeedsInput, at(1));
+    say(&mut wake, 1, "The blue one.", 200);
+    let q = wake.inquiry(1520).unwrap();
+    wake.observe(&Event::Dictation { active: true }, at(1600));
+    wake.decide(q.revision, Verdict::Accept, 1730);
+    say(&mut wake, 2, "Hey Groove, interrupt.", 2000);
+    say(&mut wake, 3, "Command home.", 4000);
+    assert!(!wake.cut_in && wake.start.is_none());
+    wake.observe(&Event::Dictation { active: false }, at(6000));
+    assert!(wake.ready_order(7000, false).is_none());
+    assert!(wake.inquiry(7001).is_none());
+}
+
+fn on_phone() -> HandsFree {
+    let mut wake = conversational();
+    wake.controls.phone_during_playback = true;
+    wake.phone = Some(1);
+    wake.observe(&Event::PcAudio { playing: true }, at(50));
+    wake
+}
+
+#[test]
+fn a_pause_in_a_video_cannot_lose_a_named_phone_wake_or_admit_an_unnamed_reply() {
+    let mut wake = on_phone();
+    // The output meter can report silence before recognition finishes.
+    speech(&mut wake, 1, 100);
+    wake.observe(&Event::PcAudio { playing: false }, at(1400));
+    answer(
+        &mut wake,
+        1,
+        "Hey Groove, read the blue note.",
+        Witness::Unknown,
+        1440,
+    );
+    assert_eq!(
+        wake.ready_order(1950, false).unwrap().text,
+        "read the blue note."
+    );
+    // When audio starts mid-reply the stricter rule applies, including
+    // for a pending question whose speaker has already begun to answer.
+    wake.reported(State::NeedsInput, at(2100));
+    speech(&mut wake, 2, 2500);
+    wake.observe(&Event::PcAudio { playing: true }, at(3770));
+    answer(&mut wake, 2, "Yes, do it.", Witness::Unknown, 3800);
+    assert!(wake.inquiry(4000).is_none());
+    assert!(wake.ready_order(4500, false).is_none());
+    wake.observe(&Event::PcAudio { playing: false }, at(5000));
+    speech(&mut wake, 3, 6000);
+    wake.observe(&Event::PcAudio { playing: true }, at(7300));
+    answer(
+        &mut wake,
+        3,
+        "Hey Groovy, check the note.",
+        Witness::Unknown,
+        7450,
+    );
+    assert_eq!(
+        wake.ready_order(8050, false).unwrap().text,
+        "check the note."
+    );
+    wake.observe(&Event::PcAudio { playing: false }, at(8300));
+    say(&mut wake, 4, "Hey Groove.", 9000);
+    wake.observe(&Event::PcAudio { playing: true }, at(10400));
+    say(&mut wake, 5, "Check the next one.", 11000);
+    assert_eq!(
+        wake.ready_order(13500, false).unwrap().text,
+        "Check the next one."
+    );
+}
+
+#[test]
+fn playback_requires_a_fresh_explicit_wake_on_the_actual_phone_input() {
+    let mut wake = on_phone();
+    wake.reported(State::NeedsInput, at(60));
+    for (i, text) in [
+        "Yes.",
+        "Interrupt.",
+        "Computer, run it.",
+        "Submit over.",
+        "Use that file.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let t = 100 + i as u64 * 2_000;
+        say(&mut wake, i as u64, text, t);
+        assert!(wake.ready_order(t + 1_800, false).is_none());
+        assert!(!wake.cut_in && wake.inquiry(t + 1850).is_none());
+    }
+    speech(&mut wake, 20, 13_000);
+    answer(
+        &mut wake,
+        20,
+        "Haygroove, check the draft.",
+        Witness::Unknown,
+        14_500,
+    );
+    let order = wake.ready_order(15_000, false).unwrap();
+    assert_eq!(order.text, "check the draft.");
+    wake.observe(
+        &Event::Addressed {
+            began: order.began,
+            text: order.text,
+            from: order.from,
+        },
+        at(15_001),
+    );
+    assert!(wake.showing().is_none());
+    say(&mut wake, 21, "Send it.", 16_000);
+    assert!(wake.pending.is_none());
+    say(&mut wake, 22, "Command Home", 18_000);
+    assert!(wake.take_notice().unwrap().contains("window")); // no focused window in this test
+    wake.phone = None;
+    say(&mut wake, 23, "Hey Groove, open this.", 20_000);
+    assert!(wake.pending.is_none());
+}
+
+#[test]
+fn on_phone_address_covers_one_paused_utterance_and_a_reconnection_revokes_it() {
+    let mut wake = on_phone();
+    say(&mut wake, 1, "Hey Groovy, interrupt.", 300);
+    assert!(std::mem::take(&mut wake.cut_in));
+    assert!(wake.ready_order(12_000, false).is_none());
+    say(&mut wake, 2, "Check the red one.", 13_000);
+    assert_eq!(
+        wake.ready_order(15_000, false).unwrap().text,
+        "Check the red one."
+    );
+    say(&mut wake, 3, "Hey Groove, try the yellow one.", 16_000);
+    wake.phone = Some(3);
+    assert!(wake.ready_order(18_000, false).is_none());
+    assert!(wake.pending.is_none());
+    speech(&mut wake, 4, 19_000);
+    answer(&mut wake, 4, "Command Home", Witness::Echo, 20_500);
+    assert!(wake.start.is_none());
 }

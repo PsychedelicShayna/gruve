@@ -144,6 +144,21 @@ async fn an_assistant_with_other_tools_is_refused() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_explicit_interrupt_aborts_and_replaces_in_one_request() {
+    let (mut assistant, mut script) = assistant(None).await;
+    assistant
+        .prompt(FIRST, "Take this one.", Delivery::AbortAndPrompt, CAUSE)
+        .await
+        .unwrap();
+    assert_eq!(
+        script.hear().await,
+        json!({
+            "id": "prompt-7-41", "type": "abort_and_prompt", "message": "Take this one."
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_requested_corner_is_attached_only_to_the_matching_prompt() {
     let (mut assistant, mut script) = assistant(None).await;
     assistant
@@ -229,6 +244,35 @@ async fn a_turn_without_a_report_still_brings_its_text() {
         hear_all(&mut assistant).await,
         [Event::TurnStarted, ended("I found it.", None)]
     );
+}
+
+fn agent_end_awaiting_work() -> Value {
+    let mut frame = agent_end(true);
+    frame["awaitingAsyncWork"] = json!(true);
+    frame
+}
+
+/// Stopping a paused run ends without a frame while its jobs may still wake it, and a new session
+/// closes the run without one. So nothing between two turns says that GRUVE has to hear it again.
+#[tokio::test(start_paused = true)]
+async fn every_turn_that_awaits_work_says_so() {
+    let (mut assistant, mut script) = assistant(None).await;
+    for _ in 0..2 {
+        script.say(json!({"type": "agent_start"})).await;
+        script.say(agent_end_awaiting_work()).await;
+        let expected = [
+            Event::TurnStarted,
+            Event::AgentBackground { pending: true },
+            ended("", None),
+        ];
+        assert_eq!(hear_all(&mut assistant).await, expected);
+    }
+
+    // The work was cancelled, so the run ends without another turn.
+    script.say(agent_end(true)).await;
+    script.say(json!({"type": "session_settled"})).await;
+    let expected = [Event::AgentBackground { pending: false }];
+    assert_eq!(hear_all(&mut assistant).await, expected);
 }
 
 #[tokio::test(start_paused = true)]

@@ -10,7 +10,7 @@ use anyhow::{Context, anyhow, bail};
 use gruve_aloud::LocalVoice;
 use gruve_desk::{Desk, X11Desk};
 use gruve_journal::Journal;
-use gruve_neopi::{Assistant, Conversation as Session, Launch};
+use gruve_neopi::{Assistant, Conversation as Session, Launch, NeoPi};
 use gruve_openrouter::Key;
 use gruve_sound::Pack;
 use gruve_spoken_order::{Service, Shaper};
@@ -120,7 +120,7 @@ fn prepare_voice(model: PathBuf) -> anyhow::Result<LocalVoice> {
 }
 
 /// The desktop on which the service was started, if there is one.
-fn find_desktop(folders: &Folders) -> Option<OpenDesk> {
+pub(crate) fn find_desktop(folders: &Folders) -> Option<OpenDesk> {
     let display = std::env::var("DISPLAY").ok().filter(|it| !it.is_empty())?;
     let pictures = folders.pictures();
     let open = move || {
@@ -143,7 +143,25 @@ async fn end_on_signal(handle: Handle) -> anyhow::Result<()> {
 }
 
 pub async fn run(folders: &Folders) -> anyhow::Result<()> {
-    let choices = load(&folders.settings()?)?;
+    run_with_tools(folders, false).await
+}
+
+/// Keep the ordinary assistant unchanged unless the operator switch is explicit.
+pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result<()> {
+    let settings = folders.settings()?;
+    let choices = load(&settings)?;
+    let mut controls = crate::wake::Controls::read(&settings)?;
+    let live = if operator && choices.wake_words {
+        crate::live::read(&settings, &mut controls)?
+    } else {
+        None
+    };
+    let greeting = controls.label();
+    // A named operator can carry its own NeoPi project beside its TOML file.
+    // Keep normal sign-ins and the existing session, never borrow the shell's cwd.
+    let profile = settings.with_extension("");
+    let role_config = profile.join(".omp/config.yml");
+    let use_profile = operator && role_config.is_file();
     let repairer = choices.repair_model.map(prepare_repairs).transpose()?;
     let voice = choices.voice_model.map(prepare_voice).transpose()?;
     folders.create()?;
@@ -159,17 +177,52 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
         complain("tidying the journal", why);
     }
     let session = Session::in_folder(start.disk.join("session"))?;
+    let use_scout_role = use_profile && choices.scout_model.is_none();
     let scouts = launch_scouts(Setup {
         program: PROGRAM.into(),
-        model: Some(
-            choices
-                .scout_model
-                .unwrap_or_else(|| choices.model.name.clone()),
-        ),
-        thinking: choices.model.thinking.clone(),
+        model: if use_scout_role {
+            Some("@scout".to_owned())
+        } else {
+            Some(
+                choices
+                    .scout_model
+                    .unwrap_or_else(|| choices.model.name.clone()),
+            )
+        },
+        thinking: if use_scout_role {
+            "auto".to_owned()
+        } else {
+            choices.model.thinking.clone()
+        },
+        role_config: use_scout_role.then_some(role_config),
         model_at_home: choices.scout_model_at,
     });
-    let launcher = launch_neopi(describe_launch(choices.model, session, folders));
+    let mut launch = describe_launch(choices.model, session, folders);
+    let launcher: Launcher = if operator {
+        launch.instructions = gruve_orders::VOICE_INSTRUCTIONS.to_owned();
+        launch.instructions.push_str(include_str!("../operator.md"));
+        if use_profile {
+            folders.connect_profile(&profile)?;
+            launch.working_folder = profile.clone();
+            let guide = launch.working_folder.join("task-tool.md");
+            if guide.try_exists()? {
+                launch.instructions.push_str("\n\n");
+                launch.instructions.push_str(
+                    &fs::read_to_string(&guide)
+                        .with_context(|| format!("reading {}", guide.display()))?,
+                );
+            }
+        }
+        Box::new(move |cause| {
+            let launch = launch.clone();
+            Box::pin(async move {
+                let agent = NeoPi::launch_with_tools(&launch, true)?;
+                Assistant::start(agent, launch.conversation, cause).await
+            })
+        })
+    } else {
+        launch_neopi(launch)
+    };
     let microphone = launch_listener(folders.listener(), Vec::new());
     let speaker = Speaker::aloud(Pack::built_in());
     let speaker = match voice {
@@ -177,8 +230,15 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
         None => speaker,
     };
     let meter_active = Arc::default();
+    let phone = controls
+        .phone_during_playback
+        .then(gruve_media::PhoneRoute::default);
     let players = if choices.wake_words {
-        crate::players::for_wake(choices.pause_media, Arc::clone(&meter_active))
+        crate::players::for_wake(
+            choices.pause_media,
+            Arc::clone(&meter_active),
+            phone.clone(),
+        )
     } else {
         follow_players(choices.pause_media)
     };
@@ -193,6 +253,16 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     .context("reading the journal")?;
 
     conversation.set_wake_words(choices.wake_words);
+    if let Some(live) = live {
+        let backend = live.launch(folders, &start, &profile, PROGRAM)?;
+        conversation.prepare_live(live, backend);
+    }
+    if controls.hush_key && !std::env::var("DISPLAY").is_ok_and(|d| handle.register_hush(&d)) {
+        controls.hush_key = false;
+        announce("Super+End is unavailable. Use Hush in the Number One menu.");
+    }
+    conversation.controls(controls, folders.dictation());
+    conversation.phone = phone;
     if choices.wake_words {
         conversation.set_desktop(std::env::var("DISPLAY").ok(), meter_active);
         let reports = handle.clone();
@@ -209,9 +279,7 @@ pub async fn run(folders: &Folders) -> anyhow::Result<()> {
     tokio::spawn(end_on_signal(handle));
 
     if choices.wake_words {
-        announce(
-            "Conversations are on. Wait for the listener, then say “Number One” or “Computer” followed by an order. Ctrl+C ends it.",
-        );
+        announce(&format!("Conversations are on. {greeting} Ctrl+C ends it."));
     } else {
         announce(WELCOME);
     }

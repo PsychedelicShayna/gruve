@@ -25,10 +25,12 @@ fn remember_session(conversation: &Conversation, state: &Value) -> anyhow::Resul
 /// How a prompt reaches an assistant that is busy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
-    /// At the next opportunity. For orders.
+    /// Steer at the next opportunity without losing the running turn.
     Interrupt,
     /// When the turn is over. For news.
     AfterTurn,
+    /// Explicitly stop the foreground turn and submit a replacement.
+    AbortAndPrompt,
 }
 
 pub struct Assistant {
@@ -100,15 +102,16 @@ impl Assistant {
         cause: u64,
         jpeg: Option<&[u8]>,
     ) -> anyhow::Result<()> {
-        let delivery = match delivery {
-            Delivery::Interrupt => "steer",
-            Delivery::AfterTurn => "followUp",
-        };
         self.listener.expect(prompt);
         let mut command = json!({
             "id": name_prompt(prompt, cause), "type": "prompt",
-            "message": message, "streamingBehavior": delivery,
+            "message": message,
         });
+        match delivery {
+            Delivery::Interrupt => command["streamingBehavior"] = json!("steer"),
+            Delivery::AfterTurn => command["streamingBehavior"] = json!("followUp"),
+            Delivery::AbortAndPrompt => command["type"] = json!("abort_and_prompt"),
+        }
         if let Some(image) = jpeg {
             command["images"] = json!([{
                 "type": "image", "mimeType": "image/jpeg", "data": BASE64_STANDARD.encode(image)

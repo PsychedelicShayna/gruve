@@ -5,6 +5,7 @@
 //! conversation, and [`frame`] draws it at any moment. Neither has a clock, a window or a
 //! way to answer: the overlay only watches.
 
+mod captions;
 mod edit;
 mod frame;
 mod lettering;

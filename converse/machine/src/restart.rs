@@ -125,7 +125,23 @@ impl Machine {
         self.play(Cue::Say(State::Failed));
     }
 
+    /// A spoken interruption arrives before the replacement message exists.
+    /// Don't orphan detached tasks, even if the user adds nothing at all.
+    pub(crate) fn interrupt_foreground(&mut self) {
+        self.forget_speech();
+        if self.turn.is_open() || !self.turn.prompts.is_empty() {
+            self.stop_turn();
+        }
+        self.stop_waiting_for_start();
+        self.abandon_orders();
+        self.turn.order = None;
+        if !self.turn.background && !self.is_a_worker_running() {
+            self.close_run();
+        }
+    }
+
     pub(crate) fn stop_everything(&mut self) {
+        self.turn.background = false;
         self.cancel_compaction();
         self.row("T24");
         self.forget_speech();
@@ -148,6 +164,7 @@ impl Machine {
     }
 
     pub(crate) fn start_fresh_conversation(&mut self) {
+        self.turn.background = false;
         self.cancel_compaction();
         self.row("T25");
         // The words that asked for it can be gone when GRUVE restarts, but not this.

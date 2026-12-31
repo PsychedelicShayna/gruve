@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::bail;
 use clap::{Parser, Subcommand};
 use gruve_converse::{
-    Client, EarlierOrder, Folders, Next, Status, Story, check_wake, read_line, run,
+    Client, EarlierOrder, Folders, Next, Status, Story, check_wake, read_line, run_with_tools,
 };
 use gruve_events::{Command, EarState, Event, KeptWhy, Problem, UttId};
 use jiff::tz::TimeZone;
@@ -41,7 +41,13 @@ enum Action {
         operation: window::Operation,
     },
     /// Switch conversations on, in this terminal, until Ctrl+C or `off`
-    On,
+    On {
+        /// Allow native NeoPi tasks, peer coordination and desktop tools.
+        #[arg(long)]
+        operator: bool,
+    },
+    /// Listen only for the dictation phrase, without an assistant or chat session
+    Dictate,
     /// Count wake names locally without starting an assistant or sending orders
     Check {
         /// Listening time after the microphone is ready
@@ -56,8 +62,17 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
-    /// Stop everything that is going on
+    /// Stop the Number One order. Use live stop to hang up a call.
     Stop,
+    /// Control GPT Live audio on its own persistent NeoPi session
+    Live {
+        #[arg(value_enum)]
+        command: gruve_converse::LiveCommand,
+    },
+    /// Hang up Live, or silence Number One and listen for a follow-up
+    Hush,
+    /// Ask the conversation machine to begin a new NeoPi session
+    Fresh,
     /// The talk key: begin to speak, or say that you are done
     Talk,
     /// Give an order, and follow it to its end
@@ -70,6 +85,9 @@ enum Action {
         /// Begin with what happened after this number
         #[arg(long, value_name = "NUMBER")]
         after: Option<u64>,
+        /// Include volatile call text for the overlay. Do not log this stream.
+        #[arg(long, conflicts_with = "after")]
+        live_preview: bool,
     },
     /// Orders that were not carried out
     Kept {
@@ -178,7 +196,14 @@ fn describe_status(status: &Status) -> String {
         Some(held) => format!("The assistant waits for you: {}", held.note),
         None => "Nothing is going on.".to_owned(),
     };
-    lines.push(now);
+    if let Some(live) = &status.live {
+        lines.push(format!("Number One · {now}"));
+        if !live.phase.active() {
+            lines.push(live.describe());
+        }
+    } else {
+        lines.push(now);
+    }
     if let Some(problem) = snapshot.last_bad {
         lines.push(format!("The last error: {}.", describe_problem(problem)));
     }
@@ -244,8 +269,12 @@ fn choose_kept(
     tell_story(folders, client, Event::KeptChosen { utt, send })
 }
 
-fn print_events(client: &mut Client, after: Option<u64>) -> anyhow::Result<()> {
-    client.subscribe(after)?;
+fn print_events(client: &mut Client, after: Option<u64>, live_preview: bool) -> anyhow::Result<()> {
+    if live_preview {
+        client.preview()?;
+    } else {
+        client.subscribe(after)?;
+    }
     while let Next::Line(line) = client.read(None)? {
         writeln!(stdout(), "{line}")?;
     }
@@ -265,23 +294,37 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
     if let Some(name) = profile {
         folders = folders.profile(&name)?;
     }
-    if matches!(action, Action::On | Action::Check { .. }) {
+    if matches!(
+        action,
+        Action::On { .. } | Action::Check { .. } | Action::Dictate
+    ) {
         // Two, so that the assistant is still heard while the disk is slow.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
         return match action {
+            Action::Dictate => runtime.block_on(gruve_converse::dictate(&folders)),
             Action::Check { seconds } => {
                 runtime.block_on(check_wake(&folders, Duration::from_secs(seconds)))
             }
-            _ => runtime.block_on(run(&folders)),
+            Action::On { operator } => runtime.block_on(run_with_tools(&folders, operator)),
+            _ => unreachable!(),
         };
     }
 
     let mut client = Client::connect(&folders.socket())?;
     match action {
-        Action::Check { .. } | Action::On | Action::Window { .. } => unreachable!("handled above"),
+        Action::Live { command } => {
+            client.live(command)?;
+            writeln!(
+                stdout(),
+                "Live request accepted. Check status for the call state."
+            )?;
+        }
+        Action::Check { .. } | Action::On { .. } | Action::Dictate | Action::Window { .. } => {
+            unreachable!("handled above")
+        }
         Action::Off => {
             client.end()?;
             writeln!(stdout(), "Conversations are off.")?;
@@ -290,6 +333,21 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
             let command = Command::Stop;
             client.tell(Event::User { command })?;
             writeln!(stdout(), "Stopped.")?;
+        }
+        Action::Hush => {
+            client.tell(Event::User {
+                command: Command::YieldVoice,
+            })?;
+            writeln!(
+                stdout(),
+                "Silenced. Check listening status for the microphone."
+            )?;
+        }
+        Action::Fresh => {
+            let seq = client.tell(Event::User {
+                command: Command::Fresh,
+            })?;
+            writeln!(stdout(), "New session requested at event {seq}.")?;
         }
         Action::Talk => {
             client.tell(Event::KeyTalk { down: true })?;
@@ -303,7 +361,10 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
             }
         }
         Action::Say { text } => say(&folders, &mut client, text.join(" "))?,
-        Action::Events { after } => print_events(&mut client, after)?,
+        Action::Events {
+            after,
+            live_preview,
+        } => print_events(&mut client, after, live_preview)?,
         Action::Kept { action } => match action.unwrap_or(KeptAction::List) {
             KeptAction::List => write!(stdout(), "{}", describe_kept(&client.ask_status()?))?,
             KeptAction::Send { number } => choose_kept(&folders, &mut client, number, true)?,

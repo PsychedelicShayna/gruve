@@ -24,6 +24,7 @@ gruve-spoken-order = { path = "../../shape/orders" }
 gruve-steps = { path = "../../converse/steps" }
 gruve-workers = { path = "../../converse/workers" }
 jiff = { version = "1", features = ["serde"] }
+ring = "0.17.14"
 rustix = { version = "1.1", features = ["event", "net", "process", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

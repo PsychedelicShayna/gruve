@@ -24,6 +24,7 @@ use pw::spa::utils::dict::DictRef;
 use pw::types::ObjectType;
 
 use crate::meter::{Link, Links, Meter};
+use crate::phone::{PhoneRoute, Routes};
 use crate::steady::Steady;
 
 /// The class of every stream that a program plays.
@@ -146,7 +147,11 @@ fn link(props: &DictRef) -> Option<Link> {
 }
 
 impl Connection {
-    fn open(context: &ContextRc, measure: bool) -> Result<Connection, pw::Error> {
+    fn open(
+        context: &ContextRc,
+        measure: bool,
+        phone: Option<PhoneRoute>,
+    ) -> Result<Connection, pw::Error> {
         let core = context.connect_rc(None)?;
         let is_lost = Rc::new(Cell::new(false));
         let core_listener = core
@@ -165,12 +170,15 @@ impl Connection {
         let registry = core.get_registry_rc()?;
         let streams = Streams::default();
         let links = Rc::<RefCell<Links>>::default();
+        let routes = Rc::<RefCell<Routes>>::default();
+        routes.borrow_mut().verified = phone;
         let registry_listener = registry
             .add_listener_local()
             .global({
                 let streams = Rc::clone(&streams);
                 let links = Rc::clone(&links);
                 let registry = registry.downgrade();
+                let routes = Rc::clone(&routes);
                 move |global| {
                     let Some(registry) = registry.upgrade() else {
                         return;
@@ -185,6 +193,7 @@ impl Connection {
                     {
                         links.borrow_mut().insert(global.id, route);
                     }
+                    routes.borrow_mut().add(global, &links.borrow());
                 }
             })
             .global_remove({
@@ -193,6 +202,7 @@ impl Connection {
                 move |id| {
                     streams.borrow_mut().remove(&id);
                     links.borrow_mut().remove(&id);
+                    routes.borrow_mut().remove(id, &links.borrow());
                 }
             })
             .register();
@@ -258,6 +268,7 @@ fn watch(
     quit: pw::channel::Receiver<Quit>,
     publish: impl Fn(Event),
     active: Option<Arc<AtomicBool>>,
+    phone: Option<PhoneRoute>,
 ) -> Result<(), pw::Error> {
     pw::init();
     let main_loop = LoopRc::new(None)?;
@@ -280,7 +291,7 @@ fn watch(
             next_try = Instant::now() + RETRY;
         }
         if connection.is_none() && Instant::now() >= next_try {
-            connection = Connection::open(&context, active.is_some()).ok();
+            connection = Connection::open(&context, active.is_some(), phone.clone()).ok();
             next_try = Instant::now() + RETRY;
         }
 
@@ -325,12 +336,13 @@ impl Playback {
     pub fn open(
         publish: impl Fn(Event) + Send + 'static,
         active: Option<Arc<AtomicBool>>,
+        phone: Option<PhoneRoute>,
     ) -> io::Result<Playback> {
         let (quit, quit_receiver) = pw::channel::channel();
         let thread = thread::Builder::new()
             .name("pc-audio".into())
             .spawn(move || {
-                if let Err(why) = watch(quit_receiver, publish, active) {
+                if let Err(why) = watch(quit_receiver, publish, active, phone) {
                     eprintln!("gruve-media: cannot tell whether sound is playing: {why}");
                 }
             })?;

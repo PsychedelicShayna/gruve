@@ -74,7 +74,7 @@ pub fn prepare_with(
     prepare_speaking(folder, launcher, listener, repairer, helpers, speaker)
 }
 
-fn prepare_speaking(
+pub fn prepare_speaking(
     folder: &TempDir,
     launcher: Launcher,
     listener: ListenerLauncher,
