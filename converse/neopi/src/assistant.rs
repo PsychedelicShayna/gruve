@@ -41,6 +41,10 @@ pub struct Assistant {
     events: VecDeque<Heard>,
     /// The session has changed, and its file is not noted yet.
     is_session_new: bool,
+    /// The change of session that is under way opens an older session.
+    is_opening: bool,
+    /// The provider and the model that it runs with. An older session would bring back its own.
+    model: Option<(String, String)>,
     /// Why it ended, once it has.
     ended: Option<String>,
 }
@@ -67,6 +71,11 @@ impl Assistant {
         if let Some(conversation) = &conversation {
             remember_session(conversation, &state)?;
         }
+        let model = &state["model"];
+        let model = model["provider"]
+            .as_str()
+            .zip(model["id"].as_str())
+            .map(|(provider, id)| (provider.to_owned(), id.to_owned()));
 
         Ok(Self {
             neopi,
@@ -77,6 +86,8 @@ impl Assistant {
                 cause: Some(cause),
             }]),
             is_session_new: false,
+            is_opening: false,
+            model,
             ended: None,
         })
     }
@@ -144,11 +155,21 @@ impl Assistant {
             .await
     }
 
-    /// Forgets the conversation. The tools stay.
+    /// Leaves the conversation for an empty one, or for the older one that was asked for with
+    /// [`Conversation::open_next`]. The tools stay.
     pub async fn new_session(&mut self, cause: u64) -> anyhow::Result<()> {
-        self.neopi
-            .send(&json!({"id": name_command("new_session", cause), "type": "new_session"}))
-            .await?;
+        let older = self.conversation.as_ref().and_then(Conversation::find_next);
+        self.is_opening = older.is_some();
+        let mut command = json!({"id": name_command("new_session", cause), "type": "new_session"});
+        if let Some(file) = older {
+            command["type"] = json!("switch_session");
+            command["sessionPath"] = json!(file);
+            if let Some((provider, id)) = &self.model {
+                command["provider"] = json!(provider);
+                command["modelId"] = json!(id);
+            }
+        }
+        self.neopi.send(&command).await?;
         // NeoPi answers in order, so this names the new session.
         self.neopi
             .send(&json!({"id": name_command("session", cause), "type": "get_state"}))
@@ -233,12 +254,33 @@ impl Assistant {
                 vec![Event::CompactDone { result }]
             }
             "new_session" => {
+                // The wish is used up, whatever came of it.
+                let was_opening = std::mem::take(&mut self.is_opening);
+                if was_opening && let Some(conversation) = &self.conversation {
+                    let _ = conversation.open_next(None);
+                }
                 self.is_session_new =
                     frame["success"] == true && frame["data"]["cancelled"] != true;
                 if self.is_session_new {
                     return;
                 }
-                vec![Event::NewSessionDone { ok: false }]
+                if was_opening {
+                    // NeoPi keeps the session it had. Staying there is better than an empty one
+                    // that nobody asked for, so the change counts as done.
+                    let text = if frame["code"] == "session_in_use" {
+                        "That conversation is open in another NeoPi. Close it there and open it again. You are still in the conversation from before."
+                    } else {
+                        "That conversation could not be opened. You are still in the conversation from before."
+                    };
+                    let notice = Event::Notice {
+                        text: text.to_owned(),
+                        hint: None,
+                        problem: None,
+                    };
+                    vec![notice, Event::NewSessionDone { ok: true }]
+                } else {
+                    vec![Event::NewSessionDone { ok: false }]
+                }
             }
             "session" if self.is_session_new => {
                 self.is_session_new = false;

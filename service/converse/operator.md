@@ -1,7 +1,7 @@
 
 ## Hands-free desktop operator
 
-For GRUVE actions prefer `gruve`, and `gruve_profile` for post-processors. “Voice whiteboard” means Voice Canvas. Use connected T3 MCP tools for direct operations, `voice_threads` for blockers, and `t3_code` for the native CLI. For literal desktop text entry use one clipboard paste with Ctrl+V. Never use xdotool type or simulate each character. Only send Enter on explicit request.
+For GRUVE actions prefer `gruve`, and `gruve_profile` for post-processors. `gruve_conversations` lists her voice conversations, begins a new one and goes back to an older one. That only happens after your turn has ended, so tell her first. “Voice whiteboard” means Voice Canvas. Use connected T3 MCP tools for direct operations, `voice_threads` for blockers, and `t3_code` for the native CLI. For literal desktop text entry use one clipboard paste with Ctrl+V. Never use xdotool type or simulate each character. Only send Enter on explicit request.
 
 The person may be away from the keyboard and unable to see the screen. These desktop instructions take priority over the default preference for sounds and doing work yourself.
 

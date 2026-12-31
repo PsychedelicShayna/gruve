@@ -18,7 +18,11 @@ impl Fixture {
     fn new() -> Self {
         Self::speaking(Speech::of(None))
     }
-    fn speaking(mut speech: Speech) -> Self {
+    fn speaking(speech: Speech) -> Self {
+        Self::launched(speech, None)
+    }
+    /// With a launch, the backend's session is noted in its folder.
+    fn launched(mut speech: Speech, launch: Option<gruve_neopi::Launch>) -> Self {
         let (local, remote) = tokio::io::duplex(8192);
         let (read, write) = tokio::io::split(local);
         let mut pi = NeoPi::over(BufReader::new(read), write);
@@ -31,7 +35,15 @@ impl Fixture {
                 // Handoffs are only reported while somebody inspects them.
                 debug: std::sync::Arc::new(true.into()),
             };
-            drive(&mut pi, "miko", commands, &notify, &mut speech).await
+            drive(
+                &mut pi,
+                "miko",
+                commands,
+                &notify,
+                &mut speech,
+                launch.as_ref(),
+            )
+            .await
         });
         Self {
             tx,
@@ -397,4 +409,66 @@ async fn the_status_says_that_speech_is_muted_until_the_call_is_over() {
     let (reply, answer) = tokio::sync::oneshot::channel();
     live.speech(true, reply);
     assert_eq!(answer.await.unwrap(), Err("The Live backend stopped."));
+}
+
+impl Fixture {
+    async fn session(&mut self) -> Changed {
+        let event = self.status.recv().await.unwrap();
+        let Input::LiveChanged(Update::Session(changed)) = event.input else {
+            panic!("unexpected state")
+        };
+        changed
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_backend_follows_into_another_conversation_between_calls_only() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = gruve_neopi::Conversation::in_folder(folder.path()).unwrap();
+    let launch = gruve_neopi::Launch {
+        program: "none".into(),
+        model: Some("openai-codex/gpt-test".to_owned()),
+        thinking: "low".to_owned(),
+        instructions: String::new(),
+        working_folder: folder.path().to_owned(),
+        conversation: Some(store.clone()),
+    };
+    let mut f = Fixture::launched(Speech::of(None), Some(launch));
+    let older = folder.path().join("older.jsonl");
+
+    // An older session keeps the backend's model, and is noted once NeoPi names it.
+    f.tx.send((0, Order::Session(Some(older.clone())))).unwrap();
+    let change = f.receive("switch_session").await;
+    assert_eq!(change["sessionPath"], json!(older));
+    assert_eq!(
+        (&change["provider"], &change["modelId"]),
+        (&json!("openai-codex"), &json!("gpt-test"))
+    );
+    let state = f.receive("get_state").await;
+    f.answer(&change, json!({"cancelled":false})).await;
+    f.answer(&state, json!({"sessionFile":older})).await;
+    assert_eq!(f.session().await, Changed::Done);
+    assert_eq!(store.find_noted(), Some(older.clone()));
+
+    // One that another NeoPi holds leaves the note alone.
+    f.tx.send((0, Order::Session(None))).unwrap();
+    let change = f.receive("new_session").await;
+    let state = f.receive("get_state").await;
+    f.send(json!({"type":"response","success":false,"id":change["id"],"code":"session_in_use"}))
+        .await;
+    f.answer(&state, json!({"sessionFile":"/nowhere/other.jsonl"}))
+        .await;
+    assert_eq!(
+        f.session().await,
+        Changed::Failed("Another NeoPi has its session open.")
+    );
+    assert_eq!(store.find_noted(), Some(older));
+
+    // During a call nothing is sent. The end of the call asks again.
+    f.start(1).await;
+    f.tx.send((1, Order::Session(None))).unwrap();
+    assert_eq!(f.session().await, Changed::Later);
+    f.command(1, LiveCommand::Stop);
+    f.stopped(Phase::Ready).await;
+    f.done().await;
 }

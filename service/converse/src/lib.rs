@@ -9,6 +9,7 @@ mod client;
 mod clock;
 mod complain;
 mod conversation;
+mod conversations;
 mod dictation;
 mod earlier;
 mod earlier_life;
@@ -37,7 +38,8 @@ mod work;
 
 pub use agent::Launcher;
 pub use client::{Client, Next, read_line};
-pub use conversation::Conversation;
+pub use conversation::{Change, Conversation};
+pub use conversations::{Conversations, Listed, ListedSession};
 pub use earlier::{EarlierOrder, read_earlier_orders};
 pub use folders::Folders;
 pub use handle::{Handle, NotKept, Subscription};

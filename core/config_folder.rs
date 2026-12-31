@@ -9,9 +9,15 @@ pub fn settings(home: &Path) -> std::io::Result<PathBuf> {
         return Ok(current);
     }
     let populated = |root: &Path| {
-        ["keys", "presets", "config.toml", "active-preset", "input-methods"]
-            .iter()
-            .any(|name| root.join(name).symlink_metadata().is_ok())
+        [
+            "keys",
+            "presets",
+            "config.toml",
+            "active-preset",
+            "input-methods",
+        ]
+        .iter()
+        .any(|name| root.join(name).symlink_metadata().is_ok())
     };
     match (populated(&old), populated(&current)) {
         (true, true) => Err(std::io::Error::other(

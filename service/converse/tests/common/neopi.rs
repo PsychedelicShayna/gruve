@@ -2,6 +2,8 @@
 //! client under test is the real one.
 
 use std::collections::VecDeque;
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,6 +70,36 @@ pub struct Script {
     pub ignores_stops: bool,
     /// The next program that is asked for a fresh conversation ends after this long instead.
     pub dies_opening: Option<Duration>,
+    /// Where it keeps session files. Without it, it keeps none.
+    pub sessions: Option<PathBuf>,
+    /// The session file it writes to.
+    pub session: Option<PathBuf>,
+    /// The older sessions that it was told to open.
+    pub opened: Vec<PathBuf>,
+    /// Another NeoPi has every older session.
+    pub held: bool,
+}
+
+impl Script {
+    /// Begins a session file, named as NeoPi names them.
+    fn begin_session(&mut self) {
+        let Some(folder) = &self.sessions else { return };
+        let number = std::fs::read_dir(folder).unwrap().count() + 1;
+        let name = format!("2027-01-01T00-00-{number:02}-000Z_session-{number}.jsonl");
+        let file = folder.join(name);
+        std::fs::write(&file, "").unwrap();
+        self.session = Some(file);
+    }
+
+    /// The prompt, as NeoPi writes the message of a user.
+    fn note_prompt(&self, message: &str) {
+        let Some(file) = &self.session else { return };
+        let entry = json!({"type": "message", "message": {
+            "role": "user", "content": [{"type": "text", "text": message}],
+        }});
+        let mut file = std::fs::File::options().append(true).open(file).unwrap();
+        writeln!(file, "{entry}").unwrap();
+    }
 }
 
 pub type Shared = Arc<Mutex<Script>>;
@@ -260,6 +292,7 @@ impl Program {
                 .or_else(|| command["type"].as_str())
                 .unwrap();
             script.deliveries.push(mode.to_owned());
+            script.note_prompt(&message);
             script.prompts.push(message);
             script.replies.pop_front().expect("a prompt too many")
         };
@@ -326,8 +359,30 @@ impl Program {
                     sleep(dies_after).await;
                     return false;
                 }
-                self.script.lock().unwrap().fresh_conversations += 1;
+                {
+                    let mut script = self.script.lock().unwrap();
+                    script.fresh_conversations += 1;
+                    script.begin_session();
+                }
                 self.grant(command, json!({"cancelled": false})).await;
+            }
+            "switch_session" => {
+                let file = PathBuf::from(command["sessionPath"].as_str().unwrap());
+                if self.script.lock().unwrap().held {
+                    self.say(json!({
+                        "id": command["id"], "type": "response", "command": "switch_session",
+                        "success": false, "code": "session_in_use",
+                        "error": "Session is in use by another NeoPi process (pid 4242).",
+                    }))
+                    .await;
+                } else {
+                    {
+                        let mut script = self.script.lock().unwrap();
+                        script.opened.push(file.clone());
+                        script.session = Some(file);
+                    }
+                    self.grant(command, json!({"cancelled": false})).await;
+                }
             }
             "set_host_tools" => {
                 self.tools = command["tools"].clone();
@@ -338,7 +393,16 @@ impl Program {
                 self.grant(command, json!({})).await;
             }
             "get_state" => {
-                let state = json!({"dumpTools": self.tools});
+                let mut state = json!({"dumpTools": self.tools});
+                {
+                    let mut script = self.script.lock().unwrap();
+                    if script.session.is_none() {
+                        script.begin_session();
+                    }
+                    if let Some(file) = &script.session {
+                        state["sessionFile"] = json!(file);
+                    }
+                }
                 self.grant(command, state).await;
             }
             _ => self.grant(command, json!({})).await,
@@ -384,6 +448,15 @@ fn start_program(script: Shared) -> NeoPi {
     };
     tokio::spawn(program.run());
     NeoPi::over(BufReader::new(output), input)
+}
+
+/// The same, with session files in the folder of `sessions`.
+pub fn launcher_with_sessions(script: Shared, sessions: gruve_neopi::Conversation) -> Launcher {
+    Box::new(move |cause| {
+        let neopi = start_program(script.clone());
+        let sessions = sessions.clone();
+        Box::pin(async move { Assistant::start(neopi, Some(sessions), cause).await })
+    })
 }
 
 /// Starts the scripted program each time the service asks for one.

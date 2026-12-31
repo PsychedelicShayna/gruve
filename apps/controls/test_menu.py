@@ -12,7 +12,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("PySide6 is optional")
 
-from . import home
+from . import conversations, home
 from .devices import Assistant, REGULAR, TRIAL
 from .extras import Overlay, Privacy
 from .launcher_stand_in import Recorder
@@ -438,6 +438,87 @@ class MenuTests(unittest.TestCase):
             page.loaded(state)
             self.assertNotIn("Enter", page.signoff.text())
             self.assertNotIn("Super+End", hush.text())
+
+    def test_conversations_are_opened_renamed_and_found_from_the_keyboard(self):
+        held = "The voice service has it open. NeoPi offers to read it or to fork it."
+        found = [
+            dict(id=2, title="Plan the trip", named=True, began="2026-12-30T10:00:00Z", open=True,
+                 last_used="2026-12-31T09:00:00Z",
+                 number_one=dict(id="aaaa-1", file="/s/a.jsonl", resume="npi-nightly --resume '/s/a.jsonl'", note=held),
+                 epsilon=dict(id="bbbb-2", file="/s/b.jsonl", resume="npi-nightly --resume '/s/b.jsonl'")),
+            dict(id=1, title="fix the build on the laptop", named=False, began="2026-12-28T02:15:31Z", open=False,
+                 last_used="2026-12-29T02:15:31Z",
+                 number_one=dict(id="cccc-3", file="/s/c.jsonl", resume="npi-nightly --resume '/s/c.jsonl'")),
+        ]
+        state = {TRIAL: "Listening.", REGULAR: "Off", "conversations": found}
+        with patch("gruve.apps.controls.devices.assistant_state", return_value=state), \
+                patch("gruve.apps.controls.devices.converse") as converse, \
+                patch("gruve.apps.controls.devices.detach") as detach:
+            self.shell.open(Assistant)
+            page = self.shell.current
+            panel = page.conversations
+            self.assertTrue(panel.isVisibleTo(page))
+            self.assertEqual(panel.rows.count(), 2)
+            self.assertEqual(panel.chosen["id"], 2)
+            self.assertEqual(panel.ids["number_one"].text(), "aaaa-1")
+            self.assertEqual(panel.ids["epsilon"].text(), "bbbb-2")
+            self.assertIn(held, panel.words.text())
+            # The open one is not opened again.
+            QTest.keyClick(panel.rows, Qt.Key_Return)
+            converse.assert_not_called()
+            QTest.keyClick(panel.rows, Qt.Key_Down)
+            self.assertEqual(panel.ids["epsilon"].text(), "No session yet")
+            QTest.keyClick(panel.rows, Qt.Key_Return)
+            converse.assert_called_once_with(["conversations", "open", "#1"])
+            converse.reset_mock()
+            self.assertEqual(panel.chosen["id"], 1)
+            QTest.keyClick(panel.rows, Qt.Key_F2)
+            editor = panel.rows.itemWidget(panel.rows.currentItem())
+            self.assertEqual(editor.text(), "")  # Her first words are not a title she chose.
+            QTest.keyClicks(editor, "Laptop build")
+            QTest.keyClick(editor, Qt.Key_Return)
+            converse.assert_called_once_with(["conversations", "rename", "#1", "Laptop build"])
+            converse.reset_mock()
+            QTest.keyClick(panel.rows, Qt.Key_F2)
+            QTest.keyClick(panel.rows.itemWidget(panel.rows.currentItem()), Qt.Key_Escape)
+            converse.assert_not_called()
+            self.assertIs(self.shell.current, page)
+            panel.new.click()
+            converse.assert_called_once_with(["fresh"])
+
+            groups = panel.groups(panel.chosen)
+            self.assertTrue(groups[0][0].name)
+            self.assertEqual([item.title for item in groups[1]], ["Open", "Rename…"])
+            self.assertEqual([group[0].title for group in groups[2:]], ["Number One", "Epsilon"])
+            self.assertTrue(all(group[0].header for group in groups[2:]))
+            self.assertFalse(any(item.enabled for item in groups[3][1:]))
+            for group in groups:
+                for item in group:
+                    self.assertNotIn(".jsonl", item.title)
+            by_title = {item.title: item for item in groups[2]}
+            by_title["Copy session ID"].run()
+            self.assertEqual(QApplication.clipboard().text(), "cccc-3")
+            by_title["Copy terminal command"].run()
+            self.assertEqual(QApplication.clipboard().text(), "npi-nightly --resume '/s/c.jsonl'")
+            by_title["Open in a terminal"].run()
+            command = detach.call_args.args[0]
+            self.assertIn(command[0], conversations.TERMINALS)
+            self.assertEqual(command[1:5], ["--title", command[2], "-e", "sh"])
+            self.assertIn("npi-nightly --resume '/s/c.jsonl'", command[-1])
+            menu = panel.menu()
+            self.assertIsNotNone(menu)
+            menu.close()
+            self.assertEqual(len(panel.groups(panel.chosen, sessions_only=True)), 2)
+
+            # Off: the list stays, for the terminal. A service that cannot list shows no panel.
+            state[TRIAL] = "Off"
+            page.loaded(state)
+            self.assertFalse(panel.new.isEnabled())
+            self.assertFalse(panel.groups(panel.chosen)[1][0].enabled)
+            self.assertIn("Start Number One", panel.words.text())
+            del state["conversations"]
+            page.loaded(state)
+            self.assertFalse(panel.isVisibleTo(page))
 
     def test_live_controls_only_operate_on_the_call_and_show_who_is_speaking(self):
         live = dict(wake="Epsilon Zero", voice="miko", backend="openai-codex/gpt-6.3-astra-fast",

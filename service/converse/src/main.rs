@@ -9,10 +9,13 @@ use std::time::Duration;
 use anyhow::bail;
 use clap::{Parser, Subcommand};
 use gruve_converse::{
-    Client, EarlierOrder, Folders, Next, Status, Story, check_wake, read_line, run_with_tools,
+    Client, Conversations, EarlierOrder, Folders, Listed, ListedSession, Next, Status, Story,
+    check_wake, read_line, run_with_tools,
 };
 use gruve_events::{Command, EarState, Event, KeptWhy, Problem, UttId};
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use serde_json::json;
 
 /// Longer than any sound lasts. After this much silence, everything has been heard.
 const QUIET: Duration = Duration::from_secs(2);
@@ -71,8 +74,16 @@ enum Action {
     },
     /// Hang up Live, or silence Number One and listen for a follow-up
     Hush,
-    /// Ask the conversation machine to begin a new NeoPi session
+    /// Begin a new conversation. The one before stays in `conversations`
     Fresh,
+    /// List the conversations with their session IDs, or open or rename one
+    Conversations {
+        /// Print the list as one JSON array
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<ConversationAction>,
+    },
     /// The talk key: begin to speak, or say that you are done
     Talk,
     /// Give an order, and follow it to its end
@@ -93,6 +104,24 @@ enum Action {
     Kept {
         #[command(subcommand)]
         action: Option<KeptAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConversationAction {
+    /// Show them. This is what `conversations` does by itself
+    List,
+    /// Leave the open conversation and go on with an older one
+    Open {
+        /// Its number, or a part of its title that no other has
+        #[arg(required = true)]
+        which: Vec<String>,
+    },
+    /// Give one a title of your own. Without a title, your first words are back
+    Rename {
+        /// Its number, or a part of its title that no other has
+        which: String,
+        title: Vec<String>,
     },
 }
 
@@ -204,6 +233,12 @@ fn describe_status(status: &Status) -> String {
     } else {
         lines.push(now);
     }
+    if let Some(conversation) = &status.conversation {
+        lines.push(format!(
+            "Conversation {} · {}",
+            conversation.id, conversation.title
+        ));
+    }
     if let Some(problem) = snapshot.last_bad {
         lines.push(format!("The last error: {}.", describe_problem(problem)));
     }
@@ -217,6 +252,113 @@ fn describe_status(status: &Status) -> String {
         ));
     }
     lines.join("\n") + "\n"
+}
+
+/// A moment as the person's clock shows it.
+fn describe_moment(moment: &str) -> String {
+    match moment.parse::<Timestamp>() {
+        Ok(moment) => moment
+            .to_zoned_datetime(TimeZone::system())
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string(),
+        Err(_) => moment.to_owned(),
+    }
+}
+
+fn describe_age(moment: &str, now: Timestamp) -> String {
+    let Ok(moment) = moment.parse::<Timestamp>() else {
+        return moment.to_owned();
+    };
+    let seconds = now.as_second() - moment.as_second();
+    match seconds {
+        ..60 => "just now".to_owned(),
+        60..3_600 => format!("{} min ago", seconds / 60),
+        3_600..172_800 => format!("{} h ago", seconds / 3_600),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
+}
+
+fn describe_session(name: &str, session: &Option<ListedSession>) -> String {
+    let Some(session) = session else {
+        return format!("     {name:<11} no session yet\n");
+    };
+    let mut text = format!("     {name:<11} {}\n", session.id);
+    if let Some(note) = &session.note {
+        text += &format!("                 {note}\n");
+    }
+    if let Some(resume) = &session.resume {
+        text += &format!("                 {resume}\n");
+    }
+    text
+}
+
+fn describe_conversations(list: &[Listed], running: bool, now: Timestamp) -> String {
+    if list.is_empty() {
+        return "There is no conversation yet. The first order begins one.\n".to_owned();
+    }
+    let mut text = match running {
+        true => "● is the open conversation.\n".to_owned(),
+        false => "The voice service is off. It goes on with ● when it starts.\n".to_owned(),
+    };
+    for conversation in list {
+        let mark = if conversation.open { "●" } else { " " };
+        text += &format!("\n{mark} {:>2}  {}\n", conversation.id, conversation.title);
+        let used = match &conversation.last_used {
+            Some(moment) => format!("last used {}", describe_age(moment, now)),
+            None => "not used yet".to_owned(),
+        };
+        let began = describe_moment(&conversation.began);
+        text += &format!("     {used} · began {began}\n");
+        text += &describe_session("Number One", &conversation.number_one);
+        text += &describe_session("Epsilon", &conversation.epsilon);
+    }
+    text += "\nThe lines that begin with npi-nightly open a session in a terminal.\n\
+        Open one here:  conversations open <number or title>\n\
+        Rename one:     conversations rename <number> <title>\n\
+        Begin a new:    fresh\n";
+    text
+}
+
+fn manage_conversations(
+    folders: &Folders,
+    as_json: bool,
+    action: ConversationAction,
+) -> anyhow::Result<()> {
+    let service = Client::connect(&folders.socket());
+    let off = "The voice service is off. Start it to open or rename a conversation.";
+    let change = match action {
+        ConversationAction::List => {
+            // Without a service the list is read from disk, so that every session can be
+            // found and opened in a terminal.
+            let (list, running) = match service {
+                Ok(mut service) => (service.list_conversations()?, true),
+                Err(_) => {
+                    let start = folders.find_conversation();
+                    let list = start.map(|start| Conversations::read(&start.disk).list(false));
+                    (list.unwrap_or_default(), false)
+                }
+            };
+            if as_json {
+                writeln!(stdout(), "{}", serde_json::to_string(&list)?)?;
+            } else {
+                let now = Timestamp::now();
+                write!(stdout(), "{}", describe_conversations(&list, running, now))?;
+            }
+            return Ok(());
+        }
+        ConversationAction::Open { which } => json!({"action": "open", "which": which.join(" ")}),
+        ConversationAction::Rename { which, title } => {
+            json!({"action": "rename", "which": which, "title": title.join(" ")})
+        }
+    };
+    let Ok(mut service) = service else { bail!(off) };
+    let answer = service.change_conversation(change)?;
+    if as_json {
+        writeln!(stdout(), "{answer}")?;
+    } else {
+        writeln!(stdout(), "{}", answer["text"].as_str().unwrap_or("Done."))?;
+    }
+    Ok(())
 }
 
 /// Tells the service something, and prints what comes of it until nothing more does.
@@ -313,6 +455,11 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
         };
     }
 
+    if let Action::Conversations { json, action } = action {
+        let action = action.unwrap_or(ConversationAction::List);
+        return manage_conversations(&folders, json, action);
+    }
+
     let mut client = Client::connect(&folders.socket())?;
     match action {
         Action::Live { command } => {
@@ -322,7 +469,11 @@ fn act(Arguments { action, profile }: Arguments) -> anyhow::Result<()> {
                 "Live request accepted. Check status for the call state."
             )?;
         }
-        Action::Check { .. } | Action::On { .. } | Action::Dictate | Action::Window { .. } => {
+        Action::Check { .. }
+        | Action::On { .. }
+        | Action::Dictate
+        | Action::Window { .. }
+        | Action::Conversations { .. } => {
             unreachable!("handled above")
         }
         Action::Off => {

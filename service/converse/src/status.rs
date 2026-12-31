@@ -5,9 +5,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::earlier::EarlierOrder;
 
+/// The conversation that both assistants are in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OpenConversation {
+    pub id: u32,
+    pub title: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub snapshot: Snapshot,
+    /// Absent until an assistant has a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<OpenConversation>,
     /// A separate session. Never include the words of the call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<crate::LiveStatus>,

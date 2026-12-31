@@ -27,11 +27,12 @@ use crate::folders::Folders;
 use crate::programs::find_program;
 use crate::settings::{Model, load};
 use crate::{
-    Conversation, Handle, Helpers, Launcher, Repairer, Speaker, follow_players, launch_listener,
-    launch_scouts, repair_with, serve,
+    Conversation, Conversations, Handle, Helpers, Launcher, Repairer, Speaker, follow_players,
+    launch_listener, launch_scouts, repair_with, serve,
 };
 
-const PROGRAM: &str = "npi-nightly";
+/// Also what the person types to open a session in a terminal.
+pub(crate) const PROGRAM: &str = "npi-nightly";
 const VOICE_PROGRAM: &str = "gruve-phonon";
 const WELCOME: &str = "Conversations are on. Speak an order after this, in another terminal:
 
@@ -197,6 +198,7 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
         role_config: use_scout_role.then_some(role_config),
         model_at_home: choices.scout_model_at,
     });
+    let sessions = session.clone();
     let mut launch = describe_launch(choices.model, session, folders);
     let launcher: Launcher = if operator {
         launch.instructions = gruve_orders::VOICE_INSTRUCTIONS.to_owned();
@@ -252,6 +254,7 @@ pub async fn run_with_tools(folders: &Folders, operator: bool) -> anyhow::Result
     )
     .context("reading the journal")?;
 
+    conversation.keep_conversations(Conversations::read(&start.disk), sessions);
     conversation.set_wake_words(choices.wake_words);
     if let Some(live) = live {
         let backend = live.launch(folders, &start, &profile, PROGRAM)?;

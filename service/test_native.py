@@ -99,6 +99,27 @@ class VoiceActions(unittest.TestCase):
         with patch.object(native, "voice", return_value={"status": {"live": call}}):
             self.assertEqual(self.call("status")["live"], call)
 
+    def test_an_assistant_changes_the_conversation_only_after_its_turn(self):
+        row = {"id": 2, "title": "Tax form", "open": False, "began": "2026-12-28T02:15:33Z",
+               "number_one": {"id": "one", "file": "/private/one.jsonl", "resume": "npi-nightly --resume …"}}
+        with patch.object(native, "voice", return_value={"conversations": [row]}) as voice:
+            listed = self.call("conversation_list")["conversations"]
+            voice.assert_called_once_with({"conversations": True})
+        self.assertEqual(listed, [{"id": 2, "title": "Tax form", "open": False, "began": "2026-12-28T02:15:33Z",
+                                   "last_used": None, "number_one": "one", "epsilon": None}])
+        with patch.object(native, "voice", return_value={"result": {"waits": True, "text": "It opens later."}}) as voice:
+            self.assertEqual(self.call("conversation_open", which="tax form")["text"], "It opens later.")
+            voice.assert_called_with({"conversation": {"action": "open", "which": "tax form", "after_turn": True}})
+            self.call("conversation_new")
+            voice.assert_called_with({"conversation": {"action": "new", "after_turn": True}})
+            self.call("conversation_rename", which=2, title="Taxes")
+            voice.assert_called_with({"conversation": {"action": "rename", "which": "2", "title": "Taxes"}})
+            self.call("conversation_stay")
+            voice.assert_called_with({"conversation": {"action": "stay"}})
+            for action in ("conversation_open", "conversation_rename", "conversation_delete"):
+                with self.assertRaises(ValueError):
+                    self.call(action)
+
     def test_export_is_an_exact_file_not_a_rendering(self):
         text = "  <realtime_delegation>\r\n  <input>Grüße  &amp;  42</input>\n\t</realtime_delegation>\n"
         raw = text.encode()
