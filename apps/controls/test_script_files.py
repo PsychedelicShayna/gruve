@@ -10,6 +10,7 @@ from .script_files import LINKED, OTHER, OWN, USED, make_change
 from ..filter_studio import nodes
 from ...core import paths
 from ...core.signin import keys
+from ...post.catalog_fixture import listed
 from ...service.pipeline import Home
 from ...shape.filters import chain, gallery, source_files
 from ...shape.filters.studio_fixture import populate
@@ -34,6 +35,7 @@ class LibraryCase(unittest.TestCase):
     def setUp(self):
         self.home = build_library(self.enterContext(TemporaryDirectory()))
         self.presets = self.home.presets
+        listed(self)
 
     def look(self, pipeline='notes', steps=None):
         return script_files.survey(self.home, pipeline, steps)
@@ -163,6 +165,7 @@ class TextTests(unittest.TestCase):
         self.assertIsNotNone(script_files.find_mistake('x = "\0"'))
 
     def test_settings_that_need_another_one_bring_it_along(self):
+        listed(self)  # The provider's list is what says that Opus refuses "disabled".
         source = source_files.configure(HAIKU, {'effort': 'low', 'thinking': 'disabled'})
         changed, remark = script_files.configure(source, {'model': 'claude-opus-5-6'})
         self.assertEqual(source_files.model_info(changed)['thinking'], 'adaptive')

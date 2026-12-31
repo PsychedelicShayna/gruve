@@ -237,22 +237,30 @@ def _model_id(provider, name):
 
 
 def validate_settings(details):
-    """Reject known incompatible combinations without claiming a model is available."""
+    """Reject what the provider's own list rules out. A model it does not list is not judged."""
+    from ...post import catalog
     provider, model = details['provider'], details['model']
     for name in ('effort', 'tier' if provider == 'openai' else 'thinking'):
-        if details[name] not in _OPTIONS[name]:
+        if details.get(name) is not None and details[name] not in _OPTIONS[name]:
             raise ValueError(f'Choose a valid {name} for this provider')
-    if provider == 'anthropic':
-        effort = details['effort']
-        if model.startswith('claude-haiku-4-5'):
-            raise ValueError('The Anthropic adapter sends an effort setting unsupported by Haiku 4.5')
-        if effort in ('none', 'minimal'):
-            raise ValueError('Choose low, medium, high, xhigh or max for Anthropic')
-        if details['thinking'] == 'disabled' and (
-                model.startswith(('claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6',
-                                  'claude-sonnet-5-5', 'claude-fable-5', 'claude-mythos-5-2'))
-                or model.startswith(('claude-haiku-5-5', 'claude-opus-5')) and effort in ('max', 'xhigh')):
-            raise ValueError(f'Choose adaptive thinking for {model} at {effort} effort')
+    # This reads the saved list and never asks the provider. Without a list there is nothing to check.
+    known = catalog.find(provider, model)
+    if not known:
+        return
+    effort, thinking = details.get('effort'), details.get('thinking')
+    if effort is not None and known.efforts is not None and effort not in known.efforts:
+        if not known.efforts:
+            raise ValueError(f'{model} does not accept an effort setting')
+        raise ValueError(f'Choose {_either(known.efforts)} effort for {model}')
+    if provider == 'anthropic' and thinking is not None and known.thinking is not None and thinking not in known.thinking:
+        usable = [kind for kind in _OPTIONS['thinking'] if kind in known.thinking]
+        if not usable:
+            raise ValueError(f'{model} does not accept a thinking setting')
+        raise ValueError(f'Choose {_either(usable)} thinking for {model}')
+
+
+def _either(words):
+    return ' or '.join(filter(None, (', '.join(words[:-1]), words[-1])))
 
 
 def switch_provider(source, options):

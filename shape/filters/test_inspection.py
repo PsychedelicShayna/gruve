@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from . import gallery, inspection, source_files
 from .studio_fixture import populate
+from ...post.catalog_fixture import listed
 from ...service import choices
 from ...service.pipeline import Home
 
@@ -108,17 +109,33 @@ class InspectionTests(TestCase):
                 gallery.save(self.home, folder, doc['stamp'], None,
                              [dict(name=prompt.name, original=prompt.read_text(), source=None)], native=True)
 
-    def test_model_form_checks_the_combined_options_before_saving(self):
-        source = self.script.read_text()
-        for changes in ({'model':'claude-opus-5-6'}, {'effort':'none'}, {'effort':'minimal'},
-                        {'model':'claude-sonnet-5-6'}, {'model':'claude-sonnet-5-5'},
-                        {'model':'claude-mythos-5-2'}, {'model':'claude-haiku-4-5'}, {'effort':'max'}, {'effort':'xhigh'}):
-            with self.subTest(changes=changes), self.assertRaises(ValueError):
+    def test_model_form_checks_the_combined_options_against_the_providers_list(self):
+        listed(self)
+        source = self.script.read_text()  # Haiku 5.5 at low effort with thinking disabled.
+        for changes, reason in (({'model':'claude-opus-5-6'}, 'Choose adaptive thinking for claude-opus-5-6'),
+                                ({'model':'claude-sonnet-5-5'}, 'Choose adaptive thinking'),
+                                ({'effort':'none'}, 'Choose low, medium, high, xhigh or max effort'),
+                                ({'effort':'minimal'}, 'Choose low'),
+                                ({'model':'claude-opus-4-6', 'effort':'xhigh'}, 'Choose low, medium, high or max effort'),
+                                ({'model':'claude-haiku-4-5'}, 'claude-haiku-4-5 does not accept an effort setting'),
+                                ({'thinking':'enabled'}, 'valid thinking')):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, reason):
                 source_files.configure(source, changes)
-        for changes in ({'effort':'high'}, {'effort':'max', 'thinking':'adaptive'},
-                        {'model':'claude-opus-5-6', 'thinking':'adaptive'}):
+        # The list does not say which efforts need which thinking, and it has no word on an unlisted model.
+        for changes in ({'effort':'high'}, {'effort':'max'}, {'effort':'max', 'thinking':'adaptive'},
+                        {'model':'claude-opus-5-6', 'thinking':'adaptive'}, {'model':'claude-mythos-5-2'},
+                        {'model':'claude-opus-4-6', 'effort':'max'}):
             edited = source_files.configure(source, changes)
             self.assertLessEqual(changes.items(), source_files.model_info(edited).items())
+
+    def test_without_a_saved_list_no_model_is_judged(self):
+        listed(self, {})
+        source = self.script.read_text()
+        for changes in ({'model':'claude-opus-5-6'}, {'effort':'none'}, {'model':'claude-haiku-4-5'}):
+            edited = source_files.configure(source, changes)
+            self.assertLessEqual(changes.items(), source_files.model_info(edited).items())
+        with self.assertRaisesRegex(ValueError, 'valid effort'):
+            source_files.configure(source, {'effort':'enormous'})
 
     def test_catalog_shares_inspection_and_does_not_expose_cached_mutable_data(self):
         inspection._adapter.cache_clear()
