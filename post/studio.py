@@ -126,7 +126,8 @@ class Document:
 
     @property
     def name(self):
-        return self.owner or self.path.name
+        """What the user calls this. Every graph has the same filename, so its folder names it."""
+        return self.owner or (self.path.parent.name if is_graph(self.path) else self.path.name)
 
     @property
     def python(self):

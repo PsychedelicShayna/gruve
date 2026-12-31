@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sys
 
+from ..shape.filters.stages import is_graph
 from .value import Value
 
 MODES = ("each", "serial", "first", "race", "all")
@@ -126,7 +127,8 @@ class Diagram:
         return replace(result, outputs=tuple(ends))
 
     def add(self, path="", origin=None, *, kind="node"):
-        filename = re.sub(r"^\d+[-_]", "", Path(path).name)
+        file = Path(path)  # Every graph has the same filename, so its folder names the node.
+        filename = re.sub(r"^\d+[-_]", "", file.parent.name if is_graph(file) else file.name)
         base = re.sub(r"[^a-zA-Z0-9_]", "_", filename.split(".")[0]) or "deliver"
         if not base.isidentifier() or keyword.iskeyword(base) or base in RESERVED:
             base = "use_" + base

@@ -23,6 +23,8 @@ class Documents(unittest.TestCase):
         script.write_text("def process(value): return value.map(str.title)\n")
         doc = studio.from_processor(self.root, None)
         self.assertEqual(doc.path, self.root/"untitled"/"main.graph.py")
+        self.assertEqual(doc.name, "untitled")
+        self.assertEqual(syntax.read(doc.source).diagram.add("../line/main.graph.py", "said")[1], "line")
         self.assertFalse(doc.path.parent.exists())
         start = doc.source
         diagram, name = studio.insert(syntax.read(start).diagram, "../edit.py", "said")
