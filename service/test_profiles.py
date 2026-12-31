@@ -244,6 +244,22 @@ class Profiles(unittest.TestCase):
         self.call("use", name="none")
         self.assertFalse(self.call("create", name="Ghost")["active"])
 
+    def test_code_that_can_contact_others_is_not_called_silent(self):
+        made = self.call("create", name="Journal")
+        file = next(Path(f) for f in made["files"] if f.endswith("edit.py"))
+        plain = file.read_text()
+        for line in ("import urllib.request", "from http import client", "import os\nos.system('true')", "from . import other",
+                     "from os import popen", "import asyncio\nasyncio.open_connection", "__import__('socket')"):
+            file.write_text(f"{line}\n{plain}")
+            with self.subTest(line):
+                shown = self.call("show", name="Journal")
+                self.assertEqual(shown["providers"], ["unknown"])
+                self.assertIn("may contact others", shown["note"])
+                row = next(row for row in self.call("list")["profiles"] if row["name"] == "Journal")
+                self.assertEqual(row["providers"], ["unknown"])
+        file.write_text(f"import asyncio, os.path, re\n{plain}")
+        self.assertEqual(self.call("show", name="Journal")["providers"], [])
+
     def test_open_shows_the_named_profile_in_studio(self):
         self.call("create", name="Journal")
         with patch.object(native, "menu", return_value={}) as menu:

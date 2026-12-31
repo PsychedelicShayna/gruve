@@ -8,6 +8,7 @@ words is the business of authoring.py.
 import ast
 import os
 from pathlib import Path
+import re
 
 from ..post import files, models, studio
 from ..shape.filters import chain, gallery, library, source_files, stages
@@ -16,6 +17,15 @@ from . import settings
 COMPANIES = dict(openai="OpenAI", anthropic="Anthropic", openrouter="OpenRouter")
 DIRECT = "Luna direct"
 KNOWN = {key: value for key, value in vars(models).items() if isinstance(value, (models.Model, models.DecisionModel))}
+
+# What code can use and still contact nobody but the models that it names.
+LOCAL = {"gruve", *"""__future__ abc ast asyncio base64 bisect calendar collections contextlib copy csv dataclasses
+    datetime decimal difflib enum fractions functools hashlib heapq html inspect io itertools json locale logging math
+    operator os pathlib random re statistics string sys textwrap time traceback types typing unicodedata uuid
+    zoneinfo""".split()}
+# Ways out through os and asyncio, or to code that is not in the file.
+WAYS_OUT = re.compile(r"system|popen|exec[lv]\w*|(posix_)?spawn\w*|startfile|open(_unix)?_connection|"
+                      r"create_(unix_)?(connection|datagram_endpoint)|(create_)?subprocess\w*|__import__|exec|eval")
 
 
 def find(home, name=None):
@@ -62,7 +72,9 @@ def summary(home, row):
     result = dict(name=name, active=row["selected"], providers=companies(row), live_editing=editing(row))
     try:
         result["kind"] = kind(home, name)
-    except (OSError, ValueError):
+        if result["kind"] == "graph":
+            result["providers"] = contents(home, row)[2]
+    except (OSError, ValueError, RecursionError):
         pass  # The row has its own explanation.
     if row["action"]:
         result["runs_command"] = True
@@ -103,14 +115,43 @@ def model_names(text):
     return found
 
 
+def reaches_out(text):
+    """Whether this code could contact somebody by itself, as far as its imports and calls show."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules = [item.name for item in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            # A file beside it is not read here, so it counts as unknown.
+            modules = ["." if node.level else node.module]
+            if any(WAYS_OUT.fullmatch(item.name) for item in node.names):
+                return True
+        else:
+            name = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
+            if WAYS_OUT.fullmatch(name):
+                return True
+            continue
+        if any(module.split(".")[0] not in LOCAL for module in modules):
+            return True
+    return False
+
+
 def contacts(texts):
-    """The companies and models named in these files, which need not be saved yet."""
+    """The companies and models named in these files, which need not be saved yet.
+
+    `unknown` stands for code that may contact somebody without naming a model.
+    """
     found, named = set(), set()
     for path, text in texts.items():
         if path.suffix != ".py":
             continue
         names = model_names(text)
         named |= names
+        if reaches_out(text):
+            found.add("unknown")
         found |= {COMPANIES.get(name.split()[0], name.split()[0]) for name in names}
         try:
             found.update(files.describe_text(path, text)[1])  # Also sees a provider whose model is computed.
@@ -135,15 +176,15 @@ def users(home, paths):
 
 
 def contents(home, row):
-    """Its files and the models named in them. A graph also counts the files it links to."""
+    """Its files, and the models and companies named in them. A graph also counts the files it links to."""
     path = home.presets / row["name"]
     found = {f"{step['provider']} {step['model']}" for step in row["step_info"] if step.get("model")}
     if entry := stages.post_entry(path):
         sources, _ = files.source_bundle(home.presets, entry)
-        found = found.union(*(model_names(text) for file, text in sources.items() if file.suffix == ".py"))
-        return sorted(map(str, sources)), sorted(found)
+        named, models_named = contacts(sources)
+        return sorted(map(str, sources)), sorted(found | models_named), sorted(named.union(companies(row)))
     folder = path if path.is_dir() else path.parent
-    return [str(folder / item["name"]) for item in row["files"]], sorted(found)
+    return [str(folder / item["name"]) for item in row["files"]], sorted(found), companies(row)
 
 
 def show(home, name=None):
@@ -154,12 +195,12 @@ def show(home, name=None):
         raise ValueError(f"{name} is outside the post-processor library.")
     result = summary(home, row)
     try:
-        result["files"], result["models"] = contents(home, row)
+        result["files"], result["models"], result["providers"] = contents(home, row)
     except (OSError, ValueError, RecursionError) as error:
         result.setdefault("problem", str(error))
     result["steps"] = [step["name"] for step in row["step_info"]]
-    if opaque(row):
-        result["note"] = "It runs programs of its own. What they contact is not known here."
+    if "unknown" in result["providers"]:
+        result["note"] = "It has code or programs of its own that may contact others. Whom is not known here."
     return result
 
 

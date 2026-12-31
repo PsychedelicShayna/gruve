@@ -23,7 +23,7 @@ A tool call runs `gruve control` with one JSON object on standard input. That re
 
 - **Making one active is always a separate call**, `use`. If the active post-processor uses the files of a saved draft, the change counts from the next recording, and the reply says so.
 - **The code is checked, not run.** The checks show that the graph is well formed. They cannot show that it is harmless. It is Python and runs with your permissions once you use it.
-- The replies name the files written (`written`), the files sent and to whom (`sent`), the companies it contacts (`providers`), and every post-processor that a change reaches (`affects`).
+- The replies name the files written (`written`), the files sent and to whom (`sent`), the companies it contacts (`providers`, with `unknown` for code of its own that may contact others), and every post-processor that a change reaches (`affects`).
 - Drafts are private files in `post-processor-drafts` beside the recorder's `selection.json`, normally `~/.local/state/gruve/dictation/`. The newest 20 are kept.
 
 ## Installing
