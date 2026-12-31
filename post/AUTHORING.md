@@ -5,23 +5,24 @@ A post-processor is a folder. Its graph is always `main.graph.py`. Every other `
 ## A node
 
 ```python
-from gruve.post import Transcript
-
-
-def process(said: Transcript) -> Transcript:
-    text = (said.text or "").strip()
-    return said.with_text(text).with_data(words=len(text.split()))
+def process(said: str) -> str:
+    return said.strip()
 ```
 
 - The function is called `process`. Use `async def` when it waits for a model.
-- The return type is required. Studio draws the node's outputs from it.
-  - `-> Transcript`: one output. `-> Transcript | None` when it may send nothing. `-> None`: no output.
-  - `-> Out`, where `class Out(Outputs)` has fields such as `roleplay: Transcript | None = None`: one output for each field. A wire names it: `route["roleplay"]`.
-  - Two parameters, `def process(title: Transcript, body: Transcript) -> Transcript`, are two inputs, one wire each.
-- `said.text` is the words and `said.data` the extra fields. A Transcript never changes: `said.with_text(...)`, `said.with_data(key=...)` and `said.map(str.upper)` return a new one.
-- Return `None` to send nothing down a wire. Empty text is not `None`. A bare string is an error.
+- The parameter is what arrives on the wire. From the source that is the dictated words.
+- Return any type and write it after `->`. The return type is required. Studio draws it on the node as its output, and the next node receives exactly that value.
+  - `-> str`: one output with text. `-> bool`, `-> float`, `-> dict` or a class of your own: one output with that value.
+  - `-> str | None` when it may send nothing. `-> None`: no output, and the branch ends there.
+  - `-> Route`, where `Route` is a `@dataclass` in the same file with fields such as `roleplay: str | None = None`: one output for each field. A wire names it: `route["roleplay"]`. A field that is `None` sends nothing.
+  - `-> Iterator[str]` with `yield`: one output that sends several times.
+  - Two parameters, `def process(title: str, body: str) -> str`, are two inputs, one wire each, in that order.
+- Each wire is compared with the parameter at its end before anything runs. A node that returns `float` cannot feed `said: str`. `paste` takes text.
+- Write `said: Transcript` (from `gruve.post`) for the words with their extras: `said.text`, `said.data`, `said.inputs`. A Transcript never changes: `said.with_text(...)`, `said.with_data(key=...)` and `said.map(str.upper)` return a new one. A Transcript arrives in a `str` parameter as its words, and text arrives in a `Transcript` parameter as a new Transcript.
+- Return `None` to send nothing down a wire. Empty text is not `None`.
 - A node may return what it received. It can read the words, write a file and let the words flow on.
 - `prompt("clean.md")` reads a text file beside the node.
+- A `print` shows nothing in a run. Write to a file in the folder to look at something.
 
 ## The graph
 
@@ -49,20 +50,20 @@ A node runs when a value arrives. `when=` says what several wires mean: `"each"`
 Nothing is sent that you did not write. You build the conversation, choose the endpoint and append the reply.
 
 ```python
-from gruve.post import Conversation, Effort, Transcript, endpoints, prompt
+from gruve.post import Conversation, Effort, endpoints, prompt
 
 
-async def process(said: Transcript) -> Transcript:
+async def process(said: str) -> str:
     chat = Conversation(system=prompt("system-prompt.md"))
-    chat.append_user(said.text or "")
+    chat.append_user(said)
     reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW)
-    return said.with_text(reply.text)
+    return reply.text
 ```
 
 - Text endpoints: `endpoints.ANTHROPIC_MESSAGES`, `OPENAI_RESPONSES`, `OPENAI_COMPLETIONS`, `CODEX_RESPONSES`, `OPENROUTER_COMPLETIONS`, `OPENROUTER_RESPONSES`. `print(endpoints.CODEX_RESPONSES)` says where it goes and who pays.
 - `send(chat, model=, ...)`. Only `model` is required. Every endpoint takes `cache=`, `timeout=`, `headers=` and `body=`. Each adds its own: `effort=` everywhere, `thinking=` and `speed=` on `ANTHROPIC_MESSAGES` only, `tier=` on the OpenAI, Codex and Anthropic endpoints, `max_tokens=` everywhere, `store=` and `previous=` on `OPENAI_RESPONSES` only. Values are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY`, `Speed.FAST`. A setting the endpoint or model does not take raises `endpoints.Unsupported` before anything is sent, and the message says what to change.
 - Model names are the provider's: `"gpt-6-luna"`, `"claude-haiku-5-5"`, on OpenRouter `"openai/gpt-6-luna"`.
-- `reply.text`, `reply.turn`, `reply.usage`, `reply.seconds`, `reply.raw`.
+- `reply.text`, `reply.turn`, `reply.usage`, `reply.seconds`, `reply.raw`, `reply.request`. Return `reply.text`, not `reply`.
 - `send` does not change the conversation. To remember: `chat.append_assistant(reply.text)`.
 - Memory between dictations is a file: `chat = Conversation.load("memory.json", system=...)`, append, send, append the reply, `chat.save("memory.json")`. Each dictation is a new process, so a variable does not survive.
 - See or change a request before it goes: `request = endpoint.request(chat, model=...)`, `print(request)`, change `request.body` or `request.headers`, then `reply = await request.send()` or `raw = await request.send_raw()`.
@@ -84,10 +85,10 @@ A judge answers a question with a probability from 0 to 1. It needs a decision e
 ```python
 from gruve.post import endpoints, judges
 
-p = await judges.ask(endpoints.OPENAI_DECISIONS, "Is this a question?", said.text or "", model="gpt-6-luna")
-scores = await judges.ask_all(endpoints.OPENAI_DECISIONS, {"question": "Is this a question?"}, said.text or "", model="gpt-6-luna")
+p = await judges.ask(endpoints.OPENAI_DECISIONS, "Is this a question?", said, model="gpt-6-luna")
+scores = await judges.ask_all(endpoints.OPENAI_DECISIONS, {"question": "Is this a question?"}, said, model="gpt-6-luna")
 pick = await judges.pick_one(endpoints.OPENROUTER_DECISIONS, {"notes": "A note to self", "chat": "A message to somebody"},
-                             said.text or "", model="typesafe/jev-1.16")
+                             said, model="typesafe/jev-1.16")
 ```
 
 `pick.name`, `pick.score`, `pick.scores`. `pick_several(..., threshold=0.5)` and `rank(..., rubric="...")` return lists of picks, best first.

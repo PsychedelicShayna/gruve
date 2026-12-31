@@ -18,48 +18,42 @@ DEMOS = {
                      "The lighthouse archive. Who drew the harbor? Check the blue notebook. Was it built in winter?"),
     "inbox": ("Inbox", "Return the book tomorrow. The endpaper is hand drawn. Bring a pencil next week."),
 }
-NEW_FUNCTION = '''from gruve.post import Transcript
-
-
-def process(said: Transcript) -> Transcript:
+NEW_FUNCTION = '''def process(said: str) -> str:
     \"\"\"Change this function, then try it on a phrase.\"\"\"
-    return said.map(str.strip)
+    return said.strip()
 '''
-STARTER = '''from gruve.post import Transcript
-
-
-def process(said: Transcript) -> Transcript:
-    return said.map(lambda text: " ".join(text.split()))
+STARTER = '''def process(said: str) -> str:
+    return " ".join(said.split())
 '''
 NEW_SCORE = '''from gruve.post import Transcript, endpoints, judges
 
 
 async def process(said: Transcript) -> Transcript:
-    \"\"\"Keep the words. Add the probability that they are a question.\"\"\"
+    \"\"\"Keep the words. Add the probability that they are a question, for a node further on.\"\"\"
     question = await judges.ask(endpoints.OPENAI_DECISIONS, "Is the speaker asking a question?",
                                 said.text or "", model="gpt-6-luna")
     return said.with_data(question=question)
 '''
-NEW_MODEL = '''from gruve.post import Conversation, Effort, Tier, Transcript, endpoints
+NEW_MODEL = '''from gruve.post import Conversation, Effort, Tier, endpoints
 
 
-async def process(said: Transcript) -> Transcript:
-    \"\"\"One system prompt, one user turn, and the model's reply becomes the text.\"\"\"
+async def process(said: str) -> str:
+    \"\"\"One system prompt, one user turn, and the model's reply is what leaves this node.\"\"\"
     chat = Conversation(system="Fix spelling. Return only the corrected text.")
-    chat.append_user(said.text or "")
+    chat.append_user(said)
     reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
-    return said.with_text(reply.text)
+    return reply.text
 '''
 MODEL_PROMPT = "Fix spelling. Preserve meaning and voice. Return only the corrected text.\n"
-MODEL_WITH_PROMPT = '''from gruve.post import Conversation, Effort, Tier, Transcript, endpoints, prompt
+MODEL_WITH_PROMPT = '''from gruve.post import Conversation, Effort, Tier, endpoints, prompt
 
 
-async def process(said: Transcript) -> Transcript:
-    \"\"\"The instructions are in system-prompt.md. One user turn, and the reply becomes the text.\"\"\"
+async def process(said: str) -> str:
+    \"\"\"The instructions are in system-prompt.md. One user turn, and the reply is what leaves this node.\"\"\"
     chat = Conversation(system=prompt("system-prompt.md"))
-    chat.append_user(said.text or "")
+    chat.append_user(said)
     reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
-    return said.with_text(reply.text)
+    return reply.text
 '''
 
 def initial():

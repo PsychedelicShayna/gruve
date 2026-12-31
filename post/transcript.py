@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, fields, replace
+import copy
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from math import isfinite
 from types import MappingProxyType
-from typing import dataclass_transform
 
 
 def freeze(value):
@@ -30,7 +30,7 @@ def plain(value):
 
 @dataclass(frozen=True, slots=True)
 class Transcript:
-    """What a node receives and what it returns.
+    """The words of a dictation, with what nodes add to them. A node that writes `said: Transcript` gets one.
 
     text:   the words. The source node carries what was dictated. None means "no words".
     data:   your own named fields, carried along the wire. Read-only: use with_data().
@@ -80,43 +80,75 @@ class Transcript:
                 pending.extend(reversed(item.inputs))
 
 
-@dataclass_transform(kw_only_default=True)
-class Outputs:
-    """Several named outputs for one node. Subclass it and name each output as a field.
+@dataclass(frozen=True, slots=True)
+class Carried(Transcript):
+    """A value that is not a Transcript, on a wire. Nodes never see this class. They get `value`.
 
-        class Routes(Outputs):
-            roleplay: Transcript | None = None
-            other: Transcript | None = None
-
-        def process(said: Transcript) -> Routes:
-            return Routes(roleplay=said) if ... else Routes(other=said)
-
-    Each field is one output dot on the node. Connect a wire to it with node_name["roleplay"].
-    A field left as None sends nothing down its wire. A field may also hold a list of
-    Transcripts, which arrive one after another.
+    The runtime keeps one kind of thing on every wire, so that the origin, the history and what
+    Studio shows work the same for a bool as for a transcript. `text` is the value when it is
+    text, and `data` is the value as Studio shows it.
     """
-
-    def __init_subclass__(cls, **options):
-        super().__init_subclass__(**options)
-        dataclass(cls, kw_only=True)
+    value: object = field(default=None, repr=False, compare=False)
 
 
-def values(result) -> tuple[Transcript, ...]:
-    """What a node's return value puts on its wires."""
-    if result is None:
-        return ()
-    if isinstance(result, Transcript):
-        return (result,)
-    if isinstance(result, (list, tuple)) and all(isinstance(v, Transcript) for v in result):
-        return tuple(result)
-    if isinstance(result, Outputs):
-        sent = []
-        for item in fields(result):
-            for value in values(getattr(result, item.name)):
-                sent.append(replace(value, ports=(item.name,)))
-        return tuple(sent)
-    raise NodeError(f"process returned {type(result).__name__}. Return a Transcript, None, a list of Transcripts "
-                    "or an Outputs class. To return text, write said.with_text(text).")
+def shown(value, depth=0):
+    """A value as JSON for the screen. Anything unusual is shown by the name of its type."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if isfinite(value) else str(value)
+    if depth < 20:
+        if isinstance(value, Transcript):
+            return {"text": value.text, "data": shown(value.data, depth + 1)}
+        if is_dataclass(value) and not isinstance(value, type):
+            return {item.name: shown(getattr(value, item.name), depth + 1) for item in fields(value) if item.repr}
+        if isinstance(value, Mapping):
+            return {str(key): shown(item, depth + 1) for key, item in value.items()}
+        if isinstance(value, tuple) and hasattr(value, "_asdict"):
+            return shown(value._asdict(), depth + 1)
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [shown(item, depth + 1) for item in value]
+        if annotations := getattr(type(value), "__annotations__", None):
+            return {name: shown(getattr(value, name, None), depth + 1) for name in annotations}
+    return type(value).__name__
+
+
+def named(value) -> dict:
+    """The fields of a value whose class declares them: a dataclass, a NamedTuple or any class with annotated fields."""
+    if isinstance(value, Transcript) or value is None or isinstance(value, (str, bytes, int, float, bool, Mapping, list, tuple)) \
+            and not hasattr(value, "_asdict"):
+        return {}
+    if is_dataclass(value) and not isinstance(value, type):
+        return {item.name: getattr(value, item.name) for item in fields(value)}
+    if hasattr(value, "_asdict"):
+        return dict(value._asdict())
+    return {name: getattr(value, name, None) for name in getattr(type(value), "__annotations__", {})}
+
+
+def carry(value) -> Transcript:
+    """Put any value on a wire. A Transcript goes as it is."""
+    if isinstance(value, Transcript):
+        return value
+    text = value if isinstance(value, str) else None
+    display = shown(value)
+    data = display if isinstance(display, dict) else {} if isinstance(value, str) else {"value": display}
+    ports = tuple(name for name, item in named(value).items() if item is not None)
+    return Carried(text, data, ports, value=value)
+
+
+def own(value):
+    """A copy for one receiver, so that a node cannot change what another one gets."""
+    if value is None or isinstance(value, (bool, int, float, str, bytes, Transcript)):
+        return value
+    try:
+        return copy.deepcopy(value)
+    except Exception:  # An open file or a task has no copy. The receivers share it.
+        return value
+
+
+def payload(item: Transcript):
+    """What a node receives for something on a wire, before its parameter type is looked at."""
+    return item.value if isinstance(item, Carried) else item
 
 
 class NodeError(ValueError):

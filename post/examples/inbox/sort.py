@@ -1,19 +1,19 @@
-"""Sort the sentences into two piles. Each pile is a named output of this node."""
+"""Sort the sentences into two piles. Each pile is a field of Piles, so each is an output of this node."""
+from collections.abc import Iterator
+from dataclasses import dataclass
 import re
 
-from gruve.post import Outputs, Transcript
+
+@dataclass
+class Piles:
+    calendar: str | None = None
+    note: str | None = None
 
 
-class Piles(Outputs):
-    calendar: list[Transcript] | None = None
-    note: list[Transcript] | None = None
-
-
-def process(said: Transcript) -> Piles:
-    calendar, note = [], []
-    for index, sentence in enumerate(re.split(r"(?<=[.!?])\s+", (said.text or "").strip())):
+def process(said: str) -> Iterator[Piles]:
+    for sentence in re.split(r"(?<=[.!?])\s+", said.strip()):
         if not sentence:
             continue
         dated = re.search(r"\b(today|tomorrow|next week)\b", sentence, re.I)
-        (calendar if dated else note).append(said.with_text(sentence).with_data(position=index + 1))
-    return Piles(calendar=calendar, note=note)
+        # One sentence at a time. The field that is left as None sends nothing.
+        yield Piles(calendar=sentence) if dated else Piles(note=sentence)

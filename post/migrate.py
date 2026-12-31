@@ -379,8 +379,8 @@ class _Node:
         for node in ast.walk(self.tree):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("to", "bind")
                     and "Value" in self.known.values()):
-                raise Unrecognised(f"it routes with .{node.func.attr}(...), which is gone. Declare the outputs as a class "
-                                   "derived from Outputs and return that")
+                raise Unrecognised(f"it routes with .{node.func.attr}(...), which is gone. Return a dataclass with one field "
+                                   "for each output")
         models = self.models()
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):

@@ -20,6 +20,7 @@ LEGIBLE = 11  # A node's title is never drawn smaller than this on screen, howev
 BRIEF = .62   # Below this scale a node shows its title alone. Two lines would no longer fit in it.
 MARGIN = 24   # Free pixels around a fitted graph.
 W, H = 218, 54
+ROWS, ROW = 58, 16   # Where a node's output lines start below its two text lines, and how tall one is.
 DX, DY = 290, 96
 MIME = "application/x-gruve-function"
 COLORS = {"source": MINT, "node": SKY, "paste": GOLD}
@@ -74,7 +75,11 @@ class Block(QGraphicsItem):
         self.ports = self.declared.named if self.declared else ()
         self.problem = self.declared.problem if self.declared else ""
         self.terminal = bool(self.declared and self.declared.terminal)
-        self.height = max(H, 22 + 16 * max(len(box.wires), len(self.ports)), 34 + 16 * len(self.ports))
+        # One line per output, readable without hovering: "str", or "story: str" for a field of the returned class.
+        self.rows = () if self.problem or not self.declared else self.declared.labels() or ("None · ends here",)
+        if box.kind == "source":
+            self.rows = ("Transcript",)
+        self.height = max(H, 22 + 16 * len(box.wires), ROWS + ROW * len(self.rows) - 2 if self.rows else 0)
         self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemSendsGeometryChanges)
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.OpenHandCursor)
@@ -88,8 +93,8 @@ class Block(QGraphicsItem):
             help_text = f"{self.problem}\n{help_text}"
         elif self.terminal:
             help_text += "\nReturns None: nothing leaves this node"
-        elif self.ports:
-            help_text += "\nOutputs: " + ", ".join(self.ports)
+        elif self.rows and box.kind == "node":
+            help_text += "\nOutputs: " + ", ".join(self.rows)
         self.hint = help_text
         self.setToolTip(self.hint)
 
@@ -103,8 +108,10 @@ class Block(QGraphicsItem):
     def output(self, port=""):
         """Where a wire leaves: the dot of a named output, or the middle for a plain one."""
         if port in self.ports:
-            return QPointF(W, 38 + 16 * self.ports.index(port))
-        return QPointF(W, self.height / 2)
+            return QPointF(W, ROWS + ROW * self.ports.index(port))
+        if self.rows and not self.ports:
+            return QPointF(W, ROWS)
+        return QPointF(W, self.height / 2 if not self.ports else 18)
 
     def output_at(self, point):
         """The output under a point of this block: its name, "" for the plain one, or None."""
@@ -174,15 +181,24 @@ class Block(QGraphicsItem):
             for i, name in enumerate(self.declared.inputs[:len(self.box.wires)]):
                 spot = self.input(i)
                 ink(p, QRectF(spot.x() + 8, spot.y() - 8, 90, 16), name, 10, MUTED)
-        if self.terminal or self.problem:
-            return  # Nothing leaves a node that returns None, and nothing is known about a broken one.
+        if self.problem:
+            return  # Nothing is known about a broken node.
+        if not brief:
+            for index, row in enumerate(self.rows):
+                name, _, kind = row.partition(": ") if self.ports else ("", "", row)
+                line = QRectF(13, ROWS + ROW * index - 8, W - 26, 16)
+                # The type is muted and the name is not, so "story: str" reads as a name with its type.
+                ink(p, line, kind if not name else f"{name}: {kind}", 10, MUTED if self.terminal else INK, 500, align=Qt.AlignRight)
+        if self.terminal:
+            return  # Nothing leaves a node that returns None.
         for port in self.ports or ("",):
             spot = self.output(port)
-            if port and not brief:
-                ink(p, QRectF(W - 128, spot.y() - 8, 118, 16), port, 10, INK, 500, align=Qt.AlignRight)
             p.setBrush(QColor(self.shade))
             p.setPen(pen(SURFACE, 2))
             p.drawEllipse(spot, 5 if not port else 4.5, 5 if not port else 4.5)
+        if self.ports and any(w.name == self.box.name and not w.port for b in self.view.diagram.boxes for w in b.wires):
+            # A wire without a name carries the whole returned object. It leaves from the title line.
+            p.drawEllipse(self.output(""), 4, 4)
 
 
 class Cable(QGraphicsPathItem):

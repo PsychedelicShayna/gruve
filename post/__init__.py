@@ -18,7 +18,7 @@ What is here, by what you want to do:
   Read what came back          Reply, Usage
   Choose settings              Effort, Thinking, Tier, Speed (checked before the request: Unsupported)
   Ask a yes-or-no question     judges.ask, ask_all, pick_one, pick_several, rank
-  Receive and return           Transcript, Outputs (several named outputs)
+  Receive and return           str, Transcript, or any type you annotate. A class with fields has one output per field
   Wire nodes into a graph      source, node, paste, graph, run
   Run things side by side      race, fastest, defer
   Read a prompt file           prompt
@@ -35,10 +35,10 @@ from .endpoints import (Anonymous, CompletionsEndpoint, DecisionEndpoint, Effort
 from .judges import Pick
 from .prompts import prompt
 from .runtime import run
-from .transcript import NodeError, Outputs, Transcript
+from .transcript import NodeError, Transcript
 
 __all__ = [
-    "Transcript", "Outputs", "NodeError",
+    "Transcript", "NodeError",
     "Conversation", "Turn", "Role",
     "endpoints", "Endpoint", "Protocol", "MessagesEndpoint", "ResponsesEndpoint", "CompletionsEndpoint",
     "DecisionEndpoint", "SignIn", "Key", "TokenCommand", "Anonymous",

@@ -9,7 +9,7 @@ A post-processor is a folder. GRUVE runs it on the words of each dictation.
 Everything comes from one import:
 
 ```python
-from gruve.post import (Transcript, Outputs, Conversation, Turn, Role, Request, Reply, endpoints, judges,
+from gruve.post import (Conversation, Turn, Role, Request, Reply, endpoints, judges, Transcript,
                         Effort, Thinking, Tier, Speed, prompt, race, fastest, defer)
 ```
 
@@ -19,30 +19,52 @@ endpoint, you append the reply and you save the file. Each example below shows e
 ## A node
 
 ```python
+def process(said: str) -> str:
+    return said.strip()
+```
+
+- The parameter is what arrives on the wire. From the source that is what you dictated.
+- What you return is what leaves the node. **Return any type you like, and write it after `->`.** The next node receives exactly that value.
+- **The return type is required.** Studio reads it and draws it on the node as its output. Without it the node shows an error that says what to write.
+- Write `async def process` when the node waits for a model.
+
+| You write | The node has |
+| --- | --- |
+| `-> str` | one output that carries text |
+| `-> bool`, `-> float`, `-> dict`, `-> Mine` | one output that carries that value. The next node gets the value itself |
+| `-> str \| None` | one output. Return `None` to send nothing on |
+| `-> None` | no output. The node reads, writes a file or calls something, and the branch ends there |
+| `-> Route`, a class in the same file with fields | one output for each field, named as the field. A field that is `None` sends nothing |
+| `-> Iterator[str]` | one output that sends once for every `yield` |
+| `def process(title: str, body: str) -> str` | two inputs, named as the parameters. Connect one wire to each, in that order |
+
+Before anything runs, GRUVE compares each wire with the parameter at its end. A node that returns `bool` cannot feed a node that takes `said: str`, and the error names both. A parameter without a type takes anything.
+
+```text
+loud: count sends int, but shout.py takes said: str. Change one of the two types, or put a node between them.
+```
+
+`paste` takes text. Return `None` to send nothing down a wire. Empty text is not `None`: `""` flows on.
+
+A node may always return what it received. That is how it looks at the words, does something
+else (writes a file, updates a counter) and lets the words flow on.
+
+### The transcript with its extras
+
+Write `said: Transcript` when you want more than the words.
+
+```python
 from gruve.post import Transcript
 
 
 def process(said: Transcript) -> Transcript:
-    return said.with_text((said.text or "").strip())
+    return said.with_text((said.text or "").strip()).with_data(words=len((said.text or "").split()))
 ```
 
-- `said.text` is the words. `said.data` is a dictionary of extra fields.
+- `said.text` is the words. `said.data` is a dictionary of extra fields that travels with them. Studio shows it when you test.
 - A `Transcript` never changes. `said.with_text("new")` and `said.with_data(words=3)` return a new one.
-- Write `async def process` when the node waits for a model.
-- **The return type is required.** Studio reads it to draw the node's outputs. Without it the node shows an error that says what to write.
-
-| You write | The node has |
-| --- | --- |
-| `-> Transcript` | one output |
-| `-> Transcript \| None` | one output. Return `None` to send nothing on |
-| `-> None` | no output. It reads, writes a file or calls something, and ends there |
-| `-> Out`, a class you derive from `Outputs` | one output for each field of the class |
-| `def process(title: Transcript, body: Transcript) -> Transcript` | two inputs, named as the parameters |
-
-Return `None` to send nothing down a wire. Empty text is not `None`: `said.with_text("")` flows on.
-
-A node may always return what it received. That is how it looks at the words, does something
-else (writes a file, updates a counter) and lets the words flow on.
+- `said.inputs` is what the node before received, and `said.history()` goes all the way back.
+- The two kinds mix. A `Transcript` on a wire arrives in a `said: str` node as its words. Text arrives in a `said: Transcript` node as a new `Transcript`.
 
 ## Where a request goes
 
@@ -210,14 +232,14 @@ The system prompt comes from a file. The words are one user turn. The reply beco
 
 <!-- file: cleaner/clean.py -->
 ```python
-from gruve.post import Conversation, Effort, Transcript, endpoints, prompt
+from gruve.post import Conversation, Effort, endpoints, prompt
 
 
-async def process(said: Transcript) -> Transcript:
+async def process(said: str) -> str:
     chat = Conversation(system=prompt("system-prompt.md"))
-    chat.append_user(said.text or "")
+    chat.append_user(said)
     reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW)
-    return said.with_text(reply.text)
+    return reply.text
 ```
 
 `prompt("system-prompt.md")` reads the file beside this node. It is only a file read.
@@ -248,16 +270,16 @@ So memory is: load the turns, append the new words, send, append the reply, save
 
 <!-- file: memory/clean.py -->
 ```python
-from gruve.post import Conversation, Transcript, endpoints, prompt
+from gruve.post import Conversation, endpoints, prompt
 
 
-async def process(said: Transcript) -> Transcript:
+async def process(said: str) -> str:
     chat = Conversation.load("memory.json", system=prompt("system-prompt.md"))
-    chat.append_user(said.text or "")
+    chat.append_user(said)
     reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5", cache=True)
     chat.append_assistant(reply.text)
     chat.save("memory.json")
-    return said.with_text(reply.text)
+    return reply.text
 ```
 
 - `Conversation.load` returns an empty conversation when the file does not exist yet.
@@ -273,23 +295,23 @@ import json
 import time
 from pathlib import Path
 
-from gruve.post import Conversation, Transcript, endpoints, prompt
+from gruve.post import Conversation, endpoints, prompt
 
 STATE = Path("state.json")
 
 
-async def process(said: Transcript) -> Transcript:
+async def process(said: str) -> str:
     state = json.loads(STATE.read_text()) if STATE.exists() else {"turns": [], "saved": 0}
     if len(state["turns"]) > 40 or time.time() - state["saved"] > 3600:
         state["turns"] = []                     # too long, or an hour old: start again
     chat = Conversation.from_data(state["turns"], system=prompt("system-prompt.md"))
-    chat.append_user(said.text or "")
+    chat.append_user(said)
     reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5", cache=True)
     chat.append_assistant(reply.text)
     state["turns"] = chat.to_data()
     state["saved"] = time.time()
     STATE.write_text(json.dumps(state))
-    return said.with_text(reply.text)
+    return reply.text
 ```
 
 `chat.to_data()` is a list of `{"role": "user", "content": "..."}` dictionaries. `chat.save(path)` is `json.dumps(chat.to_data())` written to a file, and nothing more.
@@ -298,17 +320,17 @@ async def process(said: Transcript) -> Transcript:
 
 <!-- file: memory-in-run/clean.py -->
 ```python
-from gruve.post import Conversation, Transcript, endpoints, prompt
+from gruve.post import Conversation, endpoints, prompt
 
 
-async def process(said: Transcript) -> Transcript:
+async def process(said: str) -> str:
     chat = Conversation(system=prompt("system-prompt.md"))
-    chat.append_user(said.text or "")
+    chat.append_user(said)
     draft = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna")
     chat.append(draft.turn)
     chat.append_user("Read your answer again. Fix anything you changed that I did not say. Return only the text.")
     final = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna")
-    return said.with_text(final.text)
+    return final.text
 ```
 
 Nothing is written, so the next dictation starts empty.
@@ -319,11 +341,11 @@ The system prompt is an argument. Choose it with ordinary Python.
 
 <!-- file: by-condition/clean.py -->
 ```python
-from gruve.post import Conversation, Transcript, endpoints, prompt
+from gruve.post import Conversation, endpoints, prompt
 
 
-async def process(said: Transcript) -> Transcript:
-    words = said.text or ""
+async def process(said: str) -> str:
+    words = said
     if words.lower().startswith("terminal"):
         system = prompt("terminal.md")
         words = words[len("terminal"):].strip()
@@ -332,7 +354,7 @@ async def process(said: Transcript) -> Transcript:
     chat = Conversation(system=system)
     chat.append_user(words)
     reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna")
-    return said.with_text(reply.text)
+    return reply.text
 ```
 
 ### 4. The same turn to three endpoints. The fastest one pastes
@@ -365,12 +387,12 @@ async def process(said: Transcript) -> Transcript:
 
 <!-- file: fastest-or-original/clean.py -->
 ```python
-from gruve.post import Conversation, Transcript, endpoints, prompt, race
+from gruve.post import Conversation, endpoints, prompt, race
 
 
-async def process(said: Transcript) -> Transcript:
+async def process(said: str) -> str:
     chat = Conversation(system=prompt("system-prompt.md"))
-    chat.append_user(said.text or "")
+    chat.append_user(said)
     try:
         first = await race(
             endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna"),
@@ -379,7 +401,7 @@ async def process(said: Transcript) -> Transcript:
         )
     except (TimeoutError, ExceptionGroup):
         return said                               # nobody in time, or everybody failed: keep the words
-    return said.with_text(first.text)
+    return first.text
 ```
 
 **The same race as one step.** `fastest` takes senders and returns a function of the conversation. A sender is `send` with its settings already given:
@@ -447,21 +469,24 @@ async def process(said: Transcript) -> Transcript:
 
 You decide what the number means. `0.5` here is your threshold, not the library's.
 
-**The same decision as two wires.** The judge is its own node with two named outputs. Studio draws one dot for each.
+**The same decision as two wires.** The judge is its own node. It returns a class with two fields, and Studio draws one output for each.
 
 <!-- file: judge-wired/route.py -->
 ```python
-from gruve.post import Outputs, Transcript, endpoints, judges
+from dataclasses import dataclass
+
+from gruve.post import endpoints, judges
 
 
-class Route(Outputs):
-    roleplay: Transcript | None = None
-    other: Transcript | None = None
+@dataclass
+class Route:
+    roleplay: str | None = None
+    other: str | None = None
 
 
-async def process(said: Transcript) -> Route:
+async def process(said: str) -> Route:
     score = await judges.ask(endpoints.OPENROUTER_DECISIONS, "Is the speaker playing a character in a story?",
-                             said.text or "", model="typesafe/jev-1.16")
+                             said, model="typesafe/jev-1.16")
     if score > 0.5:
         return Route(roleplay=said)
     return Route(other=said)
@@ -483,7 +508,17 @@ if __name__ == "__main__":
     run(process)
 ```
 
-A field left as `None` sends nothing down that wire, so only one of `story.py` and `plain.py` runs.
+A field left as `None` sends nothing down that wire, so only one of `story.py` and `plain.py` runs. A wire without a name, `node("log.py", route)`, carries the whole `Route`.
+
+A node can also return the number itself and let the next node decide:
+
+```python
+async def process(said: str) -> float:
+    return await judges.ask(endpoints.OPENROUTER_DECISIONS, "Is the speaker playing a character in a story?",
+                            said, model="typesafe/jev-1.16")
+```
+
+The node after it is `def process(roleplay: float, said: str) -> str:`, with one wire from the judge and one from the source.
 
 In a graph file `node("story.py", route["roleplay"])` can also be written `node("story.py")(route["roleplay"])`. Both are the same wire.
 
@@ -595,7 +630,7 @@ if __name__ == "__main__":
 ```python
 from pathlib import Path
 
-from gruve.post import Conversation, Effort, Transcript, defer, endpoints, prompt
+from gruve.post import Conversation, Effort, defer, endpoints, prompt
 
 COUNT = Path("count.txt")
 
@@ -614,7 +649,7 @@ async def review() -> None:
     memory.save("memory.json")
 
 
-async def process(said: Transcript) -> None:
+async def process(said: str) -> None:
     count = int(COUNT.read_text()) + 1 if COUNT.exists() else 1
     COUNT.write_text(str(count))
     if count % 10 == 0:
@@ -650,7 +685,7 @@ XAI = CompletionsEndpoint("XAI", "https://api.x.ai/v1/chat/completions", TokenCo
 from gruve.post.stand_in import StandIn
 
 with StandIn("Clean text.") as provider:
-    result = await process(Transcript("teh text"))
+    result = await process("teh text")
 request = provider.requests[0]
 request.url, request.model, request.system, request.turns     # where it went and what was in it
 ```

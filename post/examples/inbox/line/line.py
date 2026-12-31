@@ -1,7 +1,5 @@
-"""Mark each line with the pile it came from. `ports` names the output it left the sorter on."""
-from gruve.post import Transcript
+"""Make one list line of a sentence."""
 
 
-def process(said: Transcript) -> Transcript:
-    mark = "Calendar" if "calendar" in said.ports else "Note"
-    return said.with_text(f"{mark} · {said.text or ''}")
+def process(said: str) -> str:
+    return "· " + said.strip()

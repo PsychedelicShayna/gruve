@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+import dataclasses
 import inspect
 from pathlib import Path
 
@@ -12,24 +13,26 @@ from PySide6.QtWidgets import (
 )
 
 from ... import post
-from ...post import calls as written, catalog, endpoints, judges
+from ...post import calls as written, catalog, endpoints, judges, signature
 from ...post.endpoints import Unsupported
 from .model_list import Lister, describe
 from .theme import Button, Choice, GOLD, MUTED, RED, STYLE, box, caption, font, glyph_icon, label, line, note
 
 # Keep the Python objects here. Go to definition opens the same installed implementation.
 ENTRIES = {
+    "process": (signature.read, "def process(said: str) -> str:\n    return said.strip()",
+                "A node. The parameter is what arrives. Return any type and write it after ->. Studio draws it as the output."),
     "Transcript": (post.Transcript, "def process(said: Transcript) -> Transcript:",
-                   "What a node receives and returns. Read .text, .data and .inputs. Return None to send nothing."),
+                   "The words with their extras. Read .text, .data and .inputs. Write said: str to get only the words."),
     "with_text": (post.Transcript.with_text, "said.with_text('hello')", "Keep the fields and change the text."),
     "with_data": (post.Transcript.with_data, "said.with_data(words=12)", "Attach named fields for later decisions."),
     "map": (post.Transcript.map, "said.map(str.strip)", "Run a function on present text."),
     "history": (post.Transcript.history, "tuple(said.history())", "Walk the earlier values, including both sides of a join."),
-    "Outputs": (post.Outputs, "class Out(Outputs):\n    roleplay: Transcript | None = None\n    other: Transcript | None = None",
-                "Several named outputs. Each field is one dot on the node. None sends nothing down that wire."),
+    "dataclass": (dataclasses.dataclass, "@dataclass\nclass Route:\n    roleplay: str | None = None\n    other: str | None = None",
+                  "Return a class with fields and the node has one output per field. None sends nothing down that wire."),
     "Conversation": (post.Conversation, 'chat = Conversation(system=prompt("system-prompt.md"))',
                      "The system prompt and the turns, in order. You add every turn yourself."),
-    "append_user": (post.Conversation.append_user, 'chat.append_user(said.text or "")', "Add what the person said as a user turn. Returns the conversation."),
+    "append_user": (post.Conversation.append_user, 'chat.append_user(said)', "Add what the person said as a user turn. Returns the conversation."),
     "append_assistant": (post.Conversation.append_assistant, "chat.append_assistant(reply.text)",
                          "Add the model's answer, so the next request has it."),
     "append_system": (post.Conversation.append_system, 'chat.append_system("From now on, answer in German.")',

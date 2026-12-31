@@ -141,7 +141,7 @@ class Inputs(QFrame):
     def rename_port(self):
         name, index = self.key
         old = self.item.wires[index]
-        text, ok = QInputDialog.getText(self, "Output port", "Name of one output of the node’s Outputs class   ·   Blank receives all",
+        text, ok = QInputDialog.getText(self, "Output port", "Name of one field of the class the node returns   ·   Blank receives the whole value",
                                         text=old.port)
         if ok:
             wires = list(self.item.wires)

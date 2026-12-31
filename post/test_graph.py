@@ -154,7 +154,7 @@ process = graph(joined)""")
         self.assertEqual([v.origin for v in result.values[0].history()], ["joined", "slow", "said"])
 
     async def test_simultaneous_and_queued_arrivals_behave_differently(self):
-        self.write("split.py", "def process(v) -> Transcript: return v.with_text('late'), v.with_text('early')")
+        self.write("split.py", "from collections.abc import Iterator\ndef process(v) -> Iterator[Transcript]:\n    yield v.with_text('late')\n    yield v.with_text('early')")
         self.write("pause.py", "import asyncio\nasync def process(v) -> Transcript:\n    if v.text=='late': await asyncio.sleep(.04)\n    return v")
         result = await self.run_graph("""split = node('split.py', said)
 parallel = node('pause.py', split)
@@ -162,62 +162,115 @@ queued = node('pause.py', split, when='serial')
 process = graph(parallel, queued)""")
         self.assertEqual([v.text for v in result.values], ["early", "late", "late", "early"])
 
-    async def test_named_outputs_are_declared_by_a_class_and_a_none_field_sends_nothing(self):
-        self.write("tag.py", """from gruve.post import Outputs, Transcript
-class Colours(Outputs):
+    async def test_a_class_with_fields_has_one_output_per_field_and_a_none_field_sends_nothing(self):
+        self.write("tag.py", """from collections.abc import Iterator
+from dataclasses import dataclass
+from gruve.post import Transcript
+@dataclass
+class Colours:
     green: Transcript | None = None
-    blue: list[Transcript] | None = None
+    blue: str | None = None
     red: Transcript | None = None
-def process(v: Transcript) -> Colours:
+def process(v: Transcript) -> Iterator[Colours]:
     v = v.with_data(count=7)
-    return Colours(green=v, blue=[v.with_text("one"), v.with_text("two")])""")
+    yield Colours(green=v, blue="one")
+    yield Colours(blue="two")""")
         self.write("never.py", "def process(v) -> Transcript: raise RuntimeError('red was None')")
+        self.write("words.py", "def process(word: str) -> str: return word + '!'")
+        self.write("whole.py", "def process(all) -> str: return type(all).__name__ + ':' + str(all.blue)")
         result = await self.run_graph("""tagged = node('tag.py', said)
 left = node('identity.py', tagged['green'])
-right = node('identity.py', tagged['blue'], when='serial')
+right = node('words.py', tagged['blue'], when='serial')
 hidden = node('never.py', tagged['red'])
-process = graph(left, right, hidden)""")
-        self.assertEqual([(v.origin, v.text) for v in result.values], [("left", "speech"), ("right", "one"), ("right", "two")])
-        self.assertEqual([v.data["count"] for v in result.values], [7, 7, 7])
-        emitted = [e["ports"] for e in result.events if e["name"] == "tagged" and e["state"] == "value"]
-        self.assertEqual(emitted, [("green",), ("blue",), ("blue",)])
+every = node('whole.py', tagged, when='serial')
+process = graph(left, right, hidden, every)""")
+        self.assertEqual([(v.origin, v.text) for v in result.values], [
+            ("left", "speech"), ("right", "one!"), ("right", "two!"), ("every", "Colours:one"), ("every", "Colours:two")])
+        self.assertEqual(result.values[0].data["count"], 7)
+        emitted = [(e["ports"], e["data"]) for e in result.events if e["name"] == "tagged" and e["state"] == "value"]
+        self.assertEqual(emitted, [(("green", "blue"), {"green": {"text": "speech", "data": {"count": 7}}, "blue": "one", "red": None}),
+                                   (("blue",), {"green": None, "blue": "two", "red": None})])
 
     async def test_a_wire_to_an_output_that_is_not_declared_says_which_exist(self):
-        self.write("tag.py", """from gruve.post import Outputs, Transcript
-class Colours(Outputs):
-    green: Transcript | None = None
-def process(v: Transcript) -> Colours:
+        self.write("tag.py", """from dataclasses import dataclass
+@dataclass
+class Colours:
+    green: str | None = None
+def process(v: str) -> Colours:
     return Colours(green=v)""")
+        self.write("end.py", "def process(v: str) -> None:\n    pass")
         for body, message in (
                 ("tagged = node('tag.py', said)\nleft = node('identity.py', tagged['red'])",
                  'left takes tagged["red"], but tag.py has no output named "red". Its outputs are green.'),
                 ("plain = node('identity.py', said)\nleft = node('identity.py', plain['red'])",
                  'left takes plain["red"], but identity.py has no output named "red". It has one plain output. '
-                 "Remove the name from the wire.")):
+                 "Remove the name from the wire."),
+                ("end = node('end.py', said)\nleft = node('identity.py', end)",
+                 "left takes end, but end.py returns None, so nothing leaves it. Remove that wire, or change what "
+                 "end.py returns.")):
             with self.assertRaises(Exception) as error:
                 await self.run_graph(body + "\nprocess = graph()")
             self.assertEqual(str(error.exception), message)
 
+    async def test_any_annotated_type_is_a_wire_and_the_next_node_receives_that_value(self):
+        self.write("count.py", "def process(said: str) -> int: return len(said)")
+        self.write("big.py", "def process(count: int) -> bool: return count > 3")
+        self.write("half.py", "def process(count: float) -> float: return count / 2")
+        self.write("say.py", "def process(big: bool, half: float, said: Transcript) -> str:\n"
+                             "    return f'{said.text} is big={big}, half={half}'")
+        result = await self.run_graph("""count = node('count.py', said)
+big = node('big.py', count)
+half = node('half.py', count)
+say = node('say.py', big, half, said)
+deliver = paste(say)
+process = graph()""")
+        self.assertEqual(result.delivery, "speech is big=True, half=3.0")
+        seen = {e["name"]: (e["text"], e["data"]) for e in result.events if e["state"] == "value"}
+        self.assertEqual((seen["count"], seen["big"], seen["say"]), ((None, {"value": 6}), (None, {"value": True}),
+                                                                    ("speech is big=True, half=3.0", {})))
+
+    async def test_her_own_class_travels_as_it_is_and_each_receiver_gets_its_own_copy(self):
+        self.write("make.py", "class Note:\n    def __init__(self, words): self.words = [words]\n"
+                              "def process(said: str) -> Note: return Note(said)")
+        self.write("add.py", "def process(note: 'Note') -> str:\n    note.words.append('x')\n    return ' '.join(note.words)")
+        result = await self.run_graph("note = node('make.py', said)\na = node('add.py', note)\nb = node('add.py', note)\n"
+                                      "process = graph(a, b)")
+        self.assertEqual([v.text for v in result.values], ["speech x", "speech x"])
+
+    async def test_a_wire_is_checked_against_the_parameter_before_anything_runs(self):
+        self.write("count.py", "import pathlib\ndef process(said: str) -> int:\n    pathlib.Path('ran').write_text('x')\n    return len(said)")
+        self.write("shout.py", "def process(said: str) -> str: return said.upper()")
+        self.write("many.py", "def process(all: list[str]) -> str: return '/'.join(all)")
+        self.write("wrong.py", "def process(all: str) -> str: return all")
+        cases = (
+            ("count = node('count.py', said)\nloud = node('shout.py', count)",
+             "loud: count sends int, but shout.py takes said: str. Change one of the two types, or put a node between them."),
+            ("count = node('count.py', said)\ndeliver = paste(count)",
+             "deliver pastes text, but count sends int. Return str from count.py, or put a node between them that makes text of it."),
+            ("loud = node('shout.py', said)\nboth = node('wrong.py', loud, said, when='all')",
+             'both runs when="all", so wrong.py receives every arrival at once. Write all: list[str], or all: Transcript '
+             "to read them from all.inputs."))
+        for body, message in cases:
+            with self.assertRaises(Exception) as error:
+                await self.run_graph(body + "\nprocess = graph()")
+            self.assertEqual(str(error.exception), message)
+            self.assertFalse((self.root / "ran").exists())
+        joined = await self.run_graph("loud = node('shout.py', said)\nboth = node('many.py', loud, said, when='all')\nprocess = graph(both)")
+        self.assertEqual(joined.values[0].text, "SPEECH/speech")
+
     async def test_what_a_node_returns_has_to_match_its_first_line(self):
         cases = {
             "def process(v): return v":
-                'bad.py: process has no return type. Write "-> Transcript" before the colon, or "-> None" when '
-                "nothing leaves this node.",
+                'bad.py: process has no return type. Write what it returns before the colon, such as "-> str", or '
+                '"-> None" when nothing leaves this node.',
             "def process(v) -> None: return v":
                 "bad.py: process is declared -> None but returned a value. Write -> Transcript to let it flow on.",
             "def process(v) -> Transcript: return v.text":
-                "process returned str. Return a Transcript, None, a list of Transcripts or an Outputs class. "
-                "To return text, write said.with_text(text).",
-            "def process(v) -> dict: return {}":
-                "bad.py: process returns dict, which the graph cannot draw. Return Transcript, None or a class of "
-                "your own that extends Outputs.",
-            "from gruve.post import Outputs, Transcript\nclass R(Outputs):\n    a: Transcript | None = None\n"
-            "def process(v) -> R: return v":
-                "bad.py: process is declared with named outputs (a). Return an instance of that class, with the "
-                "transcript in one of its fields.",
-            "from gruve.post import Outputs, Transcript\nclass R(Outputs):\n    a: Transcript | None = None\n"
-            "def process(v) -> Transcript: return R(a=v)":
-                "bad.py: process returned R but its return type does not say so. Write -> R.",
+                "bad.py: process is declared -> Transcript but returned str. Return that, or write -> str.",
+            "class Reply:\n    text = 'x'\ndef process(v) -> str: return Reply()":
+                "bad.py: process is declared -> str but returned Reply. Return its .text.",
+            "def process(v) -> bool: return 0.5":
+                "bad.py: process is declared -> bool but returned float. Return that, or write -> float.",
         }
         for source_text, message in cases.items():
             self.engine = Runtime(self.root, trace=True)
@@ -269,7 +322,7 @@ process = graph(both)""")
             await self.run_graph("both = node('join.py', said)\nprocess = graph(both)")
         self.assertEqual(str(error.exception), "both: join.py has 3 parameters (said, loud, hint) and 1 wire. "
                                                "Connect one wire for each parameter, in that order.")
-        self.write("twice.py", "def process(v) -> list[Transcript]: return [v, v]")
+        self.write("twice.py", "from collections.abc import Iterator\ndef process(v) -> Iterator[Transcript]:\n    yield v\n    yield v")
         with self.assertRaises(Exception) as error:
             await self.run_graph("two = node('twice.py', said)\nquiet = node('nothing.py', said)\n"
                                  "both = node('join.py', said, two, quiet)\nprocess = graph(both)")

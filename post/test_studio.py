@@ -189,7 +189,8 @@ class Documents(unittest.TestCase):
             self.assertEqual(result["values"], original["values"])
             self.assertEqual(result["delivery"], original["delivery"])
             if key == "inbox":
-                self.assertEqual([v["ports"] for v in result["values"]], [["calendar"], ["calendar"], ["note"]])
+                self.assertEqual([(v["origin"], v["text"][:9]) for v in result["values"]],
+                                 [("dates", "· Return "), ("dates", "· Bring a"), ("notes", "· The end")])
                 self.assertIsNone(result["delivery"])
             else:
                 self.assertEqual(result["delivery"], "# The lighthouse archive\n\nOpen questions\n"

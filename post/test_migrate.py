@@ -519,8 +519,8 @@ class Code(unittest.IsolatedAsyncioTestCase):
             "Codex/10-cleanup.py · left as it is: it is a program of its own, without a process function or a clean() call. "
             "It keeps running as a script",
             "Haiku/cleanup-haiku.py · becomes a node, with main.graph.py beside it to run it",
-            "Haiku/spare.py · left as it is: it routes with .to(...), which is gone. Declare the outputs as a class derived "
-            "from Outputs and return that",
+            "Haiku/spare.py · left as it is: it routes with .to(...), which is gone. Return a dataclass with one field for "
+            "each output",
             "Listed/10-cleanup.py · left as it is: its folder has a step list. Remove the list or convert it by hand",
             "Opus/clean.py · rewritten with endpoints and a Conversation"])
         self.assertIn("note: effort no longer follows the environment variable CLEANUP_EFFORT.", changes[2].describe())

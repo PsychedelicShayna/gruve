@@ -12,7 +12,7 @@ from .concurrent import deferred_work
 from .diagram import Graph
 from ..shape.filters.stages import ENTRY
 from . import signature
-from .transcript import NodeError, Outputs, Transcript, plain, values
+from .transcript import Carried, NodeError, Transcript, carry, named, own, payload, plain
 
 
 @dataclass(frozen=True)
@@ -90,8 +90,24 @@ class Runtime:
             return checked(self.root, path, exists=False)
         return inside(self.root, path)
 
-    async def invoke(self, file, value, name, stack=(), arguments=None):
-        """Call one node. `arguments` is one value per parameter, for a node with several."""
+    def hand(self, item, wanted=""):
+        """What a node receives for one arrival: the value, fitted to the type its parameter names.
+
+        A Transcript goes into a `str` parameter as its words. Text goes into a `Transcript`
+        parameter as a new Transcript. Anything else arrives as it was returned.
+        """
+        want, value = signature.members(wanted), payload(item)
+        if isinstance(value, Transcript):
+            return value.text or "" if "str" in want and "Transcript" not in want else value
+        if isinstance(value, str) and "Transcript" in want and "str" not in want:
+            return Transcript(value, origin=item.origin, inputs=item.inputs)
+        return own(value)
+
+    async def invoke(self, file, value, name, stack=(), arguments=None, joined=()):
+        """Call one node. `arguments` is one arrival per parameter, for a node with several.
+
+        `joined` is every arrival of a when="all" node, for a parameter written as a list.
+        """
         path = self.address(file)
         if path in stack or len(stack) >= 32:
             raise ValueError(f"Recursive post-processor at {path.name}.")
@@ -100,26 +116,54 @@ class Runtime:
             if path.name != ENTRY:
                 raise ValueError(f"{path.name} is a graph. A node can call another graph only as its folder’s {ENTRY}.")
             return await self._flow(function, value, name + "/", (*stack, path))
-        arguments = (value,) if arguments is None else arguments
-        if inspect.iscoroutinefunction(function):
-            result = await function(*arguments)
+        declared = self.signature(path)
+        takes = declared.takes if declared is not None else ()
+        if arguments is not None:
+            given = [None if item is None else self.hand(item, kind) for item, kind in zip(arguments, (*takes, *[""] * len(arguments)))]
+        elif joined and takes and signature.members(takes[0]) & signature.LISTS:
+            given = [[self.hand(item, signature.inner(takes[0])) for item in joined]]
         else:
-            result = await asyncio.to_thread(function, *arguments)
+            given = [self.hand(value, takes[0] if takes else "")]
+        if inspect.isasyncgenfunction(function):
+            result, several = [item async for item in function(*given)], True
+        elif inspect.iscoroutinefunction(function):
+            result, several = await function(*given), False
+        else:
+            def call():
+                made = function(*given)
+                return (list(made), True) if inspect.isgenerator(made) else (made, False)
+            result, several = await asyncio.to_thread(call)
             if inspect.isawaitable(result):
                 result = await result
-        declared = self.signature(path)
-        if declared is not None and not declared.problem:
-            # What a node returns has to be what its first line says, because that is what is drawn.
-            if declared.terminal and result is not None:
-                raise NodeError(f"{path.name}: process is declared -> None but returned a value. "
-                                "Write -> Transcript to let it flow on.")
-            if declared.named and result is not None and not isinstance(result, Outputs):
-                raise NodeError(f"{path.name}: process is declared with named outputs ({', '.join(declared.named)}). "
-                                "Return an instance of that class, with the transcript in one of its fields.")
-            if not declared.named and isinstance(result, Outputs):
-                raise NodeError(f"{path.name}: process returned {type(result).__name__} but its return type "
-                                f"does not say so. Write -> {type(result).__name__}.")
-        return values(result)
+        if declared is not None and not declared.problem and declared.several and not several:
+            # Declared as an Iterator, and it returned a list or another iterable instead of yielding.
+            if result is not None and not isinstance(result, (str, bytes, Transcript)) and hasattr(result, "__iter__"):
+                result, several = list(result), True
+        sent = []
+        for one in (result if several else (result,)):
+            self.verify(path, declared, one)
+            if one is not None:
+                sent.append(carry(one))
+        return tuple(sent)
+
+    CHECKED = {"str", "bool", "int", "float", "bytes", "dict", "list", "tuple", "set", "Transcript"}
+
+    def verify(self, path, declared, result):
+        """What a node returns has to be what its first line says, because that is what is drawn."""
+        if declared is None or declared.problem or result is None:
+            return
+        if declared.terminal:
+            raise NodeError(f"{path.name}: process is declared -> None but returned a value. "
+                            f"Write -> {type(result).__name__} to let it flow on.")
+        want = signature.members(declared.returns)
+        if not want or not want <= self.CHECKED:
+            return  # A class of her own, a Protocol, an alias. Only plain names are compared.
+        have = {kind.__name__ for kind in type(result).__mro__} | ({"float"} if type(result) is int else set())
+        if not have & want:
+            got = type(result).__name__
+            hint = "Return its .text." if "str" in want and isinstance(getattr(result, "text", None), str) else \
+                f"Return that, or write -> {got}."
+            raise NodeError(f"{path.name}: process is declared -> {declared.returns} but returned {got}. {hint}")
 
     async def evaluate(self, entry, value: Transcript, *, release=None) -> Outcome:
         async with deferred_work() as jobs:
@@ -145,6 +189,41 @@ class Runtime:
                     self.event(label, "value", item)
                 self.event(label, "done")
         return Outcome(result, self.delivery, tuple(self.events))
+
+    def check_types(self, box, boxes, declared):
+        """Compare what each wire sends with what the node at its end takes. Nothing has run yet."""
+        taken = declared.get(box.name)
+        if box.kind == "node" and (taken is None or taken.problem):
+            return
+        for index, wire in enumerate(box.wires):
+            sender = boxes[wire.name]
+            source = declared.get(wire.name)
+            if sender.kind in ("source", "paste"):
+                sent = "Transcript" if sender.kind == "source" else ""
+            elif source is None or source.problem:
+                continue
+            else:
+                sent = source.type_of(wire.port)
+            what = f'{wire.name}["{wire.port}"]' if wire.port else wire.name
+            if box.kind == "paste":
+                if not signature.fits(sent, "str | Transcript"):
+                    raise NodeError(f"{box.name} pastes text, but {what} sends {sent}. Return str from "
+                                    f"{sender.path or wire.name}, or put a node between them that makes text of it.")
+                continue
+            several = len(taken.inputs) > 1
+            parameter, wanted = (taken.inputs[index], taken.takes[index]) if several else (taken.inputs[0], taken.takes[0])
+            if box.when == "all" and not several:
+                if signature.members(wanted) & signature.LISTS:
+                    wanted = signature.inner(wanted)
+                elif wanted and "Transcript" not in signature.members(wanted) and not signature.members(wanted) & signature.ANYTHING:
+                    raise NodeError(f'{box.name} runs when="all", so {box.path} receives every arrival at once. Write '
+                                    f"{parameter}: list[{sent or 'str'}], or {parameter}: Transcript to read them from "
+                                    f"{parameter}.inputs.")
+                else:
+                    continue
+            if not signature.fits(sent, wanted):
+                raise NodeError(f"{box.name}: {what} sends {sent}, but {box.path} takes {parameter}: {wanted}. "
+                                "Change one of the two types, or put a node between them.")
 
     async def _flow(self, program, value, prefix, stack):
         diagram = program.diagram.validate(runnable=True)
@@ -176,11 +255,15 @@ class Runtime:
                            "It returns None, so nothing leaves it.")
                     raise NodeError(f'{box.name} takes {wire.name}["{wire.port}"], but {boxes[wire.name].path} has no '
                                     f'output named "{wire.port}". {has}')
+                if source is not None and source.terminal:
+                    raise NodeError(f"{box.name} takes {wire.name}, but {boxes[wire.name].path} returns None, so nothing "
+                                    f"leaves it. Remove that wire, or change what {boxes[wire.name].path} returns.")
             taken = declared.get(box.name)
             if taken is not None and len(taken.inputs) > 1 and len(taken.inputs) != len(box.wires):
                 raise NodeError(f"{box.name}: {box.path} has {len(taken.inputs)} parameters ({', '.join(taken.inputs)}) "
                                 f"and {len(box.wires)} wire{'s' * (len(box.wires) != 1)}. Connect one wire for each "
                                 "parameter, in that order.")
+            self.check_types(box, boxes, declared)
 
         def broadcast(key, item):
             if item is not end:
@@ -189,8 +272,16 @@ class Runtime:
                     outputs[key].append(item)
             for target in sorted(users[key]):
                 for index, wire in enumerate(boxes[target].wires):
-                    if wire.name == key and (item is end or not wire.port or wire.port in item.ports):
+                    if wire.name != key:
+                        continue
+                    if item is end or not wire.port:
                         inbox[target].put_nowait((index, item))
+                    elif isinstance(payload(item), Transcript):
+                        if wire.port in item.ports:
+                            inbox[target].put_nowait((index, item))
+                    elif (piece := named(item.value).get(wire.port)) is not None:
+                        # One field of what the node returned, with the same history.
+                        inbox[target].put_nowait((index, replace(carry(piece), ports=(), origin=item.origin, inputs=item.inputs)))
 
         def detach(box):
             # A loser can still serve a different branch or be a requested output.
@@ -223,7 +314,8 @@ class Runtime:
                     self.delivery = received.text
                     emitted = (received,)
                 else:
-                    emitted = await self.invoke(program.path.parent / box.path, received, name, stack, arguments)
+                    emitted = await self.invoke(program.path.parent / box.path, received, name, stack, arguments,
+                                                incoming if box.when == "all" and not arguments else ())
             except asyncio.CancelledError:
                 self.event(name, "withdrawn")
                 raise
@@ -314,5 +406,8 @@ def run(process):
             async with deferred_work():
                 return await awaitable
         result = asyncio.run(finish(result))
-    for item in values(result):
+    if inspect.isgenerator(result):
+        result = list(result)
+    for item in (result if isinstance(result, (list, tuple)) else () if result is None else (result,)):
+        item = carry(item)
         print(item.text if item.text is not None else json.dumps(plain(item.data), ensure_ascii=False))

@@ -20,7 +20,7 @@ deliver = paste(join)
 process = graph()
 """ + syntax.FOOTER
 FILES = {
-    "route.py": "class Routes(Outputs):\n    roleplay: Transcript | None = None\n    other: Transcript | None = None\n"
+    "route.py": "@dataclass\nclass Routes:\n    roleplay: str | None = None\n    other: Transcript | None = None\n"
                 "def process(said: Transcript) -> Routes: ...\n",
     "log.py": "def process(said: Transcript) -> None: ...\n",
     "broken.py": "def process(said): return said\n",
@@ -51,7 +51,19 @@ class DeclaredOutputs(unittest.TestCase):
         self.assertEqual(ends["log", "other"], route.mapToScene(route.output("other")))
         self.assertEqual(ends["join", "roleplay"], route.mapToScene(route.output("roleplay")))
         self.assertEqual(route.output_at(route.output("other")), "other")
-        self.assertIn("Outputs: roleplay, other", route.toolTip())
+        self.assertIn("Outputs: roleplay: str, other: Transcript", route.toolTip())
+
+    def test_every_output_is_written_on_the_node_with_its_type(self):
+        rows = {name: block.rows for name, block in self.canvas.blocks.items()}
+        self.assertEqual(rows, {"said": ("Transcript",), "route": ("roleplay: str", "other: Transcript"),
+                                "log": ("None · ends here",), "broken": (), "join": ("Transcript",), "deliver": ()})
+        # A node grows so that every line is inside it, and the dot of an output is on its line.
+        route = self.canvas.blocks["route"]
+        self.assertGreaterEqual(route.height, route.output("other").y() + 6)
+        self.assertEqual(route.output("other").y() - route.output("roleplay").y(), 16)
+        self.files["join.py"] = "def process(said: Transcript, hint: str | None) -> float: ...\n"
+        self.canvas.show_diagram(syntax.read(GRAPH).diagram)
+        self.assertEqual(self.canvas.blocks["join"].rows, ("float",))
 
     def test_a_node_that_returns_none_has_no_output_to_drag_from(self):
         log = self.canvas.blocks["log"]
