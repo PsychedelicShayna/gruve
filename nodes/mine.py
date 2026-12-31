@@ -15,9 +15,12 @@ from pathlib import Path
 import tempfile
 
 from . import code
-from .build import Flow, Node
+from .build import Flow, Lost, Node, lenient, loosely
 from .graph import Graph, check_name
 from .spec import NodeProblem, Spec, describe
+
+# What a file that is not a node right now can raise.
+FAULTS = (NodeProblem, OSError, ValueError, SyntaxError, NameError, TypeError, AttributeError, ImportError)
 
 _folder: Path | None = None
 _loaded: dict[Path, tuple] = {}
@@ -41,7 +44,13 @@ def folder() -> Path:
 def __getattr__(name):
     if name.startswith("_"):
         raise AttributeError(name)
-    return find(name)
+    if not lenient.get():
+        return find(name)
+    with loosely(False):  # Only the graph that is being opened. What is inside its nodes has to be right.
+        try:
+            return find(name)
+        except FAULTS as error:
+            return Lost(name, str(error), folder() / f"{name}.coco")
 
 
 def _stamp(*paths):
@@ -126,7 +135,7 @@ def everything() -> tuple[list[Spec], list[Broken]]:
     for name in names:
         try:
             good.append(find(name).spec)
-        except (NodeProblem, OSError, ValueError, SyntaxError, NameError, TypeError, AttributeError, ImportError) as error:
+        except FAULTS as error:
             path = next(path for path in (folder() / f"{name}.coco", folder() / f"{name}.py") if path.exists())
             bad.append(Broken(name, path, str(error)))
     return good, bad

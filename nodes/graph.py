@@ -302,7 +302,8 @@ class Graph:
             if was is None or now is None or was.inputs == now.inputs and was.fields == now.fields:
                 boxes.append(box)
                 continue
-            names = [port.name for port in was.inputs]
+            names = [now.inputs[n].name if was.lost and n < len(now.inputs) and port.name == f"input_{n + 1}" else port.name
+                     for n, port in enumerate(was.inputs)]  # A node that was gone and is back: then only the order is known.
             held = {**dict(zip(names, box.wires)), **box.dynamic}
             fields = {item.name for item in now.fields}
             inputs = [port.name for port in now.inputs]
@@ -421,6 +422,8 @@ def resolve(graph: Graph, specs) -> Typing:
         if spec is None:
             problems[box.name, ""] = f"There is no node named {box.type}."
             continue
+        if spec.lost:
+            problems[box.name, ""] = spec.lost
         bound, uncertain = {}, False
         sockets = graph.sockets(box.name, specs)
         for socket in sockets:

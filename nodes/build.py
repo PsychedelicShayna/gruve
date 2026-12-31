@@ -9,6 +9,7 @@ other place it is the plain function that it was made from, so `strip(" a ")` is
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from enum import Enum
@@ -17,11 +18,22 @@ import sys
 
 from . import types
 from .graph import BACK, INTO, Box, Graph, Link, Param, Result, passed, spec_of
-from .spec import INPUT, MISSING, NodeProblem, Spec, describe, unwired
+from .spec import INPUT, MISSING, Field, NodeProblem, Port, Spec, describe, humane, unwired
 
 building: ContextVar = ContextVar("building", default=None)
+lenient: ContextVar = ContextVar("lenient", default=False)
 REGISTRY: dict[str, Spec] = {}   # Every built-in kind of node.
 NODES: dict[str, "Node"] = {}    # The same, as they are called in the code.
+
+
+@contextmanager
+def loosely(on=True):
+    """Open a graph for the editor even when a node in it is gone or has changed. A run never does this."""
+    token = lenient.set(on)
+    try:
+        yield
+    finally:
+        lenient.reset(token)
 
 
 class Wire:
@@ -34,7 +46,7 @@ class Wire:
     def __getattr__(self, name):
         if name.startswith("__"):
             raise AttributeError(name)
-        if name not in self._outs:
+        if name not in self._outs and not lenient.get():  # The editor shows such a wire as a problem.
             has = f"It has {', '.join(self._outs)}." if self._outs else "Nothing leaves it."
             raise NodeProblem(f"{self._box} has no output named {name}. {has}")
         return Wire(self._box, name, self._outs)
@@ -51,6 +63,8 @@ class Builder:
 
     def add(self, spec, args, keep, fields):
         fixed = len(spec.inputs)
+        if lenient.get() and not spec.several:
+            args = args[:fixed]
         if len(args) > fixed and not spec.several:
             raise NodeProblem(f"{spec.id} takes {fixed} input{'s' * (fixed != 1)}, and {len(args)} are given.")
         named = {port.name: index for index, port in enumerate(spec.inputs)}
@@ -60,6 +74,8 @@ class Builder:
         for key, value in fields.items():
             if key in named:  # An input may be named as well: append_user(conversation, text=said)
                 wires[named[key]] = self.link(value)
+            elif spec.field(key) is None and lenient.get():
+                continue
             elif spec.field(key) is None:
                 known = [*named, *(item.name for item in spec.fields)]
                 raise NodeProblem(f"{spec.id} has no property named {key}. It has {', '.join(known) or 'none'}.")
@@ -74,6 +90,9 @@ class Builder:
         self.boxes.append(box)
         shape = Graph(params=(), boxes=(box,))
         inside = {socket.key for socket in shape.sockets(ident, self.specs)}
+        if lenient.get() and not set(keep) <= inside:
+            self.boxes[-1] = box = replace(box, keep=tuple(key for key in keep if key in inside))
+            shape, keep = Graph(params=(), boxes=(box,)), box.keep
         if wrong := [key for key in keep if key not in inside]:
             raise NodeProblem(f"{spec.id} has no input named {wrong[0]} to keep. It has {', '.join(sorted(inside)) or 'none'}.")
         outs = tuple(out.key for out in shape.outputs(ident, self.specs))
@@ -109,6 +128,41 @@ class Node:
 
     def __repr__(self):
         return f"<node {self.spec.id}: {self.spec.signature}>"
+
+
+class Lost(Node):
+    """A node of your own that is gone or broken. It has the sockets that the graph uses, and it never runs."""
+
+    def __init__(self, name, reason, path):
+        super().__init__(Spec(name, humane(name), "Mine", reason, outputs=(Port("result"),), noun=f"{name}_1", path=path, lost=reason))
+
+    def __call__(self, *args, keep=(), **fields):
+        builder = building.get()
+        if builder is None:
+            raise NodeProblem(self.spec.lost)
+        known = builder.specs.get(self.spec.id, self.spec)
+        inputs = tuple(Port(f"input_{n + 1}", optional=True) for n in range(max(len(args), len(known.inputs))))
+        new = tuple(Field(key, "Any", None, "json") for key in fields if known.field(key) is None)
+        wire = builder.add(replace(known, inputs=inputs, fields=known.fields + new), args, (), fields)
+        return LostWire(wire._box, wire._port, wire._outs, builder)
+
+
+class LostWire(Wire):
+    """Nobody knows what came out of a node that is gone, except by what was taken from it."""
+    __slots__ = ("_builder",)
+
+    def __init__(self, box, port, outs, builder):
+        super().__init__(box, port, outs)
+        self._builder = builder
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        kind = self._builder.boxes[int(self._box[1:])].type
+        spec = self._builder.specs[kind]
+        if name not in {port.name for port in spec.outputs}:
+            self._builder.specs[kind] = replace(spec, outputs=(*spec.outputs, Port(name)))
+        return LostWire(self._box, name, self._outs, self._builder)
 
 
 class Outputs(dict):

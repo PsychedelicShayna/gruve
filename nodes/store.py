@@ -11,7 +11,7 @@ from math import isfinite
 from pathlib import Path
 
 from . import code, mine
-from .build import REGISTRY
+from .build import REGISTRY, loosely
 from .graph import Graph, resolve
 from .spec import NodeProblem
 
@@ -45,6 +45,19 @@ def is_visual(folder) -> bool:
     return (Path(folder) / ENTRY).is_file()
 
 
+def users(presets, name) -> list[str]:
+    """The post-processors that have this node of yours in their graph."""
+    found = []
+    for path in sorted(Path(presets).glob(f"*/{ENTRY}")):
+        try:
+            first = next((row for row in path.read_text(encoding="utf-8").splitlines() if row.startswith(code.MINE)), "")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if name in first.removeprefix(code.MINE).split(", "):
+            found.append(path.parent.name)
+    return found
+
+
 def layout_path(path):
     return path.with_name(f".{path.stem}.layout.json")
 
@@ -57,7 +70,8 @@ def open_graph(path) -> Document:
     if code.stamp(python) != code.digest(text):  # Somebody edited the text. What it says now is what counts.
         from .compiler import compiled
         python = compiled(text, path.name, entry=path.name == ENTRY)
-    flow = code.load(python, path)
+    with loosely():  # A node that is gone is drawn as gone. The rest of the graph is still here.
+        flow = code.load(python, path)
     return Document(path, flow.graph, catalogue() | flow.specs, places(path), text)
 
 
@@ -81,6 +95,11 @@ def python(doc) -> str:
 
 def save(doc) -> Path:
     """Write the graph, what it compiles to, and the layout. The old files stay when anything is wrong."""
+    with loosely(any(doc.specs[box.type].lost for box in doc.graph.boxes if box.type in doc.specs)):
+        return _save(doc)
+
+
+def _save(doc):
     if doc.entry:
         text, made = source(doc), python(doc)
         again = code.load(made, doc.path)
