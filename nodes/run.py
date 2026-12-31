@@ -1,0 +1,264 @@
+"""Run a graph. Every node starts as soon as what it needs has arrived, so branches run side by side.
+
+None on a wire means that nothing is there. A node that needs that value does not run, and neither does
+what comes after it. An input written as `str | None` receives the None. That is the whole rule for a
+choice: `when` sends its value on or sends nothing.
+"""
+from __future__ import annotations
+
+import asyncio
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from enum import Enum
+import inspect
+from pathlib import Path
+from time import monotonic
+
+from . import types
+from .graph import BACK, INTO, Link, resolve
+from .spec import MISSING, NodeProblem, humane
+
+
+@dataclass
+class Paste:
+    text: str
+    method: str = ""  # The name of an input method. Empty is the one chosen for dictation.
+
+
+@dataclass
+class Host:
+    """What a run may touch outside the graph: its folder, the keyboard and the watching editor."""
+    folder: Path = field(default_factory=Path.cwd)
+    observe: object = None
+    pastes: list[Paste] = field(default_factory=list)
+    calls: int = 0
+    began: float = field(default_factory=monotonic)
+
+    def tell(self, name, state, **more):
+        if self.observe:
+            self.observe(dict(name=name, state=state, ms=round((monotonic() - self.began) * 1000), **more))
+
+
+host: ContextVar[Host] = ContextVar("host")
+
+
+def here() -> Host:
+    """The run that this node belongs to. Outside a run, the folder is where the program was started."""
+    found = host.get(None)
+    if found is None:
+        found = Host()
+        host.set(found)
+    return found
+
+
+class Upstream(Exception):
+    """A node before this one failed. That failure is reported, not this one."""
+
+
+def called(name, graph, specs):
+    """How a message names a box: its title, and its own name when it was given one."""
+    spec = specs[graph.names[name].type]
+    base = spec.noun
+    return spec.title if name == base or name.removeprefix(base + "_").isdigit() else f"{name} ({spec.title})"
+
+
+def problems(flow, path=()):
+    """Everything that keeps this graph from running, also inside its nodes, as (box, sentence)."""
+    typing = resolve(flow.graph, flow.specs)
+    for (box, _), sentence in typing.problems.items():
+        where = humane(box) if box in (INTO, BACK) else called(box, flow.graph, flow.specs) if box in flow.graph.names and \
+            flow.graph.names[box].type in flow.specs else box
+        yield " / ".join((*path, where)), sentence
+    for kind, spec in flow.specs.items():
+        if spec.flow is not None and len(path) < 32:
+            yield from problems(spec.flow, (*path, spec.title))
+
+
+async def execute(flow, given: dict, prefix="", depth=0) -> dict:
+    """Run a graph with these inputs and return its outputs by name."""
+    graph, specs, run = flow.graph, flow.specs, here()
+    if depth > 64:
+        raise NodeProblem(f"{flow.spec.title} contains itself.")
+    loop = asyncio.get_running_loop()
+    values = {}
+    for item in graph.params:
+        value = given.get(item.name, None if item.default is MISSING else item.default)
+        values[Link(INTO, item.name)] = value
+        if not types.holds(value, types.maybe(item.type)):
+            raise NodeProblem(f"{flow.spec.title}: {item.name} is {item.type}, and received {types.name_of(value)}.")
+    futures = {box.name: loop.create_future() for box in graph.boxes}
+    readers = {link.box for link, _, _ in graph.links()}
+
+    async def value(link):
+        if link.box == INTO:
+            return values[link]
+        try:
+            return (await asyncio.shield(futures[link.box]))[link.port]
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            raise Upstream from error
+
+    async def work(box):
+        name, spec = prefix + box.name, specs[box.type]
+        label = called(box.name, graph, specs)
+        sockets, outs = graph.sockets(box.name, specs), graph.outputs(box.name, specs)
+        began = monotonic()
+        try:
+            if spec.early:
+                arrived = {s.key: value(s.link) for s in sockets if s.link and not s.property}
+                arrived |= {s.key: await value(s.link) for s in sockets if s.link and s.property}
+            else:
+                linked = [s for s in sockets if s.link]
+                arrived = dict(zip([s.key for s in linked], await asyncio.gather(*(value(s.link) for s in linked))))
+            typing = resolved.takes
+            for socket in sockets:
+                if spec.early and not socket.property:
+                    continue
+                item = arrived.get(socket.key)
+                if item is None and not socket.optional and not types.optional(socket.type):
+                    run.tell(name, "skipped", reason=f"Nothing arrived at {socket.label}.")
+                    futures[box.name].set_result({out.key: None for out in outs})
+                    return
+                wanted = typing.get((box.name, socket.key), "Any")
+                if item is not None and not socket.property and not types.holds(item, wanted):
+                    raise NodeProblem(f"{socket.label} takes {wanted}, and received {types.name_of(item)}.")
+            run.calls += 1
+            if run.calls > 20000:
+                raise NodeProblem("This run has started more than 20,000 nodes. Check for a node that repeats itself.")
+            run.tell(name, "running")
+            made = await call(box, spec, sockets, arrived, name + "/", depth)
+            result = dict(made)
+            for out in outs:
+                if out.kept:  # Handed on after the node has done its work, whatever that was.
+                    result[out.key] = arrived.get(out.kept)
+            for out in outs:
+                run.tell(name, "value", port=out.key, value=result.get(out.key))
+            run.tell(name, "done", duration=round((monotonic() - began) * 1000))
+            futures[box.name].set_result({out.key: result.get(out.key) for out in outs})
+        except asyncio.CancelledError:
+            futures[box.name].cancel()
+            run.tell(name, "stopped")
+            raise
+        except Upstream as error:
+            futures[box.name].set_exception(error)
+            futures[box.name].exception()  # Read once here, so Python does not report it a second time.
+            run.tell(name, "stopped")
+            raise
+        except Exception as error:
+            if not isinstance(error, NodeProblem) or not getattr(error, "placed", False):
+                error = placed(error, label)
+            run.tell(name, "error", reason=str(error))
+            futures[box.name].set_exception(error)
+            futures[box.name].exception()
+            raise error from None
+
+    async def call(box, spec, sockets, arrived, prefix, depth):
+        fixed = [s for s in sockets if not s.property]
+        args = [arrived.get(s.key) for s in fixed]
+        while args and args[-1] is None and fixed[len(args) - 1].optional and fixed[len(args) - 1].link is None:
+            args.pop()  # A default in the function stands for an input that is not connected.
+        settings = {}
+        for item in spec.fields:
+            if item.name in box.dynamic:
+                settings[item.name] = choice(item, arrived.get(item.name))
+            elif item.name in box.values:
+                settings[item.name] = box.values[item.name]
+        if spec.flow is not None:
+            names = [port.name for port in spec.inputs]
+            return await execute(spec.flow, {**dict(zip(names, args)), **settings}, prefix, depth + 1)
+        if spec.early:
+            args = [arrived[s.key] for s in fixed if s.key in arrived]
+        if inspect.iscoroutinefunction(spec.run):
+            made = await spec.run(*args, **settings)
+        elif getattr(spec.run, "quick", False):
+            made = spec.run(*args, **settings)
+        else:
+            made = await asyncio.to_thread(spec.run, *args, **settings)
+        if not spec.outputs:
+            return {}
+        if len(spec.outputs) == 1:
+            made = {spec.outputs[0].name: made}
+        elif not isinstance(made, dict):
+            raise NodeProblem(f"It has {len(spec.outputs)} outputs, so it has to return a dictionary with a value for each.")
+        kinds = {out.key: out.type for out in graph.outputs(box.name, specs)}
+        for port in spec.outputs:
+            kind = resolved.carries.get(Link(box.name, port.name), kinds[port.name])
+            if made.get(port.name) is not None and not types.holds(made[port.name], kind):
+                raise NodeProblem(f"{port.name} was declared as {types.certain(kind)}, and is {types.name_of(made[port.name])}.")
+        return made
+
+    resolved = resolve(graph, specs)
+    tasks = {box.name: asyncio.ensure_future(work(box)) for box in graph.boxes}
+    ends = {tasks[name] for name in tasks if name not in readers} | {
+        tasks[item.link.box] for item in graph.results or () if item.link and item.link.box != INTO}
+    pending = set(ends)
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_EXCEPTION)
+            if failed := next((task.exception() for task in done if task.exception()), None):
+                while isinstance(failed, Upstream):
+                    failed = failed.__cause__
+                raise failed
+        return {item.name: await value(item.link) for item in graph.results or () if item.link}
+    finally:
+        # Whatever still runs lost a race. Nobody waits for it.
+        rest = [task for task in tasks.values() if not task.done()]
+        for task in rest:
+            task.cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+
+def choice(item, value):
+    """The name of a choice may arrive as text. Say what the choices are when it is none of them."""
+    if value is None or item.kind != "choice" or not isinstance(value, str) or isinstance(value, Enum):
+        return value
+    options = [option for option in item.choices if option is not None]
+    for option in options:
+        names = (option.name, option.value) if isinstance(option, Enum) else (option,)
+        if value.casefold().replace("+", "-") in {str(name).casefold() for name in names}:
+            return option
+    raise NodeProblem(f"{item.name} cannot be {value!r}. Choose " + ", ".join(
+        str(option.value if isinstance(option, Enum) else option) for option in options) + ".")
+
+
+def placed(error, label):
+    """The same failure with the name of its node in front. Only written messages are shown in full."""
+    from ..post.endpoints import PostError
+    if isinstance(error, (NodeProblem, PostError)):
+        text = str(error)
+    elif isinstance(error, FileNotFoundError):
+        text = f"There is no file {error.filename}."
+    elif isinstance(error, OSError):
+        text = f"{error.strerror or type(error).__name__}: {error.filename or ''}".strip(": ")
+    else:
+        text = type(error).__name__ + (f": {error}" if isinstance(error, (ValueError, TypeError, ZeroDivisionError)) and len(str(error)) < 200 else "")
+    made = NodeProblem(f"{label}: {text}")
+    made.placed = True
+    made.__cause__ = error
+    return made
+
+
+async def start(flow, given: dict) -> dict:
+    """Check the whole graph, then run it. Nothing runs when something is not connected."""
+    if found := next(problems(flow), None):
+        raise NodeProblem(f"{found[0]}: {found[1]}")
+    return await execute(flow, given)
+
+
+def terminal(flow):
+    """echo "some words" | python main.graph.py: print what would be pasted, and what the graph returns."""
+    import json
+    import sys
+    text = sys.stdin.read()
+    run = Host()
+    host.set(run)
+    first = next((item.name for item in flow.graph.params), None)
+    try:
+        made = asyncio.run(start(flow, {first: text} if first else {}))
+    except NodeProblem as error:
+        raise SystemExit(str(error)) from None
+    for item in run.pastes:
+        print(item.text)
+    for name, value in made.items():
+        print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str))
