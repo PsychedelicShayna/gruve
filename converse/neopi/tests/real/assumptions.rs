@@ -144,6 +144,7 @@ async fn operator_offers_native_tasks_and_the_voice_tools_across_sessions() {
             "voice_threads",
             "gruve",
             "gruve_profile",
+            "gruve_conversations",
             "t3_code",
         ] {
             assert!(advertised.contains(name), "missing {name}: {advertised:?}");

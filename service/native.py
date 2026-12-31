@@ -305,6 +305,32 @@ def profile(data, home, runtime, state):
     raise ValueError("Unknown post-processor action.")
 
 
+def conversations(data):
+    """List, open, begin or rename a voice conversation for an assistant."""
+    action = data["action"].removeprefix("conversation_")
+    if action == "list":
+        rows = voice({"conversations": True})["conversations"]
+        # An assistant needs the IDs to read out, not the paths or the terminal commands.
+        return {"conversations": [
+            {key: row.get(key) for key in ("id", "title", "open", "began", "last_used")}
+            | {who: (row.get(who) or {}).get("id") for who in ("number_one", "epsilon")}
+            for row in rows]}
+    if action in ("open", "rename") and not data.get("which"):
+        raise ValueError("Say which conversation: its number, or words from its title.")
+    if action == "open":
+        request = dict(action="open", which=str(data["which"]))
+    elif action == "rename":
+        request = dict(action="rename", which=str(data["which"]), title=str(data.get("title") or ""))
+    elif action in ("new", "stay"):
+        request = dict(action=action)
+    else:
+        raise ValueError("Unknown conversation action.")
+    if action in ("open", "new"):
+        # The assistant that asks is inside the conversation that is left. Its turn ends first.
+        request["after_turn"] = True
+    return voice({"conversation": request})["result"]
+
+
 def dispatch(data, home, runtime, state):
     if not isinstance(data, dict) or not isinstance(data.get("action"), str):
         raise ValueError("Supply a control action.")
@@ -330,6 +356,8 @@ def dispatch(data, home, runtime, state):
         return record
     if action in ("debug_start", "debug_stop", "debug_clear"):
         return live(action)
+    if action.startswith("conversation_"):
+        return conversations(data)
     if action == "profile_use":
         if not data.get("name"):
             raise ValueError("Say which post-processor to use, or none.")
