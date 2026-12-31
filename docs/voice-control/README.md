@@ -41,10 +41,10 @@ Do this while nothing records and no call is open. The Python code and `gruve-co
 2. **Build the voice service** from the same revision. An older build does not have the tools, because they are compiled in.
 
    ```sh
-   systemd-run --user --scope -p CPUQuota=400% nice cargo build --release -p gruve-converse
+   systemd-run --user --scope -p CPUQuota=400% nice cargo build --release --locked --manifest-path service/converse/Cargo.toml
    ```
 
-   Cargo downloads crates that are not in `~/.cargo` yet, `reqwest` among them.
+   The program is then in `service/converse/target/release/`. An older `target/release/gruve-converse` at the top of the checkout lacks some of these tools. Cargo downloads crates that are not in `~/.cargo` yet, `reqwest` among them.
 
 3. **Install the Python code** as a new release under `~/.local/lib/gruve/`, in the way the present one was made, and point `current` at it. Keep the present release for undoing. `~/.local/bin/gruve` follows `current`, so `gruve control` is new from the next call. The recorder keeps its old code until it restarts: `systemctl --user restart gruve.service`.
 4. **Convert the library** if that has not been done. Look at the plan first.
