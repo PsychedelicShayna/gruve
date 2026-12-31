@@ -125,7 +125,7 @@ class ApplyTests(LauncherCase):
         self.recorder.record()
         page = self.chooser("cleanup-haiku")
         self.assertEqual(page.decision.effect.text(), "This recording can still switch.")
-        self.assertTrue(page.use.text().startswith("Apply now"))
+        self.assertTrue(page.use.text().startswith("Use now"))
         self.assertFalse(page.decision.next_only.isHidden())
         self.assertEqual(self.home.preset(), "cleanup-luna")
         QTest.keyClick(page.search, ENTER)
@@ -151,7 +151,7 @@ class ApplyTests(LauncherCase):
         self.assertTrue(page.strip.now.accessibleName().startswith("Recording now: cleanup-luna"))
         self.assertTrue(page.strip.next.accessibleName().startswith("Next recording: cleanup-haiku"))
         # The next recording is settled. This one can still follow it.
-        self.assertTrue(page.use.text().startswith("Apply now"))
+        self.assertTrue(page.use.text().startswith("Use now"))
         self.assertTrue(page.decision.next_only.isHidden())
 
     def test_shift_enter_means_the_same_from_the_focused_apply_button(self):
@@ -174,7 +174,7 @@ class ApplyTests(LauncherCase):
         self.recorder.record(begun=1)
         page = self.chooser("cleanup-haiku")
         self.assertEqual(page.decision.effect.text(), "This recording keeps cleanup-luna. Step 1 has already started.")
-        self.assertTrue(page.use.text().startswith("Apply to next recording"))
+        self.assertTrue(page.use.text().startswith("Use from next recording"))
         self.assertTrue(page.decision.next_only.isHidden())
         QTest.keyClick(page.search, ENTER)
         self.assertEqual(self.recorder.take.plan.preset, "cleanup-luna")
@@ -483,7 +483,7 @@ class TimelineOwnerTests(LauncherCase):
         page.apply_named(name)
         sheet = self.shell.current
         self.assertIsInstance(sheet, ApplyPage)
-        self.assertEqual(sheet.title, "Apply post-processor")
+        self.assertEqual(sheet.title, "Use for dictation")
         self.assertIn("paste", sheet.steps.text())
         self.assertNotIn(name, sheet.steps.text())
         sheet.decision.next_only.click()
@@ -617,7 +617,7 @@ class StudioTests(LauncherCase):
         page = self.open(StudioHome)
         rows = [page.picker.item(i).data(Qt.UserRole) for i in range(page.picker.count())]
         order = [row if isinstance(row, str) else row.name for row in rows]
-        self.assertLess(order.index("Pipelines"), order.index("cleanup-haiku"))
+        self.assertLess(order.index("Post-processors"), order.index("cleanup-haiku"))
         self.assertLess(order.index("Shared scripts"), order.index("disguised.py"))
         self.assertGreater(order.index("broken"), order.index("Needs attention"))
         self.assertGreater(order.index("shared.py"), order.index("Needs attention"))

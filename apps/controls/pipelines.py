@@ -20,7 +20,7 @@ class Pipelines(Owner):
     title = "Post-processor"
     width_hint = 660
     height_hint = 768
-    hint = "↑ ↓  Choose     ↵  Apply     ⇧↵  Start with next recording     Ctrl O  Edit"
+    hint = "↑ ↓  Choose     ↵  Use for dictation     ⇧↵  Start with next recording     Ctrl O  Edit"
 
     def __init__(self, shell, name=None):
         super().__init__(shell)
@@ -33,7 +33,7 @@ class Pipelines(Owner):
         self.body.addWidget(self.strip)
         self.initial = self.search = Search("Find a post-processor")
         self.process = Switch("Process my words")
-        self.process.setAccessibleDescription("Off delivers your words as recognized. Apply confirms the change.")
+        self.process.setAccessibleDescription("Off delivers your words as recognized. Use for dictation confirms the change.")
         words = label("Process my words", 14)
         words.setBuddy(self.process)
         self.body.addLayout(line((self.search, 1), words, self.process, gap=10))
@@ -63,7 +63,7 @@ class Pipelines(Owner):
         self.picker.setContextMenuPolicy(Qt.CustomContextMenu)
         self.picker.customContextMenuRequested.connect(self.context_menu)
         self.fill_methods()
-        for key, callback in (("Ctrl+O", self.editor), ("Ctrl+N", self.new)):
+        for key, callback in (("Ctrl+O", self.editor), ("Ctrl+Shift+N", self.new), ("Ctrl+N", self.new)):
             QShortcut(QKeySequence(key), self, activated=callback, context=Qt.WidgetWithChildrenShortcut)
         self.search.textChanged.connect(self.filter)
         self.search.moved.connect(self.picker.step)
@@ -280,7 +280,7 @@ class Pipelines(Owner):
         def done(created):
             self.session.saved.emit()
             self.shell.open(Studio, created)
-            self.shell.notify("Independent copy created. Apply when ready.")
+            self.shell.notify("Independent copy created. Use it for dictation when ready.")
 
         self.run(lambda: studio.duplicate_processor(self.home, owner, name.strip()), done,
                  change="Duplicate post-processor", finish_on_close=True, button=self.duplicate)

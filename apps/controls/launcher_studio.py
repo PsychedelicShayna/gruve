@@ -16,7 +16,7 @@ from ...shape.filters import gallery
 
 def uses(row):
     names = row["used_by"]
-    return f"Used by {names[0]}" if len(names) == 1 else f"Used by {len(names)} pipelines" if names else ""
+    return f"Used by {names[0]}" if len(names) == 1 else f"Used by {len(names)} post-processors" if names else ""
 
 
 def proposed(name):
@@ -29,7 +29,7 @@ class StudioHome(Owner):
     title = "Studio"
     width_hint = 1180  # The timeline's size, so opening a pipeline doesn't move the window.
     height_hint = 850
-    hint = "↑ ↓  Choose     ↵  Open     ⇧↵  Apply     Ctrl N  New pipeline     F2  Rename"
+    hint = "↑ ↓  Choose     ↵  Open     ⇧↵  Use for dictation     Ctrl ⇧ N  New     F2  Rename"
 
     def __init__(self, shell, name=None, *, python=False):
         super().__init__(shell)
@@ -39,10 +39,10 @@ class StudioHome(Owner):
         self.body.setAlignment(Qt.AlignmentFlag(0))
         self.strip = NowNext()
         self.body.addWidget(self.strip)
-        self.initial = self.search = Search("Find a pipeline, script or prompt")
-        self.create = Button("+  New pipeline", self.new)
+        self.initial = self.search = Search("Find a post-processor, script or prompt")
+        self.create = Button("+  Post-processor", self.new, name="New post-processor")
         self.body.addLayout(line((self.search, 1), self.create))
-        self.picker = Picker("Pipelines and scripts")
+        self.picker = Picker("Post-processors and scripts")
         self.picker.setMinimumHeight(150)
         self.body.addWidget(self.picker, 1)
         card = panel(self.body, margin=(16, 11, 16, 12), gap=6)
@@ -55,7 +55,7 @@ class StudioHome(Owner):
         card.addLayout(line((self.name, 1), self.place))
         card.addWidget(self.about)
         self.open_button = Button("Open   ↵", self.open_entry, "primary", name="Open")
-        self.apply_button = Button("Apply   ⇧↵", self.apply_entry, name="Apply")
+        self.apply_button = Button("Use for dictation   ⇧↵", self.apply_entry, name="Use for dictation")
         self.more = Button("More   ▾", self.show_more, name="Duplicate, rename or remove")
         card.addLayout(line(self.open_button, self.apply_button, self.more, None))
         self.search.textChanged.connect(self.filter)
@@ -64,7 +64,7 @@ class StudioHome(Owner):
             source.chosen.connect(lambda second: self.apply_entry() if second else self.open_entry())
         self.picker.currentItemChanged.connect(lambda *_: self.describe())
         self.picker.itemDoubleClicked.connect(lambda _: self.open_entry())
-        for key, callback in (("Ctrl+N", self.new), ("F2", self.rename), ("Ctrl+Shift+D", self.duplicate)):
+        for key, callback in (("Ctrl+Shift+N", self.new), ("Ctrl+N", self.new), ("F2", self.rename), ("Ctrl+Shift+D", self.duplicate)):
             QShortcut(QKeySequence(key), self, activated=callback, context=Qt.WidgetWithChildrenShortcut)
         # Delete edits the search text unless the list itself has the focus.
         QShortcut(QKeySequence("Delete"), self.picker, activated=self.trash, context=Qt.WidgetShortcut)
@@ -97,12 +97,12 @@ class StudioHome(Owner):
     def fill(self, selected=None):
         terms = self.search.text().casefold().split()
         method = self.home.input_method()
-        groups = {"Pipelines": [], "Shared scripts": [], ATTENTION: []}
+        groups = {"Post-processors": [], "Shared scripts": [], ATTENTION: []}
         for name, row in sorted(self.rows.items(), key=lambda pair: pair[0].casefold()):
             item = entry(row, method)
             item = replace(item, note=uses(row) or item.note)
             if all(word in item.terms for word in terms):
-                groups[ATTENTION if item.problem else "Pipelines" if item.folder else "Shared scripts"].append(item)
+                groups[ATTENTION if item.problem else "Post-processors" if item.folder else "Shared scripts"].append(item)
         self.picker.show_entries([part for title, items in groups.items() if items for part in (title, *items)], selected)
         self.mark()
         self.describe()
@@ -124,7 +124,7 @@ class StudioHome(Owner):
         if row is None:
             self.name.setText("Nothing matches" if self.rows else "Reading your library…")
             self.place.clear()
-            self.about.setText("Clear the search, or create a pipeline with Ctrl N." if self.rows else "")
+            self.about.setText("Clear the search, or create a post-processor with Ctrl+Shift+N." if self.rows else "")
             return
         item = self.picker.entry()
         self.name.setText(row["name"])
@@ -172,7 +172,7 @@ class StudioHome(Owner):
         self.run(task, finished, change="Library", **kwargs)
 
     def new(self):
-        if name := self.ask_name("New pipeline"):
+        if name := self.ask_name("New post-processor"):
             def created(doc):
                 self.load(doc["name"])
                 if self.shell.current is self:

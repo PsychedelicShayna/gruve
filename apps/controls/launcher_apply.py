@@ -68,7 +68,7 @@ class Apply(Button):
     """Shift+Enter means the next recording only, even while this button has the focus."""
 
     def __init__(self, apply):
-        super().__init__("Apply", apply, "primary")
+        super().__init__("Use for dictation", apply, "primary")
         self.apply = apply
 
     def keyPressEvent(self, event):
@@ -240,7 +240,7 @@ class Decision(QFrame):
         self.result.setVisible(bool(text))
 
     def refresh(self):
-        title, enabled, next_only = "Apply", False, False
+        title, enabled, next_only = "Use for dictation", False, False
         words, color = "", MUTED
         if self.problem:
             text, color = self.problem, RED
@@ -263,7 +263,7 @@ class Decision(QFrame):
                 enabled = self.ready
                 next_only = self.switches and not self.next_same
                 color = MINT if self.switches else GOLD if self.take and self.forecast else INK
-                title = "Apply now" if self.switches else "Apply to next recording" if self.take else "Apply"
+                title = "Use now" if self.switches else "Use from next recording" if self.take else "Use for dictation"
         self.effect.setText(text)
         self.effect.setStyleSheet(f"background:transparent; color:{color}")
         self.words.setText(words)
@@ -442,10 +442,10 @@ class Owner(Page):
 
 class ApplyPage(Page):
     """One pipeline, opened from its timeline when there is something to decide."""
-    title = "Apply post-processor"
+    title = "Use for dictation"
     width_hint = 660
     height_hint = 460
-    hint = "↵  Apply      ⇧↵  Start with next recording      Esc  Back without a change"
+    hint = "↵  Use for dictation      ⇧↵  Start with next recording      Esc  Back without a change"
 
     def __init__(self, shell, name, done=None):
         super().__init__(shell)
