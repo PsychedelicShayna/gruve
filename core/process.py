@@ -135,14 +135,25 @@ def argv(value):
     return value
 
 
-async def run(command, text, timeout=60, cwd=None, *, private=False):
+async def run(command, text, timeout=60, cwd=None, *, private=False, on_output=None):
+    """An optional private protocol can close stdout before finishing background work."""
+    if on_output is not None and not private:
+        raise ValueError("Early output requires private stderr.")
     refuse_in_test(*argv(command))
     import asyncio  # Not above: loading it takes about 20 ms, and every key press starts a command that needs none of it.
     proc = remember(await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL if private else asyncio.subprocess.PIPE,
         start_new_session=True, cwd=cwd))
     try:
-        out, err = await asyncio.wait_for(proc.communicate(text.encode()), timeout)
+        if on_output is None:
+            out, err = await asyncio.wait_for(proc.communicate(text.encode()), timeout)
+        else:
+            async with asyncio.timeout(timeout):
+                proc.stdin.write(text.encode())
+                proc.stdin.close()
+                out = await proc.stdout.read()
+                on_output(out)
+                await proc.wait()
     except BaseException as exc:
         try:
             proc.started.send_group(signal.SIGKILL)

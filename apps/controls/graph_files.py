@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QLineEdit, QMenu, QStackedWidget, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
+from ...post import library
 from ...post.studio import DEMOS
 from .graph_canvas import MIME, VIOLET
 from .theme import Button, GOLD, MINT, MUTED, SKY, box, font, line, pen
@@ -73,7 +74,7 @@ class Tree(QTreeWidget):
 
     def startDrag(self, _):
         item = self.currentItem()
-        if not item or not getattr(item, "entry", None):
+        if not item or not getattr(item, "entry", None) or not item.entry.stamp:
             return
         drag = QDrag(self)
         payload = QMimeData()
@@ -182,15 +183,21 @@ class Sidebar(QFrame):
         root.setFont(0, font(14, 600))
         root.setForeground(0, QColor(GOLD))
         tree.items[self.root] = root
-        for entry in sorted(entries, key=lambda e: (len(e.path.parts), not e.folder, e.path.name.casefold())):
+        existing = {e.path for e in entries}
+        pending = {p for p, d in self.page.docs.items() if d.pending and d.dirty and p not in existing
+                   and (p.parent == self.root or p.parent in existing)}
+        drafts = [library.Entry(p, "Python" if p.suffix == ".py" else "Markdown", ()) for p in pending]
+        for entry in sorted([*entries, *drafts], key=lambda e: (len(e.path.parts), not e.folder, e.path.name.casefold())):
             path = entry.path
             title = path.name
-            if path == active and not entry.folder:
+            if path in pending:
+                title += "   draft"
+            elif path == active and not entry.folder:
                 title += "   •"
             item = add(tree.items[path.parent], title, entry.kind, f"{entry.kind}  ·  {path.relative_to(self.root)}")
             item.entry = entry
             if title != path.name:
-                item.setForeground(0, QColor(MINT))
+                item.setForeground(0, QColor(GOLD if path in pending else MINT))
             if entry.folder:
                 item.folder = path
                 item.setExpanded(path in opened or title != path.name)
@@ -231,6 +238,11 @@ class Sidebar(QFrame):
         item = tree.currentItem()
         entry = getattr(item, "entry", None)
         menu = QMenu(self)
+        if entry and not entry.stamp:
+            menu.addAction("Open draft").triggered.connect(lambda: self.action.emit("open", entry.path))
+            menu.setAttribute(Qt.WA_DeleteOnClose)
+            menu.popup(tree.viewport().mapToGlobal(point if point is not None else tree.visualItemRect(item).bottomLeft()))
+            return
         if entry and not entry.folder:
             path = entry.path
             def command(title, key):
@@ -266,7 +278,8 @@ class Sidebar(QFrame):
             menu.addAction("New post-processor…").triggered.connect(
                 lambda: self.action.emit("new-here", folder))
         for title, key in (("New Python function…", "function"),
-                           ("New model function…", "model"), ("New prompt…", "prompt"), ("New folder…", "folder")):
+                           ("Generate text…", "model"), ("Score a decision…", "score"),
+                           ("New prompt…", "prompt"), ("New folder…", "folder")):
             menu.addAction(title).triggered.connect(lambda _, option=key: self.action.emit("new", option))
 
     def new_menu(self):

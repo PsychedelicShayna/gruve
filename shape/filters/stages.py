@@ -16,6 +16,23 @@ def check_alias(link, target):
         raise ValueError(f'{link.name} must keep the .action suffix of the file it links to')
 
 
+def post_entry(target: Path):
+    """Find the actual Python entry. Never run a graph through the legacy stdout chain."""
+    if target.name.endswith(".post.py") and target.is_file():
+        return target
+    if target.is_dir():
+        main = target / "main.post.py"
+        if main.is_symlink():
+            raise ValueError("The main.post.py entry must be a regular file.")
+        if main.is_file():
+            if not executable(main):
+                raise ValueError("Make main.post.py executable to use this post-processor.")
+            if any(p != main and not p.name.startswith(".") and executable(p) for p in target.iterdir()):
+                raise ValueError("Keep main.post.py as the only executable. Wire other functions in the graph.")
+            return main
+    return None
+
+
 def legacy_stages(target: Path) -> tuple[Path, ...]:
     """Resolve a preset, rejecting misplaced or disabled terminal actions."""
     if target.is_dir():
@@ -91,11 +108,11 @@ class Transform:
 def preset_stages(target: Path) -> tuple[Path | Transform | Luna, ...]:
     from . import chain
 
-    if target.name.endswith(".post.py") and target.is_file():
+    if entry := post_entry(target):
         from ...post.files import program
         if chain.has_manifest(target):
             raise ValueError("A Python post-processor cannot also have a step manifest.")
-        return (program(target.parent, target),)
+        return (program(target.parent, entry),)
     if chain.has_manifest(target):
         return chain.resolve(target)
     if target.is_symlink() and chain.has_manifest(target.resolve()):

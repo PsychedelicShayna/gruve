@@ -79,6 +79,54 @@ class Calls(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(3):
             return await self.engine.evaluate(path, Value("speech"))
 
+    async def test_graph_without_exports_runs_effects_and_continues_from_paste(self):
+        self.write("observe.py", "def process(v): return None")
+        self.write("suffix.py", "def process(v): return v.with_text(v.text+'!')")
+        result = await self.run_graph("""send = paste(said)
+later = node('suffix.py', send)
+side = node('observe.py', said)
+process = graph()""")
+        self.assertEqual([v.text for v in result.values], ["speech!"])
+        self.assertEqual(result.delivery, "speech")
+        self.assertIn(("side", "finished"), [(e["name"], e["state"]) for e in result.events])
+        self.assertEqual(result.values[0].inputs[0].origin, "send")
+
+    async def test_explicit_returns_still_leave_unselected_effects_off(self):
+        result = await self.run_graph("""unused = paste(said)
+keep = node('identity.py', said)
+process = graph(keep)""")
+        self.assertIsNone(result.delivery)
+        self.assertEqual([v.text for v in result.values], ["speech"])
+
+    async def test_race_ignores_an_early_failure_and_empty_text_then_stops(self):
+        self.write("bad.py", "async def process(v): raise TimeoutError()")
+        self.write("empty.py", "async def process(v): return v.with_text('  ')")
+        self.write("never.py", "import asyncio\nasync def process(v): await asyncio.Event().wait()")
+        result = await self.run_graph("""bad = node('bad.py', said)
+empty = node('empty.py', said)
+valid = node('wait.py', said)
+never = node('never.py', said)
+send = paste(bad, empty, valid, never, when='race')
+process = graph()""")
+        self.assertEqual(result.delivery, "late")
+        states = {(e["name"], e["state"]) for e in result.events}
+        self.assertTrue({("bad", "error"), ("never", "withdrawn")} <= states)
+
+    async def test_race_never_swallows_shared_and_nested_failures(self):
+        self.write("bad.py", "async def process(v): raise TimeoutError()")
+        self.graph("send = paste(said)\nbad = node('bad.py', send)\nprocess = graph()", "broken.post.py")
+        for kind in ("alone", "shared", "nested", "blank"):
+            with self.subTest(kind=kind), self.assertRaises(ExceptionGroup):
+                self.engine = Runtime(self.root)
+                path = "broken.post.py" if kind == "nested" else "bad.py"
+                source = f"bad = node('{path}', said)\nslow = node('wait.py', said)\n"
+                if kind == "blank":
+                    self.write("bad.py", "def process(v): return v.with_text('  ')")
+                if kind == "shared":
+                    source += "uses = node('identity.py', bad)\n"
+                peers = ", slow" if kind in ("shared", "nested") else ""
+                await self.run_graph(source + f"send = paste(bad{peers}, when='race')\nprocess = graph()")
+
     async def test_first_winner_cancels_only_unneeded_work(self):
         result = await self.run_graph("""slow = node('wait.py', said)
 pick = node('identity.py', slow, said, when='first')

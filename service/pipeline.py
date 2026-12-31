@@ -188,7 +188,7 @@ class Execution:
         self.trace.append(item)
 
 
-async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, edited=None, execution=None):
+async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, edited=None, execution=None, supervise=None):
     """Run each claimed step once, then send with the last accepted delivery choice."""
     execution = execution or Execution(pipeline)
     warning = None
@@ -229,7 +229,7 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
         if stage.suffix == ".post.py":
             from ..post.worker import execute, output
             try:
-                reply = await execute(stage, processed)
+                reply = await execute(stage, processed, supervise=supervise)
             except Exception:
                 # A graph owns its effects. An error must never turn its input into a paste.
                 execution.record(stage, began, 'failed')

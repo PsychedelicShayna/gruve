@@ -15,25 +15,49 @@ from .runtime import Runtime
 from .value import Value, plain
 
 
-async def execute(plan, text, *, trace=False):
-    return await launch(plan.root, plan.file, text, revision=plan.revision, trace=trace)
+async def execute(plan, text, *, trace=False, supervise=None):
+    if supervise is None:
+        return await launch(plan.root, plan.file, text, revision=plan.revision, trace=trace)
+
+    # Only the recorder can take ownership of the worker after a foreground
+    # reply. A normal worker must still exit successfully before delivery.
+    ready = asyncio.get_running_loop().create_future()
+
+    def publish(raw):
+        result = json.loads(raw)
+        if result.get("deferred") and not result.get("error"):
+            ready.set_result(result)
+
+    task = asyncio.create_task(launch(plan.root, plan.file, text, revision=plan.revision,
+                                      trace=trace, on_output=publish))
+    try:
+        await asyncio.wait((ready, task), return_when=asyncio.FIRST_COMPLETED)
+        if ready.done():
+            supervise(task)
+            return ready.result()
+        return task.result()
+    except BaseException:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
 
 
-async def launch(root, file, text, *, revision="", draft=None, linked=None, trace=True):
+async def launch(root, file, text, *, revision="", draft=None, linked=None, trace=True, on_output=None):
     """Use stdin for source and speech. Kill the whole worker group on timeout or cancellation."""
     if revision and (draft is not None or linked):
         raise ValueError("A recording must run its saved version.")
-    payload = dict(text=text, revision=revision, trace=trace, draft=draft,
+    payload = dict(text=text, revision=revision, trace=trace, draft=draft, early=on_output is not None,
                    linked={str(path): source for path, source in (linked or {}).items()})
     raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
-                    json.dumps(payload, ensure_ascii=False), 90, cwd=root, private=True)
+                    json.dumps(payload, ensure_ascii=False), 90, cwd=checked(root, file, exists=draft is None).parent,
+                    private=True, on_output=on_output)
     reply = json.loads(raw)
     if reply.get("error"):
         raise ValueError(reply["error"])
     return reply
 
 
-async def evaluate(root, entry, data):
+async def evaluate(root, entry, data, stream=None):
     entry = checked(root, entry, exists=data["draft"] is None)
     if data["revision"] and program(root, entry).revision != data["revision"]:
         raise ValueError("A referenced file changed.")
@@ -42,16 +66,26 @@ async def evaluate(root, entry, data):
         engine.drafts[entry] = data["draft"]
     prompts = {}
     for name, source in data.get("linked", {}).items():
-        path = checked(root, Path(name))
+        path = checked(root, Path(name), exists=data["draft"] is None)
         if path == entry or data["revision"] or path.suffix not in (".py", ".md", ".txt"):
             raise ValueError("Invalid linked draft.")
         drafts = engine.drafts if path.suffix == ".py" else prompts
         drafts[path] = source
+    def release(outcome):
+        # Closing the sole protocol fd lets the daemon unblock the queue while
+        # the same worker finishes its pending jobs under the original deadline.
+        write(stream, dict(serialize(outcome), deferred=True))
+        stream.close()
+
     token = prompt_drafts.set(prompts)
     try:
-        outcome = await engine.evaluate(entry, Value(data["text"]))
+        outcome = await engine.evaluate(entry, Value(data["text"]), release=release if data.get("early") else None)
     finally:
         prompt_drafts.reset(token)
+    return None if stream and stream.closed else serialize(outcome)
+
+
+def serialize(outcome):
     items = [dict(text=v.text, data=plain(v.data), ports=v.ports, origin=v.origin) for v in outcome.values]
     return dict(values=items, delivery=outcome.delivery, events=outcome.events)
 
@@ -80,19 +114,26 @@ def explain(error, root):
     return f"Post-processor stopped · {type(error).__name__}"
 
 
+def write(stream, result):
+    data = json.dumps(result, allow_nan=False, ensure_ascii=False).encode()
+    if len(data) > 16 * 1024 * 1024:
+        raise ValueError("Post-processor output is too large.")
+    stream.write(data)
+
+
 def main():
     root, entry = map(Path, sys.argv[1:])
     # A print in a user module cannot corrupt the protocol or leak speech to an app log.
     with os.fdopen(os.dup(1), "wb") as output_stream, open(os.devnull, "wb") as null:
         os.dup2(null.fileno(), 1)
         try:
-            result = asyncio.run(evaluate(root, entry, json.load(sys.stdin)))
-            data = json.dumps(result, allow_nan=False, ensure_ascii=False).encode()
-            if len(data) > 16 * 1024 * 1024:
-                data = b'{"error":"Post-processor output is too large."}'
+            result = asyncio.run(evaluate(root, entry, json.load(sys.stdin), output_stream))
+            if not output_stream.closed:
+                write(output_stream, result)
         except BaseException as exc:
-            data = json.dumps(dict(error=explain(exc, root))).encode()
-        output_stream.write(data)
+            if output_stream.closed:
+                raise SystemExit(1) from None
+            write(output_stream, dict(error=explain(exc, root)))
 
 
 if __name__ == "__main__":

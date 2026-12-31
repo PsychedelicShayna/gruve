@@ -2,12 +2,18 @@
 
 Open **Studio** in the native GRUVE menu. **Edit** beside the selected post-processor opens the same workspace. **Post-processor** is the quick picker for dictation.
 
+The [authoring guide](AUTHORING.md) has a complete entry, editable functions and the provider and Decisions interfaces. **Reference → Guide** opens the same file in Studio.
+
 ## Make a post-processor from scratch
 
 1. In **Studio**, choose **+ New post-processor** or press Ctrl+Shift+N. Name it `Journal`, pick **Tidy spaces** and choose **Create and edit**. The two filenames in the preview are the files GRUVE writes. Nothing gets selected for dictation yet.
 2. In **Split**, select the middle node. Its **Journal.py** tab contains the function. Replace its return line with `return value.with_text("Entry · " + value.text.title())`. Enter `violet notebook` as the test input. Press Ctrl+Enter and copy the result, `Entry · Violet Notebook`.
 3. Open the **Journal.post.py** tab to see the wiring. Right-click the wire into **Paste in order** and choose **Insert on wire** to add another function. A new file is created immediately. The wiring and subsequent code edits stay in the draft until saved.
 4. Press Ctrl+S to save the entry and its edited dependencies. **Apply** selects the saved entry for dictation. If an active post-processor already uses a file you edited, saving affects its future runs too. The menu shows the current and next selections separately when they differ.
+
+For a private working directory, check **Keep code and state in a new folder**. Your entry is `main.post.py`. Only that file is executable. Select the folder name for dictation, or expand the folder in Files to edit the graph, its Python functions and any data files. Unchecked, the new entry shares the top-level presets directory with other standalone files.
+
+**Race two cleaners** creates a folder containing the graph, `luna.py`, `haiku.py` and their shared `clean.md`. Select a branch and click the prompt tab to edit the policy. Both functions are plain Python. Run sends text to both providers. You can change either model, wire in a third function or remove a branch before running. A new graph stays inactive until you apply it.
 
 If you change post-processors while recording, **Apply now** switches this take and later ones while the affected steps can still change. **Start with next recording** leaves this take alone. If a step that would change has already started, GRUVE says why the current take must keep it and offers **Apply to next recording**. The picker shows both names. Type `post.py` in its search box to find Python entries.
 
@@ -32,7 +38,7 @@ from gruve.post import graph, node, paste, run, source
 said = source()
 formatted = node("format_note.py", said)
 deliver = paste(formatted)
-process = graph(deliver)
+process = graph()
 
 if __name__ == "__main__":
     run(process)
@@ -52,16 +58,43 @@ For the drawable part, keep the import, one assignment per binding, the final `p
 
 - A function can return a Value, several Values as a tuple, or None to send nothing. `Value(None)` sends an arrival without text. Empty text is distinct from both.
 - `value.data` holds immutable JSON-like fields. `value.inputs` holds the immediate inputs. Walk `value.history()` for earlier results. Use `value.to("note")` and `item["note"]` to send and receive a named output. An unqualified wire gets every arrival.
-- **Return** chooses what the graph returns. Only those nodes and their dependencies run. Returning text alone keeps it available without pasting. A reachable `paste(...)` requests one ordered delivery. Multiple paste requests fail the take. A graph failure never causes GRUVE to paste the unprocessed transcript.
+- `graph()` runs every connected branch. A logger may return `None`, or pass its input to another function with `return value`. Unconsumed values come back to callers in binding order. To expose only part of a graph, use `graph(formatted)`. Only the named nodes and their dependencies run in that form, including in older graphs.
+- `paste(formatted)` requests one ordered delivery and passes the same value on. Drag from its output dot or choose **Continue from paste**. Downstream changes leave the queued text alone. The request waits for the foreground graph to succeed. Two requests fail the take. A graph failure never causes GRUVE to paste the unprocessed transcript.
 
 | Input rule | Python | What runs |
 | --- | --- | --- |
 | Each arrival | `each` | A separate call per value. Calls can overlap. |
 | One at a time | `serial` | Calls in arrival order, waiting for each one to finish. |
 | First only | `first` | One call on the first value. Shared work continues for other consumers. |
+| First usable text | `race` | Ignore blanks and failures of direct functions used only by races. Grab the first nonblank text. Shared errors, nested graph errors and paste errors still stop the take. |
 | Join all | `all` | Wait for every connected input to finish. Run once with the values in wire order in `.inputs`. No values means no call. |
 
-Each take runs in one Python worker. Synchronous calls use threads. Cancelling their results cannot undo an external action or forcibly stop an already-running Python thread. Module globals are shared between calls to the same file in that worker.
+For a race inside one function use `await race(a(), b(), timeout=2)`. The first nonempty text wins. `accept=lambda result: ...` supplies your own rule for structured results. Add `asyncio.sleep(0.5, result=value.text)` as another competitor if the original words should win after half a second. A timeout by itself raises `TimeoutError`. Losing coroutines are cancelled. A request already sent may still be billed.
+
+Each take runs in one Python worker. The working directory is the folder containing the entry file. A relative `open("notes.json")` in any of its functions refers to that folder. Entries in the same folder share that file. Choose distinct names or separate folders for unrelated state. `prompt()` and `node()` paths are always relative to the file containing the call. Synchronous calls use threads. Cancelling their results cannot undo an external action or forcibly stop an already-running Python thread. Module globals are shared between calls to the same file in that worker.
+
+### Keep an observer off the delivery path
+
+Connect a second node to the transcript or to the output of Paste. Use an async function and defer the part that may finish later.
+
+```python
+from gruve.post import defer
+
+async def process(value):
+    defer(review(value))  # Your own async function, for example a second opinion.
+    return value          # Or return None to end this branch.
+```
+
+Ordinary branches finish before a paste. A deferred coroutine can outlive the paste and overlap the next recording. Its return value is ignored. The recorder supervises the worker under the same 90-second total limit. Shutdown can cancel it. A background error cannot recall text already delivered. Studio and History wait for the work and report errors. Each take allows up to 64 deferred calls. Pass self-contained inputs and coordinate concurrent edits to shared files in your code.
+
+## Ask for a draft
+
+Use **Assist** while editing to request a change from OpenAI Luna or Anthropic Haiku. These use your GRUVE provider keys. Typing a request and pressing Ctrl+Enter here opens a preview. F5 still tests the current post-processor.
+
+1. Select **Only** to share just the file open in the editor. Choose **Whole graph** for a change across nodes. This includes the entry and the functions and prompts linked by literal paths, including your unsaved edits. It excludes unrelated files and the Test input.
+2. **Preview request** lists every file, the request and the authoring guide. Check the contents before you choose **Send**. A follow-up for the same target and model can include your last accepted request and its summary. Uncheck that option to omit them.
+3. You can keep typing while the request runs. **Review changes** lists each proposed edit and new file. Switch between the diff and **Full source**. The model can add linked files in the entry folder. Removing a node leaves its files alone.
+4. **Use as draft** updates the open buffers. If a file changed in the meantime, keep your edits and ask again. Inspect the code, make manual changes and try it on a test phrase. **Save** writes the graph and edited dependencies together. Generated Python has the same access and side effects as your own code.
 
 ## Files, prompts and models
 
@@ -73,12 +106,41 @@ Older selections can refer to a folder. For a single executable, Studio shows th
 
 A path such as `prompt("../shared.md")` is relative to the file containing that call. Moving a file through Studio updates recognized literal GRUVE references. Check calculated paths and custom file access yourself. **Show uses** lists direct links. Studio refreshes unedited files when you select their nodes. If another program edits a file that has a draft, right-click the file and choose **Duplicate** to keep your version before reloading.
 
-Double-click a literal `Model(...)` in Source or choose **Model…**. **Update draft** changes only that call. The form suggests providers for `ask` or `score` when the file uses one of them. Model names remain editable. **Reference** has snippets and opens the installed definitions.
+Double-click a literal `Model(...)` or `DecisionModel(...)` in Source or choose **Model…**. **Update draft** changes only that call. Model names remain editable. **Reference** has snippets and opens the installed definitions. **Generate text** and **Score a decision** create ordinary editable Python files. Both use GRUVE’s saved provider keys and can incur charges.
 
-- **Rewrite text** uses `ask` with OpenAI or Anthropic.
-- **Decision score** uses `score` with OpenAI or OpenRouter. It keeps the original text and attaches a probability to `value.data["question"]`. Inspect it with **{ }**. Your Python chooses how to act on the score.
+### Text, earlier turns and cache controls
 
-Both use GRUVE’s saved provider keys and can incur charges.
+```python
+from gruve.post import LUNA, prompt, respond
+
+async def process(value):
+    turns = value.data.get("turns", ())  # A role/content list from your own earlier node.
+    reply = await respond(LUNA, value.text, instructions=prompt("clean.md"), history=turns,
+                          body={"prompt_cache_key": "dictation-v1"})
+    return value.with_text(reply.text).with_data(usage=reply.usage, response_id=reply.id)
+```
+
+`ask(...)` returns only the text. `respond(...)` also gives you the ID, usage and native response in `.raw`. You choose how to assemble and retain history. Responses defaults to `store=False`. To use [server-side conversation state](https://developers.openai.com/api/docs/guides/conversation-state), explicitly set `body={"store": True}` on the first call and pass `{"store": True, "previous_response_id": previous.id}` on the next. This allows the provider to store those responses. Keep sending the instructions you want applied. [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) reuses computation for a matching prefix. A cache key alone cannot restore a conversation. Inspect `reply.usage` to see what the provider actually reused.
+
+- The defaults are OpenAI Responses, Anthropic Messages and OpenRouter Chat Completions. Pass `api="chat/completions"` or `api="responses"` to select either format with OpenAI or OpenRouter.
+- Use `headers={"anthropic-beta": ...}` and `body={...}` for new provider features. A body field replaces the entire top-level default. Passing `None` removes that field. GRUVE sets the host and authentication. Store keys with `gruve keys`, outside scripts.
+- For native payloads use `await request(model, payload, api=..., headers=...)`. It returns the full JSON object. Use JSON for Chat and Messages. Streamed Responses check the complete text against the final event.
+
+### Decide how to act on scores
+
+```python
+from gruve.post import LUNA_DECISIONS, rank, score
+
+async def process(value):
+    evidence = await score(LUNA_DECISIONS, value.text,
+                           addressed="Is the speaker talking to the editor?",
+                           quoted="Is the speaker quoting a command?")
+    subjects = {"studio": "Designing a graph editor", "other": "An unrelated subject"}
+    matches = await rank(LUNA_DECISIONS, value.text, subjects, rubric="Does this continue the topic?")
+    return value.with_data(evidence=evidence, matches=matches)
+```
+
+`score` asks named predicate questions together. `judge(model, text, questions)` accepts a dictionary plus optional headers and body fields. `rank` returns all independent scores ordered from highest to lowest. Its rubric can also be a function of the candidate. The scores need not sum to one. Keep them, compare them across turns or choose a port in Python. Use `JEV` to score through OpenRouter instead. To request a single distribution over mutually exclusive choices or ordered rubric levels, use `request(LUNA_DECISIONS, payload)` with the [Decisions API question format](https://developers.openai.com/api/docs/guides/decisions).
 
 Try a top-level file from the repository root or with the installed command. The trace includes the test text and intermediate values.
 

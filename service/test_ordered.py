@@ -167,6 +167,43 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(gallery.catalog(self.home))
         self.assertTrue(gallery.document(self.home, "cleanup-haiku"))
 
+    async def test_observer_can_finish_after_two_ordered_deliveries(self):
+        from ..post.syntax import HEADER, FOOTER
+        root = self.home.presets
+        (root/"observe.py").write_text("""from gruve.post import defer
+from pathlib import Path
+import asyncio
+
+async def review(v):
+    Path('reading').touch()
+    while not Path('finish').exists():
+        await asyncio.sleep(.02)
+    Path('reviewed').write_text(v.text)
+
+async def process(v):
+    if v.text == 'one':
+        defer(review(v))
+    return v
+""")
+        entry = root/"observer.post.py"
+        entry.write_text(HEADER + "said = source()\nsend = paste(said)\nwatch = node('observe.py', send)\n"
+                         "process = graph()\n" + FOOTER)
+        entry.chmod(0o700)
+        self.home.select_preset(entry.name)
+        self.ready("one", "two")
+        try:
+            await self.record("one")
+            await self.until((root/"reading").exists)
+            await self.delivered()
+            await self.record("two")
+            await self.delivered()
+            self.assertEqual(self.file.read_text(), "capture one\ncapture two\n")
+            self.assertFalse((root/"reviewed").exists())
+        finally:
+            (root/"finish").touch()
+        await self.until((root/"reviewed").exists)
+        self.assertEqual((root/"reviewed").read_text(), "one")
+
     async def test_changed_node_or_failed_graph_never_pastes_the_original_words(self):
         from ..post.syntax import HEADER, FOOTER
         part = self.home.presets / "my.py"

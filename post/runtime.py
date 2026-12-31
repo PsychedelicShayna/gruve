@@ -4,9 +4,11 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, replace
 import inspect
+import os
 from pathlib import Path
 from time import monotonic
 
+from .concurrent import deferred_work
 from .diagram import Graph
 from .value import Value, plain, values
 
@@ -68,6 +70,7 @@ class Runtime:
     def address(self, path):
         # A new graph can be tested at its eventual path without publishing a
         # temporary executable or changing what the recorder can select.
+        path = Path(os.path.abspath(path))
         if path in self.drafts:
             from .files import checked
             if path.suffix != ".py":
@@ -90,7 +93,14 @@ class Runtime:
                 result = await result
         return values(result)
 
-    async def evaluate(self, entry, value: Value) -> Outcome:
+    async def evaluate(self, entry, value: Value, *, release=None) -> Outcome:
+        async with deferred_work() as jobs:
+            outcome = await self._evaluate(entry, value)
+            if jobs and release is not None:
+                release(outcome)
+        return outcome
+
+    async def _evaluate(self, entry, value: Value) -> Outcome:
         if isinstance(entry, Graph):
             result = await self._flow(entry, value, "", (entry.path,))
         else:
@@ -112,7 +122,7 @@ class Runtime:
         diagram = program.diagram.validate(runnable=True)
         live = diagram.needed()
         boxes = {b.name: b for b in diagram.boxes if b.name in live}
-        outputs = {name: [] for name in diagram.outputs}
+        outputs = {name: [] for name in diagram.returns}
         inbox = {name: asyncio.Queue() for name in boxes}
         users = {name: set() for name in boxes}
         for box in boxes.values():
@@ -120,6 +130,7 @@ class Runtime:
                 users[wire.name].add(box.name)
         workers = {}
         end = object()
+        failed = set()
 
         def broadcast(key, item):
             if item is not end:
@@ -164,6 +175,15 @@ class Runtime:
                 raise
             except Exception:
                 self.event(name, "error")
+                # An ordinary function used exclusively as a candidate may lose
+                # to a usable answer. Never hide a shared error or a graph's
+                # failure after it requested a paste.
+                if (box.kind == "node" and box.name not in outputs and users[box.name]
+                        and all(boxes[key].when == "race" for key in users[box.name])):
+                    function = self.modules.get((program.path.parent / box.path).resolve())
+                    if function is not None and not isinstance(function, Graph):
+                        failed.add(box.name)
+                        return
                 raise
             if len(emitted) > 4096:
                 raise ValueError(f"{name} emitted too many values.")
@@ -181,12 +201,16 @@ class Runtime:
                 return
             pending = len(box.wires)
             gathered = [[] for _ in box.wires]
+            rejected = False
             async with asyncio.TaskGroup() as group:
                 while pending:
                     index, item = await inbox[box.name].get()
                     if item is end:
                         pending -= 1
-                    elif box.when == "first":
+                    elif box.when in ("first", "race"):
+                        if box.when == "race" and not (item.text or "").strip():
+                            rejected = True
+                            continue
                         detach(box)
                         await apply(box, (item,))
                         return
@@ -196,6 +220,8 @@ class Runtime:
                         await apply(box, (item,))
                     else:
                         group.create_task(apply(box, (item,)))
+                if box.when == "race" and (rejected or any(w.name in failed for w in box.wires)):
+                    raise ValueError(f"{box.name} received no usable text.")
                 if box.when == "all" and any(gathered):
                     await apply(box, tuple(item for group_items in gathered for item in group_items))
 
@@ -217,6 +243,9 @@ def run(process):
     value = Value(sys.stdin.read())
     result = process(value)
     if inspect.isawaitable(result):
-        result = asyncio.run(result)
+        async def finish(awaitable):
+            async with deferred_work():
+                return await awaitable
+        result = asyncio.run(finish(result))
     for item in values(result):
         print(item.text if item.text is not None else json.dumps(plain(item.data), ensure_ascii=False))

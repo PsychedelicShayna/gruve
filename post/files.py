@@ -29,9 +29,9 @@ def bindings(tree):
     happens to be called prompt, node, instructions or Model.
     """
     exports = {
-        "gruve.post": ("node", "prompt", "Model", "graph", "ask", "score"),
+        "gruve.post": ("node", "prompt", "Model", "DecisionModel", "graph", "ask", "respond", "score", "rank", "judge"),
         "gruve.post.diagram": ("node", "graph"),
-        "gruve.post.models": ("prompt", "Model", "ask", "score"),
+        "gruve.post.models": ("prompt", "Model", "DecisionModel", "ask", "respond", "score", "rank", "judge"),
         "gruve.shape.filters.cleanup": ("instructions",),
     }
     imports = {a for stmt in tree.body if isinstance(stmt, ast.ImportFrom) and not stmt.level
@@ -127,11 +127,12 @@ def describe_text(path, text):
     if not graph and not functions.intersection(("process", "transform")):
         raise ValueError(f"{path.name} needs a process(value) function.")
     models = set()
-    known = {"LUNA": "OpenAI", "HAIKU": "Anthropic", "JEV": "OpenRouter"}
+    known = {"LUNA": "OpenAI", "LUNA_DECISIONS": "OpenAI", "HAIKU": "Anthropic", "JEV": "OpenRouter"}
     for expr in ast.walk(tree):
         if isinstance(expr, ast.Name) and expr.id in known:
             models.add(known[expr.id])
-        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and names.get(expr.func.id) == "Model":
+        if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+                and names.get(expr.func.id) in ("Model", "DecisionModel")):
             provider = next((k.value for k in expr.keywords if k.arg == "provider"), expr.args[0] if expr.args else None)
             if isinstance(provider, ast.Constant) and type(provider.value) is str and provider.value in (
                     "openai", "anthropic", "openrouter"):

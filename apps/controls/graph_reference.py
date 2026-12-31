@@ -29,14 +29,28 @@ ENTRIES = {
     "Model": (post.Model, 'Model("openai", "gpt-6-luna", effort="low", tier="priority")',
               "A provider, model and its settings. Double-click a Model call to change literal arguments."),
     "ask": (post.ask, 'await ask(model, value.text or "", instructions=prompt("task.md"))',
-            "Generate text with OpenAI or Anthropic. Uses the keys saved in GRUVE."),
+            "Generate text with OpenAI, Anthropic or OpenRouter. Uses GRUVE keys."),
+    "respond": (post.respond, 'reply = await respond(model, value.text, history=turns, instructions=policy)',
+                "Get .text, .id, .usage and .raw. Pass headers= or body= for provider-specific options."),
+    "request": (post.request, 'await request(model, body, headers=headers)',
+                "Send a native payload. API defaults to the selected provider’s format. Returns a dict."),
+    "DecisionModel": (post.DecisionModel, 'DecisionModel("openai", "gpt-6-luna")',
+                      "A separate scoring endpoint. Use with score, judge or rank."),
+    "rank": (post.rank, 'await rank(JEV, value.text, topics, rubric="Does this continue the topic?")',
+             "Score each named candidate independently. Get a dict sorted by decreasing probability."),
+    "judge": (post.judge, 'await judge(LUNA_DECISIONS, value.text, questions)',
+              "Send a dictionary of named questions. Pass headers= or body= for provider options."),
     "prompt": (post.prompt, 'prompt("../shared.md")', "Read a text file relative to this script."),
+    "defer": (post.defer, "defer(review(value))",
+              "In async process, start a coroutine that can finish after delivery. Tests wait for its result."),
+    "race": (post.race, "await race(first(), second(), timeout=3)",
+             "Run calls together. Ignore failed attempts, None and blank text. Set accept= to choose your own rule."),
     "score": (post.score, 'await score(JEV, value.text or "", question="Is this a question?")',
               "Return named probabilities. Your own Python decides how to act on them."),
     "source": (post.source, "said = source()", "Start a graph with the transcript or the parent node's input."),
     "node": (post.node, 'title = node("title.py", said)', "Call a Python function or another graph by relative path."),
-    "graph": (post.graph, "process = graph(title)", "Choose what to return. Unconnected work outside these paths is skipped."),
-    "paste": (post.paste, "deliver = paste(title)", "Request one ordered paste. A test only displays it."),
+    "graph": (post.graph, "process = graph()", "Run all branches. Naming returns limits the run to their dependencies."),
+    "paste": (post.paste, "deliver = paste(title)", "Request one ordered paste and pass the value on. A test only displays it."),
     "run": (post.run, "run(process)", "Read stdin and print the result when launched as a Python script."),
     "clean": (cleanup.clean, "from gruve.shape.filters.cleanup import clean", "Existing text cleanup helper."),
     "instructions": (cleanup.instructions, 'instructions(__file__, "../system-prompt.md")',
@@ -51,7 +65,8 @@ class Reference(QWidget):
     def __init__(self):
         super().__init__()
         column = box(self, vertical=True)
-        column.addWidget(caption("gruve.post"))
+        self.guide = Button("Guide", lambda: self.definition.emit("guide"), "link", name="Open authoring guide")
+        column.addLayout(line(caption("gruve.post"), None, self.guide, gap=3))
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find a function…")
         self.search.setAccessibleName("Search library reference")
@@ -105,6 +120,9 @@ class Reference(QWidget):
 
 
 def definition(name):
+    if name == "guide":
+        from ...post.author import GUIDE
+        return GUIDE.resolve(), 0
     obj = ENTRIES[name][0]
     return Path(inspect.getfile(obj)).resolve(), inspect.getsourcelines(obj)[1] - 1
 
@@ -126,7 +144,8 @@ class Call:
         if self.legacy:
             return source_files.configure(text, changed)
         provider = options["provider"]
-        if self.operation != "score" and provider in ("openai", "anthropic"):
+        if (self.operation != "score" and provider in ("openai", "anthropic")
+                and not (provider == "anthropic" and options["model"].startswith("claude-haiku-4-5"))):
             source_files.validate_settings(options)
         parts = [repr(provider), repr(options["model"])]
         parts.extend(f"{k}={v!r}" for k, v in options.items() if k in ("effort", "tier", "thinking"))
@@ -144,11 +163,12 @@ def calls(text):
     except (SyntaxError, ValueError, RecursionError):
         return ()
     names = bindings(tree)
-    models = {key for key, value in names.items() if value == "Model"}
-    # Only narrow the form when a single GRUVE operation can be identified.
+    models = {key: value for key, value in names.items() if value in ("Model", "DecisionModel")}
+    # Older files passed Model to score. Preserve that form only where it is
+    # unambiguous. Typed DecisionModel calls always carry their own role.
     operations = {names.get(expr.func.id) for expr in ast.walk(tree)
-                  if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)} & {"ask", "score"}
-    operation = operations.pop() if len(operations) == 1 else ""
+                  if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)}
+    legacy_score = ("score" in operations and not operations.intersection(("respond", "ask", "DecisionModel")))
     offsets = [0]
     for row in text.splitlines(keepends=True):
         offsets.append(offsets[-1] + len(row.encode()))
@@ -157,6 +177,7 @@ def calls(text):
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             continue
         name = call.func.id
+        operation = "ask"
         if name == "clean" and (options := source_files.model_info(text)):
             legacy = True
         elif name in models:
@@ -164,21 +185,27 @@ def calls(text):
             if any(not isinstance(a, ast.Constant) or not isinstance(a.value, str) for a in args):
                 continue
             try:
-                model = post.Model(*(arg.value for arg in call.args),
-                                   **{k.arg: k.value.value for k in call.keywords})
+                decision = models[name] == "DecisionModel"
+                constructor = post.DecisionModel if decision else post.Model
+                model = constructor(*(arg.value for arg in call.args),
+                                    **{k.arg: k.value.value for k in call.keywords})
             except TypeError:
                 continue
-            if (model.provider not in ("openai", "anthropic", "openrouter")
-                    or any(getattr(model, key) not in values for key, values in source_files._OPTIONS.items())):
+            if model.provider not in ("openai", "anthropic", "openrouter"):
                 continue
-            options = dict(provider=model.provider, model=model.name, effort=model.effort,
-                           tier=model.tier, thinking=model.thinking)
+            options = dict(provider=model.provider, model=model.name)
+            if decision or legacy_score:
+                operation = "score"
+            else:
+                if any(getattr(model, key) not in allowed for key, allowed in source_files._OPTIONS.items()):
+                    continue
+                options.update(effort=model.effort, tier=model.tier, thinking=model.thinking)
             legacy = False
         else:
             continue
         results.append(Call(offsets[call.lineno-1] + call.col_offset,
                             offsets[call.end_lineno-1] + call.end_col_offset, call.lineno, options, legacy, name,
-                            "ask" if legacy else operation))
+                            operation))
     return tuple(sorted(results, key=lambda x: x.start))
 
 
@@ -207,7 +234,7 @@ class ModelDialog(QDialog):
         form = QFormLayout()
         form.setSpacing(10)
         self.call = call
-        choices = {"ask": ["openai", "anthropic"], "score": ["openai", "openrouter"]}
+        choices = {"ask": ["openai", "anthropic", "openrouter"], "score": ["openai", "openrouter"]}
         providers = choices.get(call.operation, ["openai", "anthropic", "openrouter"])
         if call.options["provider"] not in providers:
             providers.append(call.options["provider"])
@@ -241,9 +268,13 @@ class ModelDialog(QDialog):
         provider = self.provider.currentText()
         self.model.clear()
         scoring = self.call.operation == "score"
-        openai = [post.LUNA.name] if scoring else [post.LUNA.name, "gpt-6.1-terra"]
-        self.model.addItems({"openai": openai, "anthropic": [post.HAIKU.name],
-                             "openrouter": [post.JEV.name]}[provider])
+        if scoring:
+            catalog = {"openai": [post.LUNA_DECISIONS.name], "openrouter": [post.JEV.name]}
+        else:
+            catalog = {"openai": [post.LUNA.name, "gpt-6.1-terra"],
+                       "anthropic": [post.HAIKU.name, "claude-haiku-4-5"],
+                       "openrouter": ["openai/gpt-6-luna", "anthropic/claude-haiku-5.5"]}
+        self.model.addItems(catalog.get(provider, []))
         self.form.setRowVisible(self.tier, not scoring and provider == "openai")
         self.form.setRowVisible(self.thinking, not scoring and provider == "anthropic")
         self.form.setRowVisible(self.effort, not scoring and provider != "openrouter")

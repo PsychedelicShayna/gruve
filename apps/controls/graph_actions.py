@@ -260,7 +260,8 @@ class Actions:
             "folder": ("Folder", "functions", "", ""),
             "prompt": ("Prompt", "instructions", ".md", "Describe the task here.\n"),
             "function": ("Python function", "format_text", ".py", studio.NEW_FUNCTION),
-            "model": ("Model function", "rewrite", ".py", studio.NEW_MODEL),
+            "model": ("Generation function", "rewrite", ".py", studio.NEW_MODEL),
+            "score": ("Decision function", "classify", ".py", studio.NEW_SCORE),
         }[kind]
         proposed = studio.unique(parent, base, ext).name
         where = parent.relative_to(self.root.parent)
@@ -419,6 +420,8 @@ class Actions:
     def reload_file(self):
         def restore():
             d = self.source.doc
+            if d.pending and d is not self.doc:
+                raise ValueError("This file exists in your draft only. Remove its node or save the graph first.")
             if d.dirty and not self.confirm("Discard unsaved changes to " + d.name + "?", "Reopen the saved file."):
                 return
             if d is not self.doc:
@@ -559,7 +562,8 @@ class Actions:
 
     def node_path(self, b):
         root = studio.EXAMPLES if self.doc.path.is_relative_to(studio.EXAMPLES) else self.root
-        return checked(root, self.doc.path.parent / b.path)
+        path = Path(os.path.abspath(self.doc.path.parent / b.path))
+        return checked(root, path, exists=not (path in self.docs and self.docs[path].pending))
 
     def modify(self, diagram, key, positions=None, *, new_file=None):
         doc = self.doc
@@ -628,12 +632,13 @@ class Actions:
                 studio.insertion_point(self.canvas.diagram, key)
             except ValueError:
                 menu.addAction("Select a wire to insert a node").setEnabled(False)
-                if not insert_label and key and self.canvas.diagram.names[key].kind != "paste":
+                if not insert_label and key:
                     self.populate_nodes(menu.addMenu("Add branch"), key, point)
                 return
             if insert_label:
                 menu = menu.addMenu(insert_label)
-        for label, kind in (("New Python function…", "function"), ("New model function…", "model")):
+        for label, kind in (("New Python function…", "function"), ("Generate text…", "model"),
+                            ("Score a decision…", "score")):
             menu.addAction(label).triggered.connect(
                 lambda _, mode=kind: self.flush(
                     lambda: self.new_document(mode, add_to=self.doc, origin=origin, point=point)))
@@ -677,8 +682,9 @@ class Actions:
                 target = self.canvas.diagram.names[key[0] if edge else key]
                 mode = "Insert on wire" if edge else "Insert before paste" if target.kind == "paste" else "Insert after"
                 self.populate_nodes(menu, insert_label=mode)
-                if not edge and target.kind != "paste":
-                    self.populate_nodes(menu.addMenu("Add branch"), key)
+                if not edge:
+                    label = "Continue from paste" if target.kind == "paste" else "Add branch"
+                    self.populate_nodes(menu.addMenu(label), key)
                 menu.addSeparator()
             self.inputs.populate(menu)
         if d.readonly:

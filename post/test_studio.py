@@ -24,7 +24,8 @@ class Documents(unittest.TestCase):
         doc = studio.from_processor(self.root, None)
         start = doc.source
         diagram, name = studio.insert(syntax.read(start).diagram, script.name, "said")
-        self.assertEqual(diagram.outputs, ("deliver",))
+        self.assertEqual(diagram.outputs, ())
+        self.assertEqual(diagram.returns, ("deliver",))
         self.assertEqual(diagram.names["deliver"].wires, (Wire(name),))
         doc.edit(syntax.read(start).write(diagram), focus=name)
         self.assertTrue(doc.dirty)
@@ -75,6 +76,56 @@ class Documents(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             studio.make_processor(self.home, "Speak clearly")
         self.assertFalse((self.root/"Speak clearly.py").exists())
+
+    def test_folder_entry_is_a_graph_in_the_picker_history_and_recorder(self):
+        doc = studio.make_folder(self.home, "Journal")
+        self.assertEqual(doc.path, self.root/"Journal"/"main.post.py")
+        self.assertEqual(doc.owner, "Journal")
+        self.assertEqual(studio.owner_of(self.root, doc.path), "Journal")
+        self.assertEqual(studio.owner_of(self.root, doc.path.parent/"edit.py"), "")
+        self.assertIn("Journal", self.home.processor_names())
+        self.home.select_preset("Journal")
+        self.assertEqual(self.home.resolve().stages[0].file, doc.path)
+        self.assertEqual(choices.review(self.home, doc.owner)["step_info"][0]["kind"], "graph")
+        plan = reprocess.inspect(self.home, doc.owner)
+        self.assertEqual(asyncio.run(reprocess.process(self.home, plan, "hello   there"))[0], "hello there")
+        rows = gallery.catalog(self.home)
+        self.assertFalse(next(r for r in rows if r["name"] == "Journal")["error"])
+        with self.assertRaises(FileExistsError):
+            studio.make_folder(self.home, "Journal")
+        doc.path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "executable"):
+            self.home.resolve()
+        doc.path.chmod(0o700)
+        (doc.path.parent/"edit.py").chmod(0o700)
+        with self.assertRaisesRegex(ValueError, "only executable"):
+            self.home.resolve()
+
+    def test_cleaners_are_editable_functions_sharing_one_prompt(self):
+        from unittest.mock import patch
+        from . import Value
+        from .runtime import Runtime
+        doc = studio.make_folder(self.home, "Race", race=True)
+        self.assertEqual({file.name for file in doc.path.parent.iterdir()},
+                         {"main.post.py", "luna.py", "haiku.py", "clean.md"})
+        request = choices.review(self.home, doc.owner)
+        self.assertEqual(request["step_info"][0]["providers"], ("Anthropic", "OpenAI"))
+        seen = []
+
+        async def generate(model, text, *, instructions):
+            seen.append((model.provider, text, instructions))
+            if model.provider == "openai":
+                raise RuntimeError("unavailable")
+            await asyncio.sleep(.01)
+            return "Revised."
+
+        with patch("gruve.post.ask", generate):
+            result = asyncio.run(Runtime(self.root).evaluate(doc.path, Value("original")))
+        self.assertEqual(result.delivery, "Revised.")
+        self.assertEqual({p for p, _, _ in seen}, {"openai", "anthropic"})
+        self.assertEqual(len({(t, i) for _, t, i in seen}), 1)
+        self.assertEqual(result.values[0].data["editor"], "claude-haiku-5-5")
+        self.assertIsNone(self.home.preset())
 
     def test_no_file_is_left_by_dangling_reference(self):
         child = self.root/"broken.py"

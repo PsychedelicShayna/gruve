@@ -66,7 +66,7 @@ def _events(response):
             data.clear()
 
 
-def _openai(response):
+def _openai(response, *, full=False):
     parts, finished = [], []
     for event in _events(response):
         kind = event['type']
@@ -92,7 +92,7 @@ def _openai(response):
                     or ''.join(block['text'] for block in chunks) != delivered
                     or finished and ''.join(finished) != delivered):
                 break
-            return delivered
+            return final if full else delivered
     raise CleanupError('Luna returned an incomplete answer')
 
 

@@ -1,4 +1,5 @@
 """Exercise real Python workers. Provider tests intercept the transport before sending."""
+import asyncio
 import json
 from pathlib import Path
 import tempfile
@@ -20,6 +21,24 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
         self.entry.write_text(HEADER + "said = source()\nresult = node('format.py', said)\nprocess = graph(result)\n" + FOOTER)
         self.prompt = self.root / "format.md"
         self.prompt.write_text("notes · ")
+
+    async def test_files_belong_to_the_entry_directory_even_with_shared_nodes(self):
+        folder = self.root/"private"
+        folder.mkdir()
+        entry = folder/"notes.post.py"
+        entry.write_text(HEADER + "said = source()\nstep = node('../format.py', said)\nprocess = graph()\n" + FOOTER)
+        self.child.write_text("""from pathlib import Path
+def process(v):
+    log = Path('visits.txt')
+    count = int(log.read_text()) + 1 if log.exists() else 1
+    log.write_text(str(count))
+    return v.with_text(str(count))
+""")
+        plan = program(self.root, entry)
+        self.assertEqual(output(await execute(plan, "one")), "1")
+        self.assertEqual(output(await launch(self.root, entry, "two")), "2")
+        self.assertFalse((self.root/"visits.txt").exists())
+        self.assertEqual((folder/"visits.txt").read_text(), "2")
 
     async def test_shared_prompt_changes_invalidate_a_review(self):
         plan = program(self.root, self.entry)
@@ -50,6 +69,44 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
                 await launch(self.root, self.entry, "two", revision=saved.revision, linked=linked)
         with self.assertRaises(ValueError):
             await launch(self.root, self.entry, "two", linked={self.root.parent/"outside.py": ""})
+
+    async def test_replay_reports_an_observer_failure_without_exposing_its_message(self):
+        self.child.write_text("""from gruve.post import defer
+async def crash(v):
+    raise ValueError(v.text)
+async def process(v):
+    defer(crash(v))
+    return v
+""")
+        plan = program(self.root, self.entry)
+        with self.assertRaisesRegex(ValueError, "format.py.*ValueError"):
+            await execute(plan, "secret")
+        pending = []
+        result = await execute(plan, "white", supervise=pending.append)
+        self.assertEqual(output(result), "white")
+        self.assertEqual(len(pending), 1)
+        with self.assertRaisesRegex(RuntimeError, "exited"):
+            await pending[0]
+
+    async def test_supervisor_can_cancel_deferred_work_and_reap_worker(self):
+        self.child.write_text("""from gruve.post import defer
+from pathlib import Path
+import os, asyncio
+async def process(v):
+    Path("worker.pid").write_text(str(os.getpid()))
+    defer(asyncio.Event().wait())
+    return v
+""")
+        pending = []
+        async with asyncio.timeout(4):
+            result = await execute(program(self.root, self.entry), "test", supervise=pending.append)
+            self.assertTrue(result["deferred"])
+            self.assertEqual(len(pending), 1)
+            pid = (self.root/"worker.pid").read_text()
+            pending[0].cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending[0]
+            self.assertFalse((Path("/proc") / pid).exists())
 
     async def test_worker_error_reports_location_without_secrets_or_transcript(self):
         self.child.write_text("def process(v): raise RuntimeError('secret' + v.text)")
