@@ -54,9 +54,40 @@ gruve cancel             # listener engines only: end at once, deliver nothing
 gruve shutdown
 ```
 
-Only start/toggle activate recording. `engine parakeet` (Parakeet) buffers phrases until a clean stop. `engine parakeet-classic` (Parakeet phrases) sends each phrase immediately. Both use the listener in `hear/listener/`, with the same tuning unless overridden. `connected` means the speech socket connected, not microphone readiness. Stop lets the listener transcribe everything it has recorded before draining delivery, however slow the machine is, as long as it keeps working. It is ended after 15 seconds without a new line or any processor time, or after 10 minutes; the status then says that the end may be missing. It keeps no recording. `cancel` ends it at once, also during that wait: nothing more is delivered, and if history is enabled, text it had already sent stays in `last-transcript.txt`. On failure, validated buffered text is saved instead of automatically pasted.
+Recording begins on a start, toggle or authorized voice start. `engine parakeet` buffers phrases until a clean stop. `engine parakeet-classic` sends each phrase immediately. Both use the listener in `hear/listener/`. A `connected` status only confirms the speech socket. The listener drains speech after Stop. If it receives neither a line nor processor time for 15 seconds, or if ten minutes pass, it reports that the end may be missing. This listener keeps no recording. The `cancel` command ends it immediately. With history enabled, previously received text stays in `last-transcript.txt`. On failure, validated buffered text is saved for recovery.
 
 ### Voice controls
+
+With a matching Number One listener, the optional `[hands_free]` table in the
+voice profile can assign a separate phrase to ordinary dictation. The example
+below assumes Segmented recognition and the built-in X11 clipboard method.
+
+1. Focus your text box. Say **Command Home** on its own and wait for the recording cue.
+2. Dictate as usual. Assistant names are paused during recording. The selected
+   post-processor handles the text.
+3. Say **over** for paste or **submit over** for paste followed by Enter. Pause for
+   at least 1½ seconds. Say the ending on its own for the clearest signal. New
+   speech reopens the recording and unfinished recognition holds the stop.
+4. After **over**, read silently for up to five minutes. Say **submit** by
+   itself as the next utterance, then allow 1½ seconds of quiet. This presses
+   Enter once in the same window without pasting again. Empty speech activity
+   can delay the decision. Other words, editing, clicks, a focus change, a
+   clipboard change or another recording cancel it. Scrolling is fine. Look
+   for the “Pasted” notice before saying **submit**. A detached copy in the
+   clipboard cannot be submitted this way.
+5. To keep a take without pasting, pause and say **Discard dictation. Confirm discard.**
+   Check History or, with history disabled, the temporary unsent results.
+
+Voice submission must be enabled in the listener. A sign-off is recognized only
+in the original words. Ambiguous endings can be checked by Luna Decisions on
+the OpenAI API when contextual replies are on. The editor and post-processor
+cannot turn an ordinary paste into Enter. A missing delivery receipt, failed
+cleanup or changed focus withholds Enter. X11 identifies the app and focused
+window, but it cannot identify every logical field inside one window. Keep the
+same editor focused. Enter can run a command or send a message.
+
+Voice starts require the matching `gruve-segments` and `gruve-paste` binaries.
+The normal start and toggle commands keep the original keyboard behavior.
 
 Open **Voice controls** with `gruve menu`. Type to search, use the arrow keys and Enter to choose, and press Alt+Left to go back. Ctrl+K focuses search in the current Studio view or returns to the launcher search. In a Vim editor, Escape returns to normal mode. The native menu uses PySide6. Use `--classic` after `menu`, `configure` or `filters` to open the older rofi interface directly, including on systems without Qt.
 
@@ -225,6 +256,12 @@ Say “I opened the red folder. Luna, change red to blue. Thank you.” Green le
 
 The Studio timing label follows the recognizer’s actual ability to supply words. Segmented and compatible streaming models can work on words as they arrive. Models that only return text at the end and After stop run Luna on the final transcript. The older Parakeet phrase listeners skip Luna with a warning. Only the final recording enters the delivery queue as text. You can copy the original in History even after a correction. Timeouts preserve the original and an unavailable check can leave individual requests in the text.
 
+Luna can also run before a Python post-processor. The graph then receives the edited words. Its folder holds a `.chain.json` with exactly two steps, Luna and the graph file. Any other list beside a graph is refused, because its other steps belong in the graph. The voice assistants set this with `gruve_profile live_editing`.
+
+#### Changes described by voice
+
+A voice assistant can also write a post-processor from a description, with the same backend as Studio Chat. A new one is saved in a folder of its own and is not active. A change to existing files waits as a private draft in `~/.local/state/gruve/dictation/post-processor-drafts/` until the assistant saves it, and a draft is refused once any file its writer saw has changed. The newest 20 are kept. The request and the files of that post-processor go to OpenAI, or to Anthropic when Haiku writes. GRUVE checks the form of the code and never runs it before you use it. See [voice control](voice-control/README.md) for the commands.
+
 A text pipeline can include one direct first step such as `{"type":"luna","mode":"preview","repairs":false,"context":false}`. A linked pipeline cannot introduce it and an action cannot follow it. Preview passes the original words including requests to any later filters. A previous selection with Words on screen hidden still sends nothing for Preview. After you approve a separate Preview window, it can display proposals even with Words on screen off. Its edits are temporary. Use edits (Apply) works with or without that display and passes the verified result to later filters. Those filters can still change the text or send it elsewhere. A missing display disables implicit replies to highlights. A screen cover hides the panel for the rest of that recording.
 
 With repairs enabled, Luna can also check ordinary speech for likely spelling errors. With context enabled the next recording may use up to 3,000 characters from the previous successful result within 60 seconds. It must use the same pipeline, delivery method and known X11 window. Tabs in one window share that identity. Downstream changes and held results are excluded. The service keeps this excerpt in memory separately from History.
@@ -265,7 +302,7 @@ Studio’s Vim keys edit the open file. They work without a provider, a voice co
 Everything lives in the directory holding `config.toml` (default `~/.config/gruve/`), created by the service or the picker on first use:
 
 ```
-presets/<name>/          .chain.json order, otherwise lexicographic executable order
+presets/<name>/          main.graph.py if present (.chain.json may only put Luna before it), else .chain.json order, else lexicographic executable order
 input-methods/<name>     executables that put the final text on screen
 active-preset         -> presets/<name>   (or any single executable; absent = raw)
 active-input-method   -> input-methods/<name>

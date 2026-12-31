@@ -46,6 +46,13 @@ pub enum Line {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub seq: u64,
+    /// Restore the microphone indicator if a panel opens during a Live call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_audio: Option<crate::LiveIndicator>,
+    /// A display joining an active call can pick up its recent text. Empty
+    /// for status, ordinary subscribers and all other conversations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_captions: Vec<crate::LiveCaption>,
     pub ear: EarState,
     /// As `until_ms` in the event `ear`.
     pub window_until_ms: Option<u64>,

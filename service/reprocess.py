@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from time import monotonic
 
 from ..shape.filters import chain, inspection, library
-from ..shape.filters.stages import Luna, preset_stages
+from ..shape.filters.stages import Luna, Program, preset_stages
 from .pipeline import run_stage, stage_identity
 
 
@@ -19,8 +19,8 @@ class Plan:
 def inspect(home, name):
     """Resolve links and pin the actual files without touching the active selection."""
     with chain.lock(home, shared=True, timeout=.5):
-        path = library.preset_path(home, name)
-        stages = preset_stages(path.resolve(strict=True))
+        path = library.processor_path(home, name)
+        stages = preset_stages(path.resolve(strict=True), root=home.presets)
         steps, held = [], []
         for stage in stages:
             if stage.suffix == '.action' or isinstance(stage, Luna) and stage.mode == 'preview':
@@ -55,7 +55,7 @@ async def process(home, plan, text):
         if inspect(home, plan.name) != plan:
             raise ValueError("The post-processor changed. Reload it before running.")
         for step, expected in zip(plan.steps, plan.identities):
-            if step.suffix == ".post.py":
+            if isinstance(step, Program):
                 from ..post.worker import execute, output
                 value = output(await execute(step, text))
                 return value, monotonic() - started

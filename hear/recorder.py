@@ -45,7 +45,7 @@ class Capture:
     """
 
     def __init__(self, backend: str, device: str | None, max_seconds: int | None, *,
-                 speech_only=False, gate=None):
+                 speech_only=False, gate=None, voice_clock=False):
         self.workdir = recordings.recordings_dir() / f"inprogress-{uuid.uuid4().hex[:8]}"
         self.workdir.mkdir(mode=0o700, exist_ok=True)
         self.workdir.chmod(0o700)
@@ -58,10 +58,11 @@ class Capture:
         self.writer = self.write_error = self.gate_warning = None
         self.received = False
         self.speech_only = speech_only
+        self.voice_clock = voice_clock
         self.gate = gate
         # A custom gate can be too strict. Keep the original in the normal
         # WAV archive and isolate both recognition paths from that extra audio.
-        self.feed = (self.workdir / "filtered.pcm" if speech_only and gate and gate.custom_gate
+        self.feed = (self.workdir / "filtered.pcm" if speech_only and gate and (gate.custom_gate or voice_clock)
                      else self.raw)
         self.capped = bool(max_seconds and max_seconds > 0)
         if backend == "auto":
@@ -121,8 +122,11 @@ class Capture:
                 if self.feed != self.raw:
                     original = stack.enter_context(self.raw.open("ab", buffering=0))
                     source = _KeepOriginal(source, original)
-                self.gate_warning = (record_speech(source, output, self.gate) if self.gate
-                                     else record_speech(source, output))
+                if self.voice_clock:
+                    self.gate_warning = record_speech(source, output, self.gate, keep_clock=True)
+                else:
+                    self.gate_warning = (record_speech(source, output, self.gate) if self.gate
+                                         else record_speech(source, output))
         except Exception as error:
             self.write_error = error
 

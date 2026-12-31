@@ -24,7 +24,7 @@ def configure(home, runtime):
     for name in home.input_names():
         rows.append(f"{'●' if name == method else '○'} input   {name}")
         actions.append(('input', name))
-    for name in [None, *home.preset_names()]:
+    for name in [None, *home.processor_names()]:
         rows.append(f"{'●' if name == preset else '○'} preset  {name or 'none (raw transcript)'}")
         actions.append(('preset', name))
     rows.append('  open config folder')

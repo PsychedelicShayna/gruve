@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from . import choices
 from .history import History
@@ -38,7 +38,12 @@ for line in sys.stdin:
             send(state="error", error="start failed", id=cmd["id"])
             continue
         send(state="recording", id=cmd["id"])
-        if cmd.get("draft"):
+        if cmd.get("voice"):
+            (root/"voice-start").write_text(json.dumps(cmd))
+            parts = json.loads((root/"voice-parts").read_text())
+            for event in parts:
+                speech.sendall((json.dumps(dict(label="draft",id=cmd["id"],segment=event))+"\n").encode())
+        elif cmd.get("draft"):
             for ident in ("old-start", cmd["id"]):
                 draft = word if ident == cmd["id"] else "unrelated. Luna fix red."
                 part = dict(type="segment",id=1,state="text",text=draft)
@@ -136,6 +141,118 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         choice = choices.review(self.home, name, kw.pop('method', None))
         return await self.call(**choices.command(self.home, choice, current=take, **kw))
 
+    async def voice(self, *pieces, final=None, confirm=True, review=False):
+        from . import ordered
+        from ..deliver import guarded
+        self.controller.config["engines"]["segments-assemblyai"] = self.controller.config["engines"]["xai"]
+        await self.call("engine", name="segments-assemblyai")
+        self.enterContext(patch.object(ordered, "focus", AsyncMock(return_value="781")))
+        self.enterContext(patch.object(guarded, "pin_voice_target", AsyncMock(return_value="pinned"), create=True))
+        self.voice_send = self.enterContext(patch.object(self.controller.destination, "send_voice",
+                                                        AsyncMock(return_value=confirm), create=True))
+        text = final or " ".join(pieces)
+        (self.root/"next").write_text(text)
+        self.ready(text)
+        packet = [dict(type="segment", state="text", id=i, text=piece) for i, piece in enumerate(pieces, 1)]
+        (self.root/"voice-parts").write_text(json.dumps(packet + [dict(type="quiet", ms=1500)]))
+        receipt = await self.call("voice-start", id="wake-1", window=781, submit=True, review=review)
+        self.assertEqual(receipt, {"recording": 1})
+        self.assertEqual(receipt, await self.call("voice-start", id="wake-1", window=781, submit=True))
+        self.assertEqual(self.controller.recording, 1)
+
+    async def test_voice_submit_routes_the_body_through_the_selected_processor_only_once(self):
+        script(self.home.presets/"copy"/"10-cleanup.py", "print('Clean', sys.stdin.read(), end='')")
+        self.home.select_preset("copy")
+        (self.home.root/"show-words").touch()
+        await self.voice("Check this.", "Submit over!")
+        await self.delivered()
+        self.voice_send.assert_awaited_once_with(self.home.inputs/"capture", "Clean Check this.", "781",
+                                                 "pinned", submit=True)
+        cmd = json.loads((self.root/"voice-start").read_text())
+        self.assertTrue(cmd["draft"] and cmd["preview"])
+        row, = self.history.recent()
+        self.assertEqual((row["raw"], row["text"], row["status"]), ("Check this.", "Clean Check this.", "Delivered"))
+
+    async def reviewing(self):
+        helper = Mock(returncode=None)
+        helper.stdin.drain = AsyncMock()
+        helper.stdout = asyncio.StreamReader()
+        helper.stdin.close.side_effect = helper.stdout.feed_eof
+        self.controller.destination.owner = helper
+        self.addCleanup(setattr, self.controller.destination, "owner", None)
+        await self.voice("Please review.", "Over.", review=True)
+        await self.delivered()
+        self.assertTrue(self.voice_send.await_args.kwargs["review"])
+        self.assertEqual((await self.call("status"))["pending_submit"], "wake-1")
+        return helper
+
+    async def test_delayed_submit_is_scoped_one_use_and_never_repastes(self):
+        helper = await self.reviewing()
+        helper.stdin.write.side_effect = lambda _: helper.stdout.feed_data(b"submitted\n")
+        for ticket, result in [("wrong",False),("wake-1",True),("wake-1",False)]:
+            self.assertEqual(await self.call("voice-review",id=ticket,submit=True),dict(submitted=result))
+        helper.stdin.write.assert_called_once_with(b"S")
+        self.assertIsNone((await self.call("status"))["pending_submit"])
+        self.voice_send.assert_awaited_once()
+
+    async def test_intervening_edit_or_clipboard_change_revokes_the_review(self):
+        helper = await self.reviewing()
+        helper.stdout.feed_data(b"expired\n")
+        await self.until(lambda: self.controller.review is None)
+        self.assertEqual(await self.call("voice-review",id="wake-1",submit=True),dict(submitted=False))
+        helper.stdin.write.assert_not_called()
+
+    async def test_speaking_a_different_phrase_consumes_the_only_permission(self):
+        helper = await self.reviewing()
+        for submit in [False,True]:
+            self.assertEqual(await self.call("voice-review",id="wake-1",submit=submit),dict(submitted=False))
+        helper.stdin.write.assert_not_called()
+        helper.stdin.close.assert_called_once()
+
+    async def test_voice_cancel_is_recoverable_and_never_runs_the_processor(self):
+        marker = self.root/"called"
+        script(self.home.presets/"copy"/"10-cleanup.py", f"open({str(marker)!r}, 'w').close()")
+        self.home.select_preset("copy")
+        await self.voice("Do keep this.", "Discard dictation.", "Confirm discard.")
+        await self.delivered()
+        self.voice_send.assert_not_awaited()
+        self.assertFalse(marker.exists())
+        row, = self.history.recent()
+        self.assertEqual((row["raw"], row["status"]), ("Do keep this.", "Cancelled by voice"))
+
+    async def test_voice_changed_final_recovered_without_paste(self):
+        await self.voice("Question.", "Submit over.", final="Question. Submit over or something.")
+        await self.delivered()
+        self.voice_send.assert_not_awaited()
+        self.assertEqual(self.history.recent()[0]["status"], "Voice stop unconfirmed")
+
+    async def test_over_is_paste_only_even_when_the_post_processor_mentions_submit(self):
+        script(self.home.presets/"copy"/"10-cleanup.py", "print('Submit over', end='')")
+        self.home.select_preset("copy")
+        await self.voice("Text.", "Over.")
+        await self.delivered()
+        self.voice_send.assert_awaited_once_with(self.home.inputs/"capture", "Submit over", "781", "pinned", submit=False)
+
+    async def test_voice_filter_failure_cannot_send_raw_fallback_with_enter(self):
+        script(self.home.presets/"bad"/"10-cleanup.py", "sys.exit(1)")
+        self.home.select_preset("bad")
+        await self.voice("Unprocessed.", "Submit over!")
+        await self.delivered()
+        self.voice_send.assert_awaited_once_with(self.home.inputs/"capture", "Unprocessed.", "781", "pinned", submit=False)
+        self.assertEqual(self.history.recent()[0]["status"], "Pasted without Enter")
+
+    async def test_voice_paste_receipt_cannot_be_retried_when_enter_was_withheld(self):
+        await self.voice("Check.", "Submit over.", confirm=False)
+        await self.delivered()
+        self.voice_send.assert_awaited_once()
+        self.assertEqual(self.history.recent()[0]["status"], "Pasted without Enter")
+
+    async def test_voice_no_retarget_on_manual_stop_and_no_command_inside_dictation(self):
+        await self.voice("Say submit over.")
+        await self.call("stop")
+        await self.delivered()
+        self.voice_send.assert_awaited_once_with(self.home.inputs/"capture", "Say submit over.", "781", "pinned", submit=False)
+
     async def test_graph_decides_whether_to_paste_and_history_can_retry_without_delivery(self):
         from ..post.syntax import HEADER, FOOTER
         from . import reprocess
@@ -143,11 +260,12 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         part = self.home.presets / "sentence.py"
         part.write_text("def process(v): return v.map(str.title)")
         for name, ending in [("notes", "sentence"), ("letter", "deliver")]:
-            path = self.home.presets / f"{name}.post.py"
-            path.write_text(HEADER + "said = source()\nsentence = node('sentence.py', said)\n"
+            path = self.home.presets / name / "main.graph.py"
+            path.parent.mkdir()
+            path.write_text(HEADER + "said = source()\nsentence = node('../sentence.py', said)\n"
                             f"deliver = paste(sentence)\nprocess = graph({ending})\n" + FOOTER)
             path.chmod(0o700)
-        self.home.select_preset("notes.post.py")
+        self.home.select_preset("notes")
         self.ready("history", "before")
         await self.record("history")
         await self.delivered()
@@ -156,12 +274,12 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(row["delivery"])
         self.assertFalse(self.file.exists())
         take = await self.begin("before")
-        receipt = await self.change("letter.post.py", take["recording_plan"])
+        receipt = await self.change("letter", take["recording_plan"])
         self.assertEqual(receipt["applied"], "current")
         await self.call("toggle")
         await self.delivered()
         self.assertEqual(self.file.read_text(), "capture Before\n")
-        plan = reprocess.inspect(self.home, "letter.post.py")
+        plan = reprocess.inspect(self.home, "letter")
         self.assertEqual((await reprocess.process(self.home, plan, "new words"))[0], "New Words")
         self.assertEqual(self.file.read_text(), "capture Before\n")
         self.assertTrue(gallery.catalog(self.home))
@@ -169,7 +287,8 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_observer_can_finish_after_two_ordered_deliveries(self):
         from ..post.syntax import HEADER, FOOTER
-        root = self.home.presets
+        root = self.home.presets / "observer"
+        root.mkdir()
         (root/"observe.py").write_text("""from gruve.post import defer
 from pathlib import Path
 import asyncio
@@ -185,11 +304,11 @@ async def process(v):
         defer(review(v))
     return v
 """)
-        entry = root/"observer.post.py"
+        entry = root/"main.graph.py"
         entry.write_text(HEADER + "said = source()\nsend = paste(said)\nwatch = node('observe.py', send)\n"
                          "process = graph()\n" + FOOTER)
         entry.chmod(0o700)
-        self.home.select_preset(entry.name)
+        self.home.select_preset("observer")
         self.ready("one", "two")
         try:
             await self.record("one")
@@ -208,11 +327,12 @@ async def process(v):
         from ..post.syntax import HEADER, FOOTER
         part = self.home.presets / "my.py"
         part.write_text("def process(v): return v")
-        path = self.home.presets / "check.post.py"
-        path.write_text(HEADER + "said = source()\nbody = node('my.py', said)\n"
+        path = self.home.presets / "check" / "main.graph.py"
+        path.parent.mkdir()
+        path.write_text(HEADER + "said = source()\nbody = node('../my.py', said)\n"
                         "out = paste(body)\nprocess = graph(out)\n" + FOOTER)
         path.chmod(0o700)
-        self.home.select_preset(path.name)
+        self.home.select_preset("check")
         await self.begin("old")
         part.write_text("def process(v): raise ValueError(v.text)")
         self.ready("old", "later")

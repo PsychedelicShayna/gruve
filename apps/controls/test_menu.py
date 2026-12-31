@@ -375,7 +375,7 @@ class MenuTests(unittest.TestCase):
     def test_studio_and_edit_open_the_same_native_graph_for_the_active_folder(self):
         from ...post import studio
         graph = studio.example_copy(self.home, "tidy")
-        self.home.select_preset(graph.name)
+        self.home.select_preset(graph.parent.name)
         for words in ("studio", "scripts", "timeline"):
             self.menu.search.setText(words)
             self.assertIn(self.menu.rows["Studio"], self.menu.matches())
@@ -396,16 +396,16 @@ class MenuTests(unittest.TestCase):
         row = dict(id="local:bm_fable", name="Fable", style="Male", language_name="British",
                    defaults={"speed": 1, "initial_silence": 7})
         data = dict(choice=row["id"], tweaks={row["id"]: {"speed": 1.25}})
-        with patch("gruve.apps.controls.voices.choices", return_value=(data, [row])), \
-                patch("gruve.apps.controls.voices.request") as request:
+        with patch("gruve.apps.controls.voices.voices", return_value=(data, [row])), \
+                patch("gruve.apps.controls.voices.choose_voice") as choose:
             self.shell.open(Voices)
             page = self.shell.current
             self.assertEqual(page.speed.value(), 125)
             page.describe(defaults=True)
             self.assertEqual(page.speed.value(), 100)
-            request.assert_not_called()
+            choose.assert_not_called()
             page.apply()
-            self.assertEqual(request.call_args.args[1]["tweaks"], row["defaults"])
+            choose.assert_called_once_with(row["id"], row["defaults"])
 
     def test_assistant_does_not_launch_on_open(self):
         with patch("gruve.apps.controls.devices.assistant_state", return_value={REGULAR:"On", TRIAL:"Off"}), \
@@ -417,6 +417,101 @@ class MenuTests(unittest.TestCase):
             with patch.object(page, "confirm", return_value=False):
                 page.act(TRIAL, ["try"])
             order.assert_not_called()
+
+    def test_number_one_routes_follow_live_independent_settings_and_hush_does_not_stop(self):
+        live = dict(assistant=["hey groove", "hey groovy"], dictate="command home",
+                    contextual_replies=True, submit=True, hush_key=True)
+        state = {TRIAL: "Listening.", REGULAR: "Off", "hands_free": live}
+        with patch("gruve.apps.controls.devices.assistant_state", return_value=state), \
+                patch("gruve.apps.controls.devices.order") as order:
+            self.shell.open(Assistant)
+            page = self.shell.current
+            self.assertIn("Hey Groovy", page.address.text())
+            self.assertEqual(page.recording.text(), "Command Home")
+            self.assertIn("Enter", page.signoff.text())
+            self.assertFalse(page.regular_panel.isVisibleTo(page))
+            hush = page.controls[TRIAL][1]["hush"]
+            self.assertIn("Super+End", hush.text())
+            hush.click()
+            order.assert_called_once_with(TRIAL, ["hush"])
+            live.update(submit=False, hush_key=False)
+            page.loaded(state)
+            self.assertNotIn("Enter", page.signoff.text())
+            self.assertNotIn("Super+End", hush.text())
+
+    def test_live_controls_only_operate_on_the_call_and_show_who_is_speaking(self):
+        live = dict(wake="Epsilon Zero", voice="miko", backend="openai-codex/gpt-6.3-astra-fast",
+                    thinking="low", model="gpt-live-1.2-codex", phase="ready")
+        state = {TRIAL:"On", REGULAR:"Off", "hands_free":dict(hush_key=True), "live":live}
+        with patch("gruve.apps.controls.devices.assistant_state", return_value=state), \
+                patch("gruve.apps.controls.devices.order") as order:
+            self.shell.open(Assistant)
+            page = self.shell.current
+            self.assertIn("Miko", page.call_details.text())
+            self.assertIn("Astra Fast", page.call_details.text())
+            self.assertEqual("Epsilon Zero", page.call_name.text())
+            self.assertFalse(page.end_call.isVisibleTo(page))
+            page.start_call.click()
+            order.assert_called_once_with(TRIAL, ["live","start"])
+            live.update(phase="listening")
+            page.loaded(state)
+            self.assertFalse(page.controls[TRIAL][1]["hush"].isVisibleTo(page))
+            self.assertFalse(page.controls[TRIAL][1]["off"].isVisibleTo(page))
+            self.assertFalse(page.routes.parentWidget().isVisibleTo(page))
+            self.assertIn("Super+End",page.call_hint.text())
+            page.mute_call.click()
+            order.assert_called_with(TRIAL, ["live","mute"])
+            live.update(phase="muted")
+            page.loaded(state)
+            page.mute_call.click()
+            order.assert_called_with(TRIAL, ["live","unmute"])
+            page.end_call.click()
+            order.assert_called_with(TRIAL, ["live","stop"])
+            live.update(phase="ending")
+            page.loaded(state)
+            self.assertFalse(page.end_call.isEnabled())
+            self.assertTrue(page.start_call.isHidden())
+            state.pop("live")
+            page.loaded(state)
+            self.assertTrue(page.call_card.isHidden())
+            self.assertTrue(page.routes.parentWidget().isVisibleTo(page))
+            self.assertTrue(page.controls[TRIAL][1]["hush"].isVisibleTo(page))
+
+    def test_live_buffer_revises_both_roles_and_clears_after_hangup(self):
+        from .live import Transcript
+        view = Transcript()
+        self.addCleanup(view.deleteLater)
+        def put(role, speaker, text, final=False):
+            view.put(dict(source=role, speaker=speaker, turn=1, text=text, final=final))
+        put("user", "You", "Please find the")
+        put("assistant", "Miko", "Mm-hmm.", True)
+        put("user", "You", "Please find the café. 🍵", True)
+        put("backend", "Epsilon", "A short\nanswer.")
+        put("backend", "Epsilon", "A complete\nanswer.", True)
+        text = view.toPlainText()
+        self.assertEqual(text.count("You"), 1)
+        self.assertEqual(text.count("Miko"), 1)
+        self.assertIn("café. 🍵", text)
+        self.assertNotIn("short",text)
+        self.assertIn("A complete\nanswer.",text)
+        self.assertNotIn("▏",text)
+        view.listen(False)
+        self.assertFalse(view.toPlainText())
+        self.assertEqual(view.blocks, {})
+
+    def test_debug_view_uses_original_bytes_and_keeps_tags_inert(self):
+        from .live import Handoffs
+        self.shell.open(Handoffs)
+        page = self.shell.current
+        record = dict(id=2, ids=[1,2], payload="<input>  Open a new call  </input>\r\n",
+                      bytes=34, sha256="abc", matches_provider_input=True)
+        page.display(record)
+        self.assertIn("<input>  Open a new call  </input>",page.raw.toPlainText())
+        self.assertTrue(page.raw.isReadOnly())
+        self.assertIn("matches",page.proof.text())
+        page.changed(dict(handoffs=0))
+        self.assertFalse(page.raw.toPlainText())
+        self.assertFalse(page.export.isEnabled())
 
     def test_stop_available_during_order_and_no_repeat_on_lost_receipt(self):
         with patch("gruve.apps.controls.devices.assistant_state", return_value={REGULAR:"Off", TRIAL:"On"}):

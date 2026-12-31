@@ -58,14 +58,39 @@ fn it_says_whose_turn_it_is() {
     let knocking = r#"{"type":"ear","state":"knocking","until_ms":20000}"#;
     let knocked = r#"{"type":"ear","state":"knocked","until_ms":600000}"#;
 
-    assert_status(&[HELD, long], "your turn Nine letters.");
-    assert_status(&[short], "anything else?");
+    assert_status(&[HELD, long], "listening for your answer Nine letters.");
+    assert_status(&[long], "listening for your answer No wake name needed");
+    assert_status(
+        &[short],
+        "short replies only Say “explain” or start a new order with “Computer”",
+    );
     assert_status(&[knocking], "waiting for a pause");
     assert_status(
         &[HELD, knocked],
         "say “Number One” or “Computer” Nine letters.",
     );
     assert_status(&[knocked], "say “Number One” or “Computer”");
+}
+
+#[test]
+fn working_and_interrupted_capture_both_offer_the_next_spoken_action() {
+    let active = r#"{"type":"run.open","open":true}"#;
+    let playing = r#"{"type":"pc.audio","playing":true}"#;
+    assert_status(
+        &[active, playing],
+        "working Wake names paused during playback",
+    );
+    let asleep = r#"{"type":"ear","state":"asleep","until_ms":null}"#;
+    assert_status(
+        &[asleep, active],
+        "working Say “Computer, steer…” or “Computer, interrupt”",
+    );
+    let capturing = r#"{"type":"ear","state":"capturing","until_ms":null}"#;
+    let gap = r#"{"type":"notice","text":"Playback interrupted listening. Request not sent.","hint":"Computer, resume draft","problem":null}"#;
+    assert_status(
+        &[capturing, gap, asleep],
+        "Playback interrupted listening. Request not sent. say: Computer, resume draft",
+    );
 }
 
 #[test]

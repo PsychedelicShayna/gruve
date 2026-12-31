@@ -1,6 +1,6 @@
 # Write a GRUVE post-processor
 
-Studio opens ordinary files. A selectable entry is an executable `name.post.py` in the library or the only executable `main.post.py` in a folder. In Studio, **New post-processor** creates the entry and an editable Python function. Pick **Keep code and state in a new folder** to give it its own working directory. Select a node to edit its function. In **Test**, enter a phrase and click **Run**. Pick a node to inspect the values it received and returned. Test holds GRUVE paste requests. Your Python still runs with your permissions and provider calls can cost money. Save writes files. Apply selects the saved entry for dictation.
+Studio opens ordinary files. **+ Post-processor** creates a folder. The folder is the post-processor and its name is what you select. Its graph is always the file `main.graph.py`, next to an editable function in `edit.py`. Select a node to edit its function. Use the prompt tab to edit linked instructions. In the test bar at the bottom, enter a phrase and click **Run test**. Pick a node to inspect the values it received and returned. Tests hold GRUVE paste requests. Your Python still runs with your permissions and provider calls can cost money. Save writes files. **Use for dictation** selects the saved post-processor.
 
 ## One editable function
 
@@ -21,7 +21,7 @@ def process(v: Value) -> Value:
 
 ## Wiring
 
-A drawable entry has this exact import and main guard. Use one binding per line and literal file paths relative to the graph. Put your logic in the function files. An entry can call the same file twice or call a graph as a node.
+A drawable entry has this exact import and main guard. Use one binding per line and literal file paths relative to the graph. Put your logic in the function files. An entry can call the same file twice. It can call another graph as a node only through that folder’s file, for example `node("line/main.graph.py", said)`.
 
 ```python
 #!/usr/bin/env python3
@@ -57,6 +57,6 @@ async def process(v):
 ```
 
 - `race(*awaitables, accept=..., timeout=...)` takes the first acceptable result. By default it accepts nonblank text and other non-None results. Omit the optional arguments for the defaults. A timeout raises TimeoutError. For an original-text fallback add `asyncio.sleep(0.5, result=v.text)` as another competitor.
-- `Model("openai", "gpt-6-luna", effort="low", tier="priority")` is LUNA. HAIKU uses Anthropic. You can also choose `Model("openrouter", "provider/id")`. `await ask(model, text, instructions=..., history=..., headers=..., body=..., api=...)` returns text. All keyword arguments are optional.
+- `Model("openai", "gpt-6-luna", effort="low", tier="priority")` is LUNA. HAIKU uses Anthropic. You can also choose `Model("openrouter", "provider/id")`. For Anthropic, leave `thinking` out unless you need it: unset, the request does not mention thinking and the model follows its own default. Some models refuse `thinking="disabled"`. `await ask(model, text, instructions=..., history=..., headers=..., body=..., api=...)` returns text. All keyword arguments are optional.
 - `await respond(...)` takes the same arguments and returns a Reply with `.text`, `.id`, `.usage` and `.raw`. Supply earlier role/content dictionaries in `history`. Use `body` for native top-level fields such as cache options. A value of None removes a default. OpenAI Responses defaults to `store=False`. If you opt into provider storage for continuation, use the appropriate `previous_response_id` on the next request. Choose `api="chat/completions"` to use chat on OpenAI. `await request(model, body, headers=..., api=...)` returns the native reply.
 - Decisions return scores. You decide when and how to act. `await score(LUNA_DECISIONS, v.text, addressed="Is the speaker addressing the editor?")` returns a dictionary with a float under `"addressed"`. Use `await judge(JEV, v.text, {"a": question_a, "b": question_b})` for a mapping. `await rank(LUNA_DECISIONS, v.text, {"old": summary_a, "new": summary_b}, rubric="Is this a continuation?")` returns independent scores in descending order. Use `DecisionModel` for custom scoring models. Keep generation separate.

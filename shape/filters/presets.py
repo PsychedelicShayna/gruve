@@ -1,6 +1,8 @@
 """The filters on disk and which of them is active.
 
-<root>/presets/<name>  a filter, see stages.py
+<root>/presets/<name>  a filter, see stages.py. A folder inside another one is
+                       a filter too when it holds main.graph.py; its name is
+                       its path below presets.
 <root>/active-preset   symlink to a filter folder or to one executable.
                        Absent: the raw transcript is used.
 """
@@ -9,7 +11,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .stages import Luna, check_alias, preset_stages
+from .stages import ENTRY, Luna, check_alias, preset_stages
 from ...core import files
 from ...core.files import executable
 
@@ -45,23 +47,44 @@ class Presets:
             try:
                 if name == active or not path.is_dir() or chain.has_manifest(path):
                     return True
-                for child in path.iterdir():
-                    if child.name.startswith('.'):
-                        continue
-                    if executable(child):
-                        return True
-                return False
+                return any(not child.name.startswith('.') and executable(child) for child in path.iterdir())
             except OSError:
                 # Keep the normal explanation for a folder that cannot be read.
                 return True
-        return [name for name in self.preset_names() if can_select(name)]
+        names = [name for name in self.preset_names() if can_select(name)]
+        names.extend(self.nested_processors())
+        return sorted(names, key=str.casefold)
+
+    def nested_processors(self):
+        """A folder below the top level is a choice only when it holds an executable graph.
+
+        A graph kept inside another post-processor is one of its parts. It is not
+        a choice of its own unless someone has already selected it.
+        """
+        names = []
+        for base, dirs, filenames in os.walk(self.presets, followlinks=False):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
+            folder = Path(base)
+            if folder == self.presets or ENTRY not in filenames:
+                continue
+            dirs.clear()
+            path = folder / ENTRY
+            if folder.parent != self.presets and not path.is_symlink() and executable(path):
+                names.append(str(folder.relative_to(self.presets)))
+        active = self.preset()
+        if active and "/" in active and not os.path.isabs(active) and active not in names:
+            names.append(active)
+        return names
 
     def preset(self):
         """Display name of the active preset, or None for raw."""
         if not os.path.lexists(self.active_preset):
             return None
         target = Path(os.path.realpath(self.active_preset))
-        return target.name if target.parent == self.presets.resolve() or not self.active_preset.is_symlink() else str(target)
+        presets = self.presets.resolve()
+        if target.is_relative_to(presets) and target != presets and (target / ENTRY).is_file():
+            return str(target.relative_to(presets))
+        return target.name if target.parent == presets or not self.active_preset.is_symlink() else str(target)
 
     def stages(self):
         if not os.path.lexists(self.active_preset):
@@ -75,7 +98,13 @@ class Presets:
                 if chain.has_manifest(direct) or chain.has_manifest(target):
                     raise ValueError('Cannot chain a symlinked preset')
                 check_alias(direct, target)
-        return preset_stages(target)
+        return preset_stages(target, root=self.presets)
+
+    def _selection(self, name):
+        if "/" in name:
+            from .library import processor_path
+            return processor_path(self, name)
+        return self.presets / name
 
     def activate_preset(self, name, confirm):
         """Ask outside the editor lock, then select only the reviewed steps."""
@@ -83,12 +112,12 @@ class Presets:
         if name in (None, '', 'none'):
             with chain.lock(self, follow_root=True):
                 return self.select_preset(name)
-        path = self.presets / name
-        stages = preset_stages(path)
+        path = self._selection(name)
+        stages = preset_stages(path, root=self.presets)
         if stages and isinstance(stages[0], Luna) and not confirm(stages[0]):
             return
         with chain.lock(self):
-            if preset_stages(path) != stages:
+            if preset_stages(path, root=self.presets) != stages:
                 raise ValueError('This pipeline changed. Review it before selecting it again.')
             self.select_preset(name)
 
@@ -96,8 +125,8 @@ class Presets:
         if name in (None, '', 'none'):
             self.active_preset.unlink(missing_ok=True)
             return
-        path = self.presets / name
-        stages = preset_stages(path)
+        path = self._selection(name)
+        stages = preset_stages(path, root=self.presets)
         files.point(self.active_preset, path)
         if stages and isinstance(stages[0], Luna):
             self.approve_luna(name, stages[0], separate_preview=separate_preview)

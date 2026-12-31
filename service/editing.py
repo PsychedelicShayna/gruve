@@ -75,6 +75,7 @@ class Editors:
 class Editor:
     def __init__(self, ident, plan, target, context, show, streaming):
         self.ident, self.plan, self.target = ident, plan, target
+        self.project = None
         self.streaming = streaming
         self.began = asyncio.get_running_loop().time()
         self.parts = {}
@@ -190,6 +191,8 @@ class Editor:
             if self.parts[i]:
                 pieces.append(self.parts[i])
         draft = " ".join(pieces)
+        if self.project:
+            draft = self.project(draft)
         if draft == self.session.document.frame.raw:
             self.show(self.session.document.frame, self.session.reading)
         else:

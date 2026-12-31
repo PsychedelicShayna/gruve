@@ -29,6 +29,8 @@ struct Status {
     /// The text: `idle`, `processing <step>`, `delivering`, `error`.
     pipeline: String,
     error: Option<String>,
+    #[serde(default)]
+    pending_submit: Option<String>,
 }
 
 impl Status {
@@ -222,20 +224,25 @@ impl Dictation {
 ///
 /// It only listens: nothing it sends changes the service.
 pub fn follow_service(socket: &Path, signal: impl FnMut(Signal)) -> Result<()> {
-    subscribe(socket, signal, |_| {})
+    subscribe(socket, signal, |_, _| {})
 }
 
 /// Follow reported activity rather than cue lifetimes. A lost subscription
 /// ends a cue but cannot establish that dictation is over. After reconnecting,
 /// the first valid idle status can safely release a previous pause.
-pub fn follow_activity(socket: &Path, active: impl FnMut(bool)) -> Result<()> {
-    subscribe(socket, |_| {}, active)
+pub fn follow_activity(socket: &Path, mut active: impl FnMut(bool)) -> Result<()> {
+    subscribe(socket, |_| {}, |busy, _| active(busy))
+}
+
+/// A voice review can become available only after the recorder is idle.
+pub fn follow_recording(socket: &Path, activity: impl FnMut(bool, Option<String>)) -> Result<()> {
+    subscribe(socket, |_| {}, activity)
 }
 
 fn subscribe(
     socket: &Path,
     mut signal: impl FnMut(Signal),
-    mut active: impl FnMut(bool),
+    mut active: impl FnMut(bool, Option<String>),
 ) -> Result<()> {
     let mut connection = UnixStream::connect(socket)?;
     connection.write_all(b"{\"command\":\"subscribe\"}\n")?;
@@ -246,13 +253,21 @@ fn subscribe(
         let Ok(line) = line else { break };
         // The line itself stays out of the error, because it can contain dictated words.
         let Ok(status) = serde_json::from_str::<Status>(&line) else {
-            active(true);
+            active(true, None);
             if dictation.is_some_and(|dictation| !dictation.last.is_at_rest()) {
                 signal(Signal::Rest);
             }
             bail!("the service sent something unexpected");
         };
-        active(!status.is_at_rest());
+        let busy = !status.is_at_rest();
+        active(
+            busy,
+            if busy {
+                None
+            } else {
+                status.pending_submit.clone()
+            },
+        );
         match &mut dictation {
             Some(dictation) => dictation.follow(status).into_iter().for_each(&mut signal),
             None => {

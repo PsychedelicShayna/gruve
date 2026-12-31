@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QInputDialog, QMenu, QWidget
 
 from .launcher_apply import COMMAND, Decision, Owner, active_plan
 from .launcher_parts import Watch
@@ -11,6 +11,7 @@ from .launcher_rows import Entry, NowNext, Picker, Search, Switch, badges, entry
 from .launcher_status import delivery_name, listener_busy, pipeline_name, recording
 from .theme import Button, Choice, GOLD, MINT, box, caption, label, line
 from ...shape.filters import gallery
+from ...shape.filters.stages import ENTRY
 
 __all__ = ("COMMAND", "Pipelines", "delivery_name", "listener_busy", "pipeline_name")
 
@@ -19,7 +20,7 @@ class Pipelines(Owner):
     title = "Post-processor"
     width_hint = 660
     height_hint = 768
-    hint = "↑ ↓  Choose     ↵  Apply     ⇧↵  Start with next recording     Ctrl O  Edit"
+    hint = "↵  Use for dictation     ⇧↵  Start with next recording     Ctrl O  Edit"
 
     def __init__(self, shell, name=None):
         super().__init__(shell)
@@ -32,12 +33,12 @@ class Pipelines(Owner):
         self.body.addWidget(self.strip)
         self.initial = self.search = Search("Find a post-processor")
         self.process = Switch("Process my words")
-        self.process.setAccessibleDescription("Off delivers your words as recognized. Apply confirms the change.")
+        self.process.setAccessibleDescription("Off delivers your words as recognized. Use for dictation confirms the change.")
         words = label("Process my words", 14)
         words.setBuddy(self.process)
         self.body.addLayout(line((self.search, 1), words, self.process, gap=10))
         self.picker = Picker("Post-processors")
-        self.picker.setMinimumHeight(128)
+        self.picker.setMinimumHeight(116)
         self.body.addWidget(self.picker, 1)
         self.decision = Decision(self, self.editor, self.explain)
         self.use, self.edit = self.decision.use, self.decision.edit
@@ -55,10 +56,14 @@ class Pipelines(Owner):
         space = self.raw.sizePolicy()
         space.setRetainSizeWhenHidden(True)  # The list keeps its size when the switch moves.
         self.raw.setSizePolicy(space)
-        self.create = Button("+  New post-processor", self.new, name="New post-processor")
-        self.body.addLayout(line((self.raw, 1), self.create, gap=10))
+        self.create = Button("+  Post-processor", self.new, name="New post-processor")
+        self.duplicate = Button("Duplicate…", self.copy_processor, name="Duplicate post-processor")
+        self.duplicate.setToolTip("Copy the saved graph, functions and linked prompts into a new folder")
+        self.body.addLayout(line((self.raw, 1), self.duplicate, self.create, gap=10))
+        self.picker.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.picker.customContextMenuRequested.connect(self.context_menu)
         self.fill_methods()
-        for key, callback in (("Ctrl+O", self.editor), ("Ctrl+N", self.new)):
+        for key, callback in (("Ctrl+O", self.editor), ("Ctrl+Shift+N", self.new), ("Ctrl+N", self.new)):
             QShortcut(QKeySequence(key), self, activated=callback, context=Qt.WidgetWithChildrenShortcut)
         self.search.textChanged.connect(self.filter)
         self.search.moved.connect(self.picker.step)
@@ -76,9 +81,8 @@ class Pipelines(Owner):
     # The list
 
     def names(self):
-        """Folders first, then scripts that also run on their own. A folder's name proves nothing."""
-        names = self.home.processor_names()
-        return sorted(names, key=lambda n: (not self.is_folder(n), n.casefold()))
+        """The same choices appear here and in History, regardless of storage format."""
+        return self.home.processor_names()
 
     def is_folder(self, name):
         row = self.rows.get(name)
@@ -102,16 +106,15 @@ class Pipelines(Owner):
 
     def fill(self, selected=None):
         terms = self.search.text().casefold().split()
-        folders, scripts = [], []
+        rows = []
         if self.unavailable:
-            folders.append(Entry(self.unavailable, problem="In use, but no longer in this library. Choose another."))
+            rows.append(Entry(self.unavailable, problem="In use, but no longer in this library. Choose another."))
         method = self.home.input_method()
         for name in self.names():
             row = self.rows.get(name)
             item = entry(row, method) if row else Entry(name, steps="…", terms=name.casefold(), folder=self.is_folder(name))
             if all(word in item.terms or word in item.name.casefold() for word in terms):
-                (folders if item.folder else scripts).append(item)
-        rows = folders + (["Python graphs and scripts", *scripts] if scripts else [])
+                rows.append(item)
         self.picker.show_entries(rows, selected)
         self.mark()
 
@@ -136,7 +139,7 @@ class Pipelines(Owner):
                     self.decision.refresh()
                 self.describe()
 
-        self.run(lambda: (gallery.catalog(home), active_plan(home)), done)
+        self.run(lambda: (gallery.catalog(home, include_graphs=True), active_plan(home)), done)
         if reread and not self.decision.pending:
             self.decision.reread()
 
@@ -195,6 +198,8 @@ class Pipelines(Owner):
         self.raw.setVisible(self.picker.off)
         self.method.setEnabled(self.picker.off)
         self.edit.setEnabled(bool(name) and name != self.unavailable)
+        self.duplicate.setVisible(not self.picker.off)
+        self.duplicate.setEnabled(self.edit.isEnabled())
         if name is None and not self.picker.off:
             self.decision.choose(None)
             self.decision.problem = "No post-processor matches. Clear the search or create one."
@@ -236,7 +241,8 @@ class Pipelines(Owner):
     def editor(self):
         if self.edit.isEnabled() and (name := self.picker.currentData()):
             from .graph_studio import Studio
-            if self.rows.get(name, {}).get("error") and not name.endswith(".post.py"):
+            graph = (self.home.presets / name / ENTRY).is_file()
+            if self.rows.get(name, {}).get("error") and not graph:
                 self.edit_named(name)
             else:
                 self.shell.open(Studio, name)
@@ -244,3 +250,37 @@ class Pipelines(Owner):
     def new(self):
         from .graph_studio import Studio
         self.shell.open(Studio, new=True)
+
+    def context_menu(self, point):
+        item = self.picker.itemAt(point)
+        if not item:
+            return
+        self.picker.setCurrentItem(item)
+        if self.picker.off:
+            self.pick()
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.addAction("Edit post-processor", self.editor)
+        menu.addAction("Duplicate with functions and prompts…", self.copy_processor)
+        menu.popup(self.picker.viewport().mapToGlobal(point))
+
+    def copy_processor(self):
+        from ...post import studio
+        from .graph_studio import Studio
+        owner = self.picker.currentData()
+        if not owner:
+            return
+        title = pipeline_name(owner).rsplit("/", 1)[-1]
+        name, ok = QInputDialog.getText(self, "Duplicate post-processor",
+                                         "Name for the new folder\nCopies saved Python and linked prompts. "
+                                         "Custom paths and state files stay separate.", text=title + "-copy")
+        if not ok:
+            return
+
+        def done(created):
+            self.session.saved.emit()
+            self.shell.open(Studio, created)
+            self.shell.notify("Independent copy created. Use it for dictation when ready.")
+
+        self.run(lambda: studio.duplicate_processor(self.home, owner, name.strip()), done,
+                 change="Duplicate post-processor", finish_on_close=True, button=self.duplicate)

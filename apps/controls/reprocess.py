@@ -5,6 +5,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit
 
 from .gallery import plain
+from .launcher_status import pipeline_name
 from .results import changes, stamp
 from .session import Trial
 from .theme import Button, Choice, GOLD, MINT, MUTED, RED, caption, label, line, note, panel
@@ -125,7 +126,7 @@ class Reprocess(Page):
 
         def populate(data):
             names, current = data
-            rows = [(name, name) for name in names]
+            rows = [(pipeline_name(name), name) for name in names]
             choice = previous or current
             if choice not in names:
                 rows.insert(0, ("Choose a post-processor…" if names else "No post-processors saved", None))

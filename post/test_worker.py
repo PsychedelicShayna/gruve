@@ -17,7 +17,7 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.child = self.root / "format.py"
         self.child.write_text("from gruve.post import prompt\ndef process(v): return v.with_text(prompt('format.md') + v.text)")
-        self.entry = self.root / "notes.post.py"
+        self.entry = self.root / "main.graph.py"
         self.entry.write_text(HEADER + "said = source()\nresult = node('format.py', said)\nprocess = graph(result)\n" + FOOTER)
         self.prompt = self.root / "format.md"
         self.prompt.write_text("notes · ")
@@ -25,7 +25,7 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
     async def test_files_belong_to_the_entry_directory_even_with_shared_nodes(self):
         folder = self.root/"private"
         folder.mkdir()
-        entry = folder/"notes.post.py"
+        entry = folder/"main.graph.py"
         entry.write_text(HEADER + "said = source()\nstep = node('../format.py', said)\nprocess = graph()\n" + FOOTER)
         self.child.write_text("""from pathlib import Path
 def process(v):
@@ -35,10 +35,24 @@ def process(v):
     return v.with_text(str(count))
 """)
         plan = program(self.root, entry)
+        self.assertEqual((plan.name, program(self.root, self.entry).name), ("private", self.root.name))
         self.assertEqual(output(await execute(plan, "one")), "1")
         self.assertEqual(output(await launch(self.root, entry, "two")), "2")
         self.assertFalse((self.root/"visits.txt").exists())
         self.assertEqual((folder/"visits.txt").read_text(), "2")
+
+    def test_the_command_runs_a_graph_that_uses_a_file_beside_its_folder(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from ..service.__main__ import main
+        entry = self.root/"private"/"main.graph.py"
+        entry.parent.mkdir()
+        entry.write_text(HEADER + "said = source()\nstep = node('../format.py', said)\nprocess = graph(step)\n" + FOOTER)
+        for file in (entry, self.entry, self.child):
+            with self.subTest(file=file), patch("sys.argv", ["gruve", "post", str(file)]), \
+                    patch("sys.stdin", StringIO("six")), redirect_stdout(StringIO()) as shown:
+                self.assertEqual(main(), 0)
+            self.assertEqual(shown.getvalue(), "notes · six")
 
     async def test_shared_prompt_changes_invalidate_a_review(self):
         plan = program(self.root, self.entry)
@@ -130,8 +144,30 @@ async def process(v):
         with self.assertRaisesRegex(ValueError, "without links"):
             program(self.root, self.entry)
         self.child.write_text(self.entry.read_text())
+        with self.assertRaisesRegex(ValueError, "only as its folder’s main.graph.py"):
+            program(self.root, self.entry)
+        loop = self.root/"loop"/"main.graph.py"
+        loop.parent.mkdir()
+        loop.write_text(self.entry.read_text().replace("format.py", "../main.graph.py"))
+        self.entry.write_text(self.entry.read_text().replace("format.py", "loop/main.graph.py"))
         with self.assertRaisesRegex(ValueError, "Recursive"):
             program(self.root, self.entry)
+
+
+class Explaining(unittest.TestCase):
+    def test_a_refusal_is_explained_and_any_other_message_stays_private(self):
+        from .models import Refused
+        from .worker import explain
+        root = Path(__file__).parent
+
+        def raised(error):
+            try:
+                raise error
+            except ValueError as caught:
+                return explain(caught, root)
+        self.assertRegex(raised(Refused(400, "Use adaptive thinking.")),
+                         r"^test_worker\.py · line \d+ · the provider refused \(HTTP 400\): Use adaptive thinking\.$")
+        self.assertRegex(raised(ValueError("the transcript")), r"^test_worker\.py · line \d+ · ValueError$")
 
 
 class Models(unittest.IsolatedAsyncioTestCase):

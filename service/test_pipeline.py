@@ -5,7 +5,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from .pipeline import Home, deliver, run
+from .pipeline import Execution, Home, deliver, run
+from ..post import studio
+from ..shape.filters import chain
+from ..shape.filters.stages import post_entry
+from ..shape.luna.session import Result
 
 
 def script(path, body):
@@ -65,6 +69,24 @@ class PipelineTest(unittest.TestCase):
         asyncio.run(deliver(self.home.resolve(), ' undo ', self.ignore))
         self.assertEqual(log.read_text(), 'UNDO\n')
         self.assertFalse(self.output.exists())
+
+    def test_luna_edits_the_words_before_a_graph_receives_them(self):
+        studio.make_processor(self.home, 'journal', source=(
+            'def process(value):\n    return value.map(lambda text: "[" + text + "]")\n'))
+        entry = post_entry(self.home.presets/'journal')
+        for mode, expected in (('apply', '[blue folder]'), ('preview', '[red folder, Luna, make it blue]')):
+            step = dict(type='luna', mode=mode, repairs=False, context=False)
+            chain.save(self.home, 'journal', chain.load(self.home, 'journal')['revision'],
+                       [step, dict(type='file', name=entry.name)])
+            self.home.select_preset('journal')
+            plan = self.home.resolve()
+            self.assertEqual([plan.luna.mode, plan.stages[1].file], [mode, entry])
+            execution = Execution(plan)
+            warning = asyncio.run(deliver(plan, 'red folder, Luna, make it blue', self.ignore,
+                                          edited=Result('blue folder'), execution=execution))
+            self.assertIsNone(warning)
+            self.assertEqual(self.output.read_text(), expected)
+            self.assertEqual([step['outcome'] for step in execution.trace], ['ok', 'ok'])
 
     async def ignore(self, **_):
         pass

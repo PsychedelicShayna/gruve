@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 from . import chain
+from .stages import ENTRY, post_entry
 from ...core import files
 from ...core.files import executable
 
@@ -37,6 +38,8 @@ def new_path(home, name) -> Path:
         raise FileExistsError(f'Filter {name!r} already exists')
     if os.path.lexists(path.with_name(f'.{name}.chain.json')):
         raise FileExistsError(f'Filter {name!r} already has a chain definition')
+    if name == ENTRY:
+        raise ValueError(f'{ENTRY} is the graph inside a post-processor. Choose another name')
     return path
 
 
@@ -46,6 +49,29 @@ def preset_path(home, name, *, allow_links=False) -> Path:
         raise ValueError(f'Expected a filter directory or executable, not a link: {name!r}')
     if not allow_links and path.is_dir() and any(p.is_symlink() for p in path.iterdir()):
         raise ValueError(f'Filter {name!r} contains symlinks')
+    return path
+
+
+def processor_path(home, name, *, allow_links=False) -> Path:
+    """Resolve a selectable item. Only a folder with its own graph can be nested.
+
+    Script folders and editable manifests keep their single-component names.
+    Never turn a relative path into permission to run an arbitrary helper.
+    """
+    if not isinstance(name, str):
+        raise ValueError("Choose a post-processor.")
+    if "/" not in name:
+        return preset_path(home, name, allow_links=allow_links)
+    if any(not part or part != part.strip() or not part.isprintable() or part.startswith(".")
+           or part == "__pycache__" or "\\" in part for part in name.split("/")):
+        raise ValueError("Choose a visible folder inside the post-processor library.")
+    from ...post.files import checked, identity
+    check_root(home)
+    path = checked(home.presets, home.presets / name)
+    entry = post_entry(path)
+    if entry is None:
+        raise ValueError(f"{name} has no {ENTRY}. Choose a folder that holds a graph.")
+    identity(entry)
     return path
 
 

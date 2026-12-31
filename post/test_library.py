@@ -1,4 +1,5 @@
 """The tree, graph, recorder and worker must agree after a file move."""
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -6,9 +7,9 @@ import unittest
 from unittest.mock import patch
 
 from ..service.pipeline import Home, stage_identity
-from ..shape.filters import chain, library
-from . import syntax, worker
-from .files import identity, program
+from ..shape.filters import chain, library, stages
+from . import author, studio, syntax, worker
+from .files import ENTRY, identity, program
 from .library import entries, mkdir, move, save, trash, uses
 
 
@@ -20,7 +21,7 @@ class Files(unittest.IsolatedAsyncioTestCase):
         self.folder = mkdir(self.home, self.root, "Notes")
         self.prompt = self.folder/"system-prompt.md"
         self.script = self.folder/"10-cleanup.py"
-        self.graph = self.root/"notes.post.py"
+        self.graph = self.root/"notes"/ENTRY
         self.local = (
             "#!/usr/bin/env python3\nfrom gruve.shape.filters.cleanup import instructions\n"
             "def transform(text):\n    return '✔ ' + instructions(__file__) + text  # keep\n"
@@ -28,7 +29,7 @@ class Files(unittest.IsolatedAsyncioTestCase):
         self.prompt.write_text("word ")
         self.script.write_text(self.local)
         self.script.chmod(0o700)
-        self.draft = syntax.create(syntax.read(syntax.create()).diagram.add("Notes/10-cleanup.py", "said")[0])
+        self.draft = syntax.create(syntax.read(syntax.create()).diagram.add("../Notes/10-cleanup.py", "said")[0])
 
     def change(self, old, new):
         stamp = next(entry.stamp for entry in entries(self.root) if entry.path == old)
@@ -76,14 +77,85 @@ class Files(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(plan, program(self.root, self.graph))
 
     async def test_folder_moves_retarget_only_real_calls_and_keep_selection(self):
-        save(self.home, self.graph, self.draft + "# Notes/10-cleanup.py\n", None)
+        save(self.home, self.graph, self.draft + "# ../Notes/10-cleanup.py\n", None)
         self.home.select_preset(self.folder.name)
         self.assertEqual(self.change(self.folder, self.root/"Daily notes"), 1)
         self.assertEqual(self.home.preset(), "Daily notes")
-        self.assertIn("# Notes/10-cleanup.py", self.graph.read_text())
+        self.assertIn("# ../Notes/10-cleanup.py", self.graph.read_text())
         self.assertEqual(worker.output(await worker.execute(program(self.root, self.graph), "three")),
                          "✔ word three")
-        self.assertEqual(self.change(self.graph, self.root/"new.post.py"), 0)
+        self.assertEqual(self.change(self.graph.parent, self.root/"new"), 0)
+        self.assertEqual(program(self.root, self.root/"new"/ENTRY).name, "new")
+
+    def test_live_editing_stays_with_the_folder_of_its_graph(self):
+        studio.make_processor(self.home, "Journal")
+        folder = self.root/"Journal"
+        entry = stages.post_entry(folder)
+        step = dict(type="luna", mode="apply", repairs=True, context=False)
+        chain.save(self.home, "Journal", chain.load(self.home, "Journal")["revision"],
+                   [step, dict(type="file", name=entry.name)])
+        self.assertEqual(studio.direct_file(self.root, "Journal"), entry)
+        # A list is copied with its graph, and a copy of a plain graph has none.
+        studio.duplicate_processor(self.home, "Journal", "Copy")
+        self.assertEqual(stages.preset_stages(self.root/"Copy")[0], stages.Luna("apply", True, False))
+        studio.make_processor(self.home, "Plain")
+        self.assertFalse(chain.has_manifest(self.root/studio.duplicate_processor(self.home, "Plain", "Plain two")))
+        # Helpers come and go. The graph cannot leave the list behind.
+        self.prompt.rename(self.root/"words.md")
+        self.change(self.root/"words.md", folder/"words.md")
+        self.change(folder/"words.md", self.root/"words.md")
+        self.change(self.root/"words.md", folder/"words.md")
+        def entry_of(path):
+            return next(e for e in entries(self.root) if e.path == path)
+        moved = []
+        trash(self.home, entry_of(folder/"words.md"), moved.append)
+        self.assertEqual(moved, [folder/"words.md"])
+        other = mkdir(self.home, self.root, "Other")
+        with self.assertRaisesRegex(ValueError, "Turn live editing off"):
+            trash(self.home, entry_of(entry), moved.append)
+        with self.assertRaisesRegex(ValueError, "Turn live editing off"):
+            self.change(entry, other/entry.name)
+        self.change(folder, self.root/"Diary")
+        self.assertEqual(stages.preset_stages(self.root/"Diary")[0], stages.Luna("apply", True, False))
+
+    def test_no_list_but_luna_may_accompany_a_graph(self):
+        """Saving, drafting, moving and removing all accept the same single form."""
+        luna, graph = dict(type="luna", mode="apply", repairs=True, context=False), dict(type="file", name=ENTRY)
+        text = syntax.create(syntax.read(syntax.create()).diagram.add(origin="said", kind="paste")[0])
+        folder = mkdir(self.home, self.root, "Box")
+        (folder/"notes.md").write_text("Notes")
+        context = author.collect(self.root, (folder,), {})
+        for steps in ([], [luna], [graph], [graph, luna], [luna, graph, dict(type="trim")], [luna, luna, graph],
+                      [dict(type="trim"), graph], [luna, dict(type="file", name="notes.md")]):
+            chain.manifest(folder).write_text(json.dumps(dict(version=1, stages=steps)))
+            with self.subTest(steps):
+                self.assertFalse(chain.live_graph(folder))
+                with self.assertRaises(ValueError):
+                    save(self.home, folder/ENTRY, text, None)
+                self.assertFalse((folder/ENTRY).exists())
+                with self.assertRaisesRegex(ValueError, "already runs"):
+                    author._place(context, folder/ENTRY)
+                with self.assertRaisesRegex(ValueError, "step list"):
+                    self.change(folder, self.folder/"Box")
+                with self.assertRaisesRegex(ValueError, "step list"):
+                    trash(self.home, next(e for e in entries(self.root) if e.path.name == "notes.md"), self.fail)
+        chain.write(chain.manifest(folder), folder, [luna, graph])
+        self.assertEqual(author._place(context, folder/ENTRY), folder/ENTRY)
+        save(self.home, folder/ENTRY, text, None)
+        self.change(folder, self.folder/"Box")
+        self.assertEqual(stages.preset_stages(self.folder/"Box", root=self.root)[0], stages.Luna("apply", True, False))
+        self.assertIn("Notes/Box", self.home.processor_names())
+
+    def test_a_new_graph_is_saved_with_its_live_editing_or_not_at_all(self):
+        luna = dict(type="luna", mode="apply", repairs=True, context=False)
+        docs = [studio.from_processor(self.root, "")]
+        folder = docs[0].path.parent
+        with patch.object(chain, "before_graph", side_effect=ValueError("no")), self.assertRaises(ValueError):
+            author.save(self.home, docs, live=luna)
+        self.assertFalse(folder.exists())
+        self.assertEqual(author.save(self.home, docs, live=luna), (folder,))
+        self.assertTrue(chain.live_graph(folder))
+        self.assertIsNone(self.home.preset())
 
     def test_no_lost_edits_links_or_clobbers(self):
         stamp = save(self.home, self.graph, self.draft, None)
@@ -92,6 +164,15 @@ class Files(unittest.IsolatedAsyncioTestCase):
             save(self.home, self.graph, self.draft, stamp)
         with self.assertRaises(FileExistsError):
             save(self.home, self.graph, self.draft, None)
+        with self.assertRaisesRegex(ValueError, "only executable"):
+            save(self.home, self.folder/ENTRY, self.draft.replace("../Notes/", ""), None)
+        self.assertFalse(os.path.lexists(self.folder/ENTRY))
+        for fresh, text in ((self.root/"fresh"/ENTRY, "def broken(:"), (self.root/ENTRY, self.draft),
+                            (self.root/"missing"/"plain.py", self.draft)):
+            with self.subTest(fresh=fresh), self.assertRaises(ValueError):
+                save(self.home, fresh, text, None)
+            self.assertFalse(os.path.lexists(fresh))
+            self.assertFalse(os.path.lexists(self.root/"fresh"))
         with self.assertRaises(ValueError):
             save(self.home, self.root.parent/"outside.py", self.draft, None)
         (self.root/"other").symlink_to(self.folder)

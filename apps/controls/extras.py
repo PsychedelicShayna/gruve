@@ -4,7 +4,7 @@ import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QLineEdit
 
-from .devices import BIN, SOUNDS, run_tool
+from .devices import BIN
 from .theme import Button, Choice, GOLD, MINT, caption, label, line, note, panel
 from .ui import Page
 from ...core.engines import RECOGNITION
@@ -12,15 +12,7 @@ from ...core.paths import settings_folder
 from ...core.process import detach
 from ...core.signin import keys
 from ...deliver.desktop import copy_clipboard
-
-
-def marker(root, name, enabled):
-    path = root / name
-    if enabled:
-        if not path.exists():
-            path.touch(mode=0o600, exist_ok=False)
-    else:
-        path.unlink(missing_ok=True)
+from ...service.settings import mark, sounds
 
 
 class Overlay(Page):
@@ -45,8 +37,8 @@ class Overlay(Page):
 
     def apply(self):
         try:
-            marker(self.home.root, "show-words", self.words.isChecked())
-        except OSError as exc:
+            mark(self.home.root / "show-words", self.words.isChecked())
+        except (OSError, ValueError) as exc:
             self.shell.warn(str(exc))
             return
         self.saved("Words on screen updated")
@@ -103,8 +95,8 @@ class Privacy(Page):
             if keep != original:
                 history.configure(home, runtime, keep)
             try:
-                marker(home.root, "hide-last-preview", hide)
-            except OSError:
+                mark(home.root / "hide-last-preview", hide)
+            except (OSError, ValueError):
                 if keep != original:
                     raise ValueError("Storage updated. Could not save the home page setting.") from None
                 raise
@@ -219,13 +211,6 @@ class Keys(Page):
         super().dispose()
 
 
-def sounds(args):
-    result = run_tool("systemctl", "--user", *args, SOUNDS, timeout=20)
-    if result.returncode and args[0] != "is-active":
-        raise RuntimeError(result.stderr.strip() or "Could not change dictation sounds")
-    return not result.returncode
-
-
 class More(Page):
     title = "More controls"
     height_hint = 620
@@ -241,10 +226,12 @@ class More(Page):
         self.sound = Button("Checking…", self.toggle_sounds)
         self.sound.setEnabled(False)
         group.addLayout(line(label("Dictation sounds"), None, self.sound))
-        self.run(lambda: sounds(["is-active"]), self.update_sounds,
+        self.run(sounds, self.update_sounds,
                  failed=lambda _: self.sound.setText("Unavailable"))
         if os.access(BIN / "gruve-canvas", os.X_OK):
-            group.addWidget(Button("Open canvas", lambda: self.launch([str(BIN / "gruve-canvas")])))
+            from ...service.native import canvas
+            group.addWidget(Button("Open Voice Canvas", lambda: self.run(canvas,
+                lambda _: self.shell.notify("Voice Canvas is ready"), change="Voice Canvas")))
         recovery = panel(self.body)
         recovery.addWidget(caption("Recovery"))
         last = self.session.history.path.with_name("last-transcript.txt")
@@ -261,8 +248,8 @@ class More(Page):
         self.sound.setEnabled(True)
 
     def toggle_sounds(self):
-        args = ["disable" if self.active else "enable", "--now"]
-        self.run(lambda: sounds(args), lambda _: self.update_sounds(not self.active),
+        wanted = not self.active
+        self.run(lambda: sounds(wanted), self.update_sounds,
                  button=self.sound, change="Dictation sounds")
 
     def launch(self, command):

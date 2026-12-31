@@ -6,22 +6,27 @@ from math import floor
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QPointF, QRectF, Signal, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
-from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen, QTransform
+from PySide6.QtWidgets import (
+    QApplication, QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QVBoxLayout, QWidget,
+)
 
-from .theme import GOLD, INK, MINT, MUTED, SKY, font, pen
+from ...post.files import is_graph
+from .theme import GLYPHS, GOLD, INK, MINT, MUTED, RED, SKY, VIOLET, font, label, pen
 
-VIOLET = "#c5abff"
 GRID = "#273343"
 SURFACE = "#111822"
-W, H = 178, 86
-DX, DY = 224, 120
+LEGIBLE = 11  # A node's title is never drawn smaller than this on screen, however far the graph is zoomed out.
+BRIEF = .62   # Below this scale a node shows its title alone. Two lines would no longer fit in it.
+MARGIN = 24   # Free pixels around a fitted graph.
+W, H = 218, 54
+DX, DY = 290, 96
 MIME = "application/x-gruve-function"
 COLORS = {"source": MINT, "node": SKY, "paste": GOLD}
 
 
 def color(box):
-    return VIOLET if box.path.endswith(".post.py") else COLORS[box.kind]
+    return VIOLET if box.path and is_graph(box.path) else COLORS[box.kind]
 
 
 def curve(start, end):
@@ -34,10 +39,12 @@ def curve(start, end):
     return path
 
 
-def ink(p, rect, text, size, color, weight=400, face="Fira Sans", align=Qt.AlignLeft):
+def ink(p, rect, text, size, color, weight=400, align=Qt.AlignLeft, least=0):
+    """Draw one line. `least` is the smallest size on screen, kept by drawing larger in a small view."""
     p.setPen(QColor(color))
-    size = round(size * min(1.25, max(1, 1 / p.worldTransform().m11())))
-    p.setFont(font(size, weight, face=face))
+    scale = p.worldTransform().m11()
+    size = round(max(size * min(1.25, max(1, 1 / scale)), least / scale))
+    p.setFont(font(size, weight))
     p.drawText(rect, align | Qt.AlignVCenter,
                p.fontMetrics().elidedText(text, Qt.ElideRight, int(rect.width())))
 
@@ -53,33 +60,8 @@ def preview(text):
 
 
 def glyph(p, kind, x, y, paint):
-    p.save()
-    p.translate(x, y)
-    p.setPen(pen(paint, 1.65))
-    p.setBrush(Qt.NoBrush)
-    if kind == "source":
-        for i, h in enumerate((3, 8, 5, 11, 5, 7, 3)):
-            p.drawLine(QPointF(2+i*3, 11-h*.8), QPointF(2+i*3, 11+h*.8))
-    elif kind == "paste":
-        p.drawRoundedRect(QRectF(4, 4, 14, 16), 3, 3)
-        p.setBrush(QColor(SURFACE))
-        p.drawRoundedRect(QRectF(8, 2, 6, 5), 1, 1)
-        p.drawLine(8, 11, 14, 11)
-        p.drawLine(8, 15, 12, 15)
-    elif kind == "nested":
-        for y2 in (5, 17):
-            p.drawPath(curve_icon(QPointF(5, 11), QPointF(17, y2)))
-            p.drawEllipse(QPointF(18, y2), 2.3, 2.3)
-        p.drawEllipse(QPointF(4, 11), 2.3, 2.3)
-    else:
-        ink(p, QRectF(0, 0, 22, 22), "ƒ", 21, paint, 600, align=Qt.AlignCenter)
-    p.restore()
-
-
-def curve_icon(a, b):
-    path = QPainterPath(a)
-    path.cubicTo(QPointF(12, a.y()), QPointF(10, b.y()), b)
-    return path
+    name = {"source": "input", "paste": "paste", "nested": "graph"}.get(kind, "function")
+    ink(p, QRectF(x, y, 18, 18), GLYPHS[name], 14, paint, align=Qt.AlignCenter)
 
 
 class Block(QGraphicsItem):
@@ -87,13 +69,13 @@ class Block(QGraphicsItem):
         super().__init__()
         self.box, self.view = box, view
         self.shade = color(box)
-        self.height = max(H, 24 + 16 * len(box.wires))
-        self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemSendsGeometryChanges)
+        self.height = max(H, 22 + 16 * len(box.wires))
+        self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemSendsGeometryChanges)
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.OpenHandCursor)
         self.setZValue(2)
-        self.label = {"paste": "Paste in order", "source": "Transcript"}.get(box.kind, box.name)
-        self.sub = {"paste": "Original window", "source": "Spoken words"}.get(box.kind, Path(box.path).name)
+        self.label = {"paste": "Paste", "source": "Transcript"}.get(box.kind, box.name)
+        self.sub = {"paste": "Into the original window", "source": "Spoken words"}.get(box.kind, Path(box.path).name)
         help_text = f"{box.name} · {box.path or self.sub}"
         if box.kind == "node":
             help_text += "\nDouble-click to open the file"
@@ -115,60 +97,57 @@ class Block(QGraphicsItem):
             self.view.moved(self.box.name)
         return super().itemChange(change, value)
 
+    def status(self):
+        """The second line: what the last test left here, or when this node runs."""
+        if stat := self.view.receipts.get(self.box.name):
+            return stat
+        if self.box.name not in self.view.live:
+            return "Unused", MUTED
+        rule = {"first": "First arrival", "serial": "One at a time", "all": "Join all inputs",
+                "race": "First usable text", "each": "Each arrival"}[self.box.when]
+        if self.box.kind == "source":
+            return self.sub, MUTED
+        if self.box.kind == "paste":
+            return "Into the original window", MUTED
+        return f"{rule} · {self.sub}", MUTED
+
     def paint(self, p, *_):
         p.setRenderHint(QPainter.Antialiasing)
         hot = self.isSelected() or self.view.snap == self.box.name
         rect = QRectF(0, 0, W, self.height)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(3, 10, 17, 105))
-        p.drawRoundedRect(rect.translated(0, 4), 13, 13)
+        p.setBrush(QColor(3, 10, 17, 90))
+        p.drawRoundedRect(rect.translated(0, 3), 8, 8)
         if hot:
-            glow = QColor(self.shade)
-            glow.setAlpha(34)
+            glow = QColor(MINT)
+            glow.setAlpha(30)
             p.setBrush(glow)
-            p.drawRoundedRect(rect.adjusted(-4,-4,4,4), 15, 15)
-        p.setBrush(QColor("#213140" if hot else "#1b2635"))
-        p.setPen(pen(self.shade if hot else "#607389" if self.isUnderMouse() else "#36495e", 1.5 if hot else 1))
-        p.drawRoundedRect(rect, 12, 12)
-        tint = QColor(self.shade)
-        tint.setAlpha(26)
-        p.setBrush(tint)
-        p.setPen(Qt.NoPen)
-        p.drawRoundedRect(QRectF(12, 12, 29, 29), 8, 8)
-        glyph(p, "nested" if self.box.path.endswith(".post.py") else self.box.kind, 15, 15, self.shade)
-        compact = p.worldTransform().m11() < .65
-        if compact:
-            # At overview scale leave the path in the inspector and the tooltip.
-            title = "Paste" if self.box.kind == "paste" else self.label
-            ink(p, QRectF(47, 5, W-53, 42), title, 20, INK, 500)
+            p.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 10, 10)
+        p.setBrush(QColor("#1f2c3a" if hot else "#1c2532"))
+        p.setPen(pen(MINT if hot else "#607389" if self.isUnderMouse() else "#34455a", 1.5 if hot else 1))
+        p.drawRoundedRect(rect, 7, 7)
+        glyph(p, "nested" if self.shade == VIOLET else self.box.kind, 11,
+              (self.height - 18) / 2 if p.worldTransform().m11() < BRIEF else 9, self.shade)
+        exported = self.box.name in self.view.diagram.outputs
+        brief = p.worldTransform().m11() < BRIEF
+        top, tall = (0, self.height) if brief else (7, 22)
+        if not brief:
+            ink(p, QRectF(35, 7, W - (112 if exported else 46), 22), self.label, 13, INK, 600)
         else:
-            ink(p, QRectF(47, 6, W-53, 24), self.label, 15, INK, 500)
-            ink(p, QRectF(47, 28, W-54, 20), self.sub, 12, MUTED)
-        stat = self.view.receipts.get(self.box.name)
-        if stat:
-            text, shade = stat
-        elif self.box.name not in self.view.live:
-            text, shade = "Unused", MUTED
-        elif self.box.kind == "node" or self.box.when != "each":
-            text, shade = {"first": "First arrival", "serial": "One at a time",
-                           "all": "Join all inputs", "race": "First usable text", "each": "Each arrival"}[self.box.when], self.shade
-        else:
-            text, shade = ("Input", MINT) if self.box.kind == "source" else ("On dictation", GOLD)
-        p.setPen(pen("#334255", 1))
-        p.drawLine(13, self.height-33, W-13, self.height-33)
-        exported = self.box.name in self.view.diagram.outputs and self.box.kind != "paste"
-        ink(p, QRectF(12, self.height-30, W-65 if exported else W-24, 25), text,
-            17 if compact else 13, shade, 500)
-        if exported:
-            ink(p, QRectF(W-52, self.height-30, 39, 25), "OUT", 10, MINT, 600, align=Qt.AlignRight)
+            ink(p, QRectF(31, 0, W - 37, self.height), self.label, 13, INK, 600, least=LEGIBLE)
+        if exported and not brief:
+            ink(p, QRectF(W-80, top, 69, tall), "RETURNED", 10, MINT, 600, align=Qt.AlignRight)
+        if not brief:
+            text, shade = self.status()
+            ink(p, QRectF(13, 29, W-26, 18), text, 11, shade)
         if self.box.kind != "source":
             for i in range(max(1, len(self.box.wires))):
-                p.setPen(pen(self.shade, 1.8))
+                p.setPen(pen(self.shade, 1.6))
                 p.setBrush(QColor(SURFACE))
-                p.drawEllipse(self.input(i), 5, 5)
+                p.drawEllipse(self.input(i), 4, 4)
         p.setBrush(QColor(self.shade))
         p.setPen(pen(SURFACE, 2))
-        p.drawEllipse(self.output(), 6.5, 6.5)
+        p.drawEllipse(self.output(), 5, 5)
 
 
 class Cable(QGraphicsPathItem):
@@ -231,16 +210,18 @@ class Canvas(QGraphicsView):
         self.setScene(QGraphicsScene(self))
         self.setAccessibleName("Post-processor graph")
         self.editable = True
-        self.setStyleSheet(f"background:{SURFACE};border:1px solid #303e51;border-radius:10px")
+        self.setStyleSheet(f"background:{SURFACE}; border:0;")
+        self.setMinimumSize(160, 96)
         self.setRenderHint(QPainter.Antialiasing)
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.NoAnchor)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.diagram = None
         self.blocks, self.receipts, self.paths = {}, {}, []
         self.links = defaultdict(list)
-        self.snap = self.lead = self.pan = None
+        self.snap = self.lead = self.pan = self.drag = None
+        self.still = False  # Set while a panel opens over the canvas. Nothing may move then.
         self.moving = self.loading = False
         self.scene().selectionChanged.connect(self.selection)
 
@@ -265,15 +246,17 @@ class Canvas(QGraphicsView):
             if level:
                 named = any(w.port for n in group for w in diagram.names[n].wires)
                 x += DX + (72 if named else 0)
-            y = -sum(max(DY, 70+16*len(diagram.names[n].wires)) for n in group)/2
+            y = -sum(max(DY, 62+16*len(diagram.names[n].wires)) for n in group)/2
             for name in group:
                 result[name] = (x, y)
-                y += max(DY, 70+16*len(diagram.names[name].wires))
+                y += max(DY, 62+16*len(diagram.names[name].wires))
         return result
 
     def show_diagram(self, diagram, positions=None, focus=None, *, fit=True):
         self.loading = True
-        self.lead = self.snap = self.pan = None
+        self.lead = self.snap = self.pan = self.drag = None
+        self.moving = False
+        self.viewport().unsetCursor()
         self.links.clear()
         self.paths.clear()
         self.blocks.clear()
@@ -304,6 +287,7 @@ class Canvas(QGraphicsView):
                     break
         self.selection()
         if fit:
+            self.fit()
             QTimer.singleShot(0, self, self.fit)
 
     def positions(self):
@@ -323,23 +307,28 @@ class Canvas(QGraphicsView):
         return positions
 
     def resizeEvent(self, event):
+        """A pane that changes size shows the whole graph again. A panel that opens over it moves nothing."""
         super().resizeEvent(event)
-        # Selecting a different node can resize the inspector without a splitter drag.
-        self.fit()
+        if not self.still and not (self.drag or self.lead or self.pan is not None):
+            self.fit()
 
     def fit(self):
+        """Show the whole graph with a margin, never larger than life."""
         if not self.blocks or self.viewport().width() < 40:
             return
-        bounds = self.scene().itemsBoundingRect().adjusted(-18,-8,18,8)
-        scaling = min(1.15, max(.24, min(self.viewport().width()/bounds.width(),
-                                         self.viewport().height()/bounds.height())))
-        self.resetTransform()
-        self.scale(scaling, scaling)
+        bounds = self.scene().itemsBoundingRect()
+        # A narrow canvas keeps less air at its sides, so that four nodes still show their names.
+        side = MARGIN if self.viewport().width() >= 520 else 12
+        wide, high = self.viewport().width() - 2 * side, self.viewport().height() - 2 * MARGIN + 14
+        scaling = max(.1, min(1.0, wide / bounds.width(), high / bounds.height()))
+        self.setTransform(QTransform.fromScale(scaling, scaling))
         self.centerOn(bounds.center())
 
     def zoom(self, factor):
-        if .24 <= self.transform().m11() * factor <= 2.5:
+        if (factor > 1 or self.transform().m11() * factor >= .1) and self.transform().m11() * factor <= 2.5:
+            self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
             self.scale(factor, factor)
+            self.setTransformationAnchor(QGraphicsView.AnchorViewCenter)
 
     def wheelEvent(self, event):
         self.zoom(1.12 if event.angleDelta().y() > 0 else 1/1.12)
@@ -399,6 +388,7 @@ class Canvas(QGraphicsView):
         return None
 
     def mousePressEvent(self, event):
+        self.drag = None
         pos = event.position().toPoint()
         item = self.itemAt(pos)
         point = self.mapToScene(pos)
@@ -409,6 +399,18 @@ class Canvas(QGraphicsView):
                 self.lead = (item, ghost)
                 self.viewport().setCursor(Qt.CrossCursor)
                 return
+        if event.button() == Qt.LeftButton and isinstance(item, Block):
+            # Qt can send mouse moves during selection/relayout. Gate movement
+            # on a real pointer drag, measured in screen pixels at every zoom.
+            self.drag = item, event.globalPosition(), item.pos(), self.transform().m11()
+            self.moving = False
+            if item.isSelected():
+                self.selection()
+            else:
+                self.scene().clearSelection()
+                item.setSelected(True)
+            event.accept()
+            return
         if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and item is None):
             self.scene().clearSelection()
             self.pan = pos
@@ -420,6 +422,10 @@ class Canvas(QGraphicsView):
 
     def mouseMoveEvent(self, event):
         pos = event.position().toPoint()
+        if self.drag:
+            if event.buttons() & Qt.LeftButton:
+                self.drag_to(event.globalPosition())
+            return
         if self.lead:
             item, ghost = self.lead
             point = self.mapToScene(pos)
@@ -437,7 +443,24 @@ class Canvas(QGraphicsView):
             return
         super().mouseMoveEvent(event)
 
+    def drag_to(self, point):
+        block, start, origin, scale = self.drag
+        delta = point - start
+        if not self.moving and delta.manhattanLength() < QApplication.startDragDistance():
+            return
+        self.viewport().setCursor(Qt.ClosedHandCursor)
+        block.setPos(origin + delta / scale)
+
     def mouseReleaseEvent(self, event):
+        if self.drag and event.button() == Qt.LeftButton:
+            self.drag_to(event.globalPosition())
+            block, _, origin, _ = self.drag
+            self.drag = None
+            self.viewport().unsetCursor()
+            if self.moving and block.pos() != origin:
+                self.layout_changed.emit()
+            self.moving = False
+            return
         if self.lead:
             block, ghost = self.lead
             target = self.target(self.mapToScene(event.position().toPoint()))
@@ -454,9 +477,6 @@ class Canvas(QGraphicsView):
             self.viewport().unsetCursor()
             return
         super().mouseReleaseEvent(event)
-        if self.moving:
-            self.moving = False
-            self.layout_changed.emit()
 
     def mouseDoubleClickEvent(self, event):
         item = self.itemAt(event.position().toPoint())
@@ -504,3 +524,29 @@ class Canvas(QGraphicsView):
             point = self.mapToScene(event.position().toPoint())
             self.action.emit("drop", (bytes(event.mimeData().data(MIME)).decode(), point))
             event.acceptProposedAction()
+
+
+class Stage(QWidget):
+    """The canvas, or the reason there is no picture, in the place where the picture was."""
+
+    def __init__(self, canvas):
+        super().__init__()
+        self.canvas = canvas
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(canvas)
+        self.paused = label("", 13, RED, wrap=True)
+        self.paused.setAlignment(Qt.AlignCenter)
+        self.paused.setParent(self)
+        self.paused.setStyleSheet(f"background:{SURFACE}; color:{RED}; padding:24px;")
+        self.paused.hide()
+        self.setMinimumSize(canvas.minimumSize())
+
+    def pause(self, reason):
+        self.paused.setText(reason and f"Graph paused\n\n{reason}")
+        self.paused.setVisible(bool(reason))
+        self.paused.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.paused.setGeometry(self.rect())

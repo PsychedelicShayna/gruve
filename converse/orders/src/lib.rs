@@ -18,8 +18,15 @@ pub use prompts::{
     REPORT_LIMIT, Surroundings, WindowThen, WorkerFacts, offers_window_step, render,
 };
 
-/// The system prompt of the assistant that directs.
-pub const INSTRUCTIONS: &str = include_str!("../prompts/number-one.md");
+/// The desktop operator has native NeoPi agents. Only the basic assistant
+/// receives the older, fixed-purpose worker tool and its instructions.
+pub const VOICE_INSTRUCTIONS: &str = include_str!("../prompts/number-one.md");
+pub const INSTRUCTIONS: &str = concat!(
+    include_str!("../prompts/number-one.md"),
+    "\nUse `delegate` for web or image scouts and precisely timed desktop steps. ",
+    "Hands jobs run exact steps only. Never ask them to choose a key or investigate. ",
+    "Verify the result. `speak` can read the text a worker left by name.\n"
+);
 
 const TOOLS: &str = include_str!("../tools.json");
 const RESULT_TOOL: &str = include_str!("../result.json");

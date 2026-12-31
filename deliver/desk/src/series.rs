@@ -13,13 +13,13 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
+use crate::DeskStop;
 use crate::aim::{Atoms, find_area, find_process, find_window_in_front};
 use crate::capture::{Shot, capture};
 use crate::keyboard::Chord;
 use crate::plan::{Act, TimedAct};
 use crate::server::HeldServer;
 use crate::watch::{Pressed, Watch};
-use crate::{Aim, DeskStop};
 
 /// How often to look while waiting.
 const BETWEEN_LOOKS: Duration = Duration::from_millis(5);
@@ -75,7 +75,7 @@ impl<'a> Series<'a> {
         root: u32,
         atoms: &'a Atoms,
         unseen: u32,
-        aim: &Aim,
+        target: (u32, Option<u32>),
         stop: &'a AtomicBool,
     ) -> Result<Self, DeskStop> {
         let watch = Watch::start(connection, root)?;
@@ -86,8 +86,8 @@ impl<'a> Series<'a> {
             root,
             atoms,
             unseen,
-            window: aim.window,
-            process: aim.process,
+            window: target.0,
+            process: target.1,
             stop,
             watch,
             pointer: (pointer.root_x, pointer.root_y),
@@ -163,7 +163,7 @@ impl<'a> Series<'a> {
     }
 
     /// Checks everything that ends a series early.
-    fn look(&mut self) -> Result<(), DeskStop> {
+    pub(crate) fn look(&mut self) -> Result<(), DeskStop> {
         let done = self.done;
 
         if self.has_person_acted()? {
@@ -182,6 +182,29 @@ impl<'a> Series<'a> {
         }
 
         self.look_once_more()
+    }
+
+    pub(crate) fn guard_focus(&mut self, focus: u32) -> Result<(), DeskStop> {
+        self.watch
+            .guard_focus(focus, self.atoms._NET_ACTIVE_WINDOW)?;
+        Ok(())
+    }
+
+    pub(crate) fn reading(&mut self) -> Result<(), DeskStop> {
+        self.watch.reading()?;
+        Ok(())
+    }
+
+    pub(crate) fn still_reading(&mut self) -> Result<(), DeskStop> {
+        self.look_once_more()
+    }
+
+    pub(crate) fn finish_reading(&mut self) -> Result<(), DeskStop> {
+        // A passive pointer move during review is fine. All the guards
+        // for a key press, including the exact field, still apply.
+        let pointer = self.connection.query_pointer(self.root)?.reply()?;
+        self.pointer = (pointer.root_x, pointer.root_y);
+        self.look()
     }
 
     /// Whether the person or the stop flag came in while the server answered other questions.
@@ -218,14 +241,29 @@ impl<'a> Series<'a> {
         Ok(())
     }
 
-    fn press_keys(&mut self, chord: &Chord) -> Result<(), DeskStop> {
+    /// Queue releases before checking any press. An error after a press is
+    /// ambiguous, so callers must never retry this chord.
+    pub(crate) fn press_keys(&mut self, chord: &Chord, checked: bool) -> Result<(), DeskStop> {
         let down = chord.modifiers.iter().chain([&chord.key]);
+        let mut requests = Vec::new();
+        let mut send = |kind, key| -> Result<(), DeskStop> {
+            let request = self
+                .connection
+                .xtest_fake_input(kind, key, 0, self.root, 0, 0, 0)?;
+            if checked {
+                requests.push(request);
+            }
+            Ok(())
+        };
         for key in down.clone() {
             self.watch.announce(Pressed::Key(*key));
-            self.send(KEY_PRESS_EVENT, *key, 0, 0)?;
+            send(KEY_PRESS_EVENT, *key)?;
         }
         for key in down.rev() {
-            self.send(KEY_RELEASE_EVENT, *key, 0, 0)?;
+            send(KEY_RELEASE_EVENT, *key)?;
+        }
+        for request in requests {
+            request.check()?;
         }
         Ok(())
     }
@@ -325,7 +363,7 @@ impl<'a> Series<'a> {
 
     fn perform(&mut self, act: &Act) -> Result<(), DeskStop> {
         match act {
-            Act::Press(chord) => self.press_keys(chord)?,
+            Act::Press(chord) => self.press_keys(chord, false)?,
             Act::Click { x, y, button } => self.click(*x, *y, *button)?,
             Act::Scroll { down } => self.scroll(*down)?,
             Act::Picture | Act::Nothing => return Ok(()),

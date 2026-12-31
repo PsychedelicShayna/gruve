@@ -9,7 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import patch
 
-from . import chain
+from . import chain, gallery, stages
+from ...post import studio
 from ...service import pipeline
 from ..luna.session import Result
 
@@ -68,6 +69,64 @@ class ChainTest(unittest.TestCase):
         self.save([preset('mine')], 'parent')
         with self.assertRaisesRegex(ValueError, 'Would break'):
             self.save([step])
+
+    def test_only_luna_can_stand_before_a_graph(self):
+        studio.make_processor(self.home, 'graph')
+        folder = self.home.presets / 'graph'
+        entry = file(stages.post_entry(folder).name)
+        step = dict(type='luna', mode='apply', context=False, repairs=False)
+        self.save([step, entry], 'graph')
+        luna, program = stages.preset_stages(folder)
+        self.assertEqual((luna, program.file.parent), (stages.Luna('apply', False, False), folder))
+        self.assertEqual(chain.load(self.home, 'graph')['stages'], [step, entry])
+        for steps in ([], [step], [entry, step], [step, step, entry], [step, entry, entry], [entry, entry],
+                      [step, {'type': 'trim'}, entry], [step, entry, {'type': 'trim'}], [step, file('edit.py')],
+                      [step, preset('graph')], [{'type': 'trim'}, entry]):
+            with self.subTest(steps):
+                with self.assertRaises(ValueError):
+                    self.save(steps, 'graph')
+                # The recorder and the library refuse the same list when it was written by hand.
+                manifest = chain.manifest(folder)
+                saved = manifest.read_text()
+                manifest.write_text(json.dumps(dict(version=1, stages=steps)))
+                with self.assertRaises(ValueError):
+                    stages.preset_stages(folder)
+                row = next(row for row in gallery.catalog(self.home) if row['name'] == 'graph')
+                self.assertTrue(row['error'])
+                manifest.write_text(saved)
+        # Other profiles still cannot call a graph as one of their steps.
+        with self.assertRaisesRegex(ValueError, 'node'):
+            self.save([preset('graph')])
+        chain.manifest(folder).write_text(json.dumps(dict(version=1, stages=[entry])))
+        with self.assertRaisesRegex(ValueError, 'Only Luna'):
+            stages.preset_stages(folder)
+        chain.manifest(folder).unlink()
+        self.save([step, entry], 'graph')
+        self.save([entry], 'graph')
+        self.assertFalse(chain.has_manifest(folder))
+
+    def test_saving_luna_before_an_active_graph_needs_approval_and_can_be_undone(self):
+        studio.make_processor(self.home, 'graph')
+        self.home.select_preset('graph')
+        entry = file(stages.post_entry(self.home.presets / 'graph').name)
+        step = dict(type='luna', mode='apply', context=False, repairs=False)
+        row = gallery.document(self.home, 'graph')
+        with self.assertRaises(gallery.NativeOnly):
+            gallery.save(self.home, 'graph', row['stamp'], [step, entry], [], native=True)
+        self.assertIsNone(self.home.resolve().luna)
+        saved = gallery.save(self.home, 'graph', row['stamp'], [step, entry], [], native=True, allow_luna=True)
+        self.assertEqual(self.home.resolve().luna.mode, 'apply')
+        with self.assertRaises(gallery.Changed):
+            gallery.save(self.home, 'graph', row['stamp'], [entry], [], native=True)
+        # A failed save puts the list back.
+        with patch.object(gallery.Library, 'document', side_effect=[saved, OSError('full')]):
+            with self.assertRaisesRegex(OSError, 'full'):
+                gallery.save(self.home, 'graph', saved['stamp'], [entry], [], native=True)
+        self.assertEqual(self.home.resolve().luna.mode, 'apply')
+        row = gallery.document(self.home, 'graph')
+        gallery.save(self.home, 'graph', row['stamp'], [entry], [], native=True)
+        self.assertFalse(chain.has_manifest(self.home.presets / 'graph'))
+        self.assertIsNone(self.home.resolve().luna)
 
     def test_a_legacy_wheel_selection_cannot_reuse_an_earlier_luna_approval(self):
         step = dict(type="luna", mode="preview", context=False, repairs=False)

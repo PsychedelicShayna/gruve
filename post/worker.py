@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import traceback
 
 from ..core.files import prompt_drafts
@@ -48,9 +50,12 @@ async def launch(root, file, text, *, revision="", draft=None, linked=None, trac
         raise ValueError("A recording must run its saved version.")
     payload = dict(text=text, revision=revision, trace=trace, draft=draft, early=on_output is not None,
                    linked={str(path): source for path, source in (linked or {}).items()})
-    raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
-                    json.dumps(payload, ensure_ascii=False), 90, cwd=checked(root, file, exists=draft is None).parent,
-                    private=True, on_output=on_output)
+    folder = checked(root, file, exists=draft is None).parent
+    # A post-processor that was never saved has no folder yet. Its files must not
+    # land in the library before that, so give the trial an empty one.
+    with (nullcontext(folder) if folder.is_dir() else tempfile.TemporaryDirectory(prefix="gruve-trial-")) as cwd:
+        raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
+                        json.dumps(payload, ensure_ascii=False), 90, cwd=cwd, private=True, on_output=on_output)
     reply = json.loads(raw)
     if reply.get("error"):
         raise ValueError(reply["error"])
@@ -102,11 +107,16 @@ def explain(error, root):
     while isinstance(error, BaseExceptionGroup):
         error = error.exceptions[0]
     # Exception messages can echo the transcript, headers or a model response.
-    # Return only a type and a source location to the recorder or editor.
+    # Return only a type and a source location to the recorder or editor. A provider's refusal
+    # is the exception: it describes the request, and without it the cause cannot be found.
+    from .models import Refused
+    what = type(error).__name__
+    if isinstance(error, Refused):
+        what = f"the provider refused (HTTP {error.status})" + (f": {error.reason}" if error.reason else "")
     for frame in reversed(traceback.extract_tb(error.__traceback__)):
         path = Path(frame.filename)
         if path.is_relative_to(root):
-            return f"{path.name} · line {frame.lineno} · {type(error).__name__}"
+            return f"{path.name} · line {frame.lineno} · {what}"
     if isinstance(error, SyntaxError):
         return f"Python syntax error on line {error.lineno}"
     if isinstance(error, FileNotFoundError):

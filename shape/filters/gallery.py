@@ -4,7 +4,6 @@ Each folder is its own document. Links refer to other documents, not copies.
 A full library scan resolves each dependency once, even in a diamond graph.
 """
 import hashlib
-import json
 import os
 import shutil
 import stat
@@ -14,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
 from . import chain, inspection, library, source_files
-from .stages import Luna
+from .stages import Luna, Program, post_entry
 from ...core import files
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
@@ -128,11 +127,13 @@ def _problem(step, local, rows):
 class _Index:
     """Build the revision graph without compiling every pipeline or collecting model settings."""
 
-    def __init__(self, home):
+    def __init__(self, home, *, include_graphs=False):
         self.home = home
         self.rows, self.graph, self.paths, self.versions = {}, {}, {}, {}
         self.active = home.preset()
         names = home.preset_names()
+        if include_graphs:
+            names.extend(home.nested_processors())
         self.candidates = {}
         for name in names:
             path = home.presets / name
@@ -145,7 +146,8 @@ class _Index:
                 self.callers.setdefault(child, []).append(caller)
         direct = library.active_path(home) if home.active_preset.is_symlink() else None
         owner = self.active
-        if direct and direct.is_relative_to(root := home.presets.resolve()) and direct != root:
+        if (self.active not in self.rows and direct
+                and direct.is_relative_to(root := home.presets.resolve()) and direct != root):
             owner = direct.relative_to(root).parts[0]
         self.selection = (self.active, chain._identity(home.active_preset)) if direct else self.active
         current = _reachable(owner, self.graph)
@@ -158,7 +160,7 @@ class _Index:
                    action=False, editing='off', needs_approval=False, legacy=False,
                    repairable=False, models=[], step_info=[], separate_preview=False)
         try:
-            path = library.preset_path(self.home, name, allow_links=True)
+            path = library.processor_path(self.home, name, allow_links=True)
             row['folder'] = path.is_dir()
             if row['folder'] and any(p.is_symlink() for p in path.iterdir()):
                 raise ValueError(f'Pipeline {name!r} contains symlinks. Remove the links before editing.')
@@ -194,8 +196,8 @@ class _Index:
 class Library(_Index):
     """Enrich the index with available steps, model settings and execution order."""
 
-    def __init__(self, home):
-        super().__init__(home)
+    def __init__(self, home, *, include_graphs=False):
+        super().__init__(home, include_graphs=include_graphs)
         definitions = {self.paths[n]: row['stages'] for n, row in self.rows.items() if row['repairable']}
         self.resolver = chain._Resolver(home, definitions=definitions)
         for name, row in self.rows.items():
@@ -247,14 +249,14 @@ class Library(_Index):
                                                 for n, p in local.items()],
                    presets=[_link(n, self.resolver.compiled[self.paths[n]][0], r['kind'] == 'python')
                             for n, r in self.rows.items() if n != name and not r['error'] and r['editing'] == 'off'
-                            and not any(s.suffix == ".post.py" for s in self.resolver.compiled[self.paths[n]][0])])
+                            and not any(isinstance(s, Program) for s in self.resolver.compiled[self.paths[n]][0])])
         return {**row, **doc, 'entries': row['files'], 'stamp': row['revision'],
                 'references': {k: r['revision'] for k, r in self.rows.items() if k != name}}
 
 
-def catalog(home):
+def catalog(home, *, include_graphs=False):
     with chain.lock(home, shared=True):
-        return list(Library(home).rows.values())
+        return list(Library(home, include_graphs=include_graphs).rows.values())
 
 
 def document(home, name):
@@ -327,13 +329,6 @@ def _prepare(path, doc, changes):
         if source != original:
             prepared[name] = (target, source, 0o700 if kind == 'python' else 0o600)
     return prepared
-
-
-def _write_manifest(target, path, stages):
-    if path.is_file():
-        stages = [{'type': 'file', 'name': 'self'} if s['type'] == 'file' else s for s in stages]
-    content = json.dumps({'version': 1, 'stages': stages}, ensure_ascii=False, indent=2)
-    files.save(target, content + '\n')
 
 
 def _check_plan(view, doc, proposed, fileset, *, native, allow_luna, allow_action):
@@ -417,10 +412,13 @@ def _stage(temp, path, prepared, proposed, write_order):
             pairs.append((draft, target))
     if write_order:
         if folder and prepared:
-            _write_manifest(chain.manifest(staged), path, proposed)
+            chain.write(chain.manifest(staged), path, proposed)
+        elif post_entry(path) and not chain.luna_step(proposed):
+            # A graph has a list only while Luna runs before it.
+            pairs.append((chain.manifest(path), temp / '.order'))
         else:
             manifest = temp / '.order'
-            _write_manifest(manifest, path, proposed)
+            chain.write(manifest, path, proposed)
             pairs.append((manifest, chain.manifest(path)))
     if folder and prepared:
         pairs.append((staged, path))
@@ -508,7 +506,7 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
          separate_preview=False):
     """Commit one document. Capture legacy order before adding a file to a folder."""
     with chain.lock(home, shared=True):
-        view = Library(home)
+        view = Library(home, include_graphs=True)
         plan = draft(view, name, stamp, stages, changes, references)
         doc, proposed, prepared = plan.document, plan.stages, plan.edits
         path = view.paths[name]
@@ -517,6 +515,8 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
         if direct and any(source is None and target.resolve() == direct
                           for target, source, _ in prepared.values()):
             raise ValueError('This file is selected directly. Switch pipelines before removing it.')
+        if prepared and post_entry(path):
+            raise ValueError('Edit the files of a Python post-processor in Studio.')
         write_order = proposed != doc['stages'] or bool(path.is_dir() and doc['legacy'] and prepared)
         if not prepared and not write_order:
             return doc
@@ -545,13 +545,13 @@ def save(home, name, stamp, stages, changes, *, native, allow_luna=False, allow_
                 shutil.copy2(target, entry / 'files' / filename, follow_symlinks=False)
                 pairs.append((entry, _trash_root(home) / entry.name))
         with chain.lock(home):
-            final = Library(home)
+            final = Library(home, include_graphs=True)
             if (name not in final.paths or final.stamp(name) != stamp
                     or any(t not in final.paths or final.stamp(t) != references[t] for t in plan.introduced)
                     or snapshot is not None and _inventory(path) != snapshot):
                 raise Changed('The pipeline changed while preparing the save')
             with _publish(pairs, replacing=replacing, guard=home if prepared else None):
-                result = Library(home).document(name)
+                result = Library(home, include_graphs=True).document(name)
                 if approval:
                     # Last fallible step. A failed read above rolls the files back
                     # without disturbing the original selection's approval.
@@ -570,13 +570,14 @@ def _checked(home, name, stamp):
     return view.paths[name]
 
 
-def create(home, name):
+def create(home, name, stages=()):
     """An empty order is deliberate. Adding a file does not schedule it."""
+    chain._validate(list(stages))
     with chain.lock(home), TemporaryDirectory(dir=home.presets, prefix='.new-') as directory:
         target = library.new_path(home, name)
         staged = Path(directory) / 'pipeline'
         staged.mkdir(mode=0o700)
-        _write_manifest(staged / '.chain.json', staged, [])
+        chain.write(staged / '.chain.json', staged, list(stages))
         library.rename(staged, target)
         return Library(home).document(name)
 

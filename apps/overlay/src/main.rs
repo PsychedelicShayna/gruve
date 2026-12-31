@@ -184,13 +184,17 @@ struct Show<S: Surface> {
     seed: u64,
     shown: Option<Frame>,
     lines_shown: u32,
+    monitor: Option<String>,
 }
 
 impl<S: Surface> Show<S> {
     fn forget(&mut self, columns: usize) -> Result<(), Failure> {
         self.surface.hide()?;
         self.editor = None; // Every later update may contain pre-lock words.
+        let available = self.view.preview_width();
         self.view = View::new(columns);
+        self.view.set_preview_width(available);
+        self.monitor = None;
         self.shown = None;
         self.clock = None;
         Ok(())
@@ -215,10 +219,13 @@ impl<S: Surface> Show<S> {
             self.surface.hide()?;
             self.shown = None;
         } else {
-            let is_new = self.shown.is_none() || self.lines_shown != self.view.lines_begun();
+            let is_new = self.shown.is_none()
+                || self.lines_shown != self.view.lines_begun()
+                || self.monitor.as_deref() != self.view.monitor();
             if is_new {
                 self.lines_shown = self.view.lines_begun();
-                self.surface.follow_focus()?;
+                self.monitor = self.view.monitor().map(str::to_owned);
+                self.surface.place_on(self.monitor.as_deref())?;
             }
             if is_new || self.shown.as_ref() != Some(&frame) {
                 self.surface.draw(&frame)?;
@@ -300,7 +307,9 @@ fn run(options: &Options) -> Result<(), Failure> {
         seed: since_1970.as_secs(),
         shown: None,
         lines_shown: 0,
+        monitor: None,
     };
+    show.view.set_preview_width(available);
 
     let (sender, happenings) = channel();
     let mut locked = session::watch(sender.clone());
@@ -370,6 +379,14 @@ fn run(options: &Options) -> Result<(), Failure> {
                 }
                 Happening::Locked(state) => locked = Some(state),
                 Happening::Screen(event) => {
+                    if matches!(
+                        event,
+                        Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_)
+                    ) {
+                        show.view.set_preview_width(show.surface.count_columns()?);
+                        show.shown = None;
+                        schedule.draw_soon();
+                    }
                     if show.surface.cover_may_have_changed(&event) {
                         covered = show.surface.has_screen_cover()?;
                     }
@@ -497,7 +514,7 @@ mod tests {
     }
 
     impl Surface for Counter {
-        fn follow_focus(&mut self) -> Result<(), Failure> {
+        fn place_on(&mut self, _: Option<&str>) -> Result<(), Failure> {
             self.followed += 1;
             Ok(())
         }
@@ -513,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_line_follows_the_person_even_if_it_looks_the_same() {
+    fn a_new_line_rechecks_primary_even_if_it_looks_the_same() {
         let mut show = Show {
             editor: None,
             view: View::new(MOST_COLUMNS),
@@ -522,6 +539,7 @@ mod tests {
             seed: 0,
             shown: None,
             lines_shown: 0,
+            monitor: None,
         };
         let mut happens = |mono_ms: u64, event: &str| {
             let line = format!(

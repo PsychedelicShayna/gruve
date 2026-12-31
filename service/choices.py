@@ -50,8 +50,8 @@ def _read(home, name, method):
     # identities. It never carries text, model instructions or a credential.
     if name is not None and (not isinstance(name, str) or name in ('', 'none')):
         raise ValueError('Choose a pipeline or turn processing off')
-    path = library.preset_path(home, name) if name is not None else None
-    stages = preset_stages(path.resolve(strict=True)) if path is not None else ()
+    path = library.processor_path(home, name) if name is not None else None
+    stages = preset_stages(path.resolve(strict=True), root=home.presets) if path is not None else ()
     separate = False
     if stages and isinstance(stages[0], Luna) and stages[0].mode == 'preview' and home.preset() == name:
         try:

@@ -26,6 +26,12 @@ class PreviewTests(unittest.TestCase):
                          [(1, False), (2, False), (3, False), (4, True), (5, True)])
         self.assertFalse(lines[-1]["event"]["active"])
 
+    def test_a_voice_take_can_name_its_spoken_ending(self):
+        lines = []
+        Preview(lines.append).instruct("over")
+        self.assertEqual(lines[-1]["event"], dict(type="notice", text="Dictating", hint="over", problem=None))
+        self.assertEqual(lines[-1]["seq"], 2)
+
     def test_no_submission_after_a_failure_or_unexpected_eof(self):
         lines = []
         preview = Preview(lines.append)

@@ -91,6 +91,47 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([e["emitted_segments"] for e in self.events() if e.get("type") == "completion"], [1, 2])
         self.assertNotIn("private draft", self.output.getvalue())
 
+    def test_a_voice_take_says_whether_silence_is_measured_and_forwards_it(self):
+        quiet = dict(type="quiet", ms=1536)
+        measured = iter([True, False])
+        seen = []
+
+        class Provider(batch.FollowingProvider):
+            def preflight(self):
+                pass
+
+            def quiet_evidence(self):
+                return next(measured)
+
+            def begin_capture(self, raw, *, updates=None, **voice):
+                seen.append(voice)
+                if voice.get("quiet"):
+                    updates(quiet)
+
+            def transcribe_recording(self, *args):
+                return "spoken"
+
+        starts = [dict(id="one", draft=True, voice=True, preview=True, hint="over"),
+                  dict(id="two", voice=True, preview=True),  # Nowhere to send it without drafts.
+                  dict(id="three", draft=True, voice=True, hint=7),
+                  dict(id="four", draft=True, preview=True, hint="over")]
+        commands = [cmd for start in starts for cmd in (dict(start, command="start"),
+                                                         dict(id="end", command="stop"))]
+        data = b"".join((json.dumps(cmd)+"\n").encode() for cmd in (*commands, dict(id="bye", command="shutdown")))
+        with patch.object(batch.os, "read", return_value=data), contextlib.redirect_stdout(self.output):
+            self.assertEqual(batch.serve(self.args, Provider()), 0)
+        replies = {e["id"]: e for e in self.events() if e["state"] == "recording"}
+        self.assertEqual(replies["one"], dict(state="recording", id="one", quiet=True, gated=False))
+        self.assertEqual(replies["two"], dict(state="recording", id="two", quiet=False, gated=False))
+        self.assertEqual(replies["three"], dict(state="recording", id="three", quiet=False, gated=False))
+        self.assertEqual(replies["four"], dict(state="recording", id="four"))
+        self.assertEqual(seen, [dict(voice=True, quiet=True, preview=True, hint="over"), {},
+                                dict(voice=True, quiet=False, preview=False, hint=None), {}])
+        messages = [json.loads(c.args[0]) for c in self.peer.sendall.call_args_list]
+        self.assertEqual(messages[0], dict(label="draft", id="one", segment=quiet))
+        self.assertEqual([p["label"] for p in messages], ["draft"] + ["speech"] * 4)
+        self.assertEqual(self.events()[-2]["emitted_segments"], 4)
+
     def test_silence_skips_provider_and_preserves_original(self):
         events = self.drive("start", "stop")
         self.assertEqual(events[1:4], [{"state": "recording", "id": "0"},

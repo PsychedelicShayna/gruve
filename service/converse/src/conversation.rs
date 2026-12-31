@@ -7,6 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use gruve_events::{
@@ -26,6 +27,7 @@ use crate::earlier_life::recall;
 use crate::handle::{Arrived, Input, NotKept, Start};
 use crate::hearing::{Caused, Hearing};
 use crate::listener::{self, Listener, ListenerLauncher};
+use crate::live::{self, Live, LiveCommand, Phase};
 use crate::players::{self, Players};
 use crate::recordings::Saved;
 use crate::repairs::{Repairer, Repairs};
@@ -85,6 +87,7 @@ pub struct Conversation {
     listener: Listener,
     hearing: Hearing,
     wake: HandsFree,
+    live: Option<Live>,
     original: Option<WindowAtStart>,
     next_image: Option<crate::wake::Image>,
     images: HashMap<UttId, crate::wake::Image>,
@@ -97,11 +100,17 @@ pub struct Conversation {
     is_listener_problem_told: bool,
     speaker: Speaker,
     players: Option<Box<dyn Players>>,
+    /// The speaker yielded to a voice correction. Resuming media now would
+    /// invalidate the very utterance that interrupted it.
+    resume_after_capture: bool,
     journal: Journal,
     stream: Stream,
     timers: Timers,
     clock: Clock,
     inputs: mpsc::UnboundedReceiver<Arrived>,
+    return_to: mpsc::WeakUnboundedSender<Arrived>,
+    recorder: PathBuf,
+    pub(crate) phone: Option<gruve_media::PhoneRoute>,
     /// How things stood at the end, for a subscriber that was behind by then.
     end: Arc<OnceLock<Snapshot>>,
     /// Answers that were known at once, each with the event that asked.
@@ -149,6 +158,7 @@ impl Conversation {
         let players = players::begin(helpers.players.take(), sender.downgrade(), clock);
         let work = Work::new(helpers, sender.downgrade(), clock);
         let end = Arc::default();
+        let return_to = sender.downgrade();
         let handle = Handle::new(sender, clock, Arc::clone(&end));
         let conversation = Conversation {
             machine,
@@ -158,6 +168,7 @@ impl Conversation {
             hearing: Hearing::restore(&history, recordings, |seg| journal.owner_of(seg)),
             repairs,
             wake: HandsFree::default(),
+            live: None,
             original: None,
             next_image: None,
             images: HashMap::new(),
@@ -167,11 +178,15 @@ impl Conversation {
             is_listener_problem_told: false,
             speaker,
             players,
+            resume_after_capture: false,
             journal,
             stream: Stream::new(last_seq),
             timers: Timers::default(),
             clock,
             inputs,
+            return_to,
+            recorder: PathBuf::new(),
+            phone: None,
             end,
             answers: VecDeque::new(),
             is_disk_problem_told: false,
@@ -183,6 +198,177 @@ impl Conversation {
     /// Opt in before running the service. A manual installation remains push-to-talk.
     pub fn set_wake_words(&mut self, enabled: bool) {
         self.wake.enabled = enabled;
+    }
+
+    pub(crate) fn controls(&mut self, settings: crate::wake::Controls, recorder: PathBuf) {
+        self.wake.controls = settings;
+        self.recorder = recorder;
+    }
+
+    pub(crate) fn prepare_live(&mut self, settings: live::Settings, launch: gruve_neopi::Launch) {
+        self.live = Some(Live::new(
+            settings,
+            launch,
+            self.return_to.clone(),
+            self.clock,
+        ));
+    }
+
+    fn live_indicator(&self) -> Option<gruve_events::LiveIndicator> {
+        let live = self
+            .live
+            .as_ref()
+            .filter(|live| live.status.phase.active())?;
+        Some(gruve_events::LiveIndicator {
+            label: live.status.describe(),
+            monitor: live.status.monitor.clone(),
+            listening: matches!(
+                live.status.phase,
+                Phase::Listening | Phase::Speaking | Phase::Working
+            ),
+        })
+    }
+
+    fn call(&mut self, command: LiveCommand) -> Result<(), &'static str> {
+        if command == LiveCommand::Start
+            && (!self.wake.can_call() || self.machine.snapshot().ear != EarState::Asleep)
+        {
+            return Err(
+                "Finish dictation or the current voice request and unlock the desktop first.",
+            );
+        }
+        let live = self
+            .live
+            .as_mut()
+            .ok_or("GPT Live isn't configured for this operator.")?;
+        let previous = live.status.phase;
+        live.control(command)?;
+        self.show_call(previous);
+        Ok(())
+    }
+
+    fn live_changed(&mut self, update: live::Update) {
+        if let Some(live) = &mut self.live {
+            let previous = live.status.phase;
+            let silent = live.status.speech_muted;
+            if let Some(caption) = live.update(update) {
+                if !self.wake.paused() && !self.wake.dictating {
+                    self.show_live(
+                        Event::LiveCaption {
+                            caption: Some(caption),
+                        },
+                        self.now(),
+                    );
+                }
+                return;
+            }
+            // A new phase shows the indicator anyway.
+            let changed = live.status.speech_muted != silent && live.status.phase == previous;
+            if changed && self.wake.in_call {
+                let indicator = self.live_indicator();
+                self.show_live(Event::LiveAudio { indicator }, self.now());
+            }
+            self.show_call(previous);
+        }
+    }
+
+    fn mute_speech(&mut self, muted: bool, reply: live::Reply) {
+        let refusal = match &self.live {
+            _ if self.wake.paused() => "Unlock the desktop to use Live controls.",
+            None => "Live is not configured.",
+            Some(live) => return live.speech(muted, reply),
+        };
+        let _ = reply.send(Err(refusal));
+    }
+
+    fn configure_live(&mut self, change: live::Control) -> Result<serde_json::Value, &'static str> {
+        if self.wake.paused() {
+            return Err("Unlock the desktop to use Live controls.");
+        }
+        let live = self.live.as_mut().ok_or("Live is not configured.")?;
+        let prior = live.status.preview;
+        let display = matches!(change, live::Control::Display { .. });
+        let reply = live.configure(change)?;
+        if display && self.wake.in_call {
+            let clear = prior && !live.status.preview;
+            let now = self.now();
+            if clear {
+                self.show_live(Event::LiveCaption { caption: None }, now);
+            }
+            self.show_live(
+                Event::LiveAudio {
+                    indicator: self.live_indicator(),
+                },
+                now,
+            );
+        }
+        Ok(reply)
+    }
+
+    fn show_call(&mut self, previous: Phase) {
+        let Some(live) = &self.live else { return };
+        let phase = live.status.phase;
+        if phase == previous {
+            return;
+        }
+        let problem = live.status.problem.clone();
+        let now = self.now();
+        if phase == Phase::Ending || !phase.active() && previous.active() {
+            if let Some(live) = &mut self.live {
+                live.captions.clear();
+            }
+            self.show_live(Event::LiveCaption { caption: None }, now);
+        }
+        if self.wake.in_call != phase.active() {
+            self.wake.call(phase.active(), now.mono_ms);
+            // Leave the decoder warm, but make NeoPi the only audio consumer
+            // for the call. Do not re-open a locked desktop on a late receipt.
+            self.listener.open(
+                !phase.active()
+                    && !self.wake.paused()
+                    && self.is_listener_ready
+                    && self.machine.snapshot().ear != EarState::Off,
+            );
+        }
+        if previous.active() || phase.active() {
+            self.show_live(
+                Event::LiveAudio {
+                    indicator: self.live_indicator(),
+                },
+                now,
+            );
+        }
+        let cue = match (previous, phase) {
+            (_, Phase::Connecting) => Some(Cue::Working),
+            (Phase::Connecting, Phase::Listening) => Some(Cue::Listening),
+            (Phase::Ending, Phase::Ready) => Some(Cue::Closed),
+            (_, Phase::Failed | Phase::Offline) => Some(Cue::ErrorAction),
+            _ => None,
+        };
+        if !self.wake.paused() && !self.wake.dictating {
+            if let Some(cue) = cue {
+                self.play(cue, 0, self.stream.last_seq());
+            }
+            if let Some(why) = problem.filter(|_| !phase.active()) {
+                self.show_live(
+                    Event::Notice {
+                        text: format!("GPT Live · {why}"),
+                        hint: None,
+                        problem: Some(Problem::Voice),
+                    },
+                    now,
+                );
+            } else if phase == Phase::Ready && previous == Phase::Ending {
+                self.show_live(
+                    Event::Notice {
+                        text: "GPT Live ended · Backend still available".into(),
+                        hint: None,
+                        problem: None,
+                    },
+                    now,
+                );
+            }
+        }
     }
 
     pub(crate) fn set_desktop(
@@ -201,6 +387,10 @@ impl Conversation {
             return;
         }
         if self.wake.paused() {
+            if let Some(live) = &mut self.live {
+                live.forget();
+            }
+            let _ = self.call(LiveCommand::Stop);
             self.images.clear();
             self.listener.open(false);
             // Typed work can continue through an outage of the microphone.
@@ -216,7 +406,10 @@ impl Conversation {
                     None,
                 );
             }
-        } else if self.is_listener_ready && self.machine.snapshot().ear != EarState::Off {
+        } else if !self.wake.in_call
+            && self.is_listener_ready
+            && self.machine.snapshot().ear != EarState::Off
+        {
             self.listener.open(true);
         }
     }
@@ -230,6 +423,7 @@ impl Conversation {
 
     fn snapshot(&self) -> Snapshot {
         let mut snapshot = self.machine.snapshot();
+        snapshot.live_audio = self.live_indicator();
         snapshot.seq = self.stream.last_seq();
         if snapshot.ear == EarState::Asleep
             && let Some((state, until)) = self.wake.showing()
@@ -279,6 +473,7 @@ impl Conversation {
     fn speak(&mut self, speech: SpeechId, text: &str, with_local: bool, from: u16, cause: u64) {
         if self.wake.enabled {
             self.wake.reading(text);
+            self.wake.remember("assistant", text, self.clock.now_ms());
         }
         let begun = self.speaker.speak(speech, text, with_local, from, cause);
         if let Err(why) = begun {
@@ -332,7 +527,7 @@ impl Conversation {
                 let is_wanted = needs_microphone(*state);
                 let waiting = self.wake.enabled && *state == EarState::Asleep;
                 self.listener
-                    .open(!self.wake.paused() && (is_wanted || waiting));
+                    .open(!self.wake.in_call && !self.wake.paused() && (is_wanted || waiting));
                 self.shown = None;
                 if !is_wanted {
                     self.hearing.recordings.stop();
@@ -480,9 +675,12 @@ impl Conversation {
                         }
                         Prompting::News(_) => (None, None),
                     };
+                    let capture_gap = matches!(body, Prompting::Order(_))
+                        && self.wake.take_gap_for_prompt(from.mono_ms);
                     self.agent.send(Errand::Prompt {
                         prompt,
                         body: Box::new(body),
+                        capture_gap,
                         data_mark,
                         target,
                         image,
@@ -523,7 +721,11 @@ impl Conversation {
                 let known = self.repairs.begin(utt, raw, cause);
                 self.answer_all(known.map(|event| (event, cause)));
             }
+            Effect::ResumeMedia if self.wake.acknowledged() => {
+                self.resume_after_capture = true;
+            }
             Effect::PauseMedia | Effect::ResumeMedia => {
+                self.resume_after_capture = false;
                 if let Some(players) = &self.players {
                     players.carry_out(&effect);
                 }
@@ -551,7 +753,12 @@ impl Conversation {
             })
         {
             match tool {
-                Tool::Report(report) => self.wake.reported(report.state, from),
+                Tool::Report(report) => {
+                    if !matches!(report.state, State::Received | State::Progress) {
+                        self.wake.remember("assistant", &report.note, from.mono_ms);
+                    }
+                    self.wake.reported(report.state, from)
+                }
                 Tool::Speak { .. } if quiet => self.wake.reported(State::Holding, from),
                 _ => {}
             }
@@ -615,6 +822,10 @@ impl Conversation {
 
     /// Takes what was heard, one after the other.
     fn take_heard(&mut self, heard: Vec<Event>) {
+        self.wake.phone = self
+            .phone
+            .as_ref()
+            .and_then(gruve_media::PhoneRoute::generation);
         for (utt, samples) in self.hearing.take_earlier() {
             let saved = self.journal.record_before(utt, &samples);
             self.check_saved(saved, self.stream.last_seq());
@@ -665,13 +876,89 @@ impl Conversation {
             return;
         }
         let now = self.now();
+        if std::mem::take(&mut self.wake.start_live)
+            && let Err(why) = self.call(LiveCommand::Start)
+        {
+            self.show_live(
+                Event::Notice {
+                    text: why.into(),
+                    hint: None,
+                    problem: Some(Problem::Voice),
+                },
+                now,
+            );
+            self.play(Cue::ErrorAction, 0, self.stream.last_seq());
+        }
+        self.wake.phone = self
+            .phone
+            .as_ref()
+            .and_then(gruve_media::PhoneRoute::generation);
         for seg in self.wake.expire(now.mono_ms) {
             self.hearing.discard(seg);
+        }
+        if let Some(review) = self
+            .wake
+            .review_command(now, self.hearing.find_going_on().is_some())
+        {
+            let (socket, sender, clock) =
+                (self.recorder.clone(), self.return_to.clone(), self.clock);
+            tokio::spawn(async move {
+                let submit = review.submit;
+                let ok = review.finish(&socket).await;
+                if submit && let Some(sender) = sender.upgrade() {
+                    let _ = sender.send(Arrived {
+                        at_ms: clock.now_ms(),
+                        input: Input::Submitted(ok),
+                    });
+                }
+            });
+        }
+        if let Some(start) = self.wake.start.take() {
+            let (socket, sender, clock) =
+                (self.recorder.clone(), self.return_to.clone(), self.clock);
+            tokio::spawn(async move {
+                let ok = start.request(&socket).await;
+                if let Some(sender) = sender.upgrade() {
+                    let _ = sender.send(Arrived {
+                        at_ms: clock.now_ms(),
+                        input: Input::DictationStarted(ok),
+                    });
+                }
+            });
+        }
+        if let Some(question) = self.wake.inquiry(now.mono_ms) {
+            let (socket, sender, clock) =
+                (self.recorder.clone(), self.return_to.clone(), self.clock);
+            tokio::spawn(async move {
+                let verdict = question.ask(&socket).await;
+                if let Some(sender) = sender.upgrade() {
+                    let _ = sender.send(Arrived {
+                        at_ms: clock.now_ms(),
+                        input: Input::Judged(question.revision, verdict),
+                    });
+                }
+            });
+        }
+        if std::mem::take(&mut self.wake.cut_in) {
+            self.take(
+                Event::User {
+                    command: Command::CutIn,
+                },
+                None,
+            );
         }
         if self.wake.take_interrupt() {
             self.take(
                 Event::User {
                     command: Command::Stop,
+                },
+                None,
+            );
+        }
+        if self.wake.take_yield_voice() {
+            self.take(
+                Event::User {
+                    command: Command::YieldVoice,
                 },
                 None,
             );
@@ -689,18 +976,22 @@ impl Conversation {
             .wake
             .ready_order(now.mono_ms, self.hearing.find_going_on().is_some())
         {
-            self.original = order.target;
-            self.next_image = order.image;
-            self.take(
-                Event::Addressed {
-                    began: order.began,
-                    text: order.text,
-                    from: order.from,
-                },
-                None,
-            );
-            self.original = None;
-            self.next_image = None;
+            if let Some(command) = self.wake.local_status(&order.text, now.mono_ms) {
+                self.take(Event::User { command }, None);
+            } else {
+                self.original = order.target;
+                self.next_image = order.image;
+                self.take(
+                    Event::Addressed {
+                        began: order.began,
+                        text: order.text,
+                        from: order.from,
+                    },
+                    None,
+                );
+                self.original = None;
+                self.next_image = None;
+            }
         }
         if let Some(draft) = self.wake.take_draft() {
             self.show_live(draft, now);
@@ -709,12 +1000,15 @@ impl Conversation {
             self.publish(
                 Event::Notice {
                     text: text.into(),
-                    hint: None,
+                    hint: self.wake.recovery_hint(),
                     problem: None,
                 },
                 None,
                 now,
             );
+        }
+        if let Some(cue) = self.wake.take_feedback() {
+            self.play(cue, 0, self.stream.last_seq());
         }
         let showing = self.wake.showing();
         if self.shown != showing {
@@ -839,8 +1133,45 @@ impl Conversation {
         // Whoever asked may be gone by the time of the answer. Then nobody needs it.
         match input {
             Input::End => return false,
+            Input::Live { command, accepted } => {
+                let _ = accepted.send(self.call(command));
+            }
+            Input::LiveChanged(update) => self.live_changed(update),
+            Input::LiveControl(live::Control::Speech { muted }, reply) => {
+                self.mute_speech(muted, reply);
+            }
+            Input::LiveControl(change, reply) => {
+                let _ = reply.send(self.configure_live(change));
+            }
+            Input::WatchLive(reply) => {
+                let _ = reply.send(self.live.as_ref().map(Live::follow));
+            }
             Input::Screen(screen) => self.set_screen(screen),
+            Input::DictationStarted(ok) => self.wake.start_result(ok),
+            Input::Review(id) => self.wake.offered(id, self.now()),
+            Input::Submitted(ok) => self.wake.submitted(ok),
+            Input::Judged(id, verdict) => self.wake.decide(id, verdict, self.clock.now_ms()),
             Input::Event { event, number } => {
+                if self.wake.in_call {
+                    match event {
+                        Event::User {
+                            command: Command::YieldVoice,
+                        } => {
+                            let result =
+                                self.call(LiveCommand::Stop).map(|_| self.stream.last_seq());
+                            let _ = number.send(result);
+                            return true;
+                        }
+                        Event::Dictation { active: true } => {
+                            let _ = self.call(LiveCommand::Stop);
+                        }
+                        Event::KeyTalk { down: true } => {
+                            let _ = number.send(Err("End GPT Live before talking to Number One."));
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
                 if self.wake.paused() && matches!(event, Event::KeyTalk { down: true }) {
                     let _ = number.send(Err(
                         "The microphone is paused. Check the desktop lock and Number One status.",
@@ -848,6 +1179,11 @@ impl Conversation {
                     return true;
                 }
                 match event {
+                    Event::User {
+                        command: Command::YieldVoice,
+                    } if self.wake.enabled => {
+                        self.wake.give_floor(self.clock.now_ms());
+                    }
                     Event::Dictation { active: true } => {
                         self.wake.observe(&event, self.now());
                         let heard = self.hearing.begin_dictation(self.clock.now_ms());
@@ -884,27 +1220,55 @@ impl Conversation {
                 self.take_caused(news);
             }
             Input::PcAudio { playing } => {
+                self.wake.phone = self
+                    .phone
+                    .as_ref()
+                    .and_then(gruve_media::PhoneRoute::generation);
                 self.hearing.note_pc_audio(playing);
                 self.take(Event::PcAudio { playing }, None);
             }
-            Input::Subscribe { after, start } => {
+            Input::Subscribe {
+                after,
+                preview,
+                start,
+            } => {
                 let missed = after.map(|after| self.stream.find_missed(after));
+                let mut snapshot = self.snapshot();
+                if preview
+                    && self.wake.in_call
+                    && !self.wake.paused()
+                    && !self.wake.dictating
+                    && let Some(live) = &self.live
+                {
+                    snapshot.live_captions = live.captions.snapshot();
+                }
                 let _ = start.send(Start {
-                    snapshot: self.snapshot(),
+                    snapshot,
                     missed: missed.unwrap_or_default(),
-                    live: self.stream.follow(),
+                    live: self.stream.follow(preview),
                 });
             }
             Input::Status { status } => {
                 let _ = status.send(Status {
                     snapshot: self.snapshot(),
+                    live: self.live.as_ref().map(|live| live.status.clone()),
                     is_waiting: self.is_waiting(),
                     listener_ready: self.wake.listener_ready(),
                     wake_paused: self.wake.paused(),
+                    hush_key: self.wake.controls.hush_key,
+                    contextual_replies: self.wake.controls.contextual_replies,
+                    assistant_names: self.wake.controls.assistant.clone(),
+                    dictation_name: self.wake.controls.dictate.clone(),
+                    voice_submit: self.wake.controls.submit,
+                    phone_during_playback: self.wake.controls.phone_during_playback,
+                    verified_phone: self
+                        .phone
+                        .as_ref()
+                        .is_some_and(|phone| phone.generation().is_some()),
                     listening: self
-                        .wake
-                        .description(self.snapshot().ear)
-                        .map(str::to_owned),
+                        .live_indicator()
+                        .map(|call| call.label)
+                        .or_else(|| self.wake.description(self.snapshot().ear)),
                     is_disk_failing: self.is_disk_problem_told,
                     earlier: self.earlier.clone(),
                 });
@@ -962,11 +1326,21 @@ impl Conversation {
                 }
             }
             self.service_wake();
+            if self.resume_after_capture && !self.wake.acknowledged() {
+                self.resume_after_capture = false;
+                if let Some(players) = &self.players {
+                    players.carry_out(&Effect::ResumeMedia);
+                }
+            }
         }
         if let Some(players) = &self.players {
             players.carry_out(&Effect::ResumeMedia);
         }
-        tokio::join!(self.speaker.end(), self.work.end());
+        tokio::join!(self.speaker.end(), self.work.end(), async {
+            if let Some(live) = self.live.take() {
+                live.close().await;
+            }
+        });
         // Waits until they are told, a second at most.
         self.players = None;
         while let Ok(Arrived { input, .. }) = self.inputs.try_recv() {

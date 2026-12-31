@@ -237,22 +237,63 @@ def _model_id(provider, name):
 
 
 def validate_settings(details):
-    """Reject known incompatible combinations without claiming a model is available."""
+    """Reject what the provider's own list rules out. A model it does not list is not judged."""
+    from ...post import catalog
     provider, model = details['provider'], details['model']
     for name in ('effort', 'tier' if provider == 'openai' else 'thinking'):
-        if details[name] not in _OPTIONS[name]:
+        if details.get(name) is not None and details[name] not in _OPTIONS[name]:
             raise ValueError(f'Choose a valid {name} for this provider')
-    if provider == 'anthropic':
-        effort = details['effort']
-        if model.startswith('claude-haiku-4-5'):
-            raise ValueError('The Anthropic adapter sends an effort setting unsupported by Haiku 4.5')
-        if effort in ('none', 'minimal'):
-            raise ValueError('Choose low, medium, high, xhigh or max for Anthropic')
-        if details['thinking'] == 'disabled' and (
-                model.startswith(('claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6',
-                                  'claude-sonnet-5-5', 'claude-fable-5', 'claude-mythos-5-2'))
-                or model.startswith(('claude-haiku-5-5', 'claude-opus-5')) and effort in ('max', 'xhigh')):
-            raise ValueError(f'Choose adaptive thinking for {model} at {effort} effort')
+    # This reads the saved list and never asks the provider. Without a list there is nothing to check.
+    known = catalog.find(provider, model)
+    if not known:
+        return
+    effort, thinking = details.get('effort'), details.get('thinking')
+    if effort is not None and known.efforts is not None and effort not in known.efforts:
+        if not known.efforts:
+            raise ValueError(f'{model} does not accept an effort setting')
+        raise ValueError(f'Choose {_either(known.efforts)} effort for {model}')
+    if provider == 'anthropic' and thinking is not None and known.thinking is not None and thinking not in known.thinking:
+        usable = [kind for kind in _OPTIONS['thinking'] if kind in known.thinking]
+        if not usable:
+            raise ValueError(f'{model} does not accept a thinking setting')
+        raise ValueError(f'Choose {_either(usable)} thinking for {model}')
+
+
+def _either(words):
+    return ' or '.join(filter(None, (', '.join(words[:-1]), words[-1])))
+
+
+def switch_provider(source, options):
+    """Retarget a recognised clean() in the native source editor. Keep its input and prompt."""
+    if not model_info(source):
+        raise ValueError("Choose a recognized cleanup script.")
+    _, _, call = _template(source)
+    provider = options.get("provider")
+    if provider not in ("openai", "anthropic") or not _model_id(provider, options.get("model")):
+        raise ValueError("Choose a model for this provider.")
+    option = "tier" if provider == "openai" else "thinking"
+    if set(options) != {"model", "provider", "effort", option}:
+        raise ValueError("Check the model settings for this provider.")
+    validate_settings(options)
+    prompt = next(k.value for k in call.keywords if k.arg == "prompt")
+    expression = ast.get_source_segment(source, prompt)
+    if expression == "instructions(__file__)":
+        expression = "instructions(__file__, 'system-prompt.md')"
+    # Keep the adapter's wrapping, key lookup and response handling. Replace the
+    # provider-specific arguments as a group so an old setting cannot leak through.
+    lines = source.encode().splitlines(keepends=True)
+    start = sum(map(len, lines[:call.lineno-1])) + call.col_offset
+    end = sum(map(len, lines[:call.end_lineno-1])) + call.end_col_offset
+    indent = " " * (call.col_offset + len("clean("))
+    updated = (f"clean(text, prompt={expression},\n"
+               f"{indent}provider={provider!r}, model={options['model']!r},\n"
+               f"{indent}effort={options['effort']!r}, {option}={options[option]!r})")
+    raw = source.encode()
+    result = (raw[:start] + updated.encode() + raw[end:]).decode()
+    check_python("cleanup.py", result)
+    if model_info(result) != options:
+        raise ValueError("Could not confirm the new cleanup settings.")
+    return result
 
 
 def configure(source, changes):

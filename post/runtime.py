@@ -10,6 +10,7 @@ from time import monotonic
 
 from .concurrent import deferred_work
 from .diagram import Graph
+from ..shape.filters.stages import ENTRY
 from .value import Value, plain, values
 
 
@@ -84,6 +85,8 @@ class Runtime:
             raise ValueError(f"Recursive post-processor at {path.name}.")
         function = self.load(path)
         if isinstance(function, Graph):
+            if path.name != ENTRY:
+                raise ValueError(f"{path.name} is a graph. A node can call another graph only as its folder’s {ENTRY}.")
             return await self._flow(function, value, name + "/", (*stack, path))
         if inspect.iscoroutinefunction(function):
             result = await function(value)

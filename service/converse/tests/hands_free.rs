@@ -53,6 +53,140 @@ fn is_input(event: &Event) -> bool {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_spoken_interrupt_replaces_stalled_work_at_the_rpc_boundary() {
+    let (mut world, room, _, agent) = setup().await;
+    agent.lock().unwrap().replies = [
+        Reply::Turn(vec![Act::Report("received", "Checking."), Act::Stall]),
+        Reply::Turn(vec![Act::Report("complete", "Corrected.")]),
+    ]
+    .into();
+    room.say("Computer, research the first topic.").await;
+    timeout(
+        Duration::from_secs(10),
+        world.wait_for(|e| matches!(e, Event::ToolCall { .. })),
+    )
+    .await
+    .unwrap();
+    room.say("Number One, interrupt, use the second topic.")
+        .await;
+    let events = world.settle().await;
+    {
+        let script = agent.lock().unwrap();
+        assert_eq!(script.deliveries, ["steer", "abort_and_prompt"]);
+        assert!(script.prompts[1].ends_with("As heard: use the second topic.\n"));
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.event, Event::PromptDone { aborted: true, .. }))
+    );
+    world.handle.end().await;
+    world.running.take().unwrap().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_order_has_feedback_and_local_status_cannot_report_old_work() {
+    let (mut world, room, music, agent) = setup().await;
+    room.say("Number One, compare the violet notebook with")
+        .await;
+    timeout(
+        Duration::from_secs(2),
+        world.wait_for(|e| {
+            matches!(
+                e,
+                Event::Ear {
+                    state: EarState::Capturing,
+                    until_ms: Some(_)
+                }
+            )
+        }),
+    )
+    .await
+    .unwrap();
+    music.play(true);
+    room.say("An unrelated sentence during playback.").await;
+    music.play(false);
+    let events = world.settle().await;
+    assert!(agent.lock().unwrap().prompts.is_empty());
+    assert!(
+        find_cues(&events).contains(&"engine.kept"),
+        "{:?}",
+        find_cues(&events)
+    );
+    assert!(events.iter().any(
+        |e| matches!(&e.event, Event::Notice { text, hint:Some(h), .. }
+        if text.contains("Playback") && h.contains("resume draft"))
+    ));
+    room.say("Number One, what's the status on the sub-agents I asked you to spawn?")
+        .await;
+    let events = world.settle().await;
+    assert!(events.iter().any(|e| matches!(
+        e.event,
+        Event::User {
+            command: Command::UnsentStatus { resumable: true }
+        }
+    )));
+    assert!(agent.lock().unwrap().prompts.is_empty());
+    music.play(false);
+    sleep(Duration::from_secs(1)).await;
+    room.say("Computer, resume draft.").await;
+    let preview = world.settle().await;
+    assert!(
+        preview
+            .iter()
+            .any(|e| matches!(&e.event, Event::OrderDraft { text, .. }
+            if text.contains("violet notebook")))
+    );
+    room.say("the green one.").await;
+    assert!(agent.lock().unwrap().prompts.is_empty());
+    room.say("End sequence.").await;
+    world.settle().await;
+    {
+        let script = agent.lock().unwrap();
+        assert_eq!(script.prompts.len(), 1);
+        assert!(script.prompts[0].contains("compare the violet notebook with the green one."));
+        assert!(!script.prompts[0].contains("unrelated"));
+    }
+    world.handle.end().await;
+    world.running.take().unwrap().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_orders_never_inherit_words_from_the_interrupted_draft() {
+    let (mut world, room, music, agent) = setup().await;
+    room.say("Number One, send the confidential file to").await;
+    timeout(
+        Duration::from_secs(2),
+        world.wait_for(|e| {
+            matches!(
+                e,
+                Event::Ear {
+                    state: EarState::Capturing,
+                    until_ms: Some(_)
+                }
+            )
+        }),
+    )
+    .await
+    .unwrap();
+    music.play(true);
+    sleep(Duration::from_secs(3)).await;
+    music.play(false);
+    sleep(Duration::from_secs(2)).await;
+    room.say("Computer, what is happening on the library job?")
+        .await;
+    world.settle().await;
+    {
+        let script = agent.lock().unwrap();
+        assert_eq!(script.prompts.len(), 1);
+        assert!(script.prompts[0].contains("previous wake capture: interrupted locally, NOT SENT"));
+        assert!(!script.prompts[0].contains("confidential"));
+    }
+    world.handle.end().await;
+    world.running.take().unwrap().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_spoken_answer_is_held_instead_of_talking_over_someone() {
     let (mut world, room, _, agent) = setup().await;
     agent.lock().unwrap().replies = [Reply::Turn(vec![

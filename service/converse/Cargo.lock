@@ -492,6 +492,7 @@ dependencies = [
  "gruve-steps",
  "gruve-workers",
  "jiff",
+ "ring",
  "rustix",
  "serde",
  "serde_json",

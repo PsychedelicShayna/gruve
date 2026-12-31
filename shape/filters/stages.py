@@ -1,8 +1,10 @@
-"""What a filter runs: its executables in order, or the stages its chain names.
+"""What a filter runs: its graph, its executables in order, or the stages its chain names.
 
-A preset is a folder of executables, run in lexicographic filename order unless
-.chain.json specifies a chain, or a single executable. Each stage reads text on
-stdin and writes text to stdout. Hidden and non-executable files are not stages.
+A folder holding main.graph.py is a Python post-processor and runs that graph.
+Any other preset is a folder of executables, run in lexicographic filename order
+unless .chain.json specifies a chain, or a single executable. Each of those stages
+reads text on stdin and writes text to stdout. Hidden and non-executable files are
+not stages.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,19 +18,25 @@ def check_alias(link, target):
         raise ValueError(f'{link.name} must keep the .action suffix of the file it links to')
 
 
+ENTRY = "main.graph.py"
+
+
+def is_graph(path):
+    """A post-processor is a folder. This file inside it is the graph that runs."""
+    return Path(path).name == ENTRY
+
+
 def post_entry(target: Path):
-    """Find the actual Python entry. Never run a graph through the legacy stdout chain."""
-    if target.name.endswith(".post.py") and target.is_file():
-        return target
+    """The graph of a post-processor folder. Never run a graph through the stdout chain."""
     if target.is_dir():
-        main = target / "main.post.py"
+        main = target / ENTRY
         if main.is_symlink():
-            raise ValueError("The main.post.py entry must be a regular file.")
+            raise ValueError(f"{ENTRY} must be a regular file.")
         if main.is_file():
             if not executable(main):
-                raise ValueError("Make main.post.py executable to use this post-processor.")
+                raise ValueError(f"Make {ENTRY} executable to use this post-processor.")
             if any(p != main and not p.name.startswith(".") and executable(p) for p in target.iterdir()):
-                raise ValueError("Keep main.post.py as the only executable. Wire other functions in the graph.")
+                raise ValueError(f"Keep {ENTRY} as the only executable. Wire other functions in the graph.")
             return main
     return None
 
@@ -38,10 +46,10 @@ def legacy_stages(target: Path) -> tuple[Path, ...]:
     if target.is_dir():
         files = sorted(p for p in target.iterdir() if not p.name.startswith('.'))
         stages = tuple(p for p in files if executable(p))
-        if any(p.name.endswith(".post.py") for p in stages):
-            raise ValueError("Select the graph directly instead of running its directory.")
         if any(p.suffix == '.action' and not executable(p) for p in files):
             raise ValueError('action stage must be executable')
+    elif is_graph(target):
+        raise ValueError(f'Keep {ENTRY} in a folder of its own and select that folder')
     elif executable(target):
         stages = (target,)
     else:
@@ -105,14 +113,29 @@ class Transform:
         raise ValueError(f'Unknown transform: {self.type}')
 
 
-def preset_stages(target: Path) -> tuple[Path | Transform | Luna, ...]:
+@dataclass(frozen=True)
+class Program:
+    """A Python post-processor pinned with every file it links to. It runs in a worker, not as a script."""
+    file: Path
+    root: Path
+    revision: str
+    providers: tuple
+    graph: bool
+    suffix = ''
+
+    @property
+    def name(self):
+        """The folder, as it is selected. Every graph file has the same name."""
+        folder = self.file.parent
+        return str(folder.relative_to(self.root)) if folder != self.root else folder.name
+
+
+def preset_stages(target: Path, *, root=None) -> tuple[Path | Transform | Luna | Program, ...]:
     from . import chain
 
     if entry := post_entry(target):
         from ...post.files import program
-        if chain.has_manifest(target):
-            raise ValueError("A Python post-processor cannot also have a step manifest.")
-        return (program(target.parent, entry),)
+        return (*chain.before_graph(target, entry), program(root or target.parent, entry))
     if chain.has_manifest(target):
         return chain.resolve(target)
     if target.is_symlink() and chain.has_manifest(target.resolve()):

@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
 )
 
 from .art import Orb
-from .theme import Button, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, label, line, note, rule
+from .theme import Button, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, keys, label, line, note, rule
 
 
 class Page(QScrollArea):
@@ -162,7 +162,7 @@ class Shell(QDialog):
     def _hint(self):
         self.expire.stop()
         self.footer.setStyleSheet(f"color:{MUTED}")
-        self.footer.setText(self.current.hint if self.current else "")
+        self.footer.setText(keys(self.current.hint) if self.current else "")
 
     def warn(self, message):
         self.notify(message, RED, 9500)

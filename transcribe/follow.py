@@ -20,11 +20,18 @@ class Follower:
     Keep a descriptor across the recorder's rename/unlink. Only stop signals EOF.
     A read returning no bytes during recording just means we have caught up.
     """
-    def __init__(self, path, work, *, overlay=None, updates=None):
+    def __init__(self, path, work, *, overlay=None, updates=None, voice=False, quiet=False,
+                 preview=False, hint=None):
         self.source = path.open("rb", buffering=0)
         self.work = work
         self.updates = updates
         self.overlay = show_words().exists() if overlay is None else overlay
+        # A voice take also forwards what only its controller needs: measured
+        # silence and a segment whose recognition failed. Never to the window.
+        self.voice = updates if voice and updates is not None else None
+        self.quiet = bool(quiet) and self.voice is not None
+        self.preview = bool(preview) and self.voice is not None
+        self.hint = hint if self.preview else None
         self.loop = asyncio.new_event_loop()
         self.stop = asyncio.Event()
         self.task = None
@@ -55,10 +62,19 @@ class Follower:
         self.task = asyncio.current_task()
         if self.aborted.is_set():
             raise asyncio.CancelledError
-        if self.updates is not None:
+        if self.updates is not None and not self.preview:
             return await self.work(self, self.updates)
         with window() if self.overlay else contextlib.nullcontext() as preview:
-            emit = preview.update if preview else lambda event: None
+            show = preview.update if preview else lambda event: None
+            if self.updates is None:
+                return await self.work(self, show)
+            if preview and self.hint:
+                preview.instruct(self.hint)
+
+            def emit(event):
+                # The controller first. The window may be slow or gone.
+                self.updates(event)
+                show(event)
             return await self.work(self, emit)
 
     def _run(self):
@@ -127,9 +143,13 @@ class FollowingProvider:
     TRIM_SILENCE = False
     session = None
 
-    def begin_capture(self, raw, *, updates=None):
+    def quiet_evidence(self):
+        """Whether a voice take of this provider reports measured silence."""
+        return False
+
+    def begin_capture(self, raw, *, updates=None, **voice):
         self.cancel_capture()
-        self.session = Follower(raw, self.recognize, updates=updates)
+        self.session = Follower(raw, self.recognize, updates=updates, **voice)
 
     def cancel_capture(self):
         session, self.session = self.session, None

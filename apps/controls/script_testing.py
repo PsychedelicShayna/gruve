@@ -13,6 +13,7 @@ except ImportError:
     raise unittest.SkipTest('PySide6 is optional') from None
 
 from .arrange import Draft
+from .model_list import Lister
 from .python_editor import PythonEditor
 from .session import Session
 from .test_script_files import build_library
@@ -20,6 +21,7 @@ from .ui import Page, Shell
 from ..editor.drive import find_keys
 from ..editor.language_server import LanguageServer
 from ..editor.processes import running
+from ...post.catalog_fixture import listed
 from ...shape.filters import gallery
 
 
@@ -57,6 +59,8 @@ class ScriptPageCase(unittest.TestCase):
     def setUp(self):
         self.home = build_library(self.enterContext(TemporaryDirectory()))
         self.presets = self.home.presets
+        self.lists = listed(self)  # A saved model list, so that no test reads one from disk or asks a provider.
+        self.asked = self.enterContext(patch.object(Lister, 'ask', return_value=False))
         if not self.checks:
             self.enterContext(patch.object(LanguageServer, '_start'))
         self.session = Session(self.home, self.home.root / 'run', self.home.root / 'state')

@@ -127,6 +127,71 @@ fn answer_aloud() -> Vec<Reply> {
     vec![Reply::Turn(acts)]
 }
 
+#[tokio::test]
+async fn a_named_steer_stops_the_voice_and_reaches_the_same_session_before_media_resumes() {
+    let script = Shared::default();
+    script.lock().unwrap().replies = [
+        Reply::Turn(vec![
+            Act::Report("received", "Listening."),
+            Act::Speak("Sentence one. Sentence two. Sentence three. Sentence four. Sentence five. Sentence six."),
+        ]),
+        Reply::Turn(vec![Act::Report("complete", "Changed.")]),
+    ].into();
+    let folder = tempfile::tempdir().unwrap();
+    let speaker = gruve_converse::Speaker::on_tape(gruve_sound::Pack::built_in(), Tape::default())
+        .with_voice(Box::new(Tone::default()));
+    let room = Room::default();
+    let music = common::music::Music::new(false);
+    let (mut conversation, handle) = common::prepare_speaking(
+        &folder,
+        launcher(script.clone()),
+        room.launcher(),
+        None,
+        music.helpers(),
+        speaker,
+    );
+    conversation.set_wake_words(true);
+    let mut world = common::run(folder, conversation, handle).await;
+    sleep(Duration::from_millis(1400)).await;
+    world.type_in("Tell me the first answer.").await;
+    timeout(
+        Duration::from_secs(14),
+        world.wait_for(|e| matches!(e, Event::VoiceFirst { .. })),
+    )
+    .await
+    .unwrap();
+    room.say("Computer, steer, use the other file.").await;
+    let result = timeout(
+        Duration::from_secs(8),
+        world.wait_for(|e| matches!(e, Event::PromptAccepted { .. })),
+    )
+    .await;
+    assert!(
+        result.is_ok(),
+        "no replacement reached NeoPi: {:?}",
+        world.handle.ask_status().await.unwrap().listening
+    );
+    let events = result.unwrap();
+    assert!(events.iter().any(|e| matches!(
+        e.event,
+        Event::User {
+            command: Command::YieldVoice
+        }
+    )));
+    assert!(!events.iter().any(|e| matches!(
+        e.event,
+        Event::User {
+            command: Command::Stop
+        }
+    )));
+    let prompts = script.lock().unwrap().prompts.clone();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].ends_with("As heard: use the other file.\n"));
+    assert_eq!(script.lock().unwrap().programs, 1);
+    world.handle.end().await;
+    world.running.take().unwrap().await.unwrap();
+}
+
 /// Each sentence once, however often it was told.
 fn list_sentences(events: &[Envelope]) -> Vec<(u16, u16)> {
     let told = events.iter().filter_map(|envelope| match envelope.event {

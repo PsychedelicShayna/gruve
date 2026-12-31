@@ -9,6 +9,7 @@ from PySide6.QtTest import QTest
 from .test_script_files import UPPER
 from ..editor.language_server import LanguageServer
 from ..filter_studio import nodes
+from ...post.catalog_fixture import LISTED
 from ...shape.filters import gallery
 
 
@@ -174,6 +175,26 @@ class EditingTests(ScriptPageCase):
         self.saved()
         self.assertEqual(path.read_bytes(), b'ix it.\r\nKeep it.\r\nEnd it.\r\n')
 
+    def test_the_form_offers_the_saved_list_and_asks_for_a_fresh_one_when_the_list_is_opened(self):
+        page = self.open('cleanup-haiku', dict(type='file', name='10-cleanup.py'))
+        form = page.form
+        names = [form.model.itemText(i) for i in range(form.model.count())]
+        self.assertEqual(names[0], 'claude-haiku-5-5')  # The model in the script, then the list, newest first.
+        self.assertEqual(names[1:3], ['claude-sonnet-5-6', 'claude-opus-5-6'])
+        self.assertEqual(len(names), len(LISTED['anthropic']))
+        self.assertEqual([form.effort.itemData(i) for i in range(form.effort.count())], ['low', 'medium', 'high', 'xhigh', 'max'])
+        self.assertEqual([form.speed.itemText(i) for i in range(form.speed.count())], ['Off', 'Adaptive'])
+        self.asked.assert_not_called()  # Opening a script sends nothing.
+        form.model.showPopup()
+        self.asked.assert_called_once_with('anthropic')
+        form.model.hidePopup()
+        self.lists.side_effect = lambda provider: ([], None)
+        form.model.setEditText('claude-so')
+        form.lister.listed.emit('anthropic', 'No Anthropic key is saved', 'Add one with: gruve keys set anthropic')
+        self.assertEqual((form.model.count(), form.model.currentText()), (1, 'claude-so'))
+        self.assertEqual(form.effort.count(), 7)
+        self.assertIn('No Anthropic key is saved, so there is no list.', form.told.text())
+
     def test_another_model_can_be_undone_in_the_text(self):
         page = self.open('cleanup-haiku', dict(type='file', name='10-cleanup.py'))
         before = page.code.text()
@@ -217,4 +238,18 @@ class CheckingTests(ScriptPageCase):
         self.assertIn('promppt', ' '.join(problem[2] for problem in page.code.problems))
         self.assertEqual(page.code.services.language_server.libraries.keys(), {
             'gruve/shape/filters/cleanup.py', 'gruve/post/__init__.py', 'gruve/post/diagram.py',
-            'gruve/post/value.py', 'gruve/post/models.py', 'gruve/post/runtime.py'})
+            'gruve/post/value.py', 'gruve/post/models.py', 'gruve/post/runtime.py',
+            'gruve/shape/filters/prelude.py', 'gruve/post/concurrent.py'})
+
+    def test_pyright_resolves_the_post_processor_imports_used_by_cleanup(self):
+        page = self.open('cleanup-haiku', dict(type='file', name='10-cleanup.py'))
+        self.wait(lambda: page.code.checker.state == 'ready', 20)
+        source = ('from gruve.post import Model, Value, ask, prompt, race\n'
+                  'from gruve.shape.filters.prelude import unwrap_transcript\n'
+                  'def process(value: Value) -> Value:\n'
+                  '    return value.with_text(unwrap_transcript(value.text or ""))\n')
+        self.write(source + 'does_not_exist()\n')
+        self.wait(lambda: any('does_not_exist' in p[2] for p in page.code.problems), 20)
+        self.assertFalse([p[2] for p in page.code.problems if 'does_not_exist' not in p[2]])
+        self.write(source)
+        self.wait(lambda: not page.code.problems, 20)

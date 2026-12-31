@@ -22,8 +22,12 @@ class Documents(unittest.TestCase):
         script = self.root / "edit.py"
         script.write_text("def process(value): return value.map(str.title)\n")
         doc = studio.from_processor(self.root, None)
+        self.assertEqual(doc.path, self.root/"untitled"/"main.graph.py")
+        self.assertEqual(doc.name, "untitled")
+        self.assertEqual(syntax.read(doc.source).diagram.add("../line/main.graph.py", "said")[1], "line")
+        self.assertFalse(doc.path.parent.exists())
         start = doc.source
-        diagram, name = studio.insert(syntax.read(start).diagram, script.name, "said")
+        diagram, name = studio.insert(syntax.read(start).diagram, "../edit.py", "said")
         self.assertEqual(diagram.outputs, ())
         self.assertEqual(diagram.returns, ("deliver",))
         self.assertEqual(diagram.names["deliver"].wires, (Wire(name),))
@@ -36,11 +40,13 @@ class Documents(unittest.TestCase):
         self.assertTrue(os.access(doc.path, os.X_OK))
         self.assertFalse(doc.dirty)
         self.assertEqual(studio.open_file(self.root, doc.path).source, doc.source)
-        choice = choices.review(self.home, doc.name)
-        self.assertEqual(choice["step_info"][0]["kind"], "graph")
+        self.assertEqual(studio.owner_of(self.root, doc.path), "untitled")
+        self.assertEqual(studio.from_processor(self.root, None).path, self.root/"untitled-2"/"main.graph.py")
+        choice = choices.review(self.home, "untitled")
+        self.assertEqual(choice["step_info"][0], dict(name="untitled", kind="graph", providers=()))
         rows = gallery.catalog(self.home)
-        self.assertFalse(next(row for row in rows if row["name"] == doc.name)["error"])
-        plan = reprocess.inspect(self.home, doc.name)
+        self.assertFalse(next(row for row in rows if row["name"] == "untitled")["error"])
+        plan = reprocess.inspect(self.home, "untitled")
         self.assertEqual(asyncio.run(reprocess.process(self.home, plan, "two words"))[0], "Two Words")
         self.assertIsNone(self.home.preset())
 
@@ -54,17 +60,17 @@ class Documents(unittest.TestCase):
         self.assertEqual(doc.owner, "cleanup-haiku")
         new = studio.make_processor(self.home, "New graph", use=doc.path)
         self.assertTrue(new.graph)
-        self.assertEqual(syntax.read(new.source).diagram.names["cleanup"].path, "cleanup-haiku/10-cleanup.py")
+        self.assertEqual(syntax.read(new.source).diagram.names["cleanup"].path, "../cleanup-haiku/10-cleanup.py")
         self.assertEqual(self.home.preset(), "cleanup-haiku")
-        self.assertEqual(choices.review(self.home, new.path.name)["step_info"][0]["providers"], ("Anthropic",))
+        self.assertEqual(choices.review(self.home, new.owner)["step_info"][0]["providers"], ("Anthropic",))
 
     def test_a_new_processor_is_an_entry_and_one_named_function(self):
         (self.root/"group").mkdir()
         self.assertNotIn("group", self.home.processor_names())
         doc = studio.make_processor(self.home, "Speak clearly", folder=self.root/"group")
-        function = self.root/"group"/"Speak clearly.py"
+        function = self.root/"group"/"Speak clearly"/"edit.py"
         self.assertTrue(doc.graph)
-        self.assertEqual(syntax.read(doc.source).diagram.names[doc.focus].path, "group/Speak clearly.py")
+        self.assertEqual(syntax.read(doc.source).diagram.names[doc.focus].path, "edit.py")
         self.assertTrue(os.access(doc.path, os.X_OK))
         self.assertFalse(os.access(function, os.X_OK))
         self.assertNotIn("group", self.home.processor_names())
@@ -74,12 +80,12 @@ class Documents(unittest.TestCase):
         self.assertEqual(asyncio.run(reprocess.process(self.home, plan, "a  new   phrase"))[0], "a new phrase")
         self.assertIsNone(self.home.preset())
         with self.assertRaises(FileExistsError):
-            studio.make_processor(self.home, "Speak clearly")
+            studio.make_processor(self.home, "Speak clearly", folder=self.root/"group")
         self.assertFalse((self.root/"Speak clearly.py").exists())
 
     def test_folder_entry_is_a_graph_in_the_picker_history_and_recorder(self):
-        doc = studio.make_folder(self.home, "Journal")
-        self.assertEqual(doc.path, self.root/"Journal"/"main.post.py")
+        doc = studio.make_processor(self.home, "Journal")
+        self.assertEqual(doc.path, self.root/"Journal"/"main.graph.py")
         self.assertEqual(doc.owner, "Journal")
         self.assertEqual(studio.owner_of(self.root, doc.path), "Journal")
         self.assertEqual(studio.owner_of(self.root, doc.path.parent/"edit.py"), "")
@@ -92,7 +98,7 @@ class Documents(unittest.TestCase):
         rows = gallery.catalog(self.home)
         self.assertFalse(next(r for r in rows if r["name"] == "Journal")["error"])
         with self.assertRaises(FileExistsError):
-            studio.make_folder(self.home, "Journal")
+            studio.make_processor(self.home, "Journal")
         doc.path.chmod(0o600)
         with self.assertRaisesRegex(ValueError, "executable"):
             self.home.resolve()
@@ -105,9 +111,9 @@ class Documents(unittest.TestCase):
         from unittest.mock import patch
         from . import Value
         from .runtime import Runtime
-        doc = studio.make_folder(self.home, "Race", race=True)
+        doc = studio.make_processor(self.home, "Race", race=True)
         self.assertEqual({file.name for file in doc.path.parent.iterdir()},
-                         {"main.post.py", "luna.py", "haiku.py", "clean.md"})
+                         {"main.graph.py", "luna.py", "haiku.py", "clean.md"})
         request = choices.review(self.home, doc.owner)
         self.assertEqual(request["step_info"][0]["providers"], ("Anthropic", "OpenAI"))
         seen = []
@@ -132,12 +138,12 @@ class Documents(unittest.TestCase):
         child.write_text("from gruve.post import prompt\ndef process(v): return v.with_text(prompt('missing.md'))")
         with self.assertRaises(FileNotFoundError):
             studio.make_processor(self.home, "Test", use=child)
-        self.assertFalse((self.root/"Test.post.py").exists())
+        self.assertFalse((self.root/"Test").exists())
 
     def test_linked_edits_rollback_together(self):
         from .library import save_many
         doc = studio.make_processor(self.home, "draft")
-        child = studio.open_file(self.root, self.root/"draft.py")
+        child = studio.open_file(self.root, self.root/"draft"/"edit.py")
         child.edit(child.source.replace("split", "rsplit"))
         doc.edit(doc.source + "# changed\n")
         opened = {d.path:d for d in (doc, child)}
@@ -153,7 +159,7 @@ class Documents(unittest.TestCase):
             replace(old, new, **kwargs)
         changes = {d.path:(d.source, d.stamp) for d in (doc, child)}
         child.edit("def still_writing(v): return v")
-        with self.assertRaisesRegex(ValueError, "draft.py"):
+        with self.assertRaisesRegex(ValueError, "edit.py"):
             save_many(self.home, {d.path:(d.source, d.stamp) for d in (doc, child)}, entry=doc.path)
         self.assertEqual(identity(doc.path), doc.stamp)
         self.assertEqual(identity(child.path), child.stamp)
@@ -163,7 +169,7 @@ class Documents(unittest.TestCase):
         self.assertEqual(doc.path.read_text(), doc.original)
 
     def test_insert_on_an_existing_wire_keeps_the_port_and_removing_it_reconnects_the_ends(self):
-        before = syntax.read((studio.EXAMPLES/"inbox.post.py").read_text()).diagram
+        before = syntax.read(studio.example_entry("inbox").read_text()).diagram
         after, new = studio.insert(before, "wrap.py", ("notes", 0))
         self.assertEqual(after.names[new].wires, before.names["notes"].wires)
         self.assertEqual(after.names["notes"].wires, (Wire(new),))
@@ -176,11 +182,11 @@ class Documents(unittest.TestCase):
         for key, (_, sample) in studio.DEMOS.items():
             file = studio.example_copy(self.home, "copy-" + key, key)
             self.assertTrue(file.is_file())
-            self.assertIn(file.name, self.home.processor_names())
-            self.assertNotIn("copy-" + key, self.home.processor_names())
+            self.assertIn(file.parent.name, self.home.processor_names())
+            self.assertNotIn(file.name, self.home.processor_names())
             self.assertIn("copy-" + key, self.home.preset_names())
             result = asyncio.run(worker.launch(self.root, file, sample))
-            original = asyncio.run(worker.launch(studio.EXAMPLES, studio.EXAMPLES/(key+".post.py"), sample))
+            original = asyncio.run(worker.launch(studio.EXAMPLES, studio.example_entry(key), sample))
             self.assertEqual(result["values"], original["values"])
             self.assertEqual(result["delivery"], original["delivery"])
             if key == "inbox":

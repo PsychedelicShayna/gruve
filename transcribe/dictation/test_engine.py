@@ -15,6 +15,7 @@ import wave
 from . import engine
 from .compose import MissingSegments
 from .__main__ import CUTTER
+from .. import follow
 from ..follow import Follower
 from .. import batch
 from ...hear import recorder, vad
@@ -68,6 +69,37 @@ class GrowingFile(unittest.TestCase):
             self.assertFalse(session.thread.is_alive())
             self.assertTrue(session.source.closed)
             self.assertIsNone(session.text)
+
+    def test_a_voice_take_keeps_the_window_and_only_its_controller_hears_silence(self):
+        segment = {"type": "segment", "id": 1, "from": 0, "to": 1, "state": "pending", "text": ""}
+        quiet = dict(type="quiet", ms=1536)
+
+        async def work(session, emit):
+            emit(segment)
+            if session.quiet:
+                session.voice(quiet)
+            return "words"
+
+        def take(**options):
+            shown, sent = [], []
+            window = SimpleNamespace(update=shown.append, instruct=Mock())
+            with patch.object(follow, "window", return_value=contextlib.nullcontext(window)) as opened:
+                session = Follower(self.raw, work, updates=sent.append, **options)
+                self.assertEqual(session.finish(2), "words")
+                session.thread.join(2)
+            return shown, sent, window.instruct.call_args, opened.called
+
+        voice = dict(voice=True, quiet=True)
+        self.assertEqual(take(overlay=True, preview=True, hint="over", **voice),
+                         ([segment], [segment, quiet], unittest.mock.call("over"), True))
+        # The words are hidden, or the live editor has the screen.
+        self.assertEqual(take(overlay=False, preview=True, hint="over", **voice),
+                         ([], [segment, quiet], None, False))
+        self.assertEqual(take(overlay=True, **voice), ([], [segment, quiet], None, False))
+        # An older cutter measures nothing. The take goes on without it.
+        self.assertEqual(take(overlay=True, voice=True, preview=True), ([segment], [segment], None, True))
+        # Without a voice take, drafts stay as they were.
+        self.assertEqual(take(overlay=True, quiet=True, preview=True, hint="over"), ([], [segment], None, False))
 
     def test_early_result_does_not_wait_for_cleanup(self):
         async def work(session, emit):
@@ -185,6 +217,15 @@ class GrowingFile(unittest.TestCase):
             with self.raw.open("rb") as source:
                 source.seek(0, 2)
                 self.assertEqual(engine._skipped_sound(source, spans, -40), 16000 * count)
+
+    def test_only_a_matching_cutter_promises_measured_silence(self):
+        self.assertFalse(follow.FollowingProvider().quiet_evidence())
+        for features, measured in ((b"detect-v1 level-db\n", False), (b"detect-v1 level-db quiet\n", True)):
+            reply = SimpleNamespace(returncode=0, stdout=features)
+            with patch.object(engine.subprocess, "run", return_value=reply):
+                self.assertIs(engine.Segments("soniox").quiet_evidence(), measured)
+        with patch.object(engine.subprocess, "run", side_effect=OSError):
+            self.assertIs(engine.Segments("soniox").quiet_evidence(), False)
 
     def test_an_old_cutter_cannot_silently_ignore_level_pauses(self):
         Segmentation(pause_db=-40).store("soniox")

@@ -22,6 +22,74 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// "And so, my fellow Americans", and nothing of "ask not", as a number of samples.
 const FIRST_WORDS: usize = 44_000;
 
+/// Exercise the hands-free route with a WAV, without ever opening a microphone.
+/// Leave enough initial silence to load the local decoder before a single addressed instruction
+/// with a payload, e.g. "Computer, steer, use the blue notebook".
+#[tokio::test]
+#[ignore = "needs local listener models and GRUVE_ROUTE_WAV, GRUVE_ROUTE_MODE, GRUVE_ROUTE_WORD"]
+async fn an_addressed_recording_routes_the_spoken_control() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = std::env::var("GRUVE_ROUTE_WAV").expect("a local WAV file");
+    assert!(Path::new(&path).is_file());
+    let mode = std::env::var("GRUVE_ROUTE_MODE").unwrap();
+    let keyword = std::env::var("GRUVE_ROUTE_WORD").unwrap();
+    let script = Shared::default();
+    script.lock().unwrap().replies = [Reply::Turn(vec![Act::Report("complete", "Noted.")])].into();
+    let listener = launch_listener(
+        folder.path().join("listener.sock"),
+        vec!["--source".to_owned(), format!("file:{path}")],
+    );
+    let (mut conversation, handle) = common::prepare_with(
+        &folder,
+        launcher(script.clone()),
+        listener,
+        None,
+        Music::new(false).helpers(),
+    );
+    conversation.set_wake_words(true);
+    let mut world = common::run(folder, conversation, handle).await;
+    let began = tokio::time::Instant::now();
+    timeout(LIMIT, async {
+        loop {
+            if world.handle.ask_status().await.unwrap().listener_ready {
+                eprintln!("Listener ready after {:?}", began.elapsed());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("local decoder never became ready");
+    let events = timeout(
+        LIMIT,
+        world.wait_for(|e| matches!(e, Event::PromptAccepted { .. } | Event::MicDown { .. })),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(events.last().unwrap().event, Event::PromptAccepted { .. }),
+        "recording ended before dispatch, cues: {:?}",
+        find_cues(&events)
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.event, Event::Addressed { .. }))
+    );
+    {
+        let agent = script.lock().unwrap();
+        assert_eq!(agent.deliveries, [mode]);
+        assert_eq!(agent.prompts.len(), 1);
+        assert!(
+            agent.prompts[0]
+                .to_lowercase()
+                .contains(&keyword.to_lowercase())
+        );
+    }
+    world.handle.end().await;
+    world.running.take().unwrap().await.unwrap();
+}
+
 /// So many samples of the recording and then silence, because the end of the file would be the end of
 /// the microphone.
 fn write_recording(path: &Path, length: usize) {

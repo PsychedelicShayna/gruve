@@ -202,6 +202,7 @@ exec "${NEOPI:?names the program}" "$@"
         program,
         model: Some("stand-in/mute".to_owned()),
         thinking: "low".to_owned(),
+        role_config: None,
         model_at_home: Some(Target {
             host: "127.0.0.1".to_owned(),
             port,

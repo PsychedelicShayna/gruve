@@ -501,9 +501,9 @@ class LibraryTests(TestCase):
     def test_only_publication_reserves_scripts_and_a_single_prompt_skips_copy(self):
         real = gallery.Library
 
-        def scan(home):
+        def scan(home, **options):
             with chain.scripts_in_use(home):
-                return real(home)
+                return real(home, **options)
 
         # Every scan is outside the exclusive reservation, including the reply.
         with patch.object(gallery, 'Library', scan):

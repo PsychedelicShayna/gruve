@@ -14,6 +14,8 @@ pub struct Stream {
     last_seq: u64,
     recent: VecDeque<Envelope>,
     live: broadcast::Sender<Envelope>,
+    /// Only displays that explicitly asked for this call's words.
+    panels: broadcast::Sender<Envelope>,
 }
 
 impl Stream {
@@ -23,6 +25,7 @@ impl Stream {
             last_seq,
             recent: VecDeque::with_capacity(EVENTS_KEPT),
             live: broadcast::Sender::new(EVENTS_KEPT),
+            panels: broadcast::Sender::new(EVENTS_KEPT),
         }
     }
 
@@ -44,6 +47,13 @@ impl Stream {
     }
 
     pub fn publish(&mut self, envelope: &Envelope) {
+        if self.panels.receiver_count() != 0 {
+            let _ = self.panels.send(envelope.clone());
+        }
+        // No replay, ordinary event feed or missed-event recovery for call text.
+        if matches!(envelope.event, Event::LiveCaption { .. }) {
+            return;
+        }
         // Show a held sequence to current subscribers only. A later request
         // for missed events must not recover a cancelled or corrected draft.
         if matches!(envelope.event, Event::OrderDraft { .. }) {
@@ -74,7 +84,46 @@ impl Stream {
             .collect()
     }
 
-    pub fn follow(&self) -> broadcast::Receiver<Envelope> {
-        self.live.subscribe()
+    pub fn follow(&self, preview: bool) -> broadcast::Receiver<Envelope> {
+        if preview {
+            self.panels.subscribe()
+        } else {
+            self.live.subscribe()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_caption_in_a_normal_subscription_or_replay() {
+        let mut stream = Stream::new(0);
+        let mut display = stream.follow(true);
+        let mut normal = stream.follow(false);
+        let transient = stream.number(
+            Event::LiveCaption { caption: None },
+            None,
+            Moment {
+                mono_ms: 1,
+                sample: 0,
+            },
+        );
+        stream.publish(&transient);
+        assert_eq!(display.try_recv().unwrap(), transient);
+        assert!(normal.try_recv().is_err());
+        assert!(stream.find_missed(0).is_empty());
+        let status = stream.number(
+            Event::LiveAudio { indicator: None },
+            None,
+            Moment {
+                mono_ms: 2,
+                sample: 0,
+            },
+        );
+        stream.publish(&status);
+        assert_eq!(normal.try_recv().unwrap(), status);
+        assert_eq!(display.try_recv().unwrap(), status);
+        assert_eq!(stream.find_missed(1), [status]);
     }
 }

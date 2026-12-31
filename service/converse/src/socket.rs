@@ -5,6 +5,10 @@
 //! | `{"subscribe":true,"after":null}` | a snapshot, and then every event |
 //! | `{"event":{"type":"typed","text":"…"}}` | `{"v":1,"seq":41}`, the number of that event |
 //! | `{"status":true}` | `{"v":1,"status":{…}}`, for the commands `status` and `kept` |
+//! | `{"live":"start"}` | `{"v":1,"accepted":true}`. Also stop, mute and unmute. Read status.live for completion. |
+//! | `{"live_control":{"action":"speech","muted":true}}` | `{"v":1,"result":{"speech_muted":true}}` once the frontend is silent. It keeps listening. |
+//! | `{"watch_live":true}` | `{"v":1,"live":{…}}` on connection and each change, without conversation history |
+//! | `{"live_preview":"buffer"}` | Current call text, then replacements or reset. The "overlay" variant combines it with the display stream. |
 //! | `{"end":true}` | nothing. The connection closes when the conversation has ended |
 //!
 //! A client can only send what a person does. Everything else is for GRUVE's own parts to say.
@@ -12,7 +16,7 @@
 use std::io;
 use std::time::Duration;
 
-use gruve_events::{Event, Subscribe, VERSION};
+use gruve_events::{Event, Line, Subscribe, VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Interest};
@@ -27,11 +31,22 @@ use crate::{Handle, NotKept, Subscription};
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Preview {
+    Overlay,
+    Buffer,
+}
+
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum Request {
     Subscribe(Subscribe),
     Tell { event: Event },
     Status { status: bool },
+    Live { live: crate::LiveCommand },
+    WatchLive { watch_live: bool },
+    Preview { live_preview: Preview },
+    Control { live_control: crate::live::Control },
     End { end: bool },
 }
 
@@ -100,6 +115,66 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
             Ok(Request::Tell { .. }) => {
                 "only typed, user, kept.chosen and key.talk can be sent here".to_owned()
             }
+            Ok(Request::Preview { live_preview }) => {
+                let Some(mut subscription) = handle.preview().await else {
+                    return Ok(());
+                };
+                if matches!(live_preview, Preview::Overlay) {
+                    return pass_on(subscription, &mut output).await;
+                }
+                // The menu never needs the journal, pending orders or unrelated work.
+                loop {
+                    let line = tokio::select! {
+                        _ = requests.next_line() => return Ok(()),
+                        line = subscription.next() => line,
+                    };
+                    let value = match line {
+                        Some(Line::Snapshot { snapshot, .. }) => {
+                            json!({"turns":snapshot.live_captions})
+                        }
+                        Some(Line::Event(envelope)) => match envelope.event {
+                            Event::LiveCaption {
+                                caption: Some(turn),
+                            } => json!({"turn":turn}),
+                            Event::LiveCaption { caption: None } => json!({"turns":[]}),
+                            _ => continue,
+                        },
+                        None => return Ok(()),
+                    };
+                    write_line(&mut output, &value).await?;
+                }
+            }
+            Ok(Request::WatchLive { watch_live: true }) => {
+                let Some(mut states) = handle.watch_live().await else {
+                    return write_line(&mut output, &json!({"v":VERSION,"live":null})).await;
+                };
+                loop {
+                    let data = json!({"v":VERSION,"live":*states.borrow_and_update()});
+                    write_line(&mut output, &data).await?;
+                    tokio::select! {
+                        _ = requests.next_line() => return Ok(()),
+                        changed = states.changed() => if changed.is_err() {return Ok(())},
+                    }
+                }
+            }
+            Ok(Request::Control { live_control }) => {
+                match handle.control_live(live_control).await {
+                    None => return Ok(()),
+                    Some(Err(why)) => why.to_owned(),
+                    Some(Ok(value)) => {
+                        write_line(&mut output, &json!({"v":VERSION,"result":value})).await?;
+                        continue;
+                    }
+                }
+            }
+            Ok(Request::Live { live }) => match handle.live(live).await {
+                None => return Ok(()),
+                Some(Err(why)) => why.to_owned(),
+                Some(Ok(())) => {
+                    write_line(&mut output, &json!({"v": VERSION, "accepted": true})).await?;
+                    continue;
+                }
+            },
             Ok(Request::Status { status: true }) => {
                 let Some(status) = handle.ask_status().await else {
                     return Ok(());
@@ -111,9 +186,12 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                 handle.end().await;
                 return Ok(());
             }
-            Ok(Request::Subscribe(_) | Request::Status { .. } | Request::End { .. }) => {
-                "leave it out instead of sending false".to_owned()
-            }
+            Ok(
+                Request::Subscribe(_)
+                | Request::Status { .. }
+                | Request::WatchLive { .. }
+                | Request::End { .. },
+            ) => "leave it out instead of sending false".to_owned(),
             Err(why) => format!("not a request: {why}"),
         };
         write_line(&mut output, &json!({"v": VERSION, "error": refusal})).await?;

@@ -131,6 +131,60 @@ impl Folders {
         self.runtime.join("converse-empty")
     }
 
+    /// NeoPi can restore the original cwd on resume, even with an explicit
+    /// launch cwd. Expose only the profile's discovery inputs there. Never
+    /// replace a local setting, another project's agent or an existing link.
+    pub(crate) fn connect_profile(&self, profile: &Path) -> anyhow::Result<()> {
+        Self::link_project(
+            profile,
+            &self.empty().join(".omp"),
+            &["agents", "skills", "config.yml", "mcp.json"],
+        )
+    }
+
+    /// A fixed cwd lets NeoPi see the same project-scoped persona on resume.
+    /// Share the tools, but never write Live settings through the operator's links.
+    pub(crate) fn live_project(&self, profile: &Path) -> anyhow::Result<PathBuf> {
+        let folder = self.runtime.join("live-project");
+        Self::link_project(
+            profile,
+            &folder.join(".omp"),
+            &["agents", "skills", "mcp.json"],
+        )?;
+        Ok(folder)
+    }
+
+    fn link_project(profile: &Path, project: &Path, items: &[&str]) -> anyhow::Result<()> {
+        make_private_folder(project)?;
+        anyhow::ensure!(
+            project.canonicalize()? == std::path::absolute(project)?,
+            "unexpected link in the voice workspace"
+        );
+        for &item in items {
+            let source = profile.join(".omp").join(item);
+            if !source.try_exists()? {
+                continue;
+            }
+            let target = project.join(item);
+            match std::os::unix::fs::symlink(std::path::absolute(&source)?, &target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    // A previous release wrote its own MCP URL into this workspace.
+                    if item == "mcp.json" && target.is_file() && !target.is_symlink() {
+                        continue;
+                    }
+                    anyhow::ensure!(
+                        target.canonicalize()? == source.canonicalize()?,
+                        "existing voice workspace entry at {}",
+                        target.display()
+                    );
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
     /// What was on the screen for a moment. It is deleted as soon as nobody needs it.
     pub fn pictures(&self) -> PathBuf {
         self.runtime.join("converse-pictures")
@@ -218,6 +272,37 @@ impl Folders {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumed_workspace_discovers_local_agents_and_preserves_existing_files() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders::below(root.path());
+        let project = root.path().join("voice");
+        let config = project.join(".omp");
+        let old = folders.empty().join(".omp");
+        make_private_folder(&config.join("agents")).unwrap();
+        make_private_folder(&old).unwrap();
+        fs::write(config.join("config.yml"), "modelRoles: {}").unwrap();
+        fs::write(config.join("mcp.json"), "{}").unwrap();
+        fs::write(old.join("mcp.json"), "previous").unwrap();
+        folders.connect_profile(&project).unwrap();
+        folders.connect_profile(&project).unwrap();
+        assert_eq!(
+            old.join("agents").canonicalize().unwrap(),
+            config.join("agents")
+        );
+        assert_eq!(
+            fs::read_to_string(old.join("mcp.json")).unwrap(),
+            "previous"
+        );
+        assert_eq!(
+            fs::read_to_string(old.join("config.yml")).unwrap(),
+            "modelRoles: {}"
+        );
+        make_private_folder(&old.join("skills")).unwrap();
+        make_private_folder(&config.join("skills")).unwrap();
+        assert!(folders.connect_profile(&project).is_err());
+    }
 
     #[test]
     fn two_starts_never_share_a_folder() {
