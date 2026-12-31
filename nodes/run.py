@@ -7,11 +7,15 @@ choice: `when` sends its value on or sends nothing.
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
+from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from enum import Enum
+import fcntl
 import inspect
+import os
 from pathlib import Path
+from threading import Thread
 from time import monotonic
 
 from . import types
@@ -38,7 +42,12 @@ class Host:
     observe: object = None
     pastes: list[Paste] = field(default_factory=list)
     calls: int = 0
+    turn: bool = False  # Whether this run has the folder to itself.
     began: float = field(default_factory=monotonic)
+
+    def unsaid(self, place):
+        """Take back what was to be pasted from inside a node that failed or was stopped. Another one may stand in for it."""
+        self.pastes[:] = [item for item in self.pastes if item.place[:len(place)] != place]
 
     def tell(self, name, state, **more):
         if self.observe:
@@ -150,6 +159,7 @@ async def execute(flow, given: dict, prefix="") -> dict:
             run.tell(name, "done", duration=round((monotonic() - began) * 1000))
             futures[box.name].set_result({out.key: result.get(out.key) for out in outs})
         except asyncio.CancelledError:
+            run.unsaid((*here_at, order[box.name]))
             futures[box.name].cancel()
             run.tell(name, "stopped")
             raise
@@ -159,8 +169,9 @@ async def execute(flow, given: dict, prefix="") -> dict:
             run.tell(name, "stopped")
             raise
         except Exception as error:
+            run.unsaid((*here_at, order[box.name]))
             if not isinstance(error, NodeProblem) or not getattr(error, "placed", False):
-                error = placed(error, label)
+                error = placed(error, label, run.observe is not None)
             run.tell(name, "error", reason=str(error))
             futures[box.name].set_exception(error)
             futures[box.name].exception()
@@ -168,9 +179,8 @@ async def execute(flow, given: dict, prefix="") -> dict:
 
     async def call(box, spec, sockets, arrived, prefix):
         fixed = [s for s in sockets if not s.property]
-        args = [arrived.get(s.key) for s in fixed]
-        while args and args[-1] is None and fixed[len(args) - 1].optional and fixed[len(args) - 1].link is None:
-            args.pop()  # A default in the function stands for an input that is not connected.
+        args = [arrived[s.key] for s in fixed if s.key in arrived] if spec.early else \
+            filled(spec, [arrived.get(s.key) if s.link else MISSING for s in fixed])
         settings = {}
         for item in spec.fields:
             if item.name in box.dynamic:
@@ -178,16 +188,13 @@ async def execute(flow, given: dict, prefix="") -> dict:
             elif item.name in box.values:
                 settings[item.name] = box.values[item.name]
         if spec.flow is not None:
-            names = [port.name for port in spec.inputs]
-            return await execute(spec.flow, {**dict(zip(names, args)), **settings}, prefix)
-        if spec.early:
-            args = [arrived[s.key] for s in fixed if s.key in arrived]
+            return await execute(spec.flow, {**args, **settings}, prefix)
         if inspect.iscoroutinefunction(spec.run):
             made = await spec.run(*args, **settings)
         elif getattr(spec.run, "quick", False):
             made = spec.run(*args, **settings)
         else:
-            made = await asyncio.to_thread(spec.run, *args, **settings)
+            made = await beside(spec.run, *args, **settings)
         if not spec.outputs:
             return {}
         if len(spec.outputs) == 1:
@@ -227,6 +234,47 @@ async def execute(flow, given: dict, prefix="") -> dict:
         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
+async def beside(function, *args, **settings):
+    """Run a plain function in a thread. Nobody can stop it there, so when it is given up, nothing waits for it any more."""
+    loop, context = asyncio.get_running_loop(), copy_context()
+    answer = loop.create_future()
+
+    def settle(made, error):
+        if not answer.done():
+            answer.set_exception(error) if error else answer.set_result(made)
+
+    def work():
+        made = error = None
+        try:
+            made = context.run(function, *args, **settings)
+        except Exception as problem:
+            error = RuntimeError("StopIteration") if isinstance(problem, StopIteration) else problem  # No future takes that one.
+        except BaseException as problem:  # Such as exit() in a node that somebody wrote.
+            error = RuntimeError(type(problem).__name__)
+        with suppress(RuntimeError):  # The run is over.
+            loop.call_soon_threadsafe(settle, made, error)
+    Thread(target=work, daemon=True, name=getattr(function, "__name__", "node")).start()
+    return await answer
+
+
+def filled(spec, args):
+    """What a node is called with. An input with nothing in it has the value from the first line of its function.
+
+    MISSING is an input that is not connected. None is one where nothing arrived.
+    """
+    inside = spec.flow is not None
+    first = {} if inside else inspect.signature(spec.run).parameters
+    made = []
+    for port, value in zip(spec.inputs, args):
+        if value is MISSING or value is None and not types.optional(port.type):
+            usual = MISSING if inside else first[port.name].default
+            value = None if usual is inspect.Parameter.empty else usual
+        made.append(value)
+    if inside:  # The graph has these values itself, so it is only told what there is.
+        return {port.name: value for port, value in zip(spec.inputs, made) if value is not MISSING}
+    return made + list(args[len(spec.inputs):])
+
+
 def lacking(spec, args):
     """The first input that needs a value and is given None. The node then does not run, here as anywhere."""
     ports = [*spec.inputs, *[spec.several] * (len(args) - len(spec.inputs))] if spec.several else spec.inputs
@@ -249,6 +297,10 @@ async def apply(spec, args, index=0):
         raise NodeProblem(f"{spec.title} needs its property {lacks.name}. Put it in a node of your own with that set, and use that one.")
     if lacking(spec, args):
         return None
+    for port, value in zip(spec.inputs, args):
+        if spec.flow is None and value is not None and not types.holds(value, port.type):
+            raise NodeProblem(f"{spec.title}: {port.name} takes {port.type}, and received {types.name_of(value)}.")
+    args = filled(spec, [*args, *[MISSING] * (len(names) - len(args))])
     run = here()
     run.calls += 1
     if run.calls > 20000:
@@ -257,14 +309,11 @@ async def apply(spec, args, index=0):
     if spec.flow is not None:
         if found := next(problems(spec.flow), None):
             raise NodeProblem(f"{spec.title} / {found[0]}: {found[1]}")
-        made = await execute(spec.flow, dict(zip(names, args)), f"{doing.get()}{index + 1}/")
+        made = await execute(spec.flow, args, f"{doing.get()}{index + 1}/")
     elif inspect.iscoroutinefunction(spec.run):
         made = await spec.run(*args)
     else:
-        for port, value in zip(spec.inputs, args):
-            if value is not None and not types.holds(value, port.type):
-                raise NodeProblem(f"{spec.title}: {port.name} takes {port.type}, and received {types.name_of(value)}.")
-        made = await asyncio.to_thread(spec.run, *args)
+        made = await beside(spec.run, *args)
     return made[spec.outputs[0].name] if len(spec.outputs) == 1 and spec.flow is not None else made
 
 
@@ -281,8 +330,11 @@ def choice(item, value):
         str(option.value if isinstance(option, Enum) else option) for option in options) + ".")
 
 
-def placed(error, label):
-    """The same failure with the name of its node in front. Only written messages are shown in full."""
+def placed(error, label, watched):
+    """The same failure with the name of its node in front. Messages that were written for this are shown in full.
+
+    What Python says can have the words in it that were dictated. It is only told to somebody who is watching a trial.
+    """
     from ..post.endpoints import PostError
     if isinstance(error, (NodeProblem, PostError)):
         text = str(error)
@@ -291,11 +343,46 @@ def placed(error, label):
     elif isinstance(error, OSError):
         text = f"{error.strerror or type(error).__name__}: {error.filename or ''}".strip(": ")
     else:
-        text = type(error).__name__ + (f": {error}" if isinstance(error, (ValueError, TypeError, ZeroDivisionError)) and len(str(error)) < 200 else "")
+        text = type(error).__name__ + (f": {error}" if watched and str(error) and len(str(error)) < 200 else "")
     made = NodeProblem(f"{label}: {text}")
     made.placed = True
     made.__cause__ = error
     return made
+
+
+def disk(flow, seen=None) -> set[str]:
+    """What this graph does with files, also inside its nodes."""
+    seen = {} if seen is None else seen
+    for kind, spec in flow.specs.items():
+        if kind not in seen:
+            seen[kind] = spec.disk
+            if spec.flow is not None:
+                disk(spec.flow, seen)
+    return set(seen.values())
+
+
+@asynccontextmanager
+async def turn(flow):
+    """Wait for another run in the same folder when this graph reads files and replaces them.
+
+    Two dictations can be worked on at once. Both would read the same conversation, and the one that is saved
+    last would write over what the other had added.
+    """
+    run, folder = here(), None
+    if not run.turn and {"reads", "replaces"} <= disk(flow):
+        with suppress(OSError):  # Without a folder there is nothing to share.
+            folder = os.open(run.folder, os.O_RDONLY | os.O_DIRECTORY)
+    if folder is None:
+        yield
+        return
+    run.turn = True
+    try:
+        with suppress(OSError):
+            await beside(fcntl.flock, folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        run.turn = False
+        os.close(folder)  # This gives the turn to the next one, and so does the end of the program.
 
 
 async def start(flow, given: dict) -> dict:
@@ -303,7 +390,8 @@ async def start(flow, given: dict) -> dict:
     if found := next(problems(flow), None):
         raise NodeProblem(f"{found[0]}: {found[1]}")
     try:
-        return await execute(flow, given)
+        async with turn(flow):
+            return await execute(flow, given)
     finally:
         here().pastes.sort(key=lambda item: item.place)  # Branches finish in any order. The graph has only one.
 

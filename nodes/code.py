@@ -72,7 +72,9 @@ class Writer:
         return spec.path is not None and bool(spec.source)
 
     def named(self, box):
-        return self.own(box) and len(self.specs[box.type].inputs) > 1
+        """Whether its wires are written by name. Those of a repeated input have none, so then all stand in order."""
+        spec = self.specs[box.type]
+        return self.own(box) and len(spec.inputs) > 1 and spec.several is None
 
     def plain(self, link):
         """Whether a result can be written without the name of the output it comes from."""

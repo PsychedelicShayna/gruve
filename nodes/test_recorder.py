@@ -1,4 +1,5 @@
 """A graph made with the nodes, as the recorder runs it: pinned, in its own process, then pasted."""
+import asyncio
 import json
 from pathlib import Path
 import subprocess
@@ -62,6 +63,18 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         store.save(doc)
         return doc
 
+    def chain(self, name, *steps):
+        """These nodes one after the other, each reading the one before it."""
+        doc, link = store.create(self.home.presets, name), SAID
+        for step in steps:
+            kind, values = step if isinstance(step, tuple) else (step, None)
+            doc.graph, box = doc.graph.add(doc.specs[kind], values=values)
+            for socket in doc.graph.sockets(box, doc.specs)[:1]:
+                doc.graph = doc.graph.connect(link, box, socket.key, doc.specs)
+            link = Link(box, next((out.key for out in doc.graph.outputs(box, doc.specs)), ""))
+        store.save(doc)
+        return doc
+
     def pin(self, doc):
         return program(self.home.presets, doc.path.with_suffix(".py"))
 
@@ -106,6 +119,16 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
             await self.deliver("hey", before_delivery=before)
         self.assertEqual((self.pasted(), kept), ([], ["hey\nhey"]))
 
+    async def test_a_changed_method_stops_before_the_first_paste(self):
+        self.graph((Method.TYPE,), (None,))
+        self.home.select_preset("notes")
+        execution = Execution(self.home.resolve())
+        method = self.home.inputs / "chosen"
+        method.write_text(method.read_text() + "# changed\n")
+        with self.assertRaisesRegex(RuntimeError, "changed after selection"):
+            await self.deliver("hey", execution=execution)
+        self.assertEqual(self.pasted(), [])
+
     async def test_a_deleted_builtin_method_is_restored(self):
         self.graph((Method.CTRL_V,))
         self.home.select_preset("notes")
@@ -129,9 +152,41 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
             await launch(self.home.presets, doc.path.with_suffix(".py"), "my words")
         states = {(event["name"], event["state"]) for event in problem.exception.events}
         self.assertTrue({("pasted", "done"), ("broken_1", "error")} <= states, states)
-        self.assertEqual((await self.fail(self.pin(doc))).events, [])  # A recording keeps no trace.
+        failed = await self.refused(self.pin(doc))
+        self.assertEqual((str(failed), failed.events), ("Broken: ValueError", []))  # A recording keeps no trace, and no words.
 
-    async def fail(self, plan):
+    async def test_a_node_that_is_given_up_does_not_hold_back_the_rest(self):
+        self.own("slow", "import time; time.sleep(20); return text")
+        doc = self.chain("hurry", "slow", ("time_limit", {"seconds": .05}), "fallback", "paste")
+        doc.graph = doc.graph.connect(SAID, doc.graph.boxes[2].name, "answer_2", doc.specs)
+        store.save(doc)
+        async with asyncio.timeout(10):
+            self.assertEqual((await execute(self.pin(doc), "my words"))["delivery"], "my words")
+
+    async def test_two_dictations_at_once_both_stay_in_the_conversation(self):
+        doc = self.chain("talk", "load_json", "append_user", ("wait", {"seconds": .3}), "save_json")
+        doc.graph = doc.graph.connect(SAID, doc.graph.boxes[1].name, "text", doc.specs)
+        store.save(doc)
+        plan = self.pin(doc)
+        await asyncio.gather(*(execute(plan, text) for text in ("one", "two", "three")))
+        turns = json.loads((doc.path.parent / "conversation.json").read_text())
+        self.assertEqual(sorted(turn["content"] for turn in turns), ["one", "three", "two"])
+
+    async def test_stopping_a_graph_stops_the_program_it_runs(self):
+        began, late = self.root / "began", self.root / "late"
+        script = f"sh -c 'touch {began}; (sleep 1; touch {late}) & wait'"
+        doc = self.chain("program", ("run_program", {"command": script}), "paste")
+        run = asyncio.create_task(execute(self.pin(doc), "x"))
+        async with asyncio.timeout(20):
+            while not began.exists():
+                await asyncio.sleep(.02)
+        run.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await run
+        await asyncio.sleep(1.3)
+        self.assertFalse(late.exists())
+
+    async def refused(self, plan):
         with self.assertRaises(Failed) as problem:
             await execute(plan, "x")
         return problem.exception
@@ -208,6 +263,24 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         drawing.write_text(drawing.read_text() + "\n")
         with self.assertRaisesRegex(ValueError, "outer.coco was edited after it was compiled"):
             self.pin(doc)
+
+    async def test_a_node_that_changes_while_a_recording_starts_or_runs(self):
+        beta, now = self.nodes / "beta.py", self.root / "now"
+        change = f"from pathlib import Path\nif Path({str(now)!r}).exists(): Path({str(beta)!r}).write_text('def beta(text: str) -> str: return \"new\"')\n"
+        self.own("beta", "return text + ' old'")
+        alpha = "def alpha(text: str) -> str:\n"
+        (self.nodes / "alpha.py").write_text(alpha + "    " + change.replace("\n", "\n    ") + "return text\n")
+        doc = self.chain("late", "alpha", "split", ("for_each", {"node": "beta"}), "join_items", "paste")
+        plan = self.pin(doc)
+        now.touch()  # The first node changes the second one while the graph runs. The recording stays what it was.
+        self.assertEqual((await execute(plan, "said"))["delivery"], "said old")
+        self.assertIn("new", beta.read_text())
+        now.unlink()
+        self.own("beta", "return text + ' old'")
+        (self.nodes / "alpha.py").write_text(change + alpha + "    return text\n")
+        plan = self.pin(doc)
+        now.touch()  # And here while it is read, after the check that nothing has changed.
+        self.assertEqual(str(await self.refused(plan)), "A node was changed while this was starting. Nothing was run.")
 
     def test_the_companies_are_known_without_running_the_graph(self):
         doc = self.graph((None,))

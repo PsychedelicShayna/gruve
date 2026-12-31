@@ -13,8 +13,8 @@ import traceback
 from ..core.files import prompt_drafts
 from ..core.process import run
 from .files import checked, program
-from .runtime import Runtime
-from .transcript import Transcript, plain
+from .runtime import Runtime, drawn
+from .transcript import NodeError, Transcript, plain
 
 
 class Failed(ValueError):
@@ -53,7 +53,7 @@ async def execute(plan, text, *, trace=False, supervise=None):
 
 
 async def launch(root, file, text, *, revision="", draft=None, linked=None, trace=True, on_output=None):
-    """Use stdin for source and speech. Kill the whole worker group on timeout or cancellation."""
+    """Use stdin for source and speech. On timeout or cancellation, kill the whole worker group and what it started."""
     if revision and (draft is not None or linked):
         raise ValueError("A recording must run its saved version.")
     payload = dict(text=text, revision=revision, trace=trace, draft=draft, early=on_output is not None,
@@ -63,7 +63,7 @@ async def launch(root, file, text, *, revision="", draft=None, linked=None, trac
     # land in the library before that, so give the trial an empty one.
     with (nullcontext(folder) if folder.is_dir() else tempfile.TemporaryDirectory(prefix="gruve-trial-")) as cwd:
         raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
-                        json.dumps(payload, ensure_ascii=False), 90, cwd=cwd, private=True, on_output=on_output)
+                        json.dumps(payload, ensure_ascii=False), 90, cwd=cwd, private=True, on_output=on_output, family=True)
     reply = json.loads(raw)
     if reply.get("error"):
         raise Failed(reply["error"], reply.get("events", ()))
@@ -92,6 +92,11 @@ async def evaluate(root, entry, data, stream=None):
 
     token = prompt_drafts.set(prompts)
     try:
+        if data["revision"] and drawn(engine.load(entry)):
+            # Every node is in memory now. What was read must be what was recorded, also when a file changed just then.
+            if program(root, entry).revision != data["revision"]:
+                raise NodeError("A node was changed while this was starting. Nothing was run.")
+            sys.modules["gruve.nodes.mine"].hold()
         outcome = await engine.evaluate(entry, Transcript(data["text"]), release=release if data.get("early") else None)
     except Exception as error:
         if stream and stream.closed:
@@ -122,7 +127,6 @@ def explain(error, root):
     # Return only a type and a source location to the recorder or editor. The library's own errors
     # are the exception: they say what to change, and without them the cause cannot be found.
     from .endpoints import PostError
-    from .transcript import NodeError
     written = (NodeError, nodes.NodeProblem) if (nodes := sys.modules.get("gruve.nodes.spec")) else NodeError
     if isinstance(error, written):
         return str(error)

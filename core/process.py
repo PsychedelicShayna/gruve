@@ -135,8 +135,22 @@ def argv(value):
     return value
 
 
-async def run(command, text, timeout=60, cwd=None, *, private=False, on_output=None):
-    """An optional private protocol can close stdout before finishing background work."""
+def below(pid):
+    """Every process that this one started, and those that they started."""
+    found, todo = [], [pid]
+    while todo:
+        for path in Path(f'/proc/{todo.pop()}/task').glob('*/children'):
+            with contextlib.suppress(OSError):
+                todo += (children := [int(child) for child in path.read_text().split()])
+                found += [Started(child) for child in children]
+    return found
+
+
+async def run(command, text, timeout=60, cwd=None, *, private=False, on_output=None, family=False):
+    """An optional private protocol can close stdout before finishing background work.
+
+    `family` also ends the programs that it started in a group of their own, when it has to be ended itself.
+    """
     if on_output is not None and not private:
         raise ValueError("Early output requires private stderr.")
     refuse_in_test(*argv(command))
@@ -155,10 +169,13 @@ async def run(command, text, timeout=60, cwd=None, *, private=False, on_output=N
                 on_output(out)
                 await proc.wait()
     except BaseException as exc:
-        try:
+        rest = below(proc.pid) if family else ()  # Looked up first. Without it nobody knows whose they are.
+        with contextlib.suppress(ProcessLookupError):
             proc.started.send_group(signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        for one in rest:
+            for end in one.send_group, one.send:  # It may lead a group, or be in the group of another one.
+                with contextlib.suppress(ProcessLookupError):
+                    end(signal.SIGKILL)
         await proc.wait()
         if isinstance(exc, TimeoutError):
             # A bare TimeoutError has no message, which callers read as success.

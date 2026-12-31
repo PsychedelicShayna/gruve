@@ -306,7 +306,9 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             named = {name: named_method(config, name) for name in {item['method'] for item in pastes} if name}
         method = named.get(item['method'], execution.plan.input_method)
         await publish(pipeline='delivering')
-        if not item['method'] and stamp(method) != execution.plan.delivery_identity:
+        # The same for one that was changed: the first paste looks at what every later one needs.
+        chosen = not all(later['method'] for later in (item, *(() if index else pastes)))
+        if chosen and stamp(execution.plan.input_method) != execution.plan.delivery_identity:
             raise RuntimeError('The delivery method changed after selection. Recover the unsent result.')
         execution.remaining = len(pastes) - index - 1
         if send:

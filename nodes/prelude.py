@@ -178,7 +178,7 @@ def _path(file):
     return here().folder / Path(file).expanduser()
 
 
-@primitive("Files", "Load JSON", noun="loaded", kinds={"file": "file", "type": "type", "missing": "json"}, out="value",
+@primitive("Files", "Load JSON", noun="loaded", kinds={"file": "file", "type": "type", "missing": "json"}, out="value", disk="reads",
            help={"file": "A name in the folder of this post-processor, or a complete path.",
                  "type": "What is in the file. The output wire carries this type.",
                  "missing": "What to send when there is no such file yet."})
@@ -193,7 +193,8 @@ def load_json(*, file: str = "conversation.json", type: str = "list[dict[str, st
         raise NodeProblem(f"{path.name} is not valid JSON. Line {error.lineno}: {error.msg}.") from None
 
 
-@primitive("Files", "Save JSON", noun="saved", kinds={"file": "file"}, help={"indent": "Spaces per level. 0 puts everything on one line."})
+@primitive("Files", "Save JSON", noun="saved", kinds={"file": "file"}, disk="replaces",
+           help={"indent": "Spaces per level. 0 puts everything on one line."})
 def save_json(value: list[Any] | dict[str, Any], *, file: str = "conversation.json", indent: int = 4, sort_keys: bool = False,
               ascii_only: bool = False) -> None:
     """Write a list or a dictionary to a JSON file. The file is replaced in one step."""
@@ -227,7 +228,7 @@ def _read(path):
         raise NodeProblem(f"{path.name} is not a text file. Choose another file.") from None
 
 
-@primitive("Files", "Load File", noun="contents", kinds={"file": "file", "missing": "long"}, out="text",
+@primitive("Files", "Load File", noun="contents", kinds={"file": "file", "missing": "long"}, out="text", disk="reads",
            help={"file": "A name in the folder of this post-processor, or a complete path.",
                  "missing": "What to send when there is no such file. Without it, the run stops with a message."})
 def load_file(*, file: str = "system_prompt.md", missing: str | None = None) -> str:
@@ -236,7 +237,7 @@ def load_file(*, file: str = "system_prompt.md", missing: str | None = None) -> 
     return missing if missing is not None and not path.exists() else _read(path)
 
 
-@primitive("Files", "Save File", noun="written", kinds={"file": "file"})
+@primitive("Files", "Save File", noun="written", kinds={"file": "file"}, disk="replaces")
 def save_file(text: str, *, file: str = "note.txt") -> None:
     """Write the text to a file. What was in the file is replaced."""
     _write(_path(file), text)
