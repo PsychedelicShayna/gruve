@@ -31,7 +31,8 @@ use crate::{
     launch_scouts, repair_with, serve,
 };
 
-const PROGRAM: &str = "npi-nightly";
+/// Also what the person types to open a session in a terminal.
+pub(crate) const PROGRAM: &str = "npi-nightly";
 const VOICE_PROGRAM: &str = "gruve-phonon";
 const WELCOME: &str = "Conversations are on. Speak an order after this, in another terminal:
 
