@@ -359,4 +359,234 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.home.preset(), "cleanup-openai-luna")
         with patch("sys.argv", [*arguments, "--apply"]), patch("builtins.print") as shown:
             self.assertEqual(cli.main(), 0)
-        self.assertIn("already a folder", shown.call_args.args[0])
+        self.assertEqual([call.args[0] for call in shown.call_args_list],
+                         ["Every post-processor is already a folder.", "No file uses the earlier names."])
+
+
+OPUS = '''"""Opus cleanup. Edit system-prompt.md in this folder to change its instructions."""
+from gruve.post import Model, Value, ask, prompt
+from gruve.shape.filters.prelude import unwrap_transcript
+
+
+async def process(value: Value) -> Value:
+    model = Model("anthropic", "claude-opus-5-5")
+    instructions = prompt('system-prompt.md')
+    words = (value.text or "").strip()   # naïve — kept
+
+    transcript = f"<transcript>\\n{words}\\n</transcript>"
+    reply = await ask(model, transcript, instructions=instructions)
+    return value.with_text(unwrap_transcript(reply))
+'''
+CLEAN = '''#!/usr/bin/python3 -PS
+"""Haiku on the Anthropic API. Edit system-prompt.md beside this file to change cleanup."""
+
+import os
+from gruve.shape.filters.cleanup import clean, instructions, run
+
+
+def transform(text: str) -> str:
+    return clean(text, prompt=instructions(__file__), provider='anthropic', model='claude-haiku-5-5',
+                 effort=os.getenv('CLEANUP_EFFORT', 'low'), thinking=os.getenv('CLEANUP_THINKING', 'disabled'))
+
+
+if __name__ == '__main__':
+    raise SystemExit(run(transform))
+'''
+COPY = '''#!/usr/bin/python3 -PS
+from pathlib import Path
+from gruve.shape.filters.cleanup import clean, run
+
+
+def transform(text: str) -> str:
+    return clean(text, prompt=Path(__file__).with_suffix('.md').read_text(encoding='utf-8'), provider='openai', model='gpt-6-luna',
+                 effort='low', tier='priority')
+
+
+if __name__ == '__main__':
+    raise SystemExit(run(transform))
+'''
+
+
+class Code(unittest.IsolatedAsyncioTestCase):
+    """Earlier nodes and clean() scripts become the new style. Anything else is left alone with a reason."""
+
+    def setUp(self):
+        self.home = Home(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.root = self.home.presets
+        self.root.mkdir()
+
+    def write(self, name, text, mode=0o600):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(mode)
+        return path
+
+    def node(self, body, imports="Model, Value, ask"):
+        return f"from gruve.post import {imports}\n\n\nasync def process(value: Value) -> Value:\n{body}"
+
+    def test_an_earlier_node_keeps_its_own_lines_and_gets_the_turns_in_plain_sight(self):
+        text, notes = migrate.convert_node(OPUS)
+        self.assertEqual(notes, [])
+        self.assertEqual(text, OPUS.replace("from gruve.post import Model, Value, ask, prompt",
+                                            "from gruve.post import Conversation, Effort, Transcript, endpoints, prompt")
+                         .replace("Value", "Transcript").replace('    model = Model("anthropic", "claude-opus-5-5")\n', "")
+                         .replace("    reply = await ask(model, transcript, instructions=instructions)\n",
+                                  "    chat = Conversation(system=instructions)\n    chat.append_user(transcript)\n"
+                                  '    reply = (await endpoints.ANTHROPIC.send(chat, model="claude-opus-5-5", effort=Effort.LOW)).text\n'))
+        self.assertIsNone(migrate.convert_node(text))  # Converting again changes nothing.
+
+    def test_each_earlier_call_has_its_new_form(self):
+        for body, expected in (
+                ("    return value.with_text(await ask(LUNA, value.text, instructions=prompt('a.md'), headers=mine))\n",
+                 "    return value.with_text((await endpoints.OPENAI.send(Conversation(system=prompt('a.md')).append_user(value.text), "
+                 'model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY, headers=mine)).text)\n'),
+                ("    reply = await respond(Model('openrouter', 'openai/gpt-6-luna'), value.text, history=turns)\n    return value.with_text(reply.text)\n",
+                 "    chat = Conversation(turns=turns)\n    chat.append_user(value.text)\n"
+                 '    reply = await endpoints.OPENROUTER.send(chat, model="openai/gpt-6-luna")\n    return value.with_text(reply.text)\n'),
+                ("    reply = await ask(Model('openai', 'gpt-6-luna', 'high'), value.text, api='chat/completions')\n    return value.with_text(reply)\n",
+                 "    chat = Conversation()\n    chat.append_user(value.text)\n"
+                 '    reply = (await endpoints.OPENAI_CHAT.send(chat, model="gpt-6-luna", effort=Effort.HIGH)).text\n    return value.with_text(reply)\n'),
+                ("    scores = await score(JEV, value.text, topic='New topic?', code='Is it code?')\n    return value.with_data(**scores)\n",
+                 '    scores = await judges.ask_all(endpoints.OPENROUTER_DECISIONS, {"topic": \'New topic?\', "code": \'Is it code?\'}, '
+                 'value.text, model="typesafe/jev-1.16")\n    return value.with_data(**scores)\n'),
+                ("    scores = await judge(LUNA_DECISIONS, value.text, questions)\n    return value.with_data(**scores)\n",
+                 '    scores = await judges.ask_all(endpoints.OPENAI_DECISIONS, questions, value.text, model="gpt-6-luna")\n'
+                 "    return value.with_data(**scores)\n"),
+                ("    order = await rank(DecisionModel('openai', 'm'), value.text, topics, rubric='Same topic?')\n    return value.with_data(**order)\n",
+                 "    order = {pick.name: pick.score for pick in await judges.rank(endpoints.OPENAI_DECISIONS, topics, value.text, "
+                 "rubric='Same topic?', model=\"m\")}\n    return value.with_data(**order)\n")):
+            with self.subTest(body=body):
+                names = "DecisionModel, HAIKU, JEV, LUNA, LUNA_DECISIONS, Model, Value, ask, judge, prompt, rank, respond, score"
+                text, _ = migrate.convert_node(self.node(body, names))
+                self.assertIn(expected.replace("Value", "Transcript"), text)
+                self.assertNotIn("Model", text.replace("model=", ""))
+
+    def test_a_setting_the_endpoint_does_not_take_is_left_out_and_named(self):
+        text, notes = migrate.convert_node(self.node(
+            "    m = Model('anthropic', 'claude-haiku-5-5', tier='priority', thinking='adaptive')\n"
+            "    return value.with_text(await ask(m, value.text))\n"))
+        self.assertIn('model="claude-haiku-5-5", effort=Effort.LOW, thinking=Thinking.ADAPTIVE)', text)
+        self.assertEqual(notes, ["tier='priority' is left out, because Anthropic API does not take it"])
+
+    def test_what_cannot_be_read_is_left_alone_with_the_reason(self):
+        for body, imports, reason in (
+                ("    return value.with_text(await ask(pick(), value.text))\n", "Model, Value, ask", "chosen while it runs"),
+                ("    m = Model(os.environ['P'], 'x')\n    return value.with_text(await ask(m, value.text))\n", "Model, Value, ask", "computed"),
+                ("    m = Model('openai', 'x')\n    print(m.name)\n    return value.with_text(await ask(m, value.text))\n",
+                 "Model, Value, ask", "used for more than a request"),
+                ("    return value.to('edit')\n", "Value", "routes with .to"),
+                ("    return await request(LUNA, {})\n", "LUNA, Value, request", "endpoint.post"),
+                ("    return value.with_text(await ask(Model('mistral', 'x'), value.text))\n", "Model, Value, ask", "no endpoint for the provider 'mistral'"),
+                ("    return value.with_text(await ask(LUNA, value.text, temperature=1))\n", "LUNA, Value, ask", "does not know")):
+            with self.subTest(body=body), self.assertRaisesRegex(migrate.Unrecognised, reason):
+                migrate.convert_node(self.node(body, imports))
+        with self.assertRaisesRegex(migrate.Unrecognised, "return type"):
+            migrate.convert_node("from gruve.post import Value\ndef process(value: Value):\n    return value\n")
+        self.assertIsNone(migrate.convert_node("from gruve.post import Transcript\ndef process(v: Transcript) -> Transcript: return v\n"))
+        self.assertIsNone(migrate.convert_node("from another import Model, ask\nModel('openai', 'x')\n"))
+
+    def library(self):
+        self.write("Opus/main.graph.py", graph("clean = node('clean.py', said)", "deliver = paste(clean)"), 0o700)
+        self.write("Opus/clean.py", OPUS)
+        self.write("Opus/system-prompt.md", "Clean it.")
+        self.write("Haiku/cleanup-haiku.py", CLEAN, 0o700)
+        self.write("Haiku/system-prompt.md", "Clean it.")
+        self.write("Haiku/spare.py", self.node("    return value.to('x')\n", "Value"))
+        self.write("10-copy/10-copy.py", COPY, 0o700)
+        self.write("10-copy/10-copy.md", "Copy it.")
+        self.write("Codex/10-cleanup.py", "#!/usr/bin/env python3\nimport sys\nsys.stdout.write(sys.stdin.read().upper())\n", 0o755)
+        self.write("New/main.graph.py", graph("deliver = paste(said)"), 0o700)
+        self.write("New/edit.py", "from gruve.post import Transcript\ndef process(v: Transcript) -> Transcript: return v\n")
+        self.write("Listed/10-cleanup.py", CLEAN, 0o700)
+        self.write("Listed/system-prompt.md", "Clean it.")
+        self.write("Listed/.chain.json", json.dumps(dict(version=1, stages=[dict(type="file", name="10-cleanup.py"), dict(type="trim")])))
+        self.write(".trash/old/clean.py", OPUS)
+        self.home.select_preset("Haiku")
+
+    def tree(self):
+        return {str(p.relative_to(self.root)): (p.lstat().st_mode & 0o777, p.read_bytes() if p.is_file() else None)
+                for p in self.root.rglob("*")}
+
+    async def test_a_library_is_reviewed_without_a_change_and_rewritten_only_as_reviewed(self):
+        from .stand_in import StandIn
+        self.library()
+        before = self.tree()
+        changes = migrate.review(self.home)
+        self.assertEqual(before, self.tree())
+        self.assertEqual([change.describe().split("\n")[0] for change in changes], [
+            "10-copy/10-copy.py · becomes a node, with main.graph.py beside it to run it",
+            "Codex/10-cleanup.py · left as it is: it is a program of its own, without a process function or a clean() call. "
+            "It keeps running as a script",
+            "Haiku/cleanup-haiku.py · becomes a node, with main.graph.py beside it to run it",
+            "Haiku/spare.py · left as it is: it routes with .to(...), which is gone. Declare the outputs as a class derived "
+            "from Outputs and return that",
+            "Listed/10-cleanup.py · left as it is: its folder has a step list. Remove the list or convert it by hand",
+            "Opus/clean.py · rewritten with endpoints and a Conversation"])
+        self.assertIn("note: effort no longer follows the environment variable CLEANUP_EFFORT.", changes[2].describe())
+        (self.root / "Opus/system-prompt.md").write_text("Clean it well.")  # A prompt is no part of the review.
+        (self.root / "Opus/clean.py").write_text(OPUS + "# edited meanwhile\n")
+        with self.assertRaisesRegex(ValueError, "changed since"):
+            migrate.rewrite(self.home, changes)
+        kept = migrate.rewrite(self.home, migrate.review(self.home))
+        after = self.tree()
+        self.assertEqual(kept.parent, self.root / ".before-conversion")
+        self.assertEqual((kept / "Haiku/cleanup-haiku.py").read_text(), CLEAN)
+        self.assertEqual({name for name in after if not name.startswith(".")} - set(before),
+                         {"10-copy/main.graph.py", "Haiku/main.graph.py"})
+        # A folder has one executable, its graph. The earlier script is the node it calls.
+        self.assertEqual((after["Haiku/main.graph.py"][0], after["Haiku/cleanup-haiku.py"][0]), (0o700, 0o600))
+        for name in ("Codex/10-cleanup.py", "Haiku/spare.py", "Listed/10-cleanup.py", "New/edit.py", ".trash/old/clean.py"):
+            self.assertEqual(after[name], before[name])
+        self.assertEqual(self.home.preset(), "Haiku")  # The selection is the folder, and that has not moved.
+        self.assertEqual([c.describe().split(" · ")[0] for c in migrate.review(self.home)],
+                         ["Codex/10-cleanup.py", "Haiku/spare.py", "Listed/10-cleanup.py"])
+        # The converted folders run, and send what the earlier code sent.
+        for name, url, model, system, settings in (
+                ("Haiku", "https://api.anthropic.com/v1/messages", "claude-haiku-5-5", "Clean it.",
+                 dict(thinking={"type": "disabled"}, output_config={"effort": "low"})),
+                ("10-copy", "https://api.openai.com/v1/responses", "gpt-6-luna", "Copy it.",
+                 dict(reasoning={"effort": "low"}, service_tier="priority")),
+                ("Opus", "https://api.anthropic.com/v1/messages", "claude-opus-5-5", "Clean it well.",
+                 dict(output_config={"effort": "low"}))):
+            with self.subTest(name=name), StandIn("<transcript>Tidy words.</transcript>") as provider:
+                from .runtime import Runtime
+                from . import Transcript
+                result = await Runtime(self.root).evaluate(self.root / name / "main.graph.py", Transcript(" teh words "))
+                self.assertEqual(result.delivery, "Tidy words.")
+                request, = provider.requests
+                self.assertEqual((request.url, request.model, request.system), (url, model, system))
+                self.assertEqual(request.turns, [("user", "<transcript>\nteh words\n</transcript>")])
+                self.assertEqual({key: request.body[key] for key in settings}, settings)
+
+    def test_a_failure_while_writing_puts_every_file_back(self):
+        self.library()
+        before = self.tree()
+        changes = migrate.review(self.home)
+        real, count = migrate.disk_files.save, []
+
+        def failing(path, text):
+            count.append(path)
+            if len(count) == 4:
+                raise OSError("disk full")
+            real(path, text)
+        with patch.object(migrate.disk_files, "save", failing), self.assertRaises(OSError):
+            migrate.rewrite(self.home, changes)
+        after = self.tree()
+        self.assertEqual({name: value for name, value in after.items() if not name.startswith(".before")}, before)
+
+    def test_the_command_reviews_then_rewrites_with_apply(self):
+        from ..service import __main__ as cli
+        self.library()
+        before = self.tree()
+        arguments = ["gruve", "--config", str(self.home.root / "config.toml"), "migrate-graphs"]
+        with patch("sys.argv", arguments), patch("builtins.print") as shown:
+            self.assertEqual(cli.main(), 0)
+        lines = [call.args[0] for call in shown.call_args_list]
+        self.assertEqual((lines[0], lines[-1]), ("Every post-processor is already a folder.", "Nothing was changed. Add --apply to convert."))
+        self.assertIn("Opus/clean.py · rewritten with endpoints and a Conversation", lines)
+        self.assertEqual(before, self.tree())
+        with patch("sys.argv", [*arguments, "--apply"]), patch("builtins.print") as shown:
+            self.assertEqual(cli.main(), 0)
+        self.assertRegex(shown.call_args.args[0], r"^Rewritten\. The files as they were are in .*/\.before-conversion/\d{8}-\d{6}\.$")
+        self.assertIn("endpoints.ANTHROPIC.send(chat", (self.root / "Opus/clean.py").read_text())

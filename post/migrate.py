@@ -18,20 +18,28 @@ repoints the active selection and carries the remembered choice and the saved
 canvas layouts along, as one change, or changes nothing. Hidden entries and
 links at the top level are left alone. A graph keeps a step list that only
 puts Luna live editing before it. With any other list it is a conflict.
+
+The second half of this file converts the code inside those folders. Earlier
+nodes used Value, Model, ask, respond, score, judge and rank, and earlier
+scripts called clean(). review() says for each Python file what it would
+become or why it is left alone. rewrite() does exactly the reviewed changes
+and keeps the files as they were under .before-conversion/ in the library.
 """
 from __future__ import annotations
 
+import ast
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
 import tempfile
+import time
 
 from ..core import files as disk_files
 from ..core.files import executable
 from ..shape.filters import chain, library as disk, source_files
-from . import library
+from . import calls, library, signature
 from .files import ENTRY
 
 OLD = ".post.py"
@@ -268,3 +276,457 @@ def apply(home, moves, *, layouts=None):
                 if old.is_file() and not os.path.lexists(new):
                     disk.rename(old, new)
         return rewritten
+
+
+# ---- The code inside the folders -------------------------------------------------------------
+
+_OLD = ("Value", "Model", "DecisionModel", "Reply", "ask", "respond", "request", "score", "judge", "rank",
+        "LUNA", "HAIKU", "JEV", "LUNA_DECISIONS", "prompt")
+_MODULES = ("gruve.post", "gruve.post.models", "gruve.post.value")
+_PRESETS = {"LUNA": ("Model", ("openai", "gpt-6-luna"), dict(tier="priority")), "HAIKU": ("Model", ("anthropic", "claude-haiku-5-5"), {}),
+            "LUNA_DECISIONS": ("DecisionModel", ("openai", "gpt-6-luna"), {}),
+            "JEV": ("DecisionModel", ("openrouter", "typesafe/jev-1.16"), {})}
+_TEXT = {"openai": "OPENAI", "anthropic": "ANTHROPIC", "openrouter": "OPENROUTER"}
+_APIS = {("openai", "chat/completions"): "OPENAI_CHAT", ("openrouter", "responses"): "OPENROUTER_RESPONSES",
+         ("openai", "responses"): "OPENAI", ("anthropic", "messages"): "ANTHROPIC", ("openrouter", "chat/completions"): "OPENROUTER"}
+_DECISIONS = {"openai": "OPENAI_DECISIONS", "openrouter": "OPENROUTER_DECISIONS"}
+KEPT = ".before-conversion"
+
+
+class Unrecognised(ValueError):
+    """Why a file is left as it is. The sentence is shown to the person."""
+
+
+def _literals(call):
+    """The arguments of Model(...) when every one of them is written out as text."""
+    values = [*call.args, *(k.value for k in call.keywords)]
+    if any(k.arg is None for k in call.keywords) or not all(
+            isinstance(v, ast.Constant) and (isinstance(v.value, str) or v.value is None) for v in values):
+        raise Unrecognised("a Model is built from values that are computed, so its endpoint cannot be read")
+    return tuple(a.value for a in call.args), {k.arg: k.value.value for k in call.keywords}
+
+
+def _target(kind, args, kwargs, api=None):
+    """The endpoint constant, the model, the settings an earlier Model meant, and what had to be left out."""
+    order = ("provider", "name", "effort", "tier", "thinking") if kind == "Model" else ("provider", "name")
+    if len(args) > len(order) or set(kwargs) - set(order) or set(kwargs) & set(order[:len(args)]):
+        raise Unrecognised("a Model has arguments this converter does not know")
+    given = dict(zip(order, args)) | kwargs
+    provider, name = given.get("provider"), given.get("name")
+    if not isinstance(name, str) or not name:
+        raise Unrecognised("a Model has no model name")
+    if kind == "DecisionModel":
+        if provider not in _DECISIONS:
+            raise Unrecognised(f"there is no decision endpoint for the provider {provider!r}")
+        return _DECISIONS[provider], name, {}, []
+    if provider not in _TEXT:
+        raise Unrecognised(f"there is no endpoint for the provider {provider!r}")
+    endpoint = _APIS.get((provider, api)) if api else _TEXT[provider]
+    if endpoint is None:
+        raise Unrecognised(f"{provider} has no {api} endpoint here")
+    settings, dropped = {}, []
+    target = calls.TEXT[endpoint]
+    # The earlier Model always sent effort, "low" unless written, to OpenAI and Anthropic.
+    effort = given.get("effort") or ("low" if provider != "openrouter" else None)
+    for key, value in (("effort", effort), ("thinking", given.get("thinking")), ("tier", given.get("tier"))):
+        if value is None or key == "tier" and value == "default":
+            continue
+        try:
+            member = calls.SETTINGS[key](value)
+        except ValueError:
+            raise Unrecognised(f"{key}={value!r} is not a setting any endpoint takes") from None
+        if member in getattr(target, key + "s"):
+            settings[key] = member
+        else:
+            dropped.append(f"{key}={value!r} is left out, because {target.name} does not take it")
+    return endpoint, name, settings, dropped
+
+
+def _import_order(name):
+    """Classes first, then functions and modules, each by the alphabet. As the README writes them."""
+    return name[0].islower(), name.lower()
+
+
+class _Node:
+    """One earlier node file, rewritten by replacing pieces of its text. Her layout and comments stay."""
+
+    def __init__(self, text):
+        self.text, self.tree = text, ast.parse(text)
+        self.offsets = calls._offsets(text)
+        self.lines = text.splitlines(keepends=True)
+        self.edits, self.notes, self.needs = [], [], set()
+        self.known = calls.bound(self.tree, {module: _OLD for module in _MODULES})
+        self.imports = [stmt for stmt in self.tree.body if isinstance(stmt, ast.ImportFrom) and not stmt.level
+                        and stmt.module in _MODULES]
+        self.used = {node.id for node in ast.walk(self.tree) if isinstance(node, ast.Name)} | {
+            node.arg for node in ast.walk(self.tree) if isinstance(node, ast.arg)}
+
+    def old(self):
+        return {key: value for key, value in self.known.items() if value != "prompt"}
+
+    def span(self, node):
+        return calls.span(self.text, node, self.offsets)
+
+    def source(self, node):
+        start, end = self.span(node)
+        return self.text.encode()[start:end].decode()
+
+    def whole_lines(self, stmt):
+        return self.offsets[stmt.lineno - 1], self.offsets[stmt.end_lineno]
+
+    def convert(self):
+        has_process = any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "process" for n in self.tree.body)
+        for node in ast.walk(self.tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("to", "bind")
+                    and "Value" in self.known.values()):
+                raise Unrecognised(f"it routes with .{node.func.attr}(...), which is gone. Declare the outputs as a class "
+                                   "derived from Outputs and return that")
+        models = self.models()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                kind = self.known.get(node.func.id)
+                if kind in ("ask", "respond"):
+                    self.generate(node, kind, models)
+                elif kind in ("score", "judge", "rank"):
+                    self.decide(node, kind, models)
+                elif kind == "request":
+                    raise Unrecognised("it calls request(), which sent a body of your own. Use endpoint.post(body) there")
+        for name, (stmt, _, uses) in models.items():
+            if uses[0] != uses[1]:
+                raise Unrecognised(f"the Model in {name} is used for more than a request")
+            if stmt is not None:
+                self.edits.append((*self.whole_lines(stmt), ""))
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Name) and node.id == "Value" and self.known.get(node.id) == "Value":
+                self.edits.append((*self.span(node), "Transcript"))
+        self.rewrite_imports()
+        raw = self.text.encode()
+        last = len(raw) + 1
+        for start, end, new in sorted(self.edits, key=lambda edit: (edit[0], edit[1]), reverse=True):
+            if end > last:
+                raise Unrecognised("two of its requests are written inside each other")
+            raw, last = raw[:start] + new.encode() + raw[end:], start
+        result = raw.decode()
+        try:
+            left = calls.bound(ast.parse(result), {module: tuple(n for n in _OLD if n != "prompt") for module in _MODULES})
+            read = signature.read(result)
+        except SyntaxError:
+            left, read = {"?": "?"}, None
+        if has_process and read is not None and read.problem and not left:
+            raise Unrecognised(read.problem)  # Such as a process without a return type.
+        if left or has_process and read is None:
+            raise Unrecognised("the converted file would not be a valid node")
+        return result, self.notes
+
+    def models(self):
+        """{name: (the assignment or None, (kind, args, kwargs), [times read, times read as a request's model])}."""
+        found = {}
+        for local, name in self.known.items():
+            if name in _PRESETS:
+                found[local] = (None, _PRESETS[name], [0, 0])
+        assigned = {}
+        for stmt in ast.walk(self.tree):
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                assigned.setdefault(stmt.targets[0].id, []).append(stmt)
+        for name, stmts in assigned.items():
+            value = stmts[0].value
+            if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and self.known.get(value.func.id) in (
+                    "Model", "DecisionModel"):
+                if len(stmts) > 1:
+                    raise Unrecognised(f"{name} is given a Model more than once")
+                found[name] = (stmts[0], (self.known[value.func.id], *_literals(value)), [0, 0])
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in found:
+                found[node.id][2][0] += 1
+        return found
+
+    def described(self, node, models):
+        """The (kind, args, kwargs) that the first argument of an earlier call names."""
+        if isinstance(node, ast.Name) and node.id in models:
+            models[node.id][2][1] += 1
+            return models[node.id][1]
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and self.known.get(node.func.id) in (
+                "Model", "DecisionModel"):
+            return (self.known[node.func.id], *_literals(node))
+        raise Unrecognised("the model of a request is chosen while it runs, so its endpoint cannot be read")
+
+    def keywords(self, call, allowed, positional):
+        if len(call.args) != positional or any(k.arg not in allowed for k in call.keywords):
+            raise Unrecognised(f"{self.source(call.func)}() is called in a way this converter does not know")
+        return {k.arg: k.value for k in call.keywords}
+
+    def generate(self, call, kind, models):
+        given = self.keywords(call, ("instructions", "history", "headers", "body", "api"), 2)
+        api = given.get("api")
+        if api is not None and not (isinstance(api, ast.Constant) and isinstance(api.value, str)):
+            raise Unrecognised("api= is computed")
+        what, args, kwargs = self.described(call.args[0], models)
+        if what != "Model":
+            raise Unrecognised("a DecisionModel is passed to a text request")
+        endpoint, name, settings, dropped = _target(what, args, kwargs, api.value if api else None)
+        self.notes += dropped
+        self.needs |= {"Conversation", "endpoints", *(type(value).__name__ for value in settings.values())}
+        arguments = [f"model={calls._written(name)}", *(f"{key}={type(value).__name__}.{value.name}" for key, value in settings.items())]
+        for key in ("headers", "body"):
+            if key in given:
+                arguments.append(f"{key}={self.source(given[key])}")
+        if "body" in given:
+            self.notes.append("body= is now added to the request as it is; a None in it no longer removes a field")
+        start = "Conversation(" + ", ".join(
+            [*([f"system={self.source(given['instructions'])}"] if "instructions" in given else []),
+             *([f"turns={self.source(given['history'])}"] if "history" in given else [])]) + ")"
+        text, tail = self.source(call.args[1]), "" if kind == "respond" else ".text"
+        if kind == "respond":
+            self.notes.append("reply.usage is now a Usage object (.input, .output, .cached), not a dictionary")
+        send = f"endpoints.{endpoint}.send({{chat}}, {', '.join(arguments)})"
+        stmt = self.statement(call)
+        chat = next((name for name in ("chat", "conversation") if name not in self.used), None)
+        if stmt is not None and chat:
+            # The turns in plain sight: build the conversation, add the user turn, send it.
+            indent = " " * stmt.col_offset
+            value = "await " + send.format(chat=chat)
+            self.edits.append((*self.whole_lines(stmt), f"{indent}{chat} = {start}\n{indent}{chat}.append_user({text})\n"
+                               f"{indent}{self.source(stmt.targets[0])} = {f'({value}){tail}' if tail else value}\n"))
+            self.used.add(chat)
+            return
+        awaited = self.awaited(call)
+        value = "await " + send.format(chat=f"{start}.append_user({text})")
+        self.edits.append((*self.span(awaited), f"({value}){tail}"))
+
+    def decide(self, call, kind, models):
+        if kind == "score":
+            if len(call.args) != 2 or any(k.arg is None for k in call.keywords) or not call.keywords:
+                raise Unrecognised("score() is called in a way this converter does not know")
+            questions = "{" + ", ".join(f'"{k.arg}": {self.source(k.value)}' for k in call.keywords) + "}"
+            extra, function = [], "ask_all"
+        else:
+            given = self.keywords(call, ("rubric", "headers", "body") if kind == "rank" else ("headers", "body"), 3)
+            if kind == "rank" and "rubric" not in given:
+                raise Unrecognised("rank() has no rubric")
+            questions, function = self.source(call.args[2]), "ask_all" if kind == "judge" else "rank"
+            extra = [f"{key}={self.source(value)}" for key, value in given.items()]
+        _, args, kwargs = self.described(call.args[0], models)
+        # Earlier files could pass a Model to score. It meant the same provider's Decisions.
+        given = dict(zip(("provider", "name"), args)) | kwargs
+        endpoint, name, _, _ = _target("DecisionModel", (given.get("provider"), given.get("name")), {})
+        self.needs |= {"endpoints", "judges"}
+        new = (f"await judges.{function}(endpoints.{endpoint}, {questions}, {self.source(call.args[1])}, "
+               + ", ".join([*extra, f"model={calls._written(name)}"]) + ")")
+        if kind == "rank":  # It returned {name: score}, best first. judges.rank returns picks.
+            new = "{pick.name: pick.score for pick in " + new + "}"
+        self.edits.append((*self.span(self.awaited(call)), new))
+
+    def awaited(self, call):
+        found = next((node for node in ast.walk(self.tree) if isinstance(node, ast.Await) and node.value is call), None)
+        if found is None:
+            raise Unrecognised(f"{self.source(call.func)}() is called without await")
+        return found
+
+    def statement(self, call):
+        """The assignment `name = await ask(...)` when the call is all of its right side, on lines of its own."""
+        for stmt in ast.walk(self.tree):
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                    and isinstance(stmt.value, ast.Await) and stmt.value.value is call):
+                before = self.lines[stmt.lineno - 1].encode()[:stmt.col_offset].decode()
+                after = self.lines[stmt.end_lineno - 1].encode()[stmt.end_col_offset:].decode()
+                if not before.strip() and not after.strip():
+                    return stmt
+        return None
+
+    def rewrite_imports(self):
+        names = []
+        for stmt in self.imports:
+            for item in stmt.names:
+                alias = f" as {item.asname}" if item.asname else ""
+                if item.name == "Value":
+                    names.append("Transcript" + alias)
+                elif item.name not in _OLD or item.name == "prompt":
+                    names.append(item.name + alias)
+        names += sorted(self.needs - {name.split(" as ")[0] for name in names})
+        names = sorted(dict.fromkeys(names), key=_import_order)
+        line = "from gruve.post import " + ", ".join(names)
+        if len(line) > 110:
+            line = "from gruve.post import (" + ", ".join(names) + ")"
+        for index, stmt in enumerate(self.imports):
+            self.edits.append((*self.span(stmt), line) if index == 0 else (*self.whole_lines(stmt), ""))
+
+
+def convert_node(text):
+    """An earlier node in the new style: (the new text, notes), or None when nothing in it is old.
+
+    Raises Unrecognised with the reason when it uses the old names in a way that cannot be
+    rewritten without guessing.
+    """
+    try:
+        node = _Node(text)
+    except (SyntaxError, ValueError, RecursionError):
+        raise Unrecognised("it is not valid Python") from None
+    if not node.old():
+        return None
+    return node.convert()
+
+
+_SCRIPT = '''from gruve.post import {names}
+from gruve.shape.filters.prelude import unwrap_transcript
+
+
+async def process(said: Transcript) -> Transcript | None:
+    words = (said.text or "").strip()
+    if not words:
+        return None
+    chat = Conversation(system=prompt({file}))
+    chat.append_user(f"<transcript>\\n{{words}}\\n</transcript>")
+    reply = await endpoints.{endpoint}.send(chat, {arguments})
+    return said.with_text(unwrap_transcript(reply.text))
+'''
+
+
+def convert_script(text, name):
+    """An earlier clean() script as a node: (the node's text, notes), or None when it is not one.
+
+    Only the exact adapter that GRUVE wrote is recognised, by the same reader that Studio's
+    form for it used. The node does what clean() did: one system prompt, the words between
+    <transcript> tags as the one user turn, and the tags taken off the answer.
+    """
+    parsed = source_files._template(text)
+    if not parsed:
+        return None
+    details, _, call = parsed
+    prompt = next(item.value for item in call.keywords if item.arg == "prompt")
+    if isinstance(prompt, ast.Call) and ast.unparse(prompt.func) == "instructions":
+        file = prompt.args[1].value if len(prompt.args) == 2 else "system-prompt.md"
+    else:
+        file = Path(name).with_suffix(".md").name
+    given = {key: details[key] for key in ("effort", "tier", "thinking") if details.get(key)}
+    endpoint, model, settings, dropped = _target("Model", (details["provider"], details["model"]), given)
+    notes = list(dropped)
+    for key, variable in (details.get("overrides") or {}).items():
+        notes.append(f"{key} no longer follows the environment variable {variable}. It is written in the call")
+    names = sorted({"Conversation", "Transcript", "endpoints", "prompt", *(type(v).__name__ for v in settings.values())},
+                   key=_import_order)
+    arguments = ", ".join([f"model={calls._written(model)}", *(f"{k}={type(v).__name__}.{v.name}" for k, v in settings.items())])
+    doc = ast.get_docstring(ast.parse(text))
+    head = f'"""{doc}"""\n' if doc and '"' not in doc and "\\" not in doc else ""
+    return head + _SCRIPT.format(names=", ".join(names), file=calls._written(file), endpoint=endpoint, arguments=arguments), notes
+
+
+@dataclass(frozen=True)
+class Change:
+    """What happens to one Python file. `text` is None when it is left alone, and `why` says why."""
+    root: Path
+    path: Path
+    text: str | None = None
+    why: str = ""
+    notes: tuple = ()
+    graph: str | None = None    # The graph written beside an earlier script, which becomes its node.
+    stamp: tuple | None = None
+
+    def describe(self, root=None):
+        name = self.path.relative_to(root or self.root)
+        if self.text is None:
+            return f"{name} · left as it is: {self.why}"
+        line = (f"{name} · becomes a node, with {ENTRY} beside it to run it" if self.graph
+                else f"{name} · rewritten with endpoints and a Conversation" if "endpoints" in self.text
+                else f"{name} · rewritten: Value is now called Transcript")
+        return line + "".join(f"\n    note: {note}" for note in self.notes)
+
+    __str__ = describe
+
+
+def _script_graph(name):
+    binding = "".join(c if c.isalnum() else "_" for c in Path(name).stem).strip("_") or "node"
+    if binding[0].isdigit() or binding in ("said", "deliver", "process"):
+        binding = "step_" + binding
+    return (f"#!/usr/bin/env python3\nfrom gruve.post import graph, node, paste, run, source\n\nsaid = source()\n"
+            f"{binding} = node({name!r}, said)\ndeliver = paste({binding})\nprocess = graph()\n\n"
+            'if __name__ == "__main__":\n    run(process)\n')
+
+
+def _is_node(text):
+    try:
+        return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in ("process", "transform")
+                   for n in ast.parse(text).body)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+
+
+def review(home):
+    """What would happen to each Python file that is old or is no node. Only reads.
+
+    A file already in the new style is not listed.
+    """
+    root = home.presets
+    if not root.is_dir():
+        return []
+    disk.check_root(home)
+    changes = []
+    for base, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__")
+        folder = Path(base)
+        for name in sorted(names):
+            path = folder / name
+            if not name.endswith(".py") or name.startswith(".") or path.is_symlink() or name == ENTRY or name.endswith(OLD):
+                continue
+            try:
+                text, stamp = path.read_text(encoding="utf-8"), _stamp(path)
+            except (OSError, ValueError, UnicodeError) as error:
+                changes.append(Change(root, path, why=f"it cannot be read ({error})"))
+                continue
+            try:
+                if (made := convert_script(text, name)) is not None:
+                    if folder == root:
+                        why = "it lies loose in the library. The folder step comes first"
+                    elif os.path.lexists(folder / ENTRY):
+                        why = f"its folder already has a {ENTRY}"
+                    elif chain.has_manifest(folder):
+                        why = "its folder has a step list. Remove the list or convert it by hand"
+                    elif others := [p for p in _programs(folder) if p != name]:
+                        why = f"its folder also holds the program {others[0]}"
+                    else:
+                        changes.append(Change(root, path, made[0], notes=tuple(made[1]), graph=_script_graph(name), stamp=stamp))
+                        continue
+                    changes.append(Change(root, path, why=why))
+                elif (made := convert_node(text)) is not None:
+                    changes.append(Change(root, path, made[0], notes=tuple(made[1]), stamp=stamp))
+                elif executable(path) and not _is_node(text):
+                    changes.append(Change(root, path, why="it is a program of its own, without a process function or a "
+                                                          "clean() call. It keeps running as a script"))
+            except Unrecognised as reason:
+                changes.append(Change(root, path, why=str(reason)))
+    return changes
+
+
+def rewrite(home, changes):
+    """Write exactly the reviewed changes, or none of them. Returns the folder that keeps the earlier files."""
+    changes = list(changes)
+    with chain.lock(home, timeout=.5), chain.scripts_in_use(home, replacing=True):
+        if review(home) != changes:
+            raise ValueError("The library changed since this review was made. Review it again.")
+        todo = [change for change in changes if change.text is not None]
+        if not todo:
+            return None
+        kept = home.presets / KEPT / time.strftime("%Y%m%d-%H%M%S")
+        done = []
+        try:
+            for change in todo:
+                copy = kept / change.path.relative_to(home.presets)
+                copy.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                copy.write_bytes(change.path.read_bytes())
+                copy.chmod(0o600)
+                done.append(change)
+                disk_files.save(change.path, change.text)
+                if change.graph is not None:
+                    # A folder has one executable, its graph. The earlier script is now the node it calls.
+                    entry = change.path.with_name(ENTRY)
+                    disk_files.save(entry, change.graph)
+                    entry.chmod(0o700)
+            return kept
+        except BaseException:
+            for change in done:
+                with suppress(OSError):
+                    copy = kept / change.path.relative_to(home.presets)
+                    disk_files.save(change.path, copy.read_text(encoding="utf-8"))
+                    if change.graph is not None:
+                        change.path.chmod(0o700)
+                        change.path.with_name(ENTRY).unlink(missing_ok=True)
+            raise
