@@ -1,73 +1,158 @@
-"""Name the real files before creating anything on disk."""
-from PySide6.QtWidgets import QCheckBox, QDoubleSpinBox, QLineEdit, QSizePolicy, QWidget
+"""The New post-processor sheet, and the preview before loose files are tidied into folders.
+
+Both name the real folders and files before anything is written.
+"""
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QButtonGroup, QCheckBox, QDialog, QDoubleSpinBox, QFrame, QLineEdit, QListWidget, QListWidgetItem,
+    QBoxLayout, QRadioButton, QScrollArea, QSizePolicy, QWidget,
+)
 
 from ...post import studio
-from .graph_canvas import VIOLET
-from .graph_files import icon
-from .theme import Button, Choice, MUTED, RED, SKY, box, caption, label, line, note, panel, rule
+from ...post import files as post_files
+from .graph_code import file_icon
+from .theme import (
+    GOLD, MUTED, RED, STYLE, Button, Choice, box, caption, font, glyph_icon, label, line, rule,
+)
 
+# Key: title, source for the first function, what it does, and the files beside the graph.
 STARTS = {
-    "tidy": ("Tidy spaces", studio.STARTER, "Collapse repeated spaces and line breaks into one space."),
-    "blank": ("Blank Python function", "def process(value):\n    return value\n", "Pass text through unchanged until you edit the function."),
-    "race": ("First usable reply · Luna or Haiku", None,
-             "Edit both functions and their shared prompt. Run sends the same text to OpenAI and Anthropic. "
-             "The first usable answer wins. Both calls may be billed."),
-    "score": ("Decision score · OpenAI", studio.NEW_SCORE,
-              "Send text to OpenAI and keep the original words. Inspect the question probability with { }."),
-    "model": ("Rewrite text · OpenAI", studio.NEW_MODEL,
-              "Run sends text to OpenAI. Select edit.py to change the model, or system-prompt.md to edit its instructions."),
+    "blank": ("Blank function", "def process(value):\n    return value\n",
+              "Passes text through until you edit it.", ("edit.py",)),
+    "tidy": ("Tidy spaces", studio.STARTER, "Collapses repeated spaces and line breaks.", ("edit.py",)),
+    "model": ("Rewrite text · OpenAI", studio.NEW_MODEL, "One model call with a prompt file.",
+              ("edit.py", "system-prompt.md")),
+    "score": ("Decision score · OpenAI", studio.NEW_SCORE, "Keeps your words, adds a question probability.",
+              ("edit.py",)),
+    "race": ("First usable reply · Luna or Haiku", None, "Two model calls race. Both may be billed.",
+             ("luna.py", "haiku.py", "clean.md")),
 }
+NAMES = {"blank": "untitled", "tidy": "tidy-words", "model": "rewrite-text", "score": "decision-score",
+         "race": "first-clean-reply"}
+SHEET = """
+QFrame#sheet {background:#19212d; border:1px solid #303e51; border-radius:10px;}
+QFrame#option {background:transparent; border:1px solid transparent; border-radius:7px;}
+QFrame#option[chosen="true"] {background:#1f3a37; border-color:#4b9682;}
+QFrame#creates {background:#111822; border:1px solid #2c394b; border-radius:8px;}
+QRadioButton {spacing:11px; background:transparent;}
+QRadioButton::indicator {width:12px; height:12px; border-radius:7px; border:1px solid #61718a; background:#151d29;}
+QRadioButton::indicator:checked {border:4px solid #82e6c1; background:#112a25; width:6px; height:6px;}
+QRadioButton::indicator:focus {border-color:#b8caff;}
+"""
 
 
-def file_row(layout, kind, role, tint):
-    image = label("")
-    image.setPixmap(icon(kind).pixmap(19, 19))
-    name = label("", 15, tint, 500)
-    name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-    name.role = label(role, 13, MUTED)
-    layout.addLayout(line(image, (name, 1), name.role))
-    return name
+class Option(QFrame):
+    """One starting point: a radio button with a line that says what it makes."""
+
+    def __init__(self, key, title, detail, group):
+        super().__init__()
+        self.key = key
+        self.setObjectName("option")
+        self.setCursor(Qt.PointingHandCursor)
+        column = box(self, vertical=True, gap=1, margin=(11, 7, 11, 8))
+        self.radio = QRadioButton(title)
+        self.radio.setFont(font(13, 500))
+        self.radio.setAccessibleDescription(detail)
+        group.addButton(self.radio)
+        self.detail = label(detail, 12, MUTED)
+        self.detail.setContentsMargins(25, 0, 0, 0)
+        self.detail.setMinimumWidth(1)
+        self.detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        column.addWidget(self.radio)
+        column.addWidget(self.detail)
+        self.extra = box(vertical=True, gap=6, margin=(25, 5, 0, 1))
+        column.addLayout(self.extra)
+        self.radio.toggled.connect(self.mark)
+
+    def compact(self, small):
+        self.small = small
+        self.detail.setVisible(not small or self.radio.isChecked())
+
+    def mark(self, chosen):
+        self.detail.setVisible(chosen or not getattr(self, "small", False))
+        self.setProperty("chosen", "true" if chosen else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def mousePressEvent(self, event):
+        self.radio.setChecked(True)
+        self.radio.setFocus()
 
 
 class Create(QWidget):
     def __init__(self, page):
         super().__init__()
         self.page = page
-        self.folder, self.use = page.root, None
-        outer = box(self)
-        outer.addStretch(1)
+        self.use = None
+        self.proposed = ""
+        self.setStyleSheet(SHEET)
+        outer = box(self, vertical=True, gap=7)
+        self.heading = label("New post-processor", 16, weight=700)
+        self.heading.setFixedHeight(38)
+        outer.addWidget(self.heading)
+        sheet = QFrame()
+        sheet.setObjectName("sheet")
+        outer.addWidget(sheet, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
+        box(sheet, vertical=True, gap=0, margin=1).addWidget(scroll, 1)
+        inside = QWidget()
+        scroll.setWidget(inside)
+        self.middle = middle = box(inside, margin=(24, 26, 24, 24))
+        middle.addStretch(1)
         center = QWidget()
-        center.setMaximumWidth(550)
-        outer.addWidget(center, 12)
-        outer.addStretch(1)
-        content = box(center, vertical=True, gap=12)
-        content.addStretch(1)
-        content.addWidget(label("New post-processor", 25, weight=600))
+        center.setMaximumWidth(804)
+        middle.addWidget(center, 20)
+        middle.addStretch(1)
+        whole = box(center, vertical=True, gap=16)
+        self.columns = columns = box(gap=24)
+        whole.addLayout(columns)
+        left = box(vertical=True, gap=7)
+        columns.addLayout(left, 1)
+        left.addWidget(caption("Name"))
         self.name = QLineEdit()
         self.name.setAccessibleName("Post-processor name")
-        self.name.setPlaceholderText("Name your post-processor")
+        self.name.setPlaceholderText("Name the folder")
         self.name.setMaxLength(150)
+        self.name.setFont(font(13))
+        self.name.setFixedHeight(30)
         self.name.returnPressed.connect(self.submit)
-        content.addWidget(caption("Name"))
-        content.addWidget(self.name)
-        self.start = Choice("Starting function")
-        self.start.fill([(text, kind) for kind, (text, _, _) in STARTS.items()])
-        self.start.currentIndexChanged.connect(self.change_start)
         self.name.textChanged.connect(self.preview)
-        self.kind = caption("Start with")
-        content.addWidget(self.kind)
-        content.addWidget(self.start)
-        self.description = note("")
-        content.addWidget(self.description)
+        left.addWidget(self.name)
+        self.message = label("", 12, MUTED, wrap=True)
+        left.addWidget(self.message)
+        left.addSpacing(8)
+        self.kind = caption("Start from")
+        left.addWidget(self.kind)
+        self.group = QButtonGroup(self)
+        self.options = {}
+        self.list = QWidget()
+        rows = box(self.list, vertical=True, gap=2)
+        choices = [(key, title, detail) for key, (title, _, detail, _) in STARTS.items()]
+        choices += [("example:" + key, f"Example · {title}", "A finished graph with several functions to read and change.")
+                    for key, (title, _) in studio.DEMOS.items()]
+        choices.append(("clone", "Clone of an existing post-processor", "Copies every file in the folder."))
+        for key, title, detail in choices:
+            option = self.options[key] = Option(key, title, detail, self.group)
+            rows.addWidget(option)
+            option.radio.toggled.connect(lambda on: on and self.change_start())
+        left.addWidget(self.list)
+        left.addStretch(1)
+        # First usable reply can also let the original words through after a delay.
         self.timeout = QWidget()
         self.fallback = QCheckBox("Use my original words if neither replies by")
+        self.fallback.setFont(font(12))
         self.fallback.toggled.connect(self.preview)
         self.delay = QDoubleSpinBox()
-        self.delay.setMinimumWidth(122)
-        self.delay.setButtonSymbols(QDoubleSpinBox.PlusMinus)
+        self.delay.setFixedWidth(84)
+        self.delay.setFont(font(13))
+        self.delay.setButtonSymbols(QDoubleSpinBox.NoButtons)
         self.delay.setStyleSheet("""
-            QDoubleSpinBox { background:#191f29; color:#edf4ff; padding:6px 9px;
-                             border:1px solid #465970; border-radius:7px; }
+            QDoubleSpinBox { background:#111822; color:#edf4ff; padding:3px 8px;
+                             border:1px solid #465970; border-radius:6px; }
             QDoubleSpinBox:focus { border:1px solid #82e6c1; }
             QDoubleSpinBox:disabled { color:#8994a6; }
         """)
@@ -77,109 +162,294 @@ class Create(QWidget):
         self.delay.setSingleStep(.05)
         self.delay.setValue(.5)
         self.delay.setKeyboardTracking(False)
-        box(self.timeout).addLayout(line(self.fallback, None, self.delay))
-        content.addWidget(self.timeout)
-        sheet = panel(content, (16, 15, 16, 15), gap=12)
-        self.location = caption("New folder")
-        self.location.setWordWrap(True)
-        sheet.addWidget(self.location)
-        self.entry = file_row(sheet, "Post-processor", "Graph", VIOLET)
-        sheet.addWidget(rule())
-        self.function = file_row(sheet, "Python", "Function", SKY)
-        self.prompt_row = QWidget()
-        self.prompt = file_row(box(self.prompt_row, vertical=True), "Markdown", "Shared prompt", SKY)
-        sheet.addWidget(self.prompt_row)
-        self.message = note("")
-        content.addWidget(self.message)
-        self.create = Button("Create and edit", self.submit, "primary")
-        self.cancel = Button("Cancel", page.cancel_create)
-        content.addLayout(line(None, self.cancel, self.create))
-        content.addStretch(1)
+        box(self.timeout).addLayout(line(self.fallback, self.delay, None))
+        self.options["race"].extra.addWidget(self.timeout)
+        self.origin = Choice("Post-processor to clone")
+        self.origin.setFont(font(13))
+        self.origin.setFixedHeight(30)
+        self.origin.currentIndexChanged.connect(self.change_start)
+        self.options["clone"].extra.addWidget(self.origin)
 
-    def begin(self, folder, use):
-        self.folder, self.use = folder, use
-        self.start.setVisible(not use)
+        self.side = QWidget()
+        right = box(self.side, vertical=True, gap=7)
+        columns.addWidget(self.side)
+        right.addWidget(caption("Creates"))
+        creates = QFrame()
+        creates.setObjectName("creates")
+        self.files = box(creates, vertical=True, gap=7, margin=(14, 12, 12, 12))
+        right.addWidget(creates)
+        self.note = label("Nothing is used for dictation until you press Use for dictation. "
+                          "Unsaved work in other post-processors stays open.", 12, MUTED, wrap=True)
+        right.addWidget(self.note)
+        right.addStretch(1)
+        whole.addStretch(1)
+        self.create = Button("Create and open   ↵", self.submit, "primary", name="Create and open")
+        self.cancel = Button("Cancel   Esc", page.cancel_create, name="Cancel")
+        for button in (self.create, self.cancel):
+            button.setFont(font(13, 600))
+            button.setFixedHeight(30)
+        hint = label("Or describe it in Chat and let the model draft the folder.", 12, MUTED)
+        hint.setMinimumWidth(1)
+        hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.hint = hint
+        self.whole = whole
+        self.foot = QWidget()
+        box(self.foot).addLayout(line((hint, 1), None, self.cancel, self.create))
+        self.line = rule()
+        whole.insertWidget(whole.count() - 1, self.line)
+        whole.insertWidget(whole.count() - 1, self.foot)
+        # In a small window the form scrolls, and the two buttons stay in view under it.
+        self.dock = QWidget()
+        self.bottom = box(self.dock, vertical=True, gap=0)
+        self.bottom.addWidget(rule())
+        self.inner = box(margin=(16, 9, 16, 10))
+        self.bottom.addLayout(self.inner)
+        sheet.layout().addWidget(self.dock)
+        self.docked = False
+        self.dock.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    def arrange(self):
+        """Two columns, or one in a small window, where only the chosen start keeps its description."""
+        small = self.page.small()
+        self.columns.setDirection(QBoxLayout.TopToBottom if small else QBoxLayout.LeftToRight)
+        self.side.setMinimumWidth(0 if small else 282)
+        self.side.setMaximumWidth(16777215 if small else 282)
+        self.middle.setContentsMargins(*((16, 14, 16, 14) if small else (24, 26, 24, 24)))
+        self.hint.setVisible(not small)
+        if small != self.docked:
+            self.docked = small
+            if small:
+                self.inner.addWidget(self.foot)
+            else:
+                self.whole.insertWidget(self.whole.count() - 1, self.foot)
+            self.line.setVisible(not small)
+            self.dock.setVisible(small)
+        self.note.setVisible(not small)
+        for option in self.options.values():
+            option.compact(small)
+
+    def start(self):
+        chosen = self.group.checkedButton()
+        return next((key for key, option in self.options.items() if option.radio is chosen), "blank")
+
+    def begin(self, *, use=None, clone=None):
+        """A blank sheet, one that wraps a loose function, or one preset to clone a folder."""
+        self.use = use
+        folders = [(str(path.relative_to(self.page.root)), path) for path in self.page.processors()]
+        self.origin.fill(folders, clone)
+        self.options["clone"].setVisible(bool(folders))
+        self.heading.setText(f"New post-processor from {use.name}" if use else "New post-processor")
         self.kind.setVisible(not use)
-        self.cancel.setVisible(self.page.doc is not None)
-        self.start.blockSignals(True)
-        self.start.setCurrentIndex(0)
-        self.start.blockSignals(False)
+        self.list.setVisible(not use)
         self.fallback.setChecked(False)
+        self.options["clone" if clone else "blank"].radio.setChecked(True)
         self.suggest_name()
         self.preview()
         self.name.setFocus()
         self.name.selectAll()
 
-    def change_start(self):
+    def change_start(self, *_):
         if self.name.text() == self.proposed:
             self.suggest_name()
         self.preview()
 
-    def race(self):
-        return not self.use and self.start.currentData() == "race"
-
     def suggest_name(self):
-        base = self.use.stem if self.use else {
-            "tidy": "Tidy words", "blank": "Untitled", "score": "Decision score", "model": "Rewrite text",
-            "race": "First clean reply",
-        }[self.start.currentData()]
-        proposed = base
-        index = 1
-        while (self.folder / proposed).exists() or (self.folder / (proposed + ".post.py")).exists():
-            index += 1
-            proposed = f"{base} {index}"
-        self.proposed = proposed
-        self.name.setText(proposed)
+        start = self.start()
+        if self.use:
+            base = self.use.stem
+        elif start == "clone":
+            base = (self.origin.currentData().name + "-copy") if self.origin.currentData() else "copy"
+        elif start.startswith("example:"):
+            base = start.partition(":")[2]
+        else:
+            base = NAMES[start]
+        self.proposed = studio.unique(self.page.root, base, "").name
+        self.name.setText(self.proposed)
+
+    def contents(self):
+        """The files beside the graph, as (name, role) pairs."""
+        start = self.start()
+        if self.use:
+            return []
+        if start == "clone":
+            folder = self.origin.currentData()
+            return [(e.path.name, "copy") for e in self.page.items
+                    if folder and e.path.parent == folder and e.path.name != post_files.ENTRY and not e.folder]
+        if start.startswith("example:"):
+            try:
+                folder = studio.EXAMPLES / start.partition(":")[2]
+                return sorted((p.name, "node" if p.suffix == ".py" else "prompt") for p in folder.iterdir()
+                              if p.is_file() and not p.name.startswith(".") and p.name != post_files.ENTRY)
+            except OSError:
+                return [("the example’s functions", "node")]
+        names = list(STARTS[start][3])
+        if start == "race" and self.fallback.isChecked():
+            names.insert(2, "original.py")
+        return [(name, "node" if name.endswith(".py") else "prompt") for name in names]
 
     def preview(self, *_):
-        root = self.page.root
-        name = self.name.text().strip().removesuffix(".post.py").removesuffix(".py")
-        relative = str(self.folder.relative_to(root))
-        directory = name if relative == "." else relative + "/" + name
-        self.location.setText("New folder   ·   presets/" + directory)
-        self.entry.setText("main.post.py")
-        self.entry.role.setText("Graph · starts here")
-        self.timeout.setVisible(self.race())
+        page = self.page
+        name = self.name.text().strip()
+        start = self.start()
+        self.timeout.setVisible(start == "race" and not self.use)
+        self.origin.setVisible(start == "clone" and not self.use)
         self.delay.setEnabled(self.fallback.isChecked())
-        candidates = "luna.py, haiku.py" + (", original.py" if self.fallback.isChecked() else "")
-        self.function.role.setText("Linked function" if self.use else "Functions" if self.race() else "Function")
-        self.function.setText(str(self.use.relative_to(root)) if self.use else
-                              candidates if self.race() else "edit.py")
-        self.prompt_row.setVisible(not self.use and self.start.currentData() in ("race", "model"))
-        self.prompt.setText("clean.md" if self.race() else "system-prompt.md")
-        self.prompt.role.setText("Shared prompt" if self.race() else "System prompt")
-        for widget in (self.entry, self.function, self.prompt):
-            widget.setToolTip(widget.text())
-        self.description.setText("Link the existing function. Edits affect every graph that uses it." if self.use
-                                 else STARTS[self.start.currentData()][2])
+        while self.files.count():
+            row = self.files.takeAt(0)
+            while row.layout() and row.layout().count():
+                if widget := row.layout().takeAt(0).widget():
+                    widget.deleteLater()
+        rows = [(None, f"presets/{name or '…'}/", "folder"), (page.root / post_files.ENTRY, post_files.ENTRY, "graph")]
+        rows += [(page.root / item, item, role) for item, role in self.contents()]
+        if self.use:
+            rows.append((self.use, "../" + self.use.name, "linked, stays where it is"))
+        for path, title, role in rows:
+            picture = label("")
+            picture.setPixmap((file_icon(path) if path else glyph_icon("open", GOLD, 16)).pixmap(16, 16))
+            text = label(title, 13, weight=600 if path is None else 400)
+            text.setMinimumWidth(1)
+            text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            text.setToolTip(title)
+            row = line(picture, (text, 1), label("" if path is None else role, 12, MUTED), gap=9)
+            row.setContentsMargins(0 if path is None else 18, 0, 0, 0)
+            self.files.addLayout(row)
+        self.creates = [title for _, title, _ in rows]
         try:
-            studio.project_folder(root, self.folder, name)
+            studio.project_folder(page.root, page.root, name)
+            if start == "clone" and not self.use and not self.origin.currentData():
+                raise ValueError("Choose the post-processor to clone.")
         except (ValueError, OSError) as error:
-            self.explain(str(error), RED)
+            self.explain(str(error) if name else "Type a name for the folder.", RED if name else MUTED)
             self.create.setEnabled(False)
         else:
-            self.explain("Choose Apply in the editor when you want to use it for dictation.", MUTED)
+            self.explain("The name is the folder. Rename either one later with F2.", MUTED)
             self.create.setEnabled(True)
 
     def explain(self, message, tint):
         self.message.setText(message)
-        self.message.setStyleSheet(f"color:{tint}")
+        self.message.setStyleSheet(f"background:transparent; color:{tint}")
 
     def submit(self):
-        if not self.create.isEnabled():
+        if not self.create.isEnabled() or self.page.busy:
             return
-        page = self.page
+        page, home = self.page, self.page.home
+        name, start = self.name.text().strip(), self.start()
+        fallback = self.delay.value() if self.fallback.isChecked() else None
+        origin = self.origin.currentData()
+
+        def make():
+            if self.use:
+                return studio.make_processor(home, name, use=self.use).path
+            if start == "clone":
+                created = studio.duplicate_processor(home, str(origin.relative_to(page.root)), name)
+                return page.root / created
+            if start.startswith("example:"):
+                return studio.example_copy(home, name, start.partition(":")[2])
+            return studio.make_processor(home, name, source=STARTS[start][1], race=start == "race",
+                                         fallback=fallback if start == "race" else None).path
+
+        def done(path):
+            page.sidebar.search.clear()
+            page.sidebar.tab("files")
+            page.refresh()
+            page.open_path(path)
+            if start.startswith("example:") and not page.bench.text():
+                page.bench.load(studio.DEMOS[start.partition(":")[2]][1])
+            page.session.saved.emit()
+            page.shell.notify(f"Created presets/{name}/. Nothing uses it for dictation yet.", delay=5000)
+
+        page.run(make, lambda path: page.safe(lambda: done(path)), failed=lambda error: self.explain(error, RED),
+                 change="New post-processor", finish_on_close=True)
+
+
+def describe(step):
+    """One line for a planned move, whatever shape the migration gives it."""
+    if isinstance(step, str):
+        return step, False
+    conflict = bool(getattr(step, "conflict", None) or getattr(step, "problem", None))
+    for name in ("description", "text", "summary"):
+        if text := getattr(step, name, None):
+            return str(text), conflict
+    if isinstance(step, dict):
+        text = step.get("description") or " → ".join(str(step[k]) for k in ("source", "target") if k in step)
+        return text or str(step), bool(step.get("conflict"))
+    if isinstance(step, (tuple, list)) and len(step) == 2:
+        return f"{step[0]}  →  {step[1]}", False
+    if hasattr(step, "source") and hasattr(step, "target"):
+        return f"{step.source}  →  {step.target}", conflict
+    return str(step), conflict
+
+
+def steps_of(plan):
+    """The moves of a plan, whether it is a list of them or carries them under a name."""
+    for name in ("steps", "moves"):
+        if hasattr(plan, name):
+            return list(getattr(plan, name))
+    try:
+        return list(plan or ())
+    except TypeError:
+        return [plan]
+
+
+class Tidy(QDialog):
+    """Show what tidying would move. Nothing moves before the button is pressed."""
+
+    def __init__(self, page, migrate):
+        super().__init__(page)
+        self.page, self.plan, self.migrate = page, None, migrate
+        self.setWindowTitle("GRUVE · Tidy up loose files")
+        self.setObjectName("shell")
+        self.setStyleSheet(STYLE)
+        self.setMinimumSize(620, 420)
+        body = box(self, vertical=True, gap=12, margin=20)
+        body.addWidget(label("Tidy up loose files", 16, weight=700))
+        self.about = label("", 13, MUTED, wrap=True)
+        body.addWidget(self.about)
+        self.steps = QListWidget()
+        self.steps.setAccessibleName("Planned moves")
+        self.steps.setFont(font(13))
+        self.steps.setFocusPolicy(Qt.NoFocus)
+        body.addWidget(self.steps, 1)
+        self.apply = Button("Move files", self.accept, "primary")
+        self.close_button = Button("Cancel", self.reject)
+        body.addLayout(line(None, self.close_button, self.apply))
+        self.read()
+
+    def read(self):
+        self.apply.setEnabled(False)
+        migrate = self.migrate
         try:
-            name = self.name.text().strip().removesuffix(".post.py").removesuffix(".py")
-            source = STARTS[self.start.currentData()][1]
-            doc = studio.make_processor(page.home, name, use=self.use, folder=self.folder, source=source,
-                                        race=self.race(), fallback=self.delay.value() if self.fallback.isChecked() else None)
-        except (ValueError, OSError, RecursionError) as error:
-            self.explain(str(error), RED)
+            self.plan = migrate.plan(self.page.home)
+        except (OSError, ValueError, RuntimeError) as error:
+            self.about.setText(f"Could not plan the move. {error}")
+            self.steps.hide()
             return
-        page.sidebar.search.clear()
-        page.sidebar.tab(0)
-        page.refresh()
-        page.visit(doc)
-        page.session.saved.emit()
-        page.shell.notify(f"Created {page.display_name(doc)}", delay=1500)
+        steps = steps_of(self.plan)
+        conflicts = 0
+        for step in steps:
+            text, conflict = describe(step)
+            row = QListWidgetItem(text, self.steps)
+            if conflict:
+                conflicts += 1
+                row.setForeground(Qt.GlobalColor.yellow)
+        if not steps:
+            self.about.setText("Every file is already in a post-processor folder. Nothing to move.")
+            self.steps.hide()
+            self.close_button.setText("Close")
+            return
+        self.about.setText("Each loose file moves into a folder of its own, and links between files are kept. "
+                           "Nothing has moved yet." + (f" {conflicts} need your attention first." if conflicts else ""))
+        self.apply.setText(f"Move {len(steps)} item{'s' if len(steps) != 1 else ''}")
+        self.apply.setEnabled(True)
+
+    def run(self):
+        """Ask, then apply the plan that was shown. Returns whether anything moved."""
+        if self.exec() != QDialog.Accepted or self.plan is None:
+            return False
+        self.migrate.apply(self.page.home, self.plan)
+        return True
+
