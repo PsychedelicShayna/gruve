@@ -247,7 +247,15 @@ class Sidebar(QFrame):
         tree.customContextMenuRequested.connect(self.context_menu)
         tree.moved.connect(lambda old, new: self.action.emit("move", (old, new)))
         column.addWidget(tree, 1)
-        self.nothing = label("No post-processors yet.\nCreate one above, or describe it in Chat.", 12, MUTED, wrap=True)
+        # With nothing to list, the New sheet is already open on the right, and Chat is one link away.
+        self.nothing = label("No post-processors yet. Name your first one on the right, or "
+                             f'<a href="chat" style="color:{MINT}; text-decoration:none">describe it in Chat</a>.',
+                             12, MUTED, wrap=True)
+        self.nothing.setTextFormat(Qt.RichText)
+        self.nothing.setFocusPolicy(Qt.TabFocus)
+        self.nothing.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
+        self.nothing.setAccessibleName("No post-processors yet. Name your first one on the right, or describe it in Chat.")
+        self.nothing.linkActivated.connect(lambda _: page.describe_in_chat())
         self.nothing.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.nothing.setContentsMargins(4, 2, 4, 0)
         column.addWidget(self.nothing, 1)
@@ -345,9 +353,10 @@ class Sidebar(QFrame):
             group.path = group.entry = None
             group.role = "group"
             group.setFlags(Qt.ItemIsEnabled)
-            title = label(f"Loose files ({len(loose)})", 12, MUTED, 600)
+            # In a narrow pane the heading gives up a word, so the action can keep all of its own.
+            title = label(f"Loose ({len(loose)})" if tree.brief else f"Loose files ({len(loose)})", 12, MUTED, 600)
             title.setToolTip("Top-level files from before every post-processor had its own folder")
-            self.tidy = Button("Sort…" if tree.brief else "Sort into folders…", lambda: self.action.emit("tidy", None), "link",
+            self.tidy = Button("Sort into folders…", lambda: self.action.emit("tidy", None), "link",
                                name="Sort loose files into folders")
             self.tidy.setFont(font(12, 500))
             self.tidy.setFixedHeight(22)

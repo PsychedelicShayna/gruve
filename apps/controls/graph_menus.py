@@ -73,7 +73,7 @@ class Menu(QMenu):
                     metrics = painter.fontMetrics()
                     column = max(metrics.horizontalAdvance(other.text().partition("\t")[2])
                                  for other in self.actions())
-                    painter.setPen(QColor("#8b6a70"))
+                    painter.setPen(QColor("#d9a19c"))  # Readable beside the red title, on both fills.
                     painter.drawText(area.adjusted(area.width() - 23 - column, 0, 0, 0),
                                      Qt.AlignVCenter | Qt.AlignLeft, key)
 
@@ -300,7 +300,7 @@ def tree(page, rows):
     title = [Item(path.name + ("/" if whole else ""), name=True)]
     chat = Item("Chat about this folder" if whole else "Chat about this file", lambda: page.chat_about([path]))
     if entry is None:  # A draft that Save has not written yet.
-        return [title, [Item("Open", do("open_path", path)), chat],
+        return [title, [Item("Open", do("open_path", path), "Enter"), chat],
                 [Item("Discard this draft…", do("discard_changes", path), danger=True)]]
     edited = any((d.dirty or d.pending) and not d.readonly and (p == path or p.is_relative_to(path))
                  for p, d in page.docs.items())
@@ -310,7 +310,7 @@ def tree(page, rows):
         name = page.selectable(path)
         active = page.active_path == path
         return [title,
-                [Item("Open", do("open_path", path)),
+                [Item("Open", do("open_path", path), "Enter"),
                  Item("In use for dictation" if active else "Use for dictation",
                       do("use_for_dictation", name), enabled=bool(name) and not active),
                  chat],
@@ -322,12 +322,12 @@ def tree(page, rows):
     if entry.kind in ("Link", "Protected"):
         return []
     runs = page.is_node(entry)
-    first = [Item("Open", do("open_path", path)), Item("Test this file", do("test_path", path), enabled=runs),
+    first = [Item("Open", do("open_path", path), "Enter"), Item("Test this file", do("test_path", path), enabled=runs),
              chat, Item("Find uses", do("show_uses", path))]
     if row.role == "graph":
         # Its name is what makes the folder a post-processor, so it is not renamed, copied or removed alone.
         first[1] = Item("Test this graph", do("test_path", path))
-        return [[Item(f"{path.name}   ·   the graph of {path.parent.name}", name=True)], first, undo]
+        return [title, first, undo]
     names = [Item("Rename…", do("rename", path), "F2"), Item("Duplicate", do("duplicate_file", path), "Ctrl+D")]
     if getattr(row, "loose", False):
         folders = [Item(item.path.name, do("move_into", (entry,), item.path))
@@ -347,10 +347,19 @@ def tree(page, rows):
 
 
 def tab(page, path):
+    """A tab's menu: what the same file offers in Files, without the ways to rename or remove it."""
     doc = page.docs.get(path)
     inside = path.is_relative_to(page.root)
     do = lambda name, *args: (lambda: page.flush(lambda: getattr(page, name)(*args)))
     edited = bool(doc and (doc.dirty or doc.pending) and not doc.readonly)
-    return [[Item(path.name, name=True)],
-            [Item("Reveal in Files", lambda: page.reveal(path)), Item("Find uses", do("show_uses", path))] if inside else [],
+    first = []
+    if inside:
+        entry = next((entry for entry in page.items if entry.path == path), None)
+        graph = bool(doc and doc.graph)
+        runs = graph or bool(entry and page.is_node(entry))
+        first = [Item("Test this graph" if graph else "Test this file", do("test_path", path), enabled=runs),
+                 Item("Chat about this file", lambda: page.chat_about([path])),
+                 Item("Find uses", do("show_uses", path))]
+    return [[Item(path.name, name=True)], first,
+            [Item("Reveal in Files", lambda: page.reveal(path))] if inside else [],
             [Item("Discard unsaved changes…", do("discard_changes", path))] if edited else []]

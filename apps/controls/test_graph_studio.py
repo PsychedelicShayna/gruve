@@ -219,7 +219,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.row(scripts).role, "folder")
         self.assertTrue(self.row(loose).loose)
         self.assertIsNotNone(p.sidebar.loose)
-        self.assertEqual(p.sidebar.tidy.text(), "Sort…" if p.small() else "Sort into folders…")
+        self.assertEqual(p.sidebar.tidy.text(), "Sort into folders…")  # In full at both sizes.
         # The tree is flat: every top-level folder is a top-level row. Loose files are one group at the end,
         # and under it there is room to right-click the library itself.
         top = [p.sidebar.tree.topLevelItem(i) for i in range(p.sidebar.tree.topLevelItemCount())]
@@ -578,6 +578,19 @@ class Workspace(unittest.TestCase):
         self.assertTrue(sheet.name.hasFocus())
         self.assertEqual(sheet.start(), "blank")
         self.assertEqual(sheet.creates[:2], ["presets/untitled/", self.entry])
+        # Every start says what it makes at both sizes, and Chat is one link away, beside the buttons.
+        self.assertTrue(all(option.detail.isVisible() for option in sheet.options.values()))
+        self.assertTrue(sheet.hint.isVisible())
+        self.assertEqual(sheet.hint.y(), sheet.cancel.y() + (sheet.cancel.height() - sheet.hint.height()) // 2)
+        if p.small():  # Without room for the Creates box, a full line above the buttons says the same.
+            self.assertTrue(sheet.brief.isVisible() and sheet.brief.text().startswith("Creates untitled/"))
+            self.assertLess(sheet.brief.geometry().bottom(), sheet.cancel.y())
+            self.assertGreater(sheet.brief.width(), sheet.width() - 60)
+        with patch.object(p, "describe_in_chat") as chat:
+            p.sidebar.nothing.linkActivated.emit("chat")
+        self.assertTrue(chat.called)
+        # With an empty library the pane says where to type, and its link opens Chat.
+        self.assertIn("Name your first one on the right", p.sidebar.nothing.text())
         sheet.name.setText("journal")
         self.assertFalse(sheet.create.isEnabled())
         sheet.options["model"].radio.setChecked(True)
@@ -775,7 +788,13 @@ class Workspace(unittest.TestCase):
             ["edit.py"], ["Open", "Test this file", "Chat about this file", "Find uses"], ["Add to graph again"],
             ["Rename…", "Duplicate"], ["Move to Trash"]])
         # The graph file keeps its name and its place. Only the folder is renamed, cloned or removed.
-        self.assertEqual(titles(menus["graph"])[1:], [["Open", "Test this graph", "Chat about this file", "Find uses"]])
+        self.assertEqual(titles(menus["graph"]), [[self.entry],
+                                                  ["Open", "Test this graph", "Chat about this file", "Find uses"]])
+        # A tab offers what its file offers in Files, and the way to find it there.
+        self.assertEqual(titles(menus["tab"]), [["edit.py"], ["Test this file", "Chat about this file", "Find uses"],
+                                                ["Reveal in Files"]])
+        self.assertEqual({item.key for name in ("folder", "file", "graph", "loose") for item in menus[name][1]
+                          if item.title == "Open"}, {"Enter"})
         self.assertEqual(titles(menus["loose"])[1:3], [
             ["Open", "Test this file", "Chat about this file", "Find uses"],
             ["Make a post-processor…", "Move into"]])

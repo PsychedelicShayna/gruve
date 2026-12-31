@@ -69,11 +69,9 @@ class Option(QFrame):
 
     def compact(self, small):
         self.small = small
-        self.rows.setContentsMargins(11, 4 if small else 7, 11, 5 if small else 8)
-        self.detail.setVisible(not small or self.radio.isChecked())
+        self.rows.setContentsMargins(11, 3 if small else 7, 11, 4 if small else 8)
 
     def mark(self, chosen):
-        self.detail.setVisible(chosen or not getattr(self, "small", False))
         self.setProperty("chosen", "true" if chosen else "false")
         self.style().unpolish(self)
         self.style().polish(self)
@@ -195,7 +193,9 @@ class Create(QWidget):
         dock = QWidget()
         bottom = box(dock, vertical=True, gap=0)
         bottom.addWidget(rule())
-        foot = line(self.hint, (self.brief, 1), None, self.cancel, self.create, gap=10)
+        self.above = line(self.brief)
+        bottom.addLayout(self.above)
+        foot = line(self.hint, None, self.cancel, self.create, gap=10)
         foot.setContentsMargins(16, 9, 16, 10)
         bottom.addLayout(foot)
         sheet.layout().addWidget(dock)
@@ -206,13 +206,13 @@ class Create(QWidget):
         self.arrange()
 
     def arrange(self):
-        """Two columns, or one in a small window, where only the chosen start keeps its description."""
+        """Two columns, or one in a small window, where a line above the buttons stands in for the Creates box."""
         small = self.page.small()
         self.side.setVisible(not small)
         self.side.setFixedWidth(282)
         self.middle.setContentsMargins(*((16, 12, 16, 10) if small else (24, 26, 24, 24)))
-        self.hint.setVisible(not small)
         self.brief.setVisible(small)
+        self.above.setContentsMargins(29, 8 if small else 0, 16, 0)  # Its first letter stands over the link's.
         for option in self.options.values():
             option.compact(small)
 
