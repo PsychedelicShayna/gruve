@@ -1,4 +1,5 @@
 """Converting an earlier library is explicit, complete and reversible until it succeeds."""
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 from ..service import reprocess
 from ..service.pipeline import Home
-from ..shape.filters import library as disk
+from ..shape.filters import chain, library as disk, stages
 from . import migrate
 from .files import ENTRY
 from .syntax import FOOTER, HEADER
@@ -151,6 +152,50 @@ class Migration(unittest.IsolatedAsyncioTestCase):
             migrate.apply(self.home, moves)
         self.assertEqual(before, self.tree())
         self.assertEqual(self.home.preset(), "cleanup-openai-luna.post.py")
+
+    def luna_list(self, name, *extra, mode="apply"):
+        """A step list of the earlier format: Luna and then what is named here."""
+        steps = [dict(type="luna", mode=mode, repairs=True, context=False), *extra]
+        return self.write(name, json.dumps(dict(version=1, stages=steps)))
+
+    def test_live_editing_stays_before_its_graph(self):
+        body = graph("deliver = paste(said)")
+        self.write("solo.post.py", body, 0o700)
+        self.luna_list(".solo.post.py.chain.json", dict(type="file", name="self"))
+        self.write("Box/main.post.py", body, 0o700)
+        self.luna_list("Box/.chain.json", dict(type="file", name="main.post.py"), mode="preview")
+        self.write("Box/line.post.py", graph(returns="said"))
+        before, moves = self.tree(), migrate.plan(self.home)
+        self.assertEqual([m.conflict for m in moves], ["", "", ""])
+        real = disk.rename
+
+        def fail(old, new, **kwargs):
+            if new == self.root / "solo" / ".chain.json":
+                raise PermissionError
+            return real(old, new, **kwargs)
+        with patch.object(disk, "rename", fail), self.assertRaises(PermissionError):
+            migrate.apply(self.home, moves)
+        self.assertEqual(before, self.tree())
+        migrate.apply(self.home, migrate.plan(self.home))
+        for name, mode in (("solo", "apply"), ("Box", "preview")):
+            luna, program = stages.preset_stages(self.root / name, root=self.root)
+            self.assertEqual((luna, program.file), (stages.Luna(mode, True, False), self.root / name / ENTRY))
+        self.assertFalse(chain.has_manifest(self.root / "Box" / "line"))
+        self.assertEqual({p.name for p in self.root.iterdir()}, {"solo", "Box"})
+        self.assertEqual(migrate.plan(self.home), [])
+
+    def test_any_other_step_list_beside_a_graph_is_a_conflict(self):
+        body, itself = graph("deliver = paste(said)"), dict(type="file", name="main.post.py")
+        self.write("Box/main.post.py", body, 0o700)
+        self.write("solo.post.py", body, 0o700)
+        for steps in ([], [dict(type="trim")], [itself, dict(type="trim")], [dict(type="file", name=ENTRY)]):
+            with self.subTest(steps):
+                self.luna_list("Box/.chain.json", *steps)
+                self.luna_list(".solo.post.py.chain.json", *(dict(s, name="self") if "name" in s else s for s in steps),
+                               *[dict(type="trim")] * (len(steps) == 1))
+                self.assertTrue(all("step list" in m.conflict for m in migrate.plan(self.home)))
+        self.write("Box/.chain.json", json.dumps(dict(version=1, stages=[itself])))  # Without Luna it has no purpose.
+        self.assertIn("step list", migrate.plan(self.home)[0].conflict)
 
     def owner_loose_files(self):
         """The rest of the owner's library, beside the graph from owner_library()."""

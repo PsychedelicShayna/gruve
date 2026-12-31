@@ -314,10 +314,11 @@ def move_many(home, changes):
         return relocate(home, stack, moves, stamps, active, selected)
 
 
-def relocate(home, stack, moves, stamps, active, selected, *, folders=()):
+def relocate(home, stack, moves, stamps, active, selected, *, folders=(), lists=()):
     """Carry out checked moves under the caller's locks, or leave everything as it was.
 
     Links are rewritten first, then `folders` are created, then the renames happen.
+    `lists` are further renames, which put prepared step lists in place.
     """
     root = home.presets
     staged = []
@@ -337,7 +338,7 @@ def relocate(home, stack, moves, stamps, active, selected, *, folders=()):
         for folder in folders:
             folder.mkdir(mode=0o700)
             made.append(folder)
-        for old, new in moves.items():
+        for old, new in (*moves.items(), *lists):
             library.rename(old, new)
             moved.append((new, old))
         for parent in {p.parent for p in (*moves.keys(), *moves.values()) if p.parent != root}:

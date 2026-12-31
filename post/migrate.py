@@ -16,7 +16,8 @@ the folder is what you select, and nothing lies loose beside the folders:
 plan() only reads. apply() does every move, rewrites the links between files,
 repoints the active selection and carries the remembered choice and the saved
 canvas layouts along, as one change, or changes nothing. Hidden entries and
-links at the top level are left alone.
+links at the top level are left alone. A graph keeps a step list that only
+puts Luna live editing before it. With any other list it is a conflict.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
+import tempfile
 
 from ..core import files as disk_files
 from ..core.files import executable
@@ -107,7 +109,7 @@ def _graph_obstacle(root, path, target, used):
         return ""
     if folder.is_symlink() or not folder.is_dir():
         return f"{folder.relative_to(root)} exists and is not a folder"
-    if chain.has_manifest(folder):
+    if chain.has_manifest(folder) and not (folder == path.parent and chain.live_graph(folder, path.name)):
         return f"{folder.relative_to(root)} has a step list"
     # Other old graphs in the folder leave it for folders of their own in the same plan.
     if others := _programs(folder, (path,)):
@@ -146,7 +148,7 @@ def plan(home):
             stamp = _stamp(path)
             problem = check()
             if not problem and path.parent == root:
-                if chain.has_manifest(path):
+                if chain.has_manifest(path) and not (kind == "graph" and chain.live_graph(path, path.name)):
                     problem = f"{path.name} has a step list"
                 chain.check_unreferenced(home, path.name)
         except (OSError, ValueError) as error:
@@ -215,6 +217,22 @@ def _later_obstacle(root, move, moves, links, placed):
     return ""
 
 
+def _lists(root, stack, moves):
+    """The renames that give each graph with Luna live editing its step list under the new name."""
+    for move in moves:
+        if move.kind != "graph":
+            continue
+        folder = move.target.parent
+        owner = move.source if move.source.parent == root else folder if folder == move.source.parent else None
+        if owner is None or not chain.has_manifest(owner):
+            continue
+        scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=root, prefix=".studio-")))
+        luna = chain.luna_step(chain._read(owner))
+        chain.write(scratch / "new", folder, [luna, {"type": "file", "name": ENTRY}])
+        yield chain.manifest(owner), scratch / "old"
+        yield scratch / "new", folder / ".chain.json"  # The folder itself may not exist yet.
+
+
 def _layout(folder, path):
     return folder / (hashlib.sha256(str(path).encode()).hexdigest()[:32] + ".json")
 
@@ -236,7 +254,8 @@ def apply(home, moves, *, layouts=None):
         selected = next((m.target.parent for m in moves if m.active), active)
         folders = sorted({m.target.parent for m in moves if not m.target.parent.is_dir()})
         rewritten = library.relocate(home, stack, {m.source: m.target for m in moves},
-                                     {m.source: m.stamp for m in moves}, active, selected, folders=folders)
+                                     {m.source: m.stamp for m in moves}, active, selected, folders=folders,
+                                     lists=tuple(_lists(home.presets, stack, moves)))
         # The files are in place. What follows only keeps conveniences and may not undo them.
         with suppress(OSError, UnicodeError):
             remembered = home.root / ".last-pipeline"
