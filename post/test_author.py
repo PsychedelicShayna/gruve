@@ -9,7 +9,7 @@ from unittest.mock import patch
 from . import author, models, studio, syntax, worker
 from ..service.pipeline import Home
 
-FUNCTION = 'def process(v): return v.with_text(" ".join((v.text or "").split()))\n'
+FUNCTION = 'def process(v) -> Transcript: return v.with_text(" ".join((v.text or "").split()))\n'
 
 
 def graph(*files):
@@ -31,7 +31,7 @@ class Authoring(unittest.TestCase):
         self.root = self.home.presets
         self.book = self.processor("Book", {"edit.py": FUNCTION})
         self.mail = self.processor("Mail", {
-            "sign.py": 'from gruve.post import prompt\ndef process(v): return v.with_text(v.text + prompt("name.md"))\n',
+            "sign.py": 'from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(v.text + prompt("name.md"))\n',
             "name.md": " · S"})
         self.entry = studio.open_file(self.root, self.book/"main.graph.py")
         self.edit = studio.open_file(self.root, self.book/"edit.py")
@@ -39,12 +39,12 @@ class Authoring(unittest.TestCase):
         self.context = author.collect(self.root, [self.book], self.opened)
         self.generation = {
             "Book/main.graph.py": graph("edit.py", "heading.py"),
-            "Book/heading.py": 'from gruve.post import prompt\ndef process(v): return v.with_text(prompt("header.md") + v.text)\n',
+            "Book/heading.py": 'from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(prompt("header.md") + v.text)\n',
             "Book/header.md": "Journal · ",
         }
         self.diary = {
             "Diary/main.graph.py": graph("stamp.py"),
-            "Diary/stamp.py": 'from gruve.post import prompt\ndef process(v): return v.with_text(prompt("prefix.md") + v.text)\n',
+            "Diary/stamp.py": 'from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(prompt("prefix.md") + v.text)\n',
             "Diary/prefix.md": "Today · ",
         }
 
@@ -91,7 +91,7 @@ class Authoring(unittest.TestCase):
         self.assertIn("v.text.upper()", payload)
         self.assertEqual(json.loads(payload)["attached"], ["Book/", "Mail/sign.py", "Book/edit.py"])
         reply = self.generation | {
-            "Mail/sign.py": 'from gruve.post import prompt\ndef process(v): return v.with_text(v.text + prompt("close.md"))\n',
+            "Mail/sign.py": 'from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(v.text + prompt("close.md"))\n',
             "Mail/close.md": " · Bye"}
         with patch.object(models, "ask", return_value=answer(reply)) as call:
             draft = asyncio.run(author.generate(models.LUNA, context, payload))
@@ -121,14 +121,14 @@ class Authoring(unittest.TestCase):
         steps = [f"step{i}.py" for i in range(12)]
         additions = {"Book/main.graph.py": graph(*steps)}
         for i, step in enumerate(steps):
-            additions["Book/" + step] = f'def process(v): return v.with_text(v.text + " {i}")\n'
+            additions["Book/" + step] = f'def process(v) -> Transcript: return v.with_text(v.text + " {i}")\n'
         author.parse(self.context, answer(additions)).stage(self.opened)
-        self.opened[self.book/"step1.py"].edit('def process(v): return v.with_text(v.text + " one")\n')
+        self.opened[self.book/"step1.py"].edit('def process(v) -> Transcript: return v.with_text(v.text + " one")\n')
         second = self.collect(self.book)
         self.assertEqual(len(second.files), 14)
         self.assertIn(" one", second.payload("Combine the last four steps."))
         reply = {"Book/main.graph.py": graph(*steps[:9]),
-                 "Book/step8.py": 'def process(v): return v.with_text(v.text + " 8 9 10 11")\n'}
+                 "Book/step8.py": 'def process(v) -> Transcript: return v.with_text(v.text + " 8 9 10 11")\n'}
         author.parse(second, answer(reply)).stage(self.opened)
         self.assertEqual(self.run_draft(self.entry, "Notes"), "Notes 0 one 2 3 4 5 6 7 8 9 10 11")
         self.assertEqual(len(list(self.book.iterdir())), 2)
@@ -168,7 +168,7 @@ class Authoring(unittest.TestCase):
         self.assertEqual(payload["previous"], [dict(request="Make a diary", summary="Created Diary.")])
         self.assertEqual(payload["files"]["Diary/prefix.md"], "Now · ")
         reply = {"Diary/main.graph.py": graph("stamp.py", "shout.py"),
-                 "Diary/shout.py": "def process(v): return v.map(str.upper)\n"}
+                 "Diary/shout.py": "def process(v) -> Transcript: return v.map(str.upper)\n"}
         refined = author.parse(second, answer(reply))
         self.assertEqual(refined.created, ())
         refined.stage(opened)
@@ -184,7 +184,7 @@ class Authoring(unittest.TestCase):
         second = author.collect(self.root, [folder], opened)
         self.assertEqual(len(second.files), 3)
         reply = {"Diary/main.graph.py": graph("stamp.py", "shout.py"),
-                 "Diary/shout.py": "def process(v): return v.map(str.upper)\n"}
+                 "Diary/shout.py": "def process(v) -> Transcript: return v.map(str.upper)\n"}
         refined = author.parse(second, answer(reply))
         self.assertEqual(refined.created, ())
         refined.stage(opened)
@@ -384,7 +384,7 @@ class Authoring(unittest.TestCase):
         self.assertEqual(list(context.files), [self.edit.path])
         sentinel = self.book/"untouched"
         code = (f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\nfrom gruve.post import prompt\n"
-                'def process(v): return v.with_text(prompt("tone.md") + v.text)\n')
+                'def process(v) -> Transcript: return v.with_text(prompt("tone.md") + v.text)\n')
         proposal = author.parse(context, answer({"Book/edit.py": code, "Book/tone.md": "Calm · "}))
         proposal.stage(self.opened)
         self.assertFalse(sentinel.exists())

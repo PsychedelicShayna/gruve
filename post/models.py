@@ -148,7 +148,7 @@ async def request(model: Model | DecisionModel, body: dict, *, api=None, headers
     auth = _headers(model.provider, headers)
     if streaming:
         auth.setdefault("accept", "text/event-stream")
-    from .value import plain
+    from .transcript import plain
     raw = await _request(host, prefix + api, auth, plain(dict(body, model=model.name)))
     try:
         if streaming:
@@ -191,7 +191,7 @@ async def respond(model: Model, text: str, *, instructions="", history=(), heade
     A top-level body field replaces the default. None removes a default.
     """
     from ..shape.filters.cleanup import MAX_INPUT
-    from .value import plain
+    from .transcript import plain
     if not isinstance(model, Model):
         raise TypeError("Use score or request with a DecisionModel.")
     api = _api(model, api)

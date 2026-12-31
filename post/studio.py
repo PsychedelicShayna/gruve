@@ -18,41 +18,41 @@ DEMOS = {
                      "The lighthouse archive. Who drew the harbor? Check the blue notebook. Was it built in winter?"),
     "inbox": ("Inbox", "Return the book tomorrow. The endpaper is hand drawn. Bring a pencil next week."),
 }
-NEW_FUNCTION = '''from gruve.post import Value
+NEW_FUNCTION = '''from gruve.post import Transcript
 
 
-def process(value: Value) -> Value:
+def process(value: Transcript) -> Transcript:
     """Change this function, then try it on a phrase."""
     return value.map(str.strip)
 '''
-STARTER = '''from gruve.post import Value
+STARTER = '''from gruve.post import Transcript
 
 
-def process(value: Value) -> Value:
+def process(value: Transcript) -> Transcript:
     return value.map(lambda text: " ".join(text.split()))
 '''
-NEW_SCORE = '''from gruve.post import DecisionModel, Value, score
+NEW_SCORE = '''from gruve.post import DecisionModel, Transcript, score
 
 
-async def process(value: Value) -> Value:
+async def process(value: Transcript) -> Transcript:
     model = DecisionModel("openai", "gpt-6-luna")
     result = await score(model, value.text or "", question="Is the speaker asking a question?")
     return value.with_data(question=result["question"])
 '''
-NEW_MODEL = '''from gruve.post import Model, Value, ask
+NEW_MODEL = '''from gruve.post import Model, Transcript, ask
 
 
-async def process(value: Value) -> Value:
+async def process(value: Transcript) -> Transcript:
     """Polish wording without changing meaning."""
     model = Model("openai", "gpt-6-luna", effort="low", tier="priority")
     text = await ask(model, value.text or "", instructions="Fix spelling. Return only the corrected text.")
     return value.with_text(text)
 '''
 MODEL_PROMPT = "Fix spelling. Preserve meaning and voice. Return only the corrected text.\n"
-MODEL_WITH_PROMPT = '''from gruve.post import Model, Value, ask, prompt
+MODEL_WITH_PROMPT = '''from gruve.post import Model, Transcript, ask, prompt
 
 
-async def process(value: Value) -> Value:
+async def process(value: Transcript) -> Transcript:
     model = Model("openai", "gpt-6-luna", effort="low", tier="priority")
     instructions = prompt("system-prompt.md")
     text = await ask(model, value.text or "", instructions=instructions)
@@ -264,7 +264,7 @@ haiku = node("haiku.py", said)
     def candidate(settings):
         return f'''from gruve.post import Model, ask, prompt
 
-async def process(v):
+async def process(v) -> Transcript:
     model = {settings}
     text = await ask(model, v.text, instructions=prompt("clean.md"))
     return v.with_text(text).with_data(editor=model.name)
@@ -281,7 +281,7 @@ async def process(v):
         sources["original.py"] = f'''import asyncio
 
 
-async def process(value):
+async def process(value) -> Transcript:
     """Let the original words through if no model returns usable text in time."""
     await asyncio.sleep({fallback!r})
     return value.with_data(editor="original")

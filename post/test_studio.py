@@ -20,7 +20,7 @@ class Documents(unittest.TestCase):
 
     def test_one_source_for_canvas_runtime_and_recorder(self):
         script = self.root / "edit.py"
-        script.write_text("def process(value): return value.map(str.title)\n")
+        script.write_text("def process(value) -> Transcript: return value.map(str.title)\n")
         doc = studio.from_processor(self.root, None)
         self.assertEqual(doc.path, self.root/"untitled"/"main.graph.py")
         self.assertEqual(doc.name, "untitled")
@@ -109,7 +109,7 @@ class Documents(unittest.TestCase):
 
     def test_cleaners_are_editable_functions_sharing_one_prompt(self):
         from unittest.mock import patch
-        from . import Value
+        from . import Transcript
         from .runtime import Runtime
         doc = studio.make_processor(self.home, "Race", race=True)
         self.assertEqual({file.name for file in doc.path.parent.iterdir()},
@@ -126,7 +126,7 @@ class Documents(unittest.TestCase):
             return "Revised."
 
         with patch("gruve.post.ask", generate):
-            result = asyncio.run(Runtime(self.root).evaluate(doc.path, Value("original")))
+            result = asyncio.run(Runtime(self.root).evaluate(doc.path, Transcript("original")))
         self.assertEqual(result.delivery, "Revised.")
         self.assertEqual({p for p, _, _ in seen}, {"openai", "anthropic"})
         self.assertEqual(len({(t, i) for _, t, i in seen}), 1)
@@ -135,7 +135,7 @@ class Documents(unittest.TestCase):
 
     def test_no_file_is_left_by_dangling_reference(self):
         child = self.root/"broken.py"
-        child.write_text("from gruve.post import prompt\ndef process(v): return v.with_text(prompt('missing.md'))")
+        child.write_text("from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(prompt('missing.md'))")
         with self.assertRaises(FileNotFoundError):
             studio.make_processor(self.home, "Test", use=child)
         self.assertFalse((self.root/"Test").exists())

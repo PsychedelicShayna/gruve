@@ -1,14 +1,19 @@
-"""Sort the sentences, keeping the position of each one in the original note."""
+"""Sort the sentences into two piles. Each pile is a named output of this node."""
 import re
 
-from gruve.post import Value
+from gruve.post import Outputs, Transcript
 
 
-def process(value: Value) -> tuple[Value, ...]:
-    rows = []
-    for index, sentence in enumerate(re.split(r"(?<=[.!?])\s+", (value.text or "").strip())):
+class Piles(Outputs):
+    calendar: list[Transcript] | None = None
+    note: list[Transcript] | None = None
+
+
+def process(said: Transcript) -> Piles:
+    calendar, note = [], []
+    for index, sentence in enumerate(re.split(r"(?<=[.!?])\s+", (said.text or "").strip())):
         if not sentence:
             continue
-        port = "calendar" if re.search(r"\b(today|tomorrow|next week)\b", sentence, re.I) else "note"
-        rows.append(value.with_text(sentence).with_data(position=index + 1).to(port))
-    return tuple(rows)
+        dated = re.search(r"\b(today|tomorrow|next week)\b", sentence, re.I)
+        (calendar if dated else note).append(said.with_text(sentence).with_data(position=index + 1))
+    return Piles(calendar=calendar, note=note)

@@ -258,7 +258,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         from . import reprocess
         from ..shape.filters import gallery
         part = self.home.presets / "sentence.py"
-        part.write_text("def process(v): return v.map(str.title)")
+        part.write_text("def process(v) -> Transcript: return v.map(str.title)")
         for name, ending in [("notes", "sentence"), ("letter", "deliver")]:
             path = self.home.presets / name / "main.graph.py"
             path.parent.mkdir()
@@ -299,7 +299,7 @@ async def review(v):
         await asyncio.sleep(.02)
     Path('reviewed').write_text(v.text)
 
-async def process(v):
+async def process(v) -> Transcript:
     if v.text == 'one':
         defer(review(v))
     return v
@@ -326,7 +326,7 @@ async def process(v):
     async def test_changed_node_or_failed_graph_never_pastes_the_original_words(self):
         from ..post.syntax import HEADER, FOOTER
         part = self.home.presets / "my.py"
-        part.write_text("def process(v): return v")
+        part.write_text("def process(v) -> Transcript: return v")
         path = self.home.presets / "check" / "main.graph.py"
         path.parent.mkdir()
         path.write_text(HEADER + "said = source()\nbody = node('../my.py', said)\n"
@@ -334,7 +334,7 @@ async def process(v):
         path.chmod(0o700)
         self.home.select_preset("check")
         await self.begin("old")
-        part.write_text("def process(v): raise ValueError(v.text)")
+        part.write_text("def process(v) -> Transcript: raise ValueError(v.text)")
         self.ready("old", "later")
         await self.call("toggle")
         await self.delivered()

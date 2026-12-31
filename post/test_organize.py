@@ -31,7 +31,7 @@ class Projects(unittest.IsolatedAsyncioTestCase):
         node = self.root / "clean.py"
         prompt = self.root / "instructions.md"
         node.write_text("from gruve.post import prompt\n"
-                        "def process(v): return v.with_text(prompt('instructions.md') + v.text)\n")
+                        "def process(v) -> Transcript: return v.with_text(prompt('instructions.md') + v.text)\n")
         prompt.write_text("Entry · ")
         base = studio.syntax.read(studio.initial())
         diagram, _ = studio.insert(base.diagram, "../clean.py", "said")
@@ -169,7 +169,7 @@ class Projects(unittest.IsolatedAsyncioTestCase):
         script = folder / "edit.py"
         self.assertIn('prompt("system-prompt.md")', script.read_text())
         self.assertEqual(choices.review(self.home, doc.owner)["step_info"][0]["providers"], ("OpenAI",))
-        library.save(self.home, script, "from pathlib import Path\ndef process(v):\n"
+        library.save(self.home, script, "from pathlib import Path\ndef process(v) -> Transcript:\n"
                      "    Path('counter.txt').write_text(v.text)\n    return v\n", identity(script))
         result = await worker.launch(self.root, doc.path, "one")
         self.assertEqual(result["delivery"], "one")
@@ -183,7 +183,7 @@ class Projects(unittest.IsolatedAsyncioTestCase):
         copied = studio.duplicate_processor(self.home, self.home.preset(), "Independent")
         self.assertEqual(self.home.preset(), "Notes/Violet")
         prompt.write_text("Different ")
-        node.write_text("def process(v): return None")
+        node.write_text("def process(v) -> Transcript: return None")
         plan = reprocess.inspect(self.home, copied)
         self.assertEqual((await reprocess.process(self.home, plan, "blue"))[0], "Entry · blue")
         self.assertTrue((self.root/"Independent"/"shared"/"instructions.md").is_file())
@@ -205,7 +205,7 @@ class Projects(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(plan["revision"], choices.review(self.home, name)["revision"])
 
     async def test_delayed_branch_beats_blanks_and_slow_or_failed_providers(self):
-        from . import Value
+        from . import Transcript
         from .runtime import Runtime
         doc = studio.make_processor(self.home, "Voices", race=True, fallback=.05)
         for early, expected in [("edited", "edited"), ("   ", "original"), (None, "original")]:
@@ -217,6 +217,6 @@ class Projects(unittest.IsolatedAsyncioTestCase):
                 return early
             with patch("gruve.post.ask", fake):
                 async with asyncio.timeout(2):
-                    result = await Runtime(self.root).evaluate(doc.path, Value("original"))
+                    result = await Runtime(self.root).evaluate(doc.path, Transcript("original"))
                 self.assertEqual(result.delivery, expected)
                 self.assertEqual(len(result.values), 1)

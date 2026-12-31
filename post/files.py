@@ -11,7 +11,8 @@ import stat
 
 from ..shape.filters import source_files
 from ..shape.filters.stages import ENTRY, Program, is_graph
-from . import syntax
+from . import signature, syntax
+from .transcript import NodeError
 
 
 @dataclass(frozen=True)
@@ -126,7 +127,9 @@ def describe_text(path, text):
         syntax.read(text).diagram.validate(runnable=True)
     functions = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     if not graph and not functions.intersection(("process", "transform")):
-        raise ValueError(f"{path.name} needs a process(value) function.")
+        raise NodeError(f"{path.name} needs a function: def process(said: Transcript) -> Transcript:")
+    if not graph and "process" in functions and (problem := signature.read(text).problem):
+        raise NodeError(f"{path.name}: {problem}")
     models = set()
     known = {"LUNA": "OpenAI", "LUNA_DECISIONS": "OpenAI", "HAIKU": "Anthropic", "JEV": "OpenRouter"}
     for expr in ast.walk(tree):

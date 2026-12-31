@@ -1,9 +1,9 @@
 """Use the first sentence as the title."""
 import re
 
-from gruve.post import Value
+from gruve.post import Transcript
 
 
-def process(value: Value) -> Value:
-    first = re.split(r"(?<=[.!?])\s+", (value.text or "").strip())[0]
-    return value.with_text(first.rstrip(".")).with_data(section="headline")
+def process(said: Transcript) -> Transcript:
+    first = re.split(r"(?<=[.!?])\s+", (said.text or "").strip())[0]
+    return said.with_text(first.rstrip(".")).with_data(section="headline")

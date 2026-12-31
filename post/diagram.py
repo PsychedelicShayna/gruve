@@ -9,7 +9,7 @@ import re
 import sys
 
 from ..shape.filters.stages import is_graph
-from .value import Value
+from .transcript import Transcript
 
 MODES = ("each", "serial", "first", "race", "all")
 RESERVED = {"source", "node", "paste", "graph", "run", "process", "__name__", "__file__"}
@@ -180,7 +180,7 @@ class Outlet:
 
 
 def source() -> Expression:
-    """Bind the original Value exactly once. Reuse it on as many wires as you like."""
+    """Bind the original Transcript exactly once. Reuse it on as many wires as you like."""
     return Expression("source")
 
 
@@ -218,7 +218,7 @@ class Graph:
     path: Path
     diagram: Diagram
 
-    async def __call__(self, value: Value):
+    async def __call__(self, value: Transcript):
         """A composed function is itself callable. Return its values, keeping delivery with the caller."""
         from .runtime import Runtime
         return (await Runtime(self.path.parent).evaluate(self, value)).values

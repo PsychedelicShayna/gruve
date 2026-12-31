@@ -16,7 +16,7 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.child = self.root / "format.py"
-        self.child.write_text("from gruve.post import prompt\ndef process(v): return v.with_text(prompt('format.md') + v.text)")
+        self.child.write_text("from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(prompt('format.md') + v.text)")
         self.entry = self.root / "main.graph.py"
         self.entry.write_text(HEADER + "said = source()\nresult = node('format.py', said)\nprocess = graph(result)\n" + FOOTER)
         self.prompt = self.root / "format.md"
@@ -28,7 +28,7 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
         entry = folder/"main.graph.py"
         entry.write_text(HEADER + "said = source()\nstep = node('../format.py', said)\nprocess = graph()\n" + FOOTER)
         self.child.write_text("""from pathlib import Path
-def process(v):
+def process(v) -> Transcript:
     log = Path('visits.txt')
     count = int(log.read_text()) + 1 if log.exists() else 1
     log.write_text(str(count))
@@ -66,7 +66,7 @@ def process(v):
 
     async def test_unwritten_source_takes_effect_only_in_the_scratch_run(self):
         initial = self.child.read_text()
-        reply = await launch(self.root, self.child, "one", draft="def process(v): print(3); return v.map(str.upper)")
+        reply = await launch(self.root, self.child, "one", draft="def process(v) -> Transcript: print(3); return v.map(str.upper)")
         self.assertEqual(output(reply), "ONE")
         self.assertEqual(self.child.read_text(), initial)
         self.assertTrue(reply["events"])
@@ -74,7 +74,7 @@ def process(v):
     async def test_trial_sees_the_edited_function_and_prompt_without_publishing_either(self):
         saved = program(self.root, self.entry)
         for code in (self.child.read_text(), "from gruve.shape.filters.cleanup import instructions\n"
-                     "def process(v): return v.with_text(instructions(__file__, 'format.md') + v.text)"):
+                     "def process(v) -> Transcript: return v.with_text(instructions(__file__, 'format.md') + v.text)"):
             linked = {self.child: code.replace("+ v.text", "+ v.text.upper()"), self.prompt: "draft · "}
             reply = await launch(self.root, self.entry, "two", draft=self.entry.read_text(), linked=linked)
             self.assertEqual(output(reply), "draft · TWO")
@@ -88,7 +88,7 @@ def process(v):
         self.child.write_text("""from gruve.post import defer
 async def crash(v):
     raise ValueError(v.text)
-async def process(v):
+async def process(v) -> Transcript:
     defer(crash(v))
     return v
 """)
@@ -106,7 +106,7 @@ async def process(v):
         self.child.write_text("""from gruve.post import defer
 from pathlib import Path
 import os, asyncio
-async def process(v):
+async def process(v) -> Transcript:
     Path("worker.pid").write_text(str(os.getpid()))
     defer(asyncio.Event().wait())
     return v
@@ -123,7 +123,7 @@ async def process(v):
             self.assertFalse((Path("/proc") / pid).exists())
 
     async def test_worker_error_reports_location_without_secrets_or_transcript(self):
-        self.child.write_text("def process(v): raise RuntimeError('secret' + v.text)")
+        self.child.write_text("def process(v) -> Transcript: raise RuntimeError('secret' + v.text)")
         with self.assertRaises(ValueError) as exc:
             await execute(program(self.root, self.entry), "never show this")
         self.assertIn("format.py", str(exc.exception))
@@ -133,7 +133,7 @@ async def process(v):
     async def test_no_output_and_empty_text_are_distinct(self):
         for code, expected in [("None", None), ("v.with_text('')", ""), ("v.with_text(None)", None)]:
             with self.subTest(code=code):
-                self.child.write_text("def process(v): return " + code)
+                self.child.write_text("def process(v) -> Transcript: return " + code)
                 reply = await execute(program(self.root, self.entry), "input")
                 self.assertEqual(output(reply), expected)
                 self.assertEqual(len(reply["values"]), 0 if code == "None" else 1)
@@ -189,14 +189,14 @@ class Models(unittest.IsolatedAsyncioTestCase):
             await score(JEV, "x", topic="question")
 
     async def test_decision_starter_keeps_text_and_attaches_a_probability(self):
-        from . import studio, Value
+        from . import studio, Transcript
         from .runtime import Runtime
         from ..service.pipeline import Home
         home = Home(Path(self.enterContext(tempfile.TemporaryDirectory())))
         home.ensure()
         entry = studio.make_processor(home, "Tag questions", source=studio.NEW_SCORE)
         self.client.return_value = b'{"answers":[{"name":"question","type":"predicate","probability":0.37}]}'
-        result = await Runtime(home.presets).evaluate(entry.path, Value("Tomorrow morning"))
+        result = await Runtime(home.presets).evaluate(entry.path, Transcript("Tomorrow morning"))
         self.assertEqual(result.delivery, "Tomorrow morning")
         self.assertEqual(result.values[0].data["question"], .37)
         self.assertEqual(self.client.call_args.args[1], "/v1/decisions")

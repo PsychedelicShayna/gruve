@@ -29,7 +29,7 @@ def graph(*nodes, when=None):
 
 
 def asks(model):
-    return (f"from gruve.post import {model}, ask, prompt\n\n\nasync def process(v):\n"
+    return (f"from gruve.post import {model}, ask, prompt\n\n\nasync def process(v) -> Transcript:\n"
             f'    return v.with_text(await ask({model}, v.text, instructions=prompt("clean.md")))\n')
 
 

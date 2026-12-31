@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from . import Value, source
+from . import Transcript, source
 from .diagram import Wire
 from .runtime import Runtime
 from .syntax import HEADER, FOOTER, create, read
@@ -14,14 +14,13 @@ from .syntax import HEADER, FOOTER, create, read
 
 class Values(unittest.TestCase):
     def test_absence_is_not_none_in_a_value(self):
-        self.assertEqual(Value("one").map(lambda _: None), Value(None))
-        self.assertIsNone(Value("one").bind(lambda _: None))
-        self.assertEqual(Value("").map(lambda _: "present").text, "present")
-        self.assertEqual(Value().map(str.upper).text, None)
+        self.assertEqual(Transcript("one").map(lambda _: None), Transcript(None))
+        self.assertEqual(Transcript("").map(lambda _: "present").text, "present")
+        self.assertEqual(Transcript().map(str.upper).text, None)
 
     def test_even_nested_data_cannot_leak_mutation_between_copies(self):
         start = [dict(items=[1, "two"])]
-        item = Value(data={"rows": start})
+        item = Transcript(data={"rows": start})
         start.clear()
         self.assertEqual(item.data["rows"][0]["items"], (1, "two"))
         with self.assertRaises(TypeError):
@@ -62,8 +61,8 @@ class Calls(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.engine = Runtime(self.root, trace=True)
-        self.write("identity.py", "def process(v): return v")
-        self.write("wait.py", "import asyncio\nasync def process(v):\n    await asyncio.sleep(.04)\n    return v.with_text('late')")
+        self.write("identity.py", "def process(v) -> Transcript: return v")
+        self.write("wait.py", "import asyncio\nasync def process(v) -> Transcript:\n    await asyncio.sleep(.04)\n    return v.with_text('late')")
 
     def write(self, name, text):
         path = self.root / name
@@ -76,13 +75,14 @@ class Calls(unittest.IsolatedAsyncioTestCase):
 
     async def run_graph(self, body):
         path = self.graph(body)
+        self.engine.modules.pop(path, None)  # A test may run several graphs under the same name.
         self.assertEqual(read(path.read_text()).diagram, self.engine.load(path).diagram)
         async with asyncio.timeout(3):
-            return await self.engine.evaluate(path, Value("speech"))
+            return await self.engine.evaluate(path, Transcript("speech"))
 
     async def test_graph_without_exports_runs_effects_and_continues_from_paste(self):
-        self.write("observe.py", "def process(v): return None")
-        self.write("suffix.py", "def process(v): return v.with_text(v.text+'!')")
+        self.write("observe.py", "def process(v) -> Transcript: return None")
+        self.write("suffix.py", "def process(v) -> Transcript: return v.with_text(v.text+'!')")
         result = await self.run_graph("""send = paste(said)
 later = node('suffix.py', send)
 side = node('observe.py', said)
@@ -100,9 +100,9 @@ process = graph(keep)""")
         self.assertEqual([v.text for v in result.values], ["speech"])
 
     async def test_race_ignores_an_early_failure_and_empty_text_then_stops(self):
-        self.write("bad.py", "async def process(v): raise TimeoutError()")
-        self.write("empty.py", "async def process(v): return v.with_text('  ')")
-        self.write("never.py", "import asyncio\nasync def process(v): await asyncio.Event().wait()")
+        self.write("bad.py", "async def process(v) -> Transcript: raise TimeoutError()")
+        self.write("empty.py", "async def process(v) -> Transcript: return v.with_text('  ')")
+        self.write("never.py", "import asyncio\nasync def process(v) -> Transcript: await asyncio.Event().wait()")
         result = await self.run_graph("""bad = node('bad.py', said)
 empty = node('empty.py', said)
 valid = node('wait.py', said)
@@ -114,7 +114,7 @@ process = graph()""")
         self.assertTrue({("bad", "error"), ("never", "withdrawn")} <= states)
 
     async def test_race_never_swallows_shared_and_nested_failures(self):
-        self.write("bad.py", "async def process(v): raise TimeoutError()")
+        self.write("bad.py", "async def process(v) -> Transcript: raise TimeoutError()")
         self.graph("send = paste(said)\nbad = node('../bad.py', send)\nprocess = graph()", "broken/main.graph.py")
         for kind in ("alone", "shared", "nested", "blank"):
             with self.subTest(kind=kind), self.assertRaises(ExceptionGroup):
@@ -122,7 +122,7 @@ process = graph()""")
                 path = "broken/main.graph.py" if kind == "nested" else "bad.py"
                 source = f"bad = node('{path}', said)\nslow = node('wait.py', said)\n"
                 if kind == "blank":
-                    self.write("bad.py", "def process(v): return v.with_text('  ')")
+                    self.write("bad.py", "def process(v) -> Transcript: return v.with_text('  ')")
                 if kind == "shared":
                     source += "uses = node('identity.py', bad)\n"
                 peers = ", slow" if kind in ("shared", "nested") else ""
@@ -144,8 +144,8 @@ process = graph(pick, keep)""")
         self.assertEqual([v.text for v in result.values], ["speech", "late"])
 
     async def test_all_settles_silent_wires_and_collects_in_wire_order(self):
-        self.write("silence.py", "def process(v): return None")
-        self.write("join.py", "def process(v): return v.with_text('/'.join(x.text for x in v.inputs))")
+        self.write("silence.py", "def process(v) -> Transcript: return None")
+        self.write("join.py", "def process(v) -> Transcript: return v.with_text('/'.join(x.text for x in v.inputs))")
         result = await self.run_graph("""slow = node('wait.py', said)
 quiet = node('silence.py', said)
 joined = node('join.py', slow, quiet, said, when='all')
@@ -154,26 +154,114 @@ process = graph(joined)""")
         self.assertEqual([v.origin for v in result.values[0].history()], ["joined", "slow", "said"])
 
     async def test_simultaneous_and_queued_arrivals_behave_differently(self):
-        self.write("split.py", "def process(v): return v.with_text('late'), v.with_text('early')")
-        self.write("pause.py", "import asyncio\nasync def process(v):\n    if v.text=='late': await asyncio.sleep(.04)\n    return v")
+        self.write("split.py", "def process(v) -> Transcript: return v.with_text('late'), v.with_text('early')")
+        self.write("pause.py", "import asyncio\nasync def process(v) -> Transcript:\n    if v.text=='late': await asyncio.sleep(.04)\n    return v")
         result = await self.run_graph("""split = node('split.py', said)
 parallel = node('pause.py', split)
 queued = node('pause.py', split, when='serial')
 process = graph(parallel, queued)""")
         self.assertEqual([v.text for v in result.values], ["early", "late", "late", "early"])
 
-    async def test_many_ports_mask_unmatched_outputs_and_preserve_metadata(self):
-        self.write("tag.py", "def process(v): return v.with_data(count=7).to('green','blue')")
+    async def test_named_outputs_are_declared_by_a_class_and_a_none_field_sends_nothing(self):
+        self.write("tag.py", """from gruve.post import Outputs, Transcript
+class Colours(Outputs):
+    green: Transcript | None = None
+    blue: list[Transcript] | None = None
+    red: Transcript | None = None
+def process(v: Transcript) -> Colours:
+    v = v.with_data(count=7)
+    return Colours(green=v, blue=[v.with_text("one"), v.with_text("two")])""")
+        self.write("never.py", "def process(v) -> Transcript: raise RuntimeError('red was None')")
         result = await self.run_graph("""tagged = node('tag.py', said)
 left = node('identity.py', tagged['green'])
-right = node('identity.py', tagged['blue'])
-hidden = node('missing.py', tagged['red'])
+right = node('identity.py', tagged['blue'], when='serial')
+hidden = node('never.py', tagged['red'])
 process = graph(left, right, hidden)""")
-        self.assertEqual([v.origin for v in result.values], ["left", "right"])
-        self.assertEqual([v.data["count"] for v in result.values], [7, 7])
+        self.assertEqual([(v.origin, v.text) for v in result.values], [("left", "speech"), ("right", "one"), ("right", "two")])
+        self.assertEqual([v.data["count"] for v in result.values], [7, 7, 7])
+        emitted = [e["ports"] for e in result.events if e["name"] == "tagged" and e["state"] == "value"]
+        self.assertEqual(emitted, [("green",), ("blue",), ("blue",)])
+
+    async def test_a_wire_to_an_output_that_is_not_declared_says_which_exist(self):
+        self.write("tag.py", """from gruve.post import Outputs, Transcript
+class Colours(Outputs):
+    green: Transcript | None = None
+def process(v: Transcript) -> Colours:
+    return Colours(green=v)""")
+        for body, message in (
+                ("tagged = node('tag.py', said)\nleft = node('identity.py', tagged['red'])",
+                 'left takes tagged["red"], but tag.py has no output named "red". Its outputs are green.'),
+                ("plain = node('identity.py', said)\nleft = node('identity.py', plain['red'])",
+                 'left takes plain["red"], but identity.py has no output named "red". It has one plain output. '
+                 "Remove the name from the wire.")):
+            with self.assertRaises(Exception) as error:
+                await self.run_graph(body + "\nprocess = graph()")
+            self.assertEqual(str(error.exception), message)
+
+    async def test_what_a_node_returns_has_to_match_its_first_line(self):
+        cases = {
+            "def process(v): return v":
+                'bad.py: process has no return type. Write "-> Transcript" before the colon, or "-> None" when '
+                "nothing leaves this node.",
+            "def process(v) -> None: return v":
+                "bad.py: process is declared -> None but returned a value. Write -> Transcript to let it flow on.",
+            "def process(v) -> Transcript: return v.text":
+                "process returned str. Return a Transcript, None, a list of Transcripts or an Outputs class. "
+                "To return text, write said.with_text(text).",
+            "def process(v) -> dict: return {}":
+                "bad.py: process returns dict, which the graph cannot draw. Return Transcript, None or a class of "
+                "your own that extends Outputs.",
+            "from gruve.post import Outputs, Transcript\nclass R(Outputs):\n    a: Transcript | None = None\n"
+            "def process(v) -> R: return v":
+                "bad.py: process is declared with named outputs (a). Return an instance of that class, with the "
+                "transcript in one of its fields.",
+            "from gruve.post import Outputs, Transcript\nclass R(Outputs):\n    a: Transcript | None = None\n"
+            "def process(v) -> Transcript: return R(a=v)":
+                "bad.py: process returned R but its return type does not say so. Write -> R.",
+        }
+        for source_text, message in cases.items():
+            self.engine = Runtime(self.root, trace=True)
+            self.write("bad.py", source_text)
+            with self.assertRaises(Exception) as error:
+                await self.run_graph("bad = node('bad.py', said)\nprocess = graph()")
+            found = error.exception
+            while isinstance(found, BaseExceptionGroup):
+                found = found.exceptions[0]
+            self.assertEqual(str(found), message)
+
+    async def test_a_node_that_returns_none_is_terminal_and_the_graph_goes_on(self):
+        self.write("log.py", "seen = []\ndef process(v: 'Transcript') -> None:\n    seen.append(v.text)")
+        result = await self.run_graph("log = node('log.py', said)\nkept = node('identity.py', said)\n"
+                                      "deliver = paste(kept)\nprocess = graph()")
+        self.assertEqual((result.delivery, [v.origin for v in result.values]), ("speech", ["deliver"]))
+
+    async def test_several_parameters_take_one_wire_each_in_order(self):
+        self.write("upper.py", "def process(v) -> Transcript: return v.map(str.upper)")
+        self.write("nothing.py", "def process(v) -> Transcript | None: return None")
+        self.write("join.py", """from gruve.post import Transcript
+def process(said: Transcript, loud: Transcript, hint: Transcript | None) -> Transcript:
+    return said.with_text(f"{said.text}+{loud.text}+{hint.text if hint else 'no hint'}")""")
+        result = await self.run_graph("""loud = node('upper.py', said)
+quiet = node('nothing.py', said)
+both = node('join.py', said, loud, quiet)
+process = graph(both)""")
+        self.assertEqual([v.text for v in result.values], ["speech+SPEECH+no hint"])
+        self.assertEqual([i.origin for i in result.values[0].inputs], ["said", "loud"])
+        with self.assertRaises(Exception) as error:
+            await self.run_graph("both = node('join.py', said)\nprocess = graph(both)")
+        self.assertEqual(str(error.exception), "both: join.py has 3 parameters (said, loud, hint) and 1 wire. "
+                                               "Connect one wire for each parameter, in that order.")
+        self.write("twice.py", "def process(v) -> list[Transcript]: return [v, v]")
+        with self.assertRaises(Exception) as error:
+            await self.run_graph("two = node('twice.py', said)\nquiet = node('nothing.py', said)\n"
+                                 "both = node('join.py', said, two, quiet)\nprocess = graph(both)")
+        found = error.exception
+        while isinstance(found, BaseExceptionGroup):
+            found = found.exceptions[0]
+        self.assertIn("both: 2 values arrived for the parameter loud, and a parameter takes one.", str(found))
 
     async def test_nested_graph_reused_in_one_interpreter_with_distinct_values(self):
-        self.write("detail.py", "import os\ndef process(v): return v.with_data(pid=os.getpid()).map(str.upper)")
+        self.write("detail.py", "import os\ndef process(v) -> Transcript: return v.with_data(pid=os.getpid()).map(str.upper)")
         self.graph("accent = node('../detail.py', said)\nprocess = graph(accent)", "nested/main.graph.py")
         result = await self.run_graph("""slow = node('wait.py', said)
 a = node('nested/main.graph.py', said)
@@ -199,4 +287,4 @@ process = graph(deliver, b)""")
         self.graph("accent = node('identity.py', said)\nprocess = graph(accent)", "inner.py")
         for other in ("main.graph.py", "../outside.py", "inner.py"):
             with self.assertRaises(ExceptionGroup):
-                await self.engine.evaluate(self.graph(f"out = node('{other}', said)\nprocess = graph(out)"), Value("x"))
+                await self.engine.evaluate(self.graph(f"out = node('{other}', said)\nprocess = graph(out)"), Transcript("x"))

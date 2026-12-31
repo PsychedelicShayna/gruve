@@ -1,7 +1,7 @@
-"""Read the route set by an earlier function, if there is one."""
-from gruve.post import Value
+"""Mark each line with the pile it came from. `ports` names the output it left the sorter on."""
+from gruve.post import Transcript
 
 
-def process(value: Value) -> Value:
-    mark = "Calendar" if "calendar" in value.ports else "Note"
-    return value.with_text(f"{mark} · {value.text or ''}")
+def process(said: Transcript) -> Transcript:
+    mark = "Calendar" if "calendar" in said.ports else "Note"
+    return said.with_text(f"{mark} · {said.text or ''}")

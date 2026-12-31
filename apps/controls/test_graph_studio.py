@@ -458,7 +458,7 @@ class Workspace(unittest.TestCase):
         code = self.folder / "edit.py"
         p.open_path(code)
         self.settle()
-        self.type("def process(value):\n    return value.map(str.upper)\n")
+        self.type("def process(value) -> Transcript:\n    return value.map(str.upper)\n")
         self.assertIn("1 unsaved" if p.top.width() >= 820 else " 1", p.tag.text())
         self.assertIn("1 unsaved", p.tag.toolTip())
         self.assertEqual(p.save_button.text(), "Save")
@@ -503,7 +503,7 @@ class Workspace(unittest.TestCase):
         code = self.folder / "edit.py"
         p.open_path(code)
         self.settle()
-        changed = "def process(v): return v.map(str.upper)\n"
+        changed = "def process(v) -> Transcript: return v.map(str.upper)\n"
         code.write_text(changed)
         made = studio.make_processor(self.home, "by-voice").path.parent
         p.disk_changed()
@@ -528,7 +528,7 @@ class Workspace(unittest.TestCase):
         p = self.page
         code = self.folder / "edit.py"
         p.open_path(code)
-        self.type("def process(value):\n    return value.map(str.upper)\n")
+        self.type("def process(value) -> Transcript:\n    return value.map(str.upper)\n")
         self.assertIn("ever pasted", p.bench.input.placeholderText())
         p.bench.load("quiet words")
         self.assertEqual(p.bench.scope.currentData(), "graph")
@@ -742,7 +742,7 @@ class Workspace(unittest.TestCase):
         # An edit to a saved file would be moved or relinked under its own draft, so it also waits.
         old.unlink()
         p.open_path(self.folder / "edit.py")
-        self.type("def process(value):\n    return value\n")
+        self.type("def process(value) -> Transcript:\n    return value\n")
         seen.clear()
         with patch.object(graph_new.Tidy, "exec", show):
             p.sidebar.tidy.click()
@@ -827,7 +827,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(landing(where="free", point=QPointF(0, 0)), "Add to journal, unconnected")
         # An edit adds the one way to drop it, between the names and the Trash.
         p.open_path(code)
-        self.type("def process(value):\n    return value\n")
+        self.type("def process(value) -> Transcript:\n    return value\n")
         p.refresh()
         self.assertEqual(titles(graph_menus.tree(p, [self.row(code)]))[-2:],
                          [["Discard unsaved changes…"], ["Move to Trash"]])
@@ -889,7 +889,7 @@ class Workspace(unittest.TestCase):
         self.assertNotIn(manifest, p.sidebar.tree.items)  # A hidden file is not a file of the post-processor.
         self.assertNotIn(manifest, p.tab_paths(p.doc))
         p.open_path(self.folder / "edit.py")
-        self.type("def process(value):\n    return value.map(str.title)\n")
+        self.type("def process(value) -> Transcript:\n    return value.map(str.title)\n")
         p.save()
         self.settle()
         self.assertFalse(p.unsaved, self.said())
@@ -918,7 +918,7 @@ class Workspace(unittest.TestCase):
         p = self.page
         code = self.folder / "edit.py"
         p.open_path(code)
-        draft = "def process(value):\n    return value.map(str.swapcase)\n"
+        draft = "def process(value) -> Transcript:\n    return value.map(str.swapcase)\n"
         self.type(draft)
         studio.make_processor(self.home, "by-voice")
         done = []
@@ -1041,8 +1041,8 @@ class Workspace(unittest.TestCase):
         other = studio.make_processor(self.home, "terminal").path.parent
         p.refresh_from_disk()
         # The library refuses a reply that touches a file that was not sent. Nothing can be used then.
-        self.provider.reply("Changed both.", {"journal/edit.py": "def process(v): return v\n",
-                                              "terminal/edit.py": "def process(v): return None\n"})
+        self.provider.reply("Changed both.", {"journal/edit.py": "def process(v) -> Transcript: return v\n",
+                                              "terminal/edit.py": "def process(v) -> Transcript: return None\n"})
         self.assertIsNone(self.ask("Tidy"))
         self.assertEqual(chat.input.toPlainText(), "Tidy")
         self.assertFalse(any(doc.dirty for doc in p.docs.values()))
@@ -1102,14 +1102,14 @@ class Workspace(unittest.TestCase):
         self.assertEqual(len(card.reply.outside), 2)
         self.assertFalse(card.take.isEnabled())
         chat.limit("folder")
-        self.provider.reply("Shorter.", {"journal/edit.py": "def process(v): return v\n"})
+        self.provider.reply("Shorter.", {"journal/edit.py": "def process(v) -> Transcript: return v\n"})
         card = self.ask("Tidy only here")
         self.assertTrue(card.take.isEnabled(), card.state.text())
         self.assertEqual(card.reply.outside, ())
         card.review.click()
         self.settle()
         self.assertTrue(p.reviewing())
-        self.assertIn("+def process(v): return v", chat.reader.source.toPlainText())
+        self.assertIn("+def process(v) -> Transcript: return v", chat.reader.source.toPlainText())
         self.assertNotIn("+++", chat.reader.source.toPlainText())
         self.assertEqual((chat.reader.title.text(), chat.reader.count.text()), ("Review 1 file", "1 file changed"))
         QTest.keyClick(chat.reader.files, Qt.Key_Return)  # Enter takes the highlighted step.
@@ -1121,7 +1121,7 @@ class Workspace(unittest.TestCase):
         self.assertFalse(card.take.isEnabled())
         p.save()
         self.settle()
-        self.assertEqual(code.read_text(), "def process(v): return v\n")
+        self.assertEqual(code.read_text(), "def process(v) -> Transcript: return v\n")
 
     def test_a_proposed_new_post_processor_is_a_draft_folder_until_save_publishes_it(self):
         p = self.page
@@ -1677,7 +1677,7 @@ class SmallWindow(Workspace):
         chat.input.clear()
         self.assertEqual(chat.input.height(), small)
         # A proposal that waits keeps its buttons in sight under the conversation.
-        self.provider.reply("Shorter.", {f"{other.parent.name}/luna.py": "def process(v): return v\n"})
+        self.provider.reply("Shorter.", {f"{other.parent.name}/luna.py": "def process(v) -> Transcript: return v\n"})
         chat.input.setPlainText("Shorten it")
         chat.go.click()
         self.settle(60)

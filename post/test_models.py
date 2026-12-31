@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from . import HAIKU, JEV, LUNA, LUNA_DECISIONS, Model, Value, ask, judge, rank, request, respond
+from . import HAIKU, JEV, LUNA, LUNA_DECISIONS, Model, Transcript, ask, judge, rank, request, respond
 from .models import Refused, _reason
 
 
@@ -21,7 +21,7 @@ class ProviderCalls(unittest.IsolatedAsyncioTestCase):
         events = [dict(type="response.output_text.delta", delta="clean"),
                   dict(type="response.completed", response=final)]
         self.transport.return_value = "".join("data: "+json.dumps(e)+"\n\n" for e in events).encode()
-        history = Value(data={"turns": [{"role": "assistant", "content": "previous"}]}).data["turns"]
+        history = Transcript(data={"turns": [{"role": "assistant", "content": "previous"}]}).data["turns"]
         result = await respond(LUNA, "test", history=history, instructions="Correct me",
                                body=dict(previous_response_id="r1", store=True, prompt_cache_key="v1"))
         self.assertEqual((result.text, result.id, result.raw), ("clean", "r2", final))

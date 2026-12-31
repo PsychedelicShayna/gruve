@@ -20,14 +20,12 @@ from .theme import Button, Choice, GOLD, MUTED, STYLE, box, caption, font, glyph
 
 # Keep the Python objects here. Go to definition opens the same installed implementation.
 ENTRIES = {
-    "Value": (post.Value, "from gruve.post import Value",
-              "One immutable arrival. Read .text, .data, .ports and .inputs. Return None to emit nothing."),
-    "with_text": (post.Value.with_text, "value.with_text('hello')", "Keep the fields and change the text."),
-    "with_data": (post.Value.with_data, "value.with_data(words=12)", "Attach named fields for later decisions."),
-    "to": (post.Value.to, "value.to('review')", "Return on named outputs. Connect with item['review']."),
-    "map": (post.Value.map, "value.map(str.strip)", "Run a function on present text."),
-    "bind": (post.Value.bind, "value.bind(process)", "Pass the whole value to a function."),
-    "history": (post.Value.history, "tuple(value.history())", "Walk the earlier values, including both sides of a join."),
+    "Transcript": (post.Transcript, "from gruve.post import Transcript",
+              "What a node receives and returns. Read .text, .data and .inputs. Return None to send nothing."),
+    "with_text": (post.Transcript.with_text, "value.with_text('hello')", "Keep the fields and change the text."),
+    "with_data": (post.Transcript.with_data, "value.with_data(words=12)", "Attach named fields for later decisions."),
+    "map": (post.Transcript.map, "value.map(str.strip)", "Run a function on present text."),
+    "history": (post.Transcript.history, "tuple(value.history())", "Walk the earlier values, including both sides of a join."),
     "Model": (post.Model, 'Model("openai", "gpt-6-luna", effort="low", tier="priority")',
               "A provider, model and its settings. Double-click a Model call to change literal arguments."),
     "ask": (post.ask, 'await ask(model, value.text or "", instructions=prompt("task.md"))',

@@ -4,8 +4,8 @@ from .diagram import Graph, graph, node, paste, source
 from .models import (HAIKU, JEV, LUNA, LUNA_DECISIONS, DecisionModel, Model, Reply,
                      ask, judge, prompt, rank, request, respond, score)
 from .runtime import run
-from .value import Value
+from .transcript import NodeError, Outputs, Transcript
 
-__all__ = ["Graph", "Value", "graph", "node", "paste", "defer", "race", "run", "source",
+__all__ = ["Graph", "NodeError", "Outputs", "Transcript", "graph", "node", "paste", "defer", "race", "run", "source",
            "HAIKU", "JEV", "LUNA", "LUNA_DECISIONS", "DecisionModel", "Model", "Reply",
            "ask", "judge", "prompt", "rank", "request", "respond", "score"]

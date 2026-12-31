@@ -45,7 +45,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         old = self.write("cleanup-openai-luna.post.py", graph(
             'clean = node("cleanup-openai-luna/cleanup-openai-luna.py", said)', "deliver = paste(clean)"), 0o755)
         self.write("cleanup-openai-luna/cleanup-openai-luna.py", "from gruve.post import prompt\n"
-                   "def process(v): return v.with_text(prompt('system-prompt.md') + v.text)\n", 0o644)
+                   "def process(v) -> Transcript: return v.with_text(prompt('system-prompt.md') + v.text)\n", 0o644)
         self.write("cleanup-openai-luna/system-prompt.md", "Luna · ", 0o644)
         os.symlink("presets/cleanup-openai-luna.post.py", self.home.active_preset)
         return old
@@ -76,11 +76,11 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(migrate.apply(self.home, []), 0)
 
     async def test_every_earlier_shape_is_converted_with_the_links_between_them(self):
-        self.write("shared.py", "def process(v): return v.map(str.upper)\n")
+        self.write("shared.py", "def process(v) -> Transcript: return v.map(str.upper)\n")
         self.write("solo.post.py", graph('loud = node("shared.py", said)', "deliver = paste(loud)"), 0o700)
         self.write("Box/main.post.py", graph('line = node("line.post.py", said)', "deliver = paste(line)"), 0o700)
         self.write("Box/line.post.py", graph('mark = node("line.py", said)', returns="mark"))
-        self.write("Box/line.py", "def process(v): return v.with_text('· ' + v.text)\n")
+        self.write("Box/line.py", "def process(v) -> Transcript: return v.with_text('· ' + v.text)\n")
         self.write("Box/Deep/main.post.py", graph('loud = node("../../shared.py", said)', "deliver = paste(loud)"), 0o700)
         self.write("Box/notes.post.md", "A file that only looks similar.")
         os.symlink("presets/Box", self.home.active_preset)
@@ -203,7 +203,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                    "sys.stdout.write(Path(__file__).with_suffix('.md').read_text() + sys.stdin.read())\n", 0o755)
         self.write("10-cleanup-copy.md", "Copy · ", 0o644)
         self.write("cleaner-system-prompt.md", "Nothing reads this.", 0o644)
-        self.write("haiku.py", "def process(value):\n    return value\n", 0o644)
+        self.write("haiku.py", "def process(value) -> Transcript:\n    return value\n", 0o644)
         self.write("cleanup-codex/10-cleanup.py", "#!/usr/bin/env python3\nimport sys\n"
                    "sys.stdout.write(sys.stdin.read().upper())\n", 0o755)
         self.write("cleanup-codex/system-prompt.md", "Codex", 0o644)
@@ -254,9 +254,9 @@ class Migration(unittest.IsolatedAsyncioTestCase):
 
     def test_a_loose_file_follows_its_only_user_and_later_runs_join_unsorted(self):
         self.write("Box/main.graph.py", graph('a = node("../clean.py", said)', "deliver = paste(a)"), 0o700)
-        self.write("clean.py", "from gruve.post import prompt\ndef process(v): return v.with_text(prompt('clean.md'))\n")
+        self.write("clean.py", "from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(prompt('clean.md'))\n")
         self.write("clean.md", "Clean")
-        self.write("draft.py", "from gruve.post import prompt\ndef process(v): return v.with_text(prompt('draft.md'))\n")
+        self.write("draft.py", "from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(prompt('draft.md'))\n")
         self.write("draft.md", "Draft")
         self.write("unsorted/earlier.md", "From last time")
         moves = migrate.plan(self.home)
@@ -324,7 +324,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
 
     def test_a_failure_part_way_restores_files_links_folders_and_selection(self):
         self.owner_library()
-        self.write("shared.py", "def process(v): return v\n")
+        self.write("shared.py", "def process(v) -> Transcript: return v\n")
         self.write("solo.post.py", graph('same = node("shared.py", said)'), 0o700)
         self.write("zebra.post.py", graph('same = node("shared.py", said)'), 0o700)
         before = self.tree()

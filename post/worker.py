@@ -14,7 +14,7 @@ from ..core.files import prompt_drafts
 from ..core.process import run
 from .files import checked, program
 from .runtime import Runtime
-from .value import Value, plain
+from .transcript import Transcript, plain
 
 
 async def execute(plan, text, *, trace=False, supervise=None):
@@ -84,7 +84,7 @@ async def evaluate(root, entry, data, stream=None):
 
     token = prompt_drafts.set(prompts)
     try:
-        outcome = await engine.evaluate(entry, Value(data["text"]), release=release if data.get("early") else None)
+        outcome = await engine.evaluate(entry, Transcript(data["text"]), release=release if data.get("early") else None)
     finally:
         prompt_drafts.reset(token)
     return None if stream and stream.closed else serialize(outcome)
@@ -109,10 +109,17 @@ def explain(error, root):
     # Exception messages can echo the transcript, headers or a model response.
     # Return only a type and a source location to the recorder or editor. A provider's refusal
     # is the exception: it describes the request, and without it the cause cannot be found.
+    from .endpoints import PostError
     from .models import Refused
+    from .transcript import NodeError
     what = type(error).__name__
     if isinstance(error, Refused):
         what = f"the provider refused (HTTP {error.status})" + (f": {error.reason}" if error.reason else "")
+    elif isinstance(error, (PostError, NodeError)):
+        # These are written to be shown. They describe the request or the node, never the words.
+        what = str(error)
+        if isinstance(error, NodeError):
+            return what
     for frame in reversed(traceback.extract_tb(error.__traceback__)):
         path = Path(frame.filename)
         if path.is_relative_to(root):

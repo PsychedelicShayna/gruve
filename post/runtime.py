@@ -11,12 +11,13 @@ from time import monotonic
 from .concurrent import deferred_work
 from .diagram import Graph
 from ..shape.filters.stages import ENTRY
-from .value import Value, plain, values
+from . import signature
+from .transcript import NodeError, Outputs, Transcript, plain, values
 
 
 @dataclass(frozen=True)
 class Outcome:
-    values: tuple[Value, ...]
+    values: tuple[Transcript, ...]
     delivery: str | None
     events: tuple[dict, ...]
 
@@ -34,6 +35,7 @@ class Runtime:
         self.root = Path(root).resolve(strict=True)
         self.trace, self.observe = trace, observe
         self.modules = {}
+        self.signatures = {}
         self.drafts = {}
         self.events = []
         self.delivery = None
@@ -64,9 +66,18 @@ class Runtime:
                 def function(value):
                     return value.with_text(transform(value.text))
             if not callable(function):
-                raise ValueError(f"{path.name} needs a process(value) function.")
+                raise NodeError(f"{path.name} needs a function: def process(said: Transcript) -> Transcript:")
+            if not isinstance(function, Graph) and (problem := getattr(self.signature(path), "problem", "")):
+                raise NodeError(f"{path.name}: {problem}")
             self.modules[path] = function
         return self.modules[path]
+
+    def signature(self, path):
+        """The inputs and outputs a node file declares, read from its text. None for a graph."""
+        if path not in self.signatures:
+            source = self.drafts[path] if path in self.drafts else path.read_bytes()
+            self.signatures[path] = signature.read(source if isinstance(source, str) else source.decode("utf-8", "replace"))
+        return self.signatures[path]
 
     def address(self, path):
         # A new graph can be tested at its eventual path without publishing a
@@ -79,7 +90,8 @@ class Runtime:
             return checked(self.root, path, exists=False)
         return inside(self.root, path)
 
-    async def invoke(self, file, value, name, stack=()):
+    async def invoke(self, file, value, name, stack=(), arguments=None):
+        """Call one node. `arguments` is one value per parameter, for a node with several."""
         path = self.address(file)
         if path in stack or len(stack) >= 32:
             raise ValueError(f"Recursive post-processor at {path.name}.")
@@ -88,22 +100,35 @@ class Runtime:
             if path.name != ENTRY:
                 raise ValueError(f"{path.name} is a graph. A node can call another graph only as its folder’s {ENTRY}.")
             return await self._flow(function, value, name + "/", (*stack, path))
+        arguments = (value,) if arguments is None else arguments
         if inspect.iscoroutinefunction(function):
-            result = await function(value)
+            result = await function(*arguments)
         else:
-            result = await asyncio.to_thread(function, value)
+            result = await asyncio.to_thread(function, *arguments)
             if inspect.isawaitable(result):
                 result = await result
+        declared = self.signature(path)
+        if declared is not None and not declared.problem:
+            # What a node returns has to be what its first line says, because that is what is drawn.
+            if declared.terminal and result is not None:
+                raise NodeError(f"{path.name}: process is declared -> None but returned a value. "
+                                "Write -> Transcript to let it flow on.")
+            if declared.named and result is not None and not isinstance(result, Outputs):
+                raise NodeError(f"{path.name}: process is declared with named outputs ({', '.join(declared.named)}). "
+                                "Return an instance of that class, with the transcript in one of its fields.")
+            if not declared.named and isinstance(result, Outputs):
+                raise NodeError(f"{path.name}: process returned {type(result).__name__} but its return type "
+                                f"does not say so. Write -> {type(result).__name__}.")
         return values(result)
 
-    async def evaluate(self, entry, value: Value, *, release=None) -> Outcome:
+    async def evaluate(self, entry, value: Transcript, *, release=None) -> Outcome:
         async with deferred_work() as jobs:
             outcome = await self._evaluate(entry, value)
             if jobs and release is not None:
                 release(outcome)
         return outcome
 
-    async def _evaluate(self, entry, value: Value) -> Outcome:
+    async def _evaluate(self, entry, value: Transcript) -> Outcome:
         if isinstance(entry, Graph):
             result = await self._flow(entry, value, "", (entry.path,))
         else:
@@ -134,6 +159,28 @@ class Runtime:
         workers = {}
         end = object()
         failed = set()
+        folder = program.path.parent
+        declared = {}
+        for box in boxes.values():
+            if box.kind == "node":
+                try:
+                    declared[box.name] = self.signature(self.address(folder / box.path))
+                except (OSError, ValueError):
+                    declared[box.name] = None  # Loading it reports the problem where it is used.
+        for box in boxes.values():
+            for wire in box.wires:
+                source = declared.get(wire.name)
+                if wire.port and source is not None and not source.problem and wire.port not in source.named:
+                    has = (f"Its outputs are {', '.join(source.named)}." if source.named else
+                           "It has one plain output. Remove the name from the wire." if source.outputs else
+                           "It returns None, so nothing leaves it.")
+                    raise NodeError(f'{box.name} takes {wire.name}["{wire.port}"], but {boxes[wire.name].path} has no '
+                                    f'output named "{wire.port}". {has}')
+            taken = declared.get(box.name)
+            if taken is not None and len(taken.inputs) > 1 and len(taken.inputs) != len(box.wires):
+                raise NodeError(f"{box.name}: {box.path} has {len(taken.inputs)} parameters ({', '.join(taken.inputs)}) "
+                                f"and {len(box.wires)} wire{'s' * (len(box.wires) != 1)}. Connect one wire for each "
+                                "parameter, in that order.")
 
         def broadcast(key, item):
             if item is not end:
@@ -155,14 +202,18 @@ class Runtime:
                     workers[source].cancel()
                     detach(boxes[source])
 
-        async def apply(box, incoming):
+        def parameters(box):
+            taken = declared.get(box.name)
+            return taken.inputs if taken is not None and len(taken.inputs) > 1 else ()
+
+        async def apply(box, incoming, arguments=None):
             name = prefix + box.name
             self.calls += 1
             if self.calls > 4096:
                 raise ValueError("More than 4096 calls in one take. Check branches returning many values.")
             self.event(name, "running", sources=tuple(item.origin for item in incoming))
             started = monotonic()
-            received = Value(inputs=incoming) if box.when == "all" else incoming[0]
+            received = Transcript(inputs=incoming) if box.when == "all" or arguments else incoming[0]
             try:
                 if box.kind == "paste":
                     if received.text is None:
@@ -172,7 +223,7 @@ class Runtime:
                     self.delivery = received.text
                     emitted = (received,)
                 else:
-                    emitted = await self.invoke(program.path.parent / box.path, received, name, stack)
+                    emitted = await self.invoke(program.path.parent / box.path, received, name, stack, arguments)
             except asyncio.CancelledError:
                 self.event(name, "withdrawn")
                 raise
@@ -205,11 +256,14 @@ class Runtime:
             pending = len(box.wires)
             gathered = [[] for _ in box.wires]
             rejected = False
+            named = parameters(box)
             async with asyncio.TaskGroup() as group:
                 while pending:
                     index, item = await inbox[box.name].get()
                     if item is end:
                         pending -= 1
+                    elif named:
+                        gathered[index].append(item)
                     elif box.when in ("first", "race"):
                         if box.when == "race" and not (item.text or "").strip():
                             rejected = True
@@ -225,7 +279,17 @@ class Runtime:
                         group.create_task(apply(box, (item,)))
                 if box.when == "race" and (rejected or any(w.name in failed for w in box.wires)):
                     raise ValueError(f"{box.name} received no usable text.")
-                if box.when == "all" and any(gathered):
+                if named and any(gathered):
+                    # One argument per parameter: what its wire delivered, or None when nothing came.
+                    for parameter, arrivals in zip(named, gathered):
+                        if len(arrivals) > 1:
+                            raise NodeError(
+                                f"{box.name}: {len(arrivals)} values arrived for the parameter {parameter}, and a "
+                                'parameter takes one. Give process one parameter and when="all" to receive every '
+                                "arrival in said.inputs.")
+                    arguments = tuple(arrivals[0] if arrivals else None for arrivals in gathered)
+                    await apply(box, tuple(a for a in arguments if a is not None), arguments)
+                elif box.when == "all" and any(gathered):
                     await apply(box, tuple(item for group_items in gathered for item in group_items))
 
         async def worker(box):
@@ -243,7 +307,7 @@ def run(process):
     """Run a file with text on stdin. A terminal prints results and never injects keys."""
     import json
     import sys
-    value = Value(sys.stdin.read())
+    value = Transcript(sys.stdin.read())
     result = process(value)
     if inspect.isawaitable(result):
         async def finish(awaitable):
