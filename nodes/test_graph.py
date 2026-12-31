@@ -374,6 +374,16 @@ class Library(unittest.TestCase):
             host.reset(token)
             self.assertEqual([item.text for item in run.pastes], ["A", "B"])
 
+    def test_inputs_may_be_added_in_any_order(self):
+        doc = store.create_node("greet")
+        named = [Param("mood", "str", "calm", setting=True), Param("title", "str", "Dr"), Param("maybe", "str | None"), Param("name")]
+        doc.graph = doc.graph.set_params(named)
+        self.assertEqual([item.name for item in doc.graph.params], ["maybe", "name", "title", "mood"])
+        doc.graph = doc.graph.set_results([Result("name", Link(INTO, "name"))])
+        store.save(doc)
+        self.assertTrue(same(store.open_graph(doc.path).graph, doc.graph))
+        self.assertEqual(asyncio.run(mine.find("greet")(None, "Ada")), {"name": "Ada"})
+
     def test_a_call_with_too_many_wires_opens_with_empty_sockets(self):
         self.make("tidy", "strip", "clean")
         doc = store.create(self.root / "presets", "hand_written")

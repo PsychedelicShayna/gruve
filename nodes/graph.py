@@ -369,14 +369,17 @@ class Graph:
         return made.remove(*names), name
 
     def set_params(self, params):
-        """Change what goes in. Wires follow a rename by position when the number stays the same."""
+        """Change what goes in. Wires follow a rename by position when the number stays the same.
+
+        They are put in the order a function needs: what must be given, what has a value to start with, properties.
+        """
         params = tuple(params)
         seen = set()
         for item in params:
             check_name(item.name, seen | set(self.names))
             types.parse(item.type)
             seen.add(item.name)
-        made = replace(self, params=params)
+        made = replace(self, params=tuple(sorted(params, key=lambda p: 2 if p.setting else p.default is not MISSING)))
         if len(params) == len(self.params):
             moves = {Link(INTO, a.name): Link(INTO, b.name) for a, b in zip(self.params, params) if a.name != b.name}
         else:

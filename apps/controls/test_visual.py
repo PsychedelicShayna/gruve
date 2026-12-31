@@ -348,6 +348,21 @@ class Window(unittest.TestCase):
         self.assertNotIn("value", e.graph.names[words].values)
 
     @COCONUT
+    def test_an_input_that_may_be_missing_can_stand_first(self):
+        e = self.editor
+        e.new_node()
+        e.ask.field.setText("greet")
+        e.ask.submit()
+        e.canvas.choose(INTO)
+        QTest.mouseClick(e.properties.fields["maybe 0"], Qt.LeftButton)
+        self.settle()
+        QTest.mouseClick(e.properties.fields["add"], Qt.LeftButton)
+        self.settle()
+        e.connected(Link(INTO, "value"), BACK, "result")
+        self.assertTrue(e.save(), e.board.message.text())
+        self.assertIn("def greet(text: str | None, value: str)", e.doc.text)
+
+    @COCONUT
     def test_text_that_was_typed_into_a_file_is_never_lost(self):
         e, sheet = self.editor, self.editor.board.sheet
         for name in ("one", "two"):

@@ -596,7 +596,7 @@ class Properties(QFrame):
         may = Tick("May be missing")
         may.setChecked(empty)
         may.setToolTip("Then it can stay unconnected, and what needs it does not run.")
-        may.toggled.connect(lambda on: put(type=types.maybe(bare) if on else bare, default=None if on else MISSING))
+        may.toggled.connect(lambda on: put(type=types.maybe(bare) if on else bare, default=None if on and item.setting else MISSING))
         self.fields[f"maybe {index}"] = may
         as_property = Tick("A property")
         as_property.setChecked(item.setting)
