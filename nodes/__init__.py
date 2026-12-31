@@ -11,6 +11,7 @@
 from typing import Any
 
 from . import prelude as _prelude
+from . import ready as _ready  # noqa: F401  Its nodes join the others when it is read.
 from .build import NODES as _nodes
 from .build import node, outputs, primitive
 from .prelude import Endpoint
