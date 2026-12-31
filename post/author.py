@@ -181,6 +181,32 @@ def _place(context, path):
     return path
 
 
+def save(home, docs):
+    """Write drafts to the library in one step. A new post-processor gets its folder and an executable graph.
+
+    Studio and callers without a review screen share this. It selects nothing for dictation.
+    Returns the folders that became post-processors.
+    """
+    # save_many creates a folder when it meets the new graph, so that file has to come first.
+    docs = sorted((d for d in docs if d.dirty or d.pending), key=lambda d: not is_graph(d.path))
+    if not docs:
+        return ()
+    drafts = {d.path: d.source for d in docs}
+    created = tuple(d.path.parent for d in docs if d.pending and is_graph(d.path))
+    for entry in drafts:
+        if is_graph(entry):
+            try:
+                validate_edits(home.presets, entry, drafts)
+            except FileNotFoundError as error:
+                missing = Path(error.filename)
+                what = "a file that is missing" if missing == entry.parent else f"{missing.name}, which is missing"
+                raise ValueError(f"{entry.parent.name} uses {what}.") from None
+    stamps = library.save_many(home, {d.path: (d.source, d.stamp) for d in docs})
+    for doc in docs:
+        doc.stamp, doc.original = stamps[doc.path], doc.source
+    return created
+
+
 @dataclass(frozen=True)
 class Proposal:
     context: Context
