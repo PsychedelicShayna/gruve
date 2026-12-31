@@ -90,6 +90,10 @@ QScrollBar:vertical { border:0; background:transparent; width:8px; margin:1px; }
 QScrollBar::handle:vertical { background:#455367; min-height:35px; border-radius:3px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:none; }
+QScrollBar:horizontal { border:0; background:transparent; height:8px; margin:1px; }
+QScrollBar::handle:horizontal { background:#455367; min-width:35px; border-radius:3px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background:none; }
 """
 
 

@@ -2,7 +2,7 @@
 import re
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QDialog, QFrame, QLabel, QMenu, QTabBar, QTextBrowser
 
 from ..editor import CodeEditor
@@ -196,6 +196,15 @@ class Source(QFrame):
                 face = QTextCharFormat()
                 face.setFontFamilies([FACE])
                 everything.mergeCharFormat(face)
+                block = self.reader.document().begin()
+                while block.isValid():  # Markdown arrives without air around its headings.
+                    shape = block.blockFormat()
+                    level = shape.headingLevel()
+                    if not (shape.nonBreakableLines() or shape.hasProperty(QTextFormat.BlockCodeFence)):
+                        shape.setTopMargin(18 if level > 1 else 0 if level else shape.topMargin())
+                        shape.setBottomMargin(8 if level or not block.textList() else shape.bottomMargin())
+                        QTextCursor(block).setBlockFormat(shape)
+                    block = block.next()
             self.code.open(document.source, lang, document.path.name, read_only=document.readonly, wrap=True)
             if document.dirty:
                 self.code.mark_saved(document.original)

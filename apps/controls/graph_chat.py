@@ -9,8 +9,8 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import (
-    QBoxLayout, QCheckBox, QFrame, QHeaderView, QLayout, QPlainTextEdit, QScrollArea, QTreeWidget,
-    QTreeWidgetItem, QWidget,
+    QBoxLayout, QCheckBox, QFrame, QHeaderView, QLayout, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from ...post import author, models
@@ -128,6 +128,35 @@ class Highlight(QSyntaxHighlighter):
         self.setFormat(0, len(text.encode("utf-16-le"))//2, style)
 
 
+class Starter(QPushButton):
+    """An example request to click. Its words wrap, so a narrow chat shows all of them."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("starter")
+        self.setCursor(Qt.PointingHandCursor)
+        self.words = label("", 13, "#d5deeb", wrap=True)
+        self.words.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.words.setStyleSheet("background:transparent")
+        box(self, margin=(11, 7, 11, 7)).addWidget(self.words)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+    def text(self):
+        return self.words.text()
+
+    def setText(self, text):
+        self.words.setText(text)
+        self.setAccessibleName(text)
+        self.fit()
+
+    def fit(self):
+        self.setFixedHeight(self.words.heightForWidth(max(40, self.width() - 24)) + 16)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
 class Review(QWidget):
     """Read a request before it leaves, or a reply's changes file by file before any is used.
 
@@ -176,7 +205,7 @@ class Review(QWidget):
         self.explain.setContentsMargins(13, 11, 13, 11)
         whole.addWidget(self.explain)
         whole.addWidget(rule())
-        columns = box(gap=0)
+        self.columns = columns = box(gap=0)
         whole.addLayout(columns, 1)
         aside = box(vertical=True, gap=6, margin=(8, 9, 8, 8))
         self.count = label("", 12, MUTED, 600)
@@ -201,7 +230,7 @@ class Review(QWidget):
         self.files.currentItemChanged.connect(self.show_file)
         aside.addWidget(self.files, 1)
         columns.addLayout(aside)
-        split = QFrame()
+        self.split = split = QFrame()
         split.setFixedWidth(1)
         split.setStyleSheet("background:#303e51")
         columns.addWidget(split)
@@ -232,6 +261,24 @@ class Review(QWidget):
         outer.addWidget(self.warning)
         for widget in (self.files, self.source):
             widget.installEventFilter(self)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Beside a half-width chat in a small window the diff needs the full width, so the list goes above it.
+        stacked = self.width() < 560
+        if stacked == (self.columns.direction() == QBoxLayout.TopToBottom):
+            return
+        self.columns.setDirection(QBoxLayout.TopToBottom if stacked else QBoxLayout.LeftToRight)
+        self.files.setMinimumSize(0, 0)
+        self.files.setMaximumSize(16777215, 16777215)
+        self.split.setMinimumSize(0, 0)
+        self.split.setMaximumSize(16777215, 16777215)
+        if stacked:
+            self.files.setFixedHeight(152)
+            self.split.setFixedHeight(1)
+        else:
+            self.files.setFixedWidth(232)
+            self.split.setFixedWidth(1)
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -472,8 +519,7 @@ class Chat(QWidget):
         intro.addSpacing(2)
         self.starters = []
         for _ in range(3):
-            button = Button("", None, "starter")
-            button.setFont(font(13))
+            button = Starter()
             button.clicked.connect(lambda _=False, button=button: self.start(button))
             self.starters.append(button)
             intro.addWidget(button)

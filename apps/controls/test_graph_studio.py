@@ -390,7 +390,8 @@ class Workspace(unittest.TestCase):
         p.open_path(code)
         self.settle()
         self.type("def process(value):\n    return value.map(str.upper)\n")
-        self.assertIn("1 unsaved", p.tag.text())
+        self.assertIn("1 unsaved" if p.top.width() >= 820 else " 1", p.tag.text())
+        self.assertIn("1 unsaved", p.tag.toolTip())
         self.assertEqual(p.save_button.text(), "Save")
         self.assertTrue(p.save_button.isEnabled())
         self.assertFalse(p.use_button.isEnabled())
@@ -403,7 +404,7 @@ class Workspace(unittest.TestCase):
         p.diagram_action("pick", "deliver")
         p.inputs.out.click()
         self.settle()
-        self.assertIn("2 unsaved", p.tag.text())
+        self.assertIn("2 unsaved", p.tag.toolTip())
         self.assertEqual(code.read_text(), studio.STARTER)
         p.save_button.click()
         self.settle()
@@ -1183,6 +1184,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         # Mint is for the step that commits. Starting something new is a plain button.
         self.assertEqual(column.create.objectName(), "")
         self.assertEqual({p.bench.go.objectName(), p.chat.go.objectName()}, {"primary"})
+        self.assertIn(p.use_button.objectName(), ("", "inuse"))
         column.create.click()
         self.settle()
         self.assertFalse(column.create.isEnabled() or column.node.isEnabled())
@@ -1250,7 +1252,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
 class SmallWindow(Workspace):
     """The same behaviour in the smallest window that Studio is asked to fit."""
     size = QRect(0, 0, 972, 791)
-    insert = "Insert"
+    use, insert = "Use", "Insert"
 
     def test_the_small_window_shortens_labels_instead_of_clipping_them(self):
         p = self.page
@@ -1262,9 +1264,14 @@ class SmallWindow(Workspace):
         p.refresh_from_disk()
         p.open_path(other.parent)
         self.settle(20)
-        # Beside the files the button still says what it does. The long name gives way first.
-        self.assertEqual(p.use_button.text(), "Use for dictation")
+        # The buttons give up their words before the name loses letters. This name is too long even then.
+        self.assertEqual(p.use_button.text(), "Use")
         self.assertLess(p.heading.width(), p.heading.sizeHint().width())
+        p.open_path(self.graph)
+        self.settle(20)
+        self.assertEqual(p.heading.width(), p.heading.sizeHint().width())
+        p.open_path(other.parent)
+        self.settle(20)
         self.check_fit()
         p.sidebar.tab("chat")
         self.settle(20)

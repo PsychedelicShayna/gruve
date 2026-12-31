@@ -706,15 +706,16 @@ class Studio(Actions, Owner):
         active = self.doc is not None and bool(self.use_name()) and self.use_name() == self.active
         if active:
             return GLYPHS["dot"] + "  In use"
-        return "Use for dictation" if self.top.width() >= 620 else "Use"
+        return "Use for dictation" if self.top.width() >= 700 else "Use"
 
     def fit_header(self):
         """A short header gives up words in a fixed order: the unsaved count, the view names' room,
         the words of the last button, and only then letters of the name."""
         wide = self.top.width()
-        self.view.setFixedWidth(204 if wide >= 620 else 168 if wide >= 520 else 144)
-        self.save_button.setFixedWidth(84 if wide >= 620 else 62 if wide >= 520 else 54)
-        self.use_button.setFixedWidth(USE if wide >= 620 else 96 if wide >= 520 else 86)
+        self.view.setFixedWidth(204 if wide >= 700 else 168)
+        self.save_button.setFixedWidth(84 if wide >= 700 else 62)
+        self.use_button.setFixedWidth(USE if wide >= 700 else 96)
+        self.icon.setVisible(wide >= 520)
         self.use_button.setText(self.use_title())
         self.show_tag()
         self.remark.setVisible(bool(self.remark.text()) and wide >= (560 if "Luna" in self.remark.text() else 700))
@@ -732,7 +733,7 @@ class Studio(Actions, Owner):
 
     def show_tag(self):
         d, count = self.doc, len(self.unsaved)
-        wide = self.top.width() >= 620
+        wide = self.top.width() >= 820
         text = "Read-only" if d and d.readonly else "" if not count else \
             f"{GLYPHS['dot']}  {count} unsaved" if wide else f"{GLYPHS['dot']} {count}"
         self.tag.setText(text)
@@ -792,9 +793,9 @@ class Studio(Actions, Owner):
         self.save_button.setEnabled(bool(count) and not self.busy)
         self.save_button.setVisible(not d.readonly)
         self.save_button.setToolTip("Save every changed file of this post-processor   Ctrl+S")
-        # One primary action at a time: Save while there are edits, Use once they are written.
+        # Mint is for Save, Run test, Send and Use as draft. Choosing what dictation runs is a plain button.
         self.use_button.setVisible(bool(name))
-        self.use_button.setObjectName("inuse" if active else "" if count else "primary")
+        self.use_button.setObjectName("inuse" if active else "")
         self.use_button.style().unpolish(self.use_button)
         self.use_button.style().polish(self.use_button)
         self.use_button.setEnabled(not active and not count and not self.busy)
@@ -802,6 +803,10 @@ class Studio(Actions, Owner):
                                    "Save first. Dictation uses the saved files." if count else
                                    f"Use {name} for your next dictation")
         self.view.setVisible(d.graph)
+        for widget in (self.view, self.save_button, self.use_button):
+            policy = widget.sizePolicy()  # A page that is only read has no use for the three empty slots.
+            policy.setRetainSizeWhenHidden(not d.readonly)
+            widget.setSizePolicy(policy)
         self.view.show_choice(self.mode if d.graph else "code")
         python = d.python and (d.graph or self.callable) and (not d.readonly or
                                                               d.path.is_relative_to(studio.EXAMPLES))
