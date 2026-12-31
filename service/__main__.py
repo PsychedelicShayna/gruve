@@ -27,6 +27,9 @@ def main():
     enter.add_argument('provider')
     migrate = sub.add_parser('migrate', help='Show the move into GRUVE folders. Add --apply when idle.')
     migrate.add_argument('--apply', action='store_true')
+    graphs = sub.add_parser('migrate-graphs', help='Show how graphs saved under their earlier file names become '
+                                                   '<folder>/main.graph.py. Add --apply to convert them.')
+    graphs.add_argument('--apply', action='store_true')
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
     post = sub.add_parser('post', help='Run a Python post-processor on stdin without pasting')
     post.add_argument('file', type=Path)
@@ -99,6 +102,20 @@ def main():
             for line in migrate(apply=args.apply, runtime=args.runtime):
                 print(line)
             return 0
+        if args.command == 'migrate-graphs':
+            from ..post import migrate as graphs
+            home = Home((args.config or config_path()).parent)
+            moves = graphs.plan(home)
+            for move in moves:
+                print(move.describe(home.presets))
+            if not moves:
+                print('No graphs use the earlier names.')
+            elif args.apply:
+                graphs.apply(home, moves)
+                print('Converted.')
+            else:
+                print('Nothing was changed. Add --apply to convert.')
+            return int(any(move.conflict for move in moves))
         # An ambiguous profile must never disable the stop key. Socket
         # commands, including shutdown, need no persistent folders.
         args.runtime = args.runtime or runtime_folder(DICTATION)
