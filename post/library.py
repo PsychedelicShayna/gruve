@@ -285,36 +285,49 @@ def move_many(home, changes):
             selected = selected.parent
         elif selected.parent != root:
             raise ValueError("Select another post-processor before moving the active scripts into a folder.")
-        staged = []
-        for entry, text in _updates(root, moves):
-            temp = _stage(stack, entry.path, text, entry.stamp[2], directory=root)
-            staged.append((entry, temp))
-        replaced = []
-        moved = []
-        try:
-            for path, stamp in stamps.items():
-                if source_files.identity(path.lstat()) != stamp:
-                    raise ValueError(f"{path.name} changed. Refresh Files and try again.")
-            for entry, temp in staged:
-                if identity(entry.path) != entry.stamp:
-                    raise ValueError(f"{entry.path.name} changed. Refresh Files and try again.")
-                library.rename(temp, entry.path, exchange=True)
-                replaced.append((entry.path, temp))
-            for old, new in moves.items():
-                library.rename(old, new)
-                moved.append((new, old))
-            for parent in {p.parent for p in (*moves.keys(), *moves.values()) if p.parent != root}:
-                if (parent / ENTRY).is_file():
-                    from ..shape.filters.stages import post_entry
-                    post_entry(parent)
-                    if chain.has_manifest(parent):
-                        raise ValueError(f"Keep {ENTRY} separate from a step list.")
-            if selected != active:
-                files.point(home.active_preset, selected)
-        except BaseException:
-            for new, old in reversed(moved):
-                library.rename(new, old)
-            for file, temp in reversed(replaced):
-                library.rename(temp, file, exchange=True)
-            raise
-        return len(replaced)
+        return relocate(home, stack, moves, stamps, active, selected)
+
+
+def relocate(home, stack, moves, stamps, active, selected, *, folders=()):
+    """Carry out checked moves under the caller's locks, or leave everything as it was.
+
+    Links are rewritten first, then `folders` are created, then the renames happen.
+    """
+    root = home.presets
+    staged = []
+    for entry, text in _updates(root, moves):
+        temp = _stage(stack, entry.path, text, entry.stamp[2], directory=root)
+        staged.append((entry, temp))
+    replaced, made, moved = [], [], []
+    try:
+        for path, stamp in stamps.items():
+            if source_files.identity(path.lstat()) != stamp:
+                raise ValueError(f"{path.name} changed. Refresh Files and try again.")
+        for entry, temp in staged:
+            if identity(entry.path) != entry.stamp:
+                raise ValueError(f"{entry.path.name} changed. Refresh Files and try again.")
+            library.rename(temp, entry.path, exchange=True)
+            replaced.append((entry.path, temp))
+        for folder in folders:
+            folder.mkdir(mode=0o700)
+            made.append(folder)
+        for old, new in moves.items():
+            library.rename(old, new)
+            moved.append((new, old))
+        for parent in {p.parent for p in (*moves.keys(), *moves.values()) if p.parent != root}:
+            if os.access(parent / ENTRY, os.X_OK):
+                from ..shape.filters.stages import post_entry
+                post_entry(parent)
+                if chain.has_manifest(parent):
+                    raise ValueError(f"Keep {ENTRY} separate from a step list.")
+        if selected != active:
+            files.point(home.active_preset, selected)
+    except BaseException:
+        for new, old in reversed(moved):
+            library.rename(new, old)
+        for folder in reversed(made):
+            folder.rmdir()
+        for file, temp in reversed(replaced):
+            library.rename(temp, file, exchange=True)
+        raise
+    return len(replaced)
