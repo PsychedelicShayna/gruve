@@ -157,7 +157,8 @@ def save(graph: Graph, specs) -> Path:
     from .build import REGISTRY
     from .compiler import compiled
     check_name(graph.name, taken=REGISTRY)
-    inside = uses(type("Used", (), {"specs": specs}))
+    used = {box.type: specs[box.type] for box in graph.boxes if box.type in specs}  # `specs` may hold the whole library.
+    inside = uses(type("Used", (), {"specs": used}))
     if graph.name in inside:
         raise NodeProblem(f"{graph.name} contains itself. Take it out of its own graph.")
     path = folder() / f"{graph.name}.coco"
