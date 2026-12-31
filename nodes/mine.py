@@ -141,6 +141,12 @@ def everything() -> tuple[list[Spec], list[Broken]]:
     return good, bad
 
 
+def known(name) -> Node:
+    """A node by its name, built in or your own."""
+    from .build import NODES
+    return NODES.get(name) or find(name)
+
+
 def users(name) -> list[str]:
     """Your nodes that have this one inside."""
     found = []
@@ -166,7 +172,7 @@ def save(graph: Graph, specs) -> Path:
     from .build import REGISTRY
     from .compiler import compiled
     check_name(graph.name, taken=REGISTRY)
-    used = {box.type: specs[box.type] for box in graph.boxes if box.type in specs}  # `specs` may hold the whole library.
+    used = {kind: specs[kind] for kind in graph.kinds(specs) if kind in specs}  # `specs` may hold the whole library.
     inside = uses(type("Used", (), {"specs": used}))
     if graph.name in inside:
         raise NodeProblem(f"{graph.name} contains itself. Take it out of its own graph.")

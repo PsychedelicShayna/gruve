@@ -60,9 +60,9 @@ class Writer:
             self.uses.setdefault(link.box, []).append((link, target, key))
         self.names = {*(item.name for item in graph.params), *(box.name for box in graph.boxes)}
 
-    def kind(self, box):
-        """The node as it is called. An input named `text` would otherwise hide the node with that name."""
-        return f"nodes.{box.type}" if box.type in self.names else box.type
+    def kind(self, name):
+        """A node as it is called. An input named `text` would otherwise hide the node with that name."""
+        return f"nodes.{name}" if name in self.names else name
 
     def link(self, link):
         if link is None:
@@ -79,7 +79,8 @@ class Writer:
                 link = box.dynamic[item.name]
                 parts.append(f"{item.name}={self.link(link) if link else 'INPUT'}")
             elif item.name in box.values:
-                parts.append(f"{item.name}={value_code(box.values[item.name], item.kind)}")
+                value = box.values[item.name]
+                parts.append(f"{item.name}={self.kind(value) if item.kind == 'node' and value in self.specs else value_code(value, item.kind)}")
         if box.keep:
             parts.append(f'keep={value_code(box.keep[0] if len(box.keep) == 1 else box.keep)}')
         return ", ".join(parts)
@@ -105,8 +106,8 @@ class Writer:
         """The parts of the pipe that ends in this box."""
         spec, wires, settings = self.specs[box.type], self.given(box), self.settings(box)
         if not wires:
-            return [f"{self.kind(box)}({settings})"]
-        call = f"{self.kind(box)}$({settings})" if settings else self.kind(box)
+            return [f"{self.kind(box.type)}({settings})"]
+        call = f"{self.kind(box.type)}$({settings})" if settings else self.kind(box.type)
         if len(wires) == 1:
             link = wires[0]
             source = self.graph.names.get(link.box) if link else None
@@ -183,7 +184,7 @@ class Writer:
             lines.append("    return outputs(" + ", ".join(f"{r.name}={self.link(r.link)}" for r in self.graph.results) + ")")
         if len(lines) == bool(doc):
             lines.append("    pass")
-        mine = sorted({box.type for box in self.graph.boxes if self.specs[box.type].path is not None})
+        mine = sorted(kind for kind in self.graph.kinds(self.specs) if kind in self.specs and self.specs[kind].path is not None)
         imports = HEAD + "\n" + (MINE + ", ".join(mine) + "\n" if mine else "")
         return f"{imports}\n\n@node\n{self.head()}\n" + "\n".join(lines) + "\n"
 

@@ -377,6 +377,9 @@ class Actions:
         self.refresh()
         self.open_path(path)
         self.session.saved.emit()
+        if self.drawing_open():  # An empty canvas needs the list of nodes beside it.
+            self.sidebar.tab("nodes")
+            self.visual.canvas.setFocus()
         self.shell.notify(f"Created presets/{name}/. Nothing uses it for dictation yet.", delay=5000)
 
     def clone(self, origin):

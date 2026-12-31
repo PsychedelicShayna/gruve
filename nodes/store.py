@@ -95,7 +95,7 @@ def python(doc) -> str:
 
 def save(doc) -> Path:
     """Write the graph, what it compiles to, and the layout. The old files stay when anything is wrong."""
-    with loosely(any(doc.specs[box.type].lost for box in doc.graph.boxes if box.type in doc.specs)):
+    with loosely(any(doc.specs[kind].lost for kind in doc.graph.kinds(doc.specs) if kind in doc.specs)):
         return _save(doc)
 
 

@@ -366,6 +366,32 @@ class Library(unittest.TestCase):
         self.assertTrue(same(store.open_graph(doc.path).graph, doc.graph))
         self.assertIn("you", asyncio.run(mine.find("greet")("x", " you "))["greeting"])
 
+    def test_a_node_runs_for_every_item_of_a_list(self):
+        self.make("tidy", "strip", "clean")
+        doc = store.create_node("lines")
+        graph, parts = doc.graph.add(doc.specs["split"])
+        graph, each = graph.add(doc.specs["for_each"], values={"node": "tidy"})
+        graph, joined = graph.add(doc.specs["join_items"], values={"separator": "+"})
+        graph = graph.connect(Link(INTO, "text"), parts, "text", doc.specs)
+        graph = graph.connect(Link(parts, graph.outputs(parts, doc.specs)[0].key), each, "items", doc.specs)
+        graph = graph.connect(Link(each, "items"), joined, "items", doc.specs)
+        doc.graph = graph.set_results([Result("all", Link(joined, "text"))])
+        store.save(doc)
+        self.assertIn("for_each$(node=tidy)", doc.text)  # The node itself, as a function is given to a function.
+        self.assertIn("from gruve.nodes.mine import tidy", doc.text)
+        self.assertTrue(same(store.open_graph(doc.path).graph, doc.graph))
+        self.assertEqual(asyncio.run(mine.find("lines")(" a \n\n b\n\nc ")), {"all": "a+b+c"})
+        self.assertEqual(mine.users("tidy"), ["lines"])
+        graph = doc.graph.set(each, "node", "nobody")
+        self.assertIn("no node named nobody", resolve(graph, doc.specs).problems[each, "node"])
+
+    def test_a_node_cannot_run_itself_for_every_item(self):
+        doc = self.make("tidy", "strip", "clean")
+        doc.specs = store.catalogue()
+        doc.graph, each = doc.graph.add(doc.specs["for_each"], values={"node": "tidy"})
+        with self.assertRaisesRegex(NodeProblem, "contains itself"):
+            store.save(doc)
+
     def test_a_new_post_processor_starts_empty_and_keeps_its_layout(self):
         doc = store.create(self.root / "presets", "journal")
         self.assertTrue(store.is_visual(doc.path.parent))

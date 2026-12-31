@@ -22,6 +22,7 @@ from ...post import catalog
 from . import graph_menus
 from .model_list import Lister
 from .theme import GLYPHS, INK, MUTED, RED, Button, Choice, Elided, Segmented, box, caption, font, label, line, rule
+from .theme import STYLE as THEME
 from .visual_canvas import tint, words
 
 TYPES = ["str", "list[dict[str, str]]", "dict[str, str]", "dict[str, Any]", "list[str]", "list[Any]", "int", "float", "bool", "Endpoint", "Any"]
@@ -70,6 +71,10 @@ class Long(QPlainTextEdit):
         self.setFixedHeight(min(self.most, max(62, rows * QFontMetrics(self.font()).lineSpacing() + 22)))
 
 
+LIST = ("QAbstractItemView { background:#1d2633; color:#eaf1ff; border:1px solid #414f61; outline:0; }"
+        "QAbstractItemView::item { padding:6px 10px; } QAbstractItemView::item:selected { background:#315052; color:#cbfff0; }")
+
+
 class Free(QComboBox):
     """A list to choose from, where anything else can be typed as well."""
 
@@ -83,6 +88,12 @@ class Free(QComboBox):
         self.lineEdit().setFont(font(13))
         self.lineEdit().setStyleSheet("background:transparent; border:0; padding:0;")
         self.fill(rows, hints)
+        self.lineEdit().textEdited.connect(lambda _: QTimer.singleShot(0, self, self.settle))
+
+    def settle(self):
+        """A list with only what was typed says nothing, and it lies over the field."""
+        if self.completer().completionCount() == 1 and self.completer().currentCompletion() == self.currentText():
+            self.completer().popup().hide()
 
     def fill(self, rows, hints=None):
         """New rows, which can arrive while somebody types. The text, the cursor and what is marked stay."""
@@ -99,6 +110,8 @@ class Free(QComboBox):
                 self.setItemData(self.count() - 1, hints[row], Qt.ToolTipRole)
         self.completer().setFilterMode(Qt.MatchContains)
         self.completer().setCompletionMode(QCompleter.PopupCompletion)
+        self.completer().popup().setFont(font(13))
+        self.completer().popup().setStyleSheet(THEME + LIST)  # A window of its own, which the style of the page does not reach.
         self.setEditText(text)
         line_.setSelection(start, marked) if marked else line_.setCursorPosition(cursor)
         self.blockSignals(False)
@@ -163,8 +176,13 @@ class Properties(QFrame):
         node = graph.names[name]
         kind = tuple(str(node.values.get(f.name, f.default)) for f in getattr(editor.specs.get(node.type), "fields", ()) if f.name == "provider")
         return name, str(editor.doc.path), node.type, tuple(node.dynamic), node.keep, node.wires, tuple(node.dynamic.values()), kind, \
-            tuple(presets.names(node.type)), tuple(sorted((k, v) for k, v in editor.typing.problems.items() if k[0] == name)), \
-            tuple(editor.typing.carries.get(Link(name, out.key)) for out in graph.outputs(name, editor.specs)) if kind is not None else ()
+            tuple(presets.names(node.type)), tuple(out.key for out in graph.outputs(name, editor.specs)) if node.type in editor.specs else (), \
+            tuple(sorted((k, v) for k, v in editor.typing.problems.items() if k[0] == name and k[1] not in set(self.set_here(node))))
+
+    def set_here(self, node):
+        """The properties with a value of their own. What is wrong with those changes while somebody types, so it is shown
+        in place. Building the sidebar again would take the field away from under the hand, and letters with it."""
+        return [item.name for item in getattr(self.editor.specs.get(node.type), "fields", ()) if item.name not in node.dynamic]
 
     def build(self, chosen):
         page = QWidget()
@@ -258,9 +276,16 @@ class Properties(QFrame):
         outs = graph.outputs(name, specs)
         self.section("Outputs")
         for out in outs:
-            kind = editor.typing.carries.get(Link(name, out.key), out.type)
-            self.body.addLayout(line(label(GLYPHS["dot"], 8, tint(kind)), label(("↳ " if out.kept else "") + out.key, 12), (Elided(kind, 11, tint(kind),
-                                     mode=Qt.ElideRight), 1), gap=8))
+            dot, said = label(GLYPHS["dot"], 8), Elided("", 11, mode=Qt.ElideRight)
+            self.body.addLayout(line(dot, label(("↳ " if out.kept else "") + out.key, 12), (said, 1), gap=8))
+
+            def update(out=out, dot=dot, said=said):
+                kind = editor.typing.carries.get(Link(name, out.key), out.type)
+                said.setText(kind)
+                said.paint(tint(kind))
+                dot.setStyleSheet(f"background:transparent; color:{tint(kind)}")
+            update()
+            self.updaters.append(update)
         if not outs:
             self.body.addWidget(label("Nothing leaves this node. The graph ends here.", 12, MUTED, wrap=True))
 
@@ -331,9 +356,14 @@ class Properties(QFrame):
             widget = self.field(name, spec, item)
             self.fields[item.name] = widget
             widget.setAccessibleName(humane(item.name))
-        problem = editor.typing.problems.get((name, item.name), "") if not dynamic else ""
-        if problem:
-            self.body.addWidget(label(problem, 11, RED, wrap=True))
+            wrong = label("", 11, RED, wrap=True)
+            self.body.addWidget(wrong)
+
+            def update():
+                wrong.setText(editor.typing.problems.get((name, item.name), ""))
+                wrong.setVisible(bool(wrong.text()))
+            update()
+            self.updaters.append(update)
         if item.help:
             self.body.addWidget(label(item.help, 11, MUTED, wrap=True))
 
@@ -416,6 +446,24 @@ class Properties(QFrame):
                     widget.setStyleSheet(f"QComboBox {{border:1px solid {RED}}}")
             widget.currentTextChanged.connect(kind)
             follow = lambda: widget.setEditText("" if read() is MISSING else str(read()))
+        elif item.kind == "node":
+            own = sorted((s for s in self.editor.specs.values() if s.path is not None and not s.lost), key=lambda s: s.id)
+            rest = sorted((s for s in self.editor.specs.values() if s.path is None and s.inputs and not s.early), key=lambda s: s.id)
+            widget = Free(item.name, [s.id for s in (*own, *rest)], {s.id: s.doc for s in (*own, *rest)})
+            widget.lineEdit().setPlaceholderText("Choose a node")
+
+            def name_node(said):
+                write(said.strip())
+                given, field = self.editor.specs.get(said.strip()), spec.field("type")
+                if given and field:  # Say what comes out as well. It can still be changed.
+                    kinds = {"Any" if out.type.startswith("=") else types.show(types.fill(out.type, {})) for out in given.outputs}
+                    kind = kinds.pop() if len(kinds) == 1 else "Any"
+                    if len(given.outputs) > 1:
+                        kind = f"dict[str, {kind}]"
+                    self.alter(lambda g: g.set(name, "type", f"list[{kind}]" if str(field.default).startswith("list[") else kind),
+                               key=(name, item.name))
+            widget.currentTextChanged.connect(name_node)
+            follow = lambda: widget.setEditText("" if read() in (None, MISSING) else str(read()))
         elif item.kind == "model":
             widget = Free(item.name)
             widget.lineEdit().setPlaceholderText("Choose or type a model")
@@ -454,6 +502,16 @@ class Properties(QFrame):
                 self.body.addWidget(write_)
         else:
             self.body.addWidget(widget)
+        if item.kind == "node":
+            inside = Button("Go inside", lambda: self.editor.open_kind(self.editor.specs[read()]), name="Go inside the chosen node")
+            inside.setFont(font(12, 500))
+            self.body.addWidget(inside)
+
+            def offer():
+                given = self.editor.specs.get(str(read()))
+                inside.setVisible(given is not None and given.flow is not None)
+            offer()
+            self.updaters.append(offer)
         return widget
 
     @staticmethod

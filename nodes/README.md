@@ -1,0 +1,65 @@
+# Nodes
+
+Build a post-processor by dragging nodes and connecting them. Open **Studio → Post-processors**, choose **Post-processor**, give it a name, and leave **Nodes and wires** chosen.
+
+## In the window
+
+| To do this | Do that |
+|---|---|
+| Add a node | Drag it from the list, or press `Space` or double-click an empty place and type its name |
+| Connect two nodes | Drag from one socket to the other. Or click the first, move, and click the second |
+| See what fits | Pick up a wire. Sockets that take it light up. Drop it on an empty place to get a list of nodes that take it |
+| Take a wire out | Drag it off its input, or right-click it |
+| Set a property | Select the node. Its properties are on the right |
+| Feed a property from another node | Switch it from **Value** to **Input**. It gets a square socket |
+| Keep an input for later nodes | Tick it under **Pass through**. It also comes out of the node |
+| Keep a set of values | **Presets**, in the properties. They belong to the kind of node, and are not part of the graph |
+| See what a node does | Point at it, or click it |
+| Go inside a node | Double-click it. A built-in node shows its definition |
+| Try it | Type something at the bottom and press `Ctrl+Enter`. Files are written and models are called, but nothing is pasted |
+
+A wire carries one type, such as `str` or `list[dict[str, str]]`. When two do not fit, the message says what is carried and what is taken.
+
+## Nodes of your own
+
+**New node of your own…** starts one. Whatever you connect to **Return** comes out of the node, and there can be several outputs. Go back with the name at the top, and it is in the list under **My nodes**. It can go inside another node of yours, to any depth, but not inside itself. To make one from nodes that are there already, select them with `Shift` and drag, then right-click and choose **Make one node of these…**.
+
+**For Each**, **Keep If** and **Fold** run a node for every item in a list. Choose which one in their properties.
+
+## Empty wires
+
+`str | None` means that there may be nothing. A node that needs a value does not run when nothing arrives, and neither does what comes after it. **Or Else** and **First Present** give a value for that case. **When** and **Route** make a wire empty on purpose, which is how a graph takes one way or another.
+
+## The files
+
+A graph is a folder in `presets`:
+
+- `main.graph.coco` is the graph as [Coconut](https://coconut-lang.org), one function made of nodes
+- `main.graph.py` is what it compiles to, and what runs
+- `.main.graph.layout.json` is where the boxes are
+
+```coconut
+from gruve.nodes import *
+
+@node
+def process(transcript: str) -> None:
+    transcript |> split |> for_each$(node=strip) |> join_items |> paste
+```
+
+You can edit the Coconut by hand. Studio compiles it again when it opens it, and shows it as long as it only has nodes and wires in it. Nodes of your own are in `nodes`, beside `presets`, in the same form. A Python file there with one function of the same name is a node as well.
+
+Saving needs Coconut on your computer: `pipx install coconut`. Running a graph does not.
+
+`PYTHONPATH=core/python python3 -m gruve.nodes` lists every built-in node.
+
+## Adding a built-in node
+
+Write a function in [`prelude.py`](prelude.py). Its first line is the whole description:
+
+```python
+@primitive("Text", "Shorten", noun="shortened", out="text")
+def shorten(text: str, *, limit: int = 200, ending: str = "…") -> str:
+    """The text cut off when it is too long, with an ending that shows it."""
+```
+
+Before the `*` are inputs, after it are properties, and what it returns is the output. The editor needs nothing else, and no node is a special case. Paste is one of these functions.

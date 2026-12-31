@@ -185,6 +185,12 @@ class Graph:
             name, index = f"{base}_{index}", index + 1
         return name
 
+    def kinds(self, specs) -> set[str]:
+        """Every kind of node this graph needs: its boxes, and the nodes that a property names."""
+        named = {box.values[item.name] for box in self.boxes if box.type in specs for item in specs[box.type].fields
+                 if item.kind == "node" and isinstance(box.values.get(item.name), str)}
+        return {box.type for box in self.boxes} | named
+
     def add(self, spec: Spec, *, values=None, name=None):
         """Put a node on the canvas. Returns the graph and the name of the new box."""
         name = self.free(name or spec.noun)
@@ -452,6 +458,12 @@ def resolve(graph: Graph, specs) -> Typing:
         for item in spec.fields:
             if item.name not in box.dynamic and box.values.get(item.name, item.default) is MISSING:
                 problems[box.name, item.name] = f"Set {humane(item.name).lower()} in the properties."
+            elif item.kind == "node" and item.name not in box.dynamic:
+                name = box.values.get(item.name, item.default)
+                named = specs.get(name)
+                if named is None or named.lost:
+                    problems[box.name, item.name] = named.lost if named else f"There is no node named {name}." if name else \
+                        "Choose which node to run."
         for out in graph.outputs(box.name, specs):
             if out.kept:
                 link = next((s.link for s in sockets if s.key == out.kept), None)

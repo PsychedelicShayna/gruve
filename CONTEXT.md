@@ -39,7 +39,17 @@ Some engines are in between: Nemotron and Parakeet recognise speech during recor
 
 **Preset**: an ordered set of filters applied to a transcript before delivery.
 
-**Graph post-processor**: a preset that is a folder whose graph is the file `main.graph.py`. It is selected by the folder's name. A graph calls another graph only through that folder's `main.graph.py`.
+**Graph post-processor**: a preset that is a folder whose graph is the file `main.graph.py`. When it was made with nodes and wires, that file is compiled from `main.graph.coco`, which is the one to edit. It is selected by the folder's name. A graph calls another graph only through that folder's `main.graph.py`.
+
+**Node**: a function that is drawn as a box: inputs on the left, outputs on the right. Built-in nodes are in `nodes/prelude.py`. A **node of your own** is a graph that is used as a node.
+
+**Wire**: carries a value of one type from an output to an input. It can be empty, and then a node that needs the value does not run.
+
+**Property**: a setting of a node. It is either a value or an input, which gives it a socket.
+
+**Pass through**: return an input of a node as one more output, unchanged.
+
+**Node preset**: saved values for one kind of node, for the editor only. Not to be confused with a preset, which is a set of filters.
 
 **Action**: a final preset stage that acts on the transcript itself, so nothing is pasted.
 
