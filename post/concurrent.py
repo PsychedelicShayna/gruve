@@ -101,8 +101,8 @@ def fastest(*senders: Callable[[object], Awaitable[T]], accept: Callable[[T], bo
             timeout: float | None = None) -> Callable[[object], Awaitable[T]]:
     """Make one step out of several: give each sender the same conversation and race them.
 
-        luna = partial(endpoints.OPENAI.send, model="gpt-6-luna")
-        haiku = partial(endpoints.ANTHROPIC.send, model="claude-haiku-5-5")
+        luna = partial(endpoints.OPENAI_RESPONSES.send, model="gpt-6-luna")
+        haiku = partial(endpoints.ANTHROPIC_MESSAGES.send, model="claude-haiku-5-5")
         reply = await fastest(luna, haiku, timeout=5)(chat)
 
     A sender is anything that takes one argument and can be awaited, such as an endpoint's
@@ -110,7 +110,7 @@ def fastest(*senders: Callable[[object], Awaitable[T]], accept: Callable[[T], bo
     `await race(luna(chat), haiku(chat), timeout=5)`. `accept=` and `timeout=` are race's.
     """
     if not senders or not all(callable(sender) for sender in senders):
-        raise ValueError("Give fastest at least one sender, such as partial(endpoints.OPENAI.send, model=\"gpt-6-luna\").")
+        raise ValueError("Give fastest at least one sender, such as partial(endpoints.OPENAI_RESPONSES.send, model=\"gpt-6-luna\").")
 
     async def step(conversation):
         return await race(*(sender(conversation) for sender in senders), accept=accept, timeout=timeout)

@@ -55,11 +55,11 @@ from gruve.post import Conversation, Effort, Transcript, endpoints, prompt
 async def process(said: Transcript) -> Transcript:
     chat = Conversation(system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
-    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW)
+    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW)
     return said.with_text(reply.text)
 ```
 
-- Text endpoints: `endpoints.ANTHROPIC`, `OPENAI`, `OPENAI_CHAT`, `CODEX`, `OPENROUTER`, `OPENROUTER_RESPONSES`. `print(endpoints.CODEX)` says where it goes and who pays.
+- Text endpoints: `endpoints.ANTHROPIC_MESSAGES`, `OPENAI_RESPONSES`, `OPENAI_COMPLETIONS`, `CODEX_RESPONSES`, `OPENROUTER_COMPLETIONS`, `OPENROUTER_RESPONSES`. `print(endpoints.CODEX_RESPONSES)` says where it goes and who pays.
 - `send(chat, *, model=, effort=, thinking=, tier=, cache=, max_tokens=, headers=, body=)`. Only `model` is required. Settings are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY` and so on. A setting the endpoint or model does not take raises `endpoints.Unsupported` before anything is sent, and the message says what to change.
 - Model names are the provider's: `"gpt-6-luna"`, `"claude-haiku-5-5"`, on OpenRouter `"openai/gpt-6-luna"`.
 - `reply.text`, `reply.turn`, `reply.usage`, `reply.seconds`, `reply.raw`.
@@ -71,8 +71,8 @@ async def process(said: Transcript) -> Transcript:
 ## Several at once
 
 ```python
-first = await race(endpoints.OPENAI.send(chat, model="gpt-6-luna"),
-                   endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5"), timeout=5)
+first = await race(endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna"),
+                   endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5"), timeout=5)
 ```
 
 `race` returns the first answer and cancels the rest. A failed attempt loses. Add `asyncio.sleep(0.5, result=None)` style fallbacks yourself. `defer(coroutine)` in an async node starts work that may finish after the paste, within the 90 seconds a run may take.

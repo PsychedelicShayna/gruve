@@ -4,9 +4,9 @@
 
     chat = Conversation(system="Fix the spelling. Return only the text.")
     chat.append_user("teh cat")
-    reply = await endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5", effort=Effort.LOW)
+    reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5", effort=Effort.LOW)
 
-`print(endpoints.ANTHROPIC)` says where that goes. The same call works on every endpoint here.
+`print(endpoints.ANTHROPIC_MESSAGES)` says where that goes. The same call works on every endpoint here.
 The endpoint turns your conversation into its protocol's JSON and reads the answer back.
 
 Nothing is hidden behind that:
@@ -919,20 +919,20 @@ class OpenRouterDecisions(DecisionEndpoint):
 
 # ---- The endpoints GRUVE knows ----------------------------------------------------------------
 
-ANTHROPIC = AnthropicEndpoint()
+ANTHROPIC_MESSAGES = AnthropicEndpoint()
 """api.anthropic.com/v1/messages. Messages protocol. Your Anthropic API key."""
 
-OPENAI = OpenAIEndpoint()
+OPENAI_RESPONSES = OpenAIEndpoint()
 """api.openai.com/v1/responses. Responses protocol. Your OpenAI API key."""
 
-OPENAI_CHAT = OpenAIEndpoint("OpenAI API (chat)", "https://api.openai.com/v1/chat/completions",
+OPENAI_COMPLETIONS = OpenAIEndpoint("OpenAI API (chat)", "https://api.openai.com/v1/chat/completions",
                              protocol=Protocol.CHAT_COMPLETIONS)
 """api.openai.com/v1/chat/completions. Chat completions protocol. Your OpenAI API key."""
 
-CODEX = CodexEndpoint()
+CODEX_RESPONSES = CodexEndpoint()
 """chatgpt.com/backend-api/codex/responses. Responses protocol. Your ChatGPT subscription."""
 
-OPENROUTER = OpenRouterEndpoint()
+OPENROUTER_COMPLETIONS = OpenRouterEndpoint()
 """openrouter.ai/api/v1/chat/completions. Chat completions protocol. Your OpenRouter API key."""
 
 OPENROUTER_RESPONSES = OpenRouterEndpoint("OpenRouter (responses)", "https://openrouter.ai/api/v1/responses",
@@ -945,7 +945,7 @@ OPENAI_DECISIONS = OpenAIDecisions()
 OPENROUTER_DECISIONS = OpenRouterDecisions()
 """openrouter.ai/api/v1/decisions. Decisions protocol. For `judges`, never for a conversation."""
 
-TEXT = (ANTHROPIC, OPENAI, OPENAI_CHAT, CODEX, OPENROUTER, OPENROUTER_RESPONSES)
+TEXT = (ANTHROPIC_MESSAGES, OPENAI_RESPONSES, OPENAI_COMPLETIONS, CODEX_RESPONSES, OPENROUTER_COMPLETIONS, OPENROUTER_RESPONSES)
 """Every text endpoint above, for a list or a loop."""
 
 DECISIONS = (OPENAI_DECISIONS, OPENROUTER_DECISIONS)

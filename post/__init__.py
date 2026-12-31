@@ -5,12 +5,12 @@
     async def process(said: Transcript) -> Transcript:
         chat = Conversation(system="Fix the spelling. Return only the text.")
         chat.append_user(said.text)
-        reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna")
+        reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna")
         return said.with_text(reply.text)
 
 What is here, by what you want to do:
 
-  Say where a request goes     endpoints.ANTHROPIC, OPENAI, OPENAI_CHAT, CODEX, OPENROUTER, ...
+  Say where a request goes     endpoints.ANTHROPIC_MESSAGES, OPENAI_RESPONSES, OPENAI_COMPLETIONS, CODEX_RESPONSES, OPENROUTER_COMPLETIONS, ...
                                Endpoint, Protocol, and the classes to make your own
   Say what is sent             Conversation, Turn, Role
   Read what came back          Reply, Usage

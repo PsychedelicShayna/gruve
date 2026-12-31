@@ -2,7 +2,7 @@
 
     chat = Conversation(system="Fix the spelling. Return only the text.")
     chat.append_user("teh cat")
-    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna")
+    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna")
     chat.append_assistant(reply.text)
 
 Nothing here talks to a provider, and nothing here decides where a conversation is kept.

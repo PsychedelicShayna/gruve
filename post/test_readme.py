@@ -17,7 +17,7 @@ README = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
 FILES = dict(re.findall(r"<!-- file: (\S+) -->\n```python\n(.*?)```", README, re.S))
 EXAMPLE = FILES["cleaner/clean.py"]
 GRAPH = FILES["cleaner/main.graph.py"]
-OPENAI, ANTHROPIC = "https://api.openai.com/v1/responses", "https://api.anthropic.com/v1/messages"
+OPENAI_URL, ANTHROPIC_URL = "https://api.openai.com/v1/responses", "https://api.anthropic.com/v1/messages"
 
 
 class Examples(unittest.IsolatedAsyncioTestCase):
@@ -74,7 +74,7 @@ class Examples(unittest.IsolatedAsyncioTestCase):
 
     def test_the_errors_quoted_are_the_errors_raised(self):
         for call, message in (
-                (lambda: endpoints.CODEX.check(model="gpt-6-luna", tier=endpoints.Tier.FLEX),
+                (lambda: endpoints.CODEX_RESPONSES.check(model="gpt-6-luna", tier=endpoints.Tier.FLEX),
                  "Codex subscription does not take tier=FLEX. It takes PRIORITY or ULTRAFAST."),):
             with self.assertRaises(endpoints.Unsupported) as error:
                 call()
@@ -88,7 +88,7 @@ class Examples(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.delivery, "The words.")
         request, = provider.requests
         self.assertEqual((request.url, request.model, request.system, request.turns),
-                         (OPENAI, "gpt-6-luna", "Clean it up.", [("user", "teh words")]))
+                         (OPENAI_URL, "gpt-6-luna", "Clean it up.", [("user", "teh words")]))
         self.assertEqual(request.body["reasoning"], {"effort": "low"})
 
     async def test_2_memory_is_a_file_and_the_second_dictation_sends_the_first(self):
@@ -171,16 +171,16 @@ class Examples(unittest.IsolatedAsyncioTestCase):
 
     async def test_4_the_same_race_as_wires(self):
         folder = self.folder("fastest-wired")
-        for name, endpoint, model in (("codex", "CODEX", "gpt-6-luna"), ("openai", "OPENAI", "gpt-6-luna"),
-                                      ("openrouter", "OPENROUTER", "openai/gpt-6-luna")):
-            source = EXAMPLE.replace("endpoints.OPENAI", "endpoints." + endpoint).replace('"gpt-6-luna"', f'"{model}"')
+        for name, endpoint, model in (("codex", "CODEX_RESPONSES", "gpt-6-luna"), ("openai", "OPENAI_RESPONSES", "gpt-6-luna"),
+                                      ("openrouter", "OPENROUTER_COMPLETIONS", "openai/gpt-6-luna")):
+            source = EXAMPLE.replace("endpoints.OPENAI_RESPONSES", "endpoints." + endpoint).replace('"gpt-6-luna"', f'"{model}"')
             (folder / f"{name}.py").write_text(source)
         await self.check_race(folder)
 
     async def test_5_the_judge_decides_and_the_node_picks_the_endpoint(self):
         folder = self.folder("judge-route", **{"roleplay.md": "Stay in the story."})
         for score, url, model, system in ((.9, "https://openrouter.ai/api/v1/chat/completions", "anthropic/claude-opus-5.6", "Stay in the story."),
-                                          (.1, OPENAI, "gpt-6-luna", "Clean it up.")):
+                                          (.1, OPENAI_URL, "gpt-6-luna", "Clean it up.")):
             with StandIn("ok", score=score) as provider:
                 result = await self.run_folder(folder, "I draw my sword")
             judge, text = provider.requests
@@ -213,7 +213,7 @@ class Examples(unittest.IsolatedAsyncioTestCase):
             result = await self.run_folder(folder)
         request, = provider.requests
         self.assertEqual((request.url, request.body["speed"], request.headers["anthropic-beta"]),
-                         (ANTHROPIC, "fast", "fast-mode-2026-02-01"))
+                         (ANTHROPIC_URL, "fast", "fast-mode-2026-02-01"))
         self.assertEqual((request.model, request.system, request.turns), ("claude-opus-5-5", "Clean it up.", [("user", "teh words")]))
         self.assertEqual(result.delivery, "Fast.")
 
@@ -233,7 +233,7 @@ class Examples(unittest.IsolatedAsyncioTestCase):
             def read(self, *_):
                 return json.dumps({"rate_limit": {"primary_window": {"used_percent": self.used}}}).encode()
 
-        for used, url in ((11, "https://chatgpt.com/backend-api/codex/responses"), (97, OPENAI), (OSError("offline"), OPENAI)):
+        for used, url in ((11, "https://chatgpt.com/backend-api/codex/responses"), (97, OPENAI_URL), (OSError("offline"), OPENAI_URL)):
             opened = patch("urllib.request.urlopen", side_effect=[used] if isinstance(used, OSError) else None,
                            return_value=None if isinstance(used, OSError) else Answer(used))
             with StandIn("ok") as provider, opened as urlopen:

@@ -17,8 +17,8 @@ ENUMS = {kind.__name__: kind for kind in (endpoints.Effort, endpoints.Thinking, 
 SETTINGS = {"effort": endpoints.Effort, "thinking": endpoints.Thinking, "tier": endpoints.Tier}
 UNREAD = object()   # A setting that is written, but not as a value this module can read.
 JUDGES = ("ask", "ask_all", "pick_one", "pick_several", "rank")
-COMPANIES = {"ANTHROPIC": "Anthropic", "OPENAI": "OpenAI", "OPENAI_CHAT": "OpenAI", "CODEX": "OpenAI",
-             "OPENAI_DECISIONS": "OpenAI", "OPENROUTER": "OpenRouter", "OPENROUTER_RESPONSES": "OpenRouter",
+COMPANIES = {"ANTHROPIC_MESSAGES": "Anthropic", "OPENAI_RESPONSES": "OpenAI", "OPENAI_COMPLETIONS": "OpenAI", "CODEX_RESPONSES": "OpenAI",
+             "OPENAI_DECISIONS": "OpenAI", "OPENROUTER_COMPLETIONS": "OpenRouter", "OPENROUTER_RESPONSES": "OpenRouter",
              "OPENROUTER_DECISIONS": "OpenRouter"}
 
 

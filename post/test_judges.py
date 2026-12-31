@@ -61,7 +61,7 @@ class Judges(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_text_endpoint_cannot_judge_and_a_decision_endpoint_cannot_converse(self):
         with self.assertRaisesRegex(TypeError, "A judge needs a decision endpoint: endpoints.OPENAI_DECISIONS"):
-            await judges.ask(endpoints.OPENAI, "q?", "x", model="gpt-6-luna")
+            await judges.ask(endpoints.OPENAI_RESPONSES, "q?", "x", model="gpt-6-luna")
         self.assertFalse(hasattr(endpoints.OPENAI_DECISIONS, "send"))
         self.assertFalse(set(endpoints.TEXT) & set(endpoints.DECISIONS))
 

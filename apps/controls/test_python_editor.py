@@ -251,7 +251,7 @@ class CheckingTests(ScriptPageCase):
                   'async def process(said: Transcript) -> Transcript:\n'
                   '    chat = Conversation(system="Fix spelling.")\n'
                   '    chat.append_user(said.text or "")\n'
-                  '    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW)\n'
+                  '    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW)\n'
                   '    return said.with_text(unwrap_transcript(reply.text))\n')
         self.write(source + 'does_not_exist()\n')
         self.wait(lambda: any('does_not_exist' in p[2] for p in page.code.problems), 20)

@@ -80,11 +80,11 @@ class Authoring(unittest.TestCase):
         self.assertFalse(list(self.drafts.glob("*")))
 
     def test_duplicate_the_current_one_and_use_haiku(self):
-        self.reply = {"Polish/main.graph.py": graph("edit.py"), "Polish/edit.py": asks("OPENAI", "gpt-6-luna"), "Polish/clean.md": "Fix it.\n"}
+        self.reply = {"Polish/main.graph.py": graph("edit.py"), "Polish/edit.py": asks("OPENAI_RESPONSES", "gpt-6-luna"), "Polish/clean.md": "Fix it.\n"}
         self.call("draft", new_name="Polish", request="Correct spelling with Luna.")
         self.call("use", name="Polish")
         before = self.library()
-        self.reply = {"Fast/main.graph.py": graph("edit.py"), "Fast/edit.py": asks("ANTHROPIC", "claude-haiku-5-5"), "Fast/clean.md": "Fix it.\n"}
+        self.reply = {"Fast/main.graph.py": graph("edit.py"), "Fast/edit.py": asks("ANTHROPIC_MESSAGES", "claude-haiku-5-5"), "Fast/clean.md": "Fix it.\n"}
         made = self.call("draft", new_name="Fast", based_on="current", request="Use Haiku instead.")
         self.assertEqual((made["name"], made["kind"], made["saved"], made["active"]), ("Fast", "graph", True, False))
         self.assertEqual((made["providers"], made["models"]), (["Anthropic"], ["anthropic claude-haiku-5-5"]))
@@ -106,8 +106,8 @@ class Authoring(unittest.TestCase):
     def test_turn_the_current_one_into_a_race_without_changing_it_before_save(self):
         self.call("use", name="Book")
         before = self.library()
-        self.reply = {"Book/main.graph.py": graph("luna.py", "haiku.py", when="race"), "Book/luna.py": asks("OPENAI", "gpt-6-luna"),
-                      "Book/haiku.py": asks("ANTHROPIC", "claude-haiku-5-5"), "Book/clean.md": "Fix it.\n"}
+        self.reply = {"Book/main.graph.py": graph("luna.py", "haiku.py", when="race"), "Book/luna.py": asks("OPENAI_RESPONSES", "gpt-6-luna"),
+                      "Book/haiku.py": asks("ANTHROPIC_MESSAGES", "claude-haiku-5-5"), "Book/clean.md": "Fix it.\n"}
         made = self.call("draft", request="Paste whichever of Luna and Haiku replies first.", writer="Haiku")
         self.assertEqual(self.library(), before)
         self.assertEqual((made["name"], made["saved"], made["active"], made["affects"]), ("Book", False, True, ["Book"]))
@@ -220,7 +220,7 @@ class Authoring(unittest.TestCase):
         self.assertEqual(self.call("save", draft=made["draft"])["live_editing"]["mode"], "apply")
 
     def test_a_script_can_be_the_start_and_steps_can_not(self):
-        self.reply = {"Mine/main.graph.py": graph("edit.py"), "Mine/edit.py": asks("ANTHROPIC", "claude-haiku-5-5"), "Mine/clean.md": "Fix it.\n"}
+        self.reply = {"Mine/main.graph.py": graph("edit.py"), "Mine/edit.py": asks("ANTHROPIC_MESSAGES", "claude-haiku-5-5"), "Mine/clean.md": "Fix it.\n"}
         made = self.call("draft", new_name="Mine", based_on="cleanup-haiku", request="Shorter.")
         self.assertEqual(made["kind"], "graph")
         self.assertTrue(any(name.endswith(".md") for name in made["sent"]["files"]))

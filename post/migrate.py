@@ -286,9 +286,9 @@ _MODULES = ("gruve.post", "gruve.post.models", "gruve.post.value")
 _PRESETS = {"LUNA": ("Model", ("openai", "gpt-6-luna"), dict(tier="priority")), "HAIKU": ("Model", ("anthropic", "claude-haiku-5-5"), {}),
             "LUNA_DECISIONS": ("DecisionModel", ("openai", "gpt-6-luna"), {}),
             "JEV": ("DecisionModel", ("openrouter", "typesafe/jev-1.16"), {})}
-_TEXT = {"openai": "OPENAI", "anthropic": "ANTHROPIC", "openrouter": "OPENROUTER"}
-_APIS = {("openai", "chat/completions"): "OPENAI_CHAT", ("openrouter", "responses"): "OPENROUTER_RESPONSES",
-         ("openai", "responses"): "OPENAI", ("anthropic", "messages"): "ANTHROPIC", ("openrouter", "chat/completions"): "OPENROUTER"}
+_TEXT = {"openai": "OPENAI_RESPONSES", "anthropic": "ANTHROPIC_MESSAGES", "openrouter": "OPENROUTER_COMPLETIONS"}
+_APIS = {("openai", "chat/completions"): "OPENAI_COMPLETIONS", ("openrouter", "responses"): "OPENROUTER_RESPONSES",
+         ("openai", "responses"): "OPENAI_RESPONSES", ("anthropic", "messages"): "ANTHROPIC_MESSAGES", ("openrouter", "chat/completions"): "OPENROUTER_COMPLETIONS"}
 _DECISIONS = {"openai": "OPENAI_DECISIONS", "openrouter": "OPENROUTER_DECISIONS"}
 KEPT = ".before-conversion"
 

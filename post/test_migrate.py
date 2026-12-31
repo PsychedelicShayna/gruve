@@ -433,20 +433,20 @@ class Code(unittest.IsolatedAsyncioTestCase):
                          .replace("Value", "Transcript").replace('    model = Model("anthropic", "claude-opus-5-5")\n', "")
                          .replace("    reply = await ask(model, transcript, instructions=instructions)\n",
                                   "    chat = Conversation(system=instructions)\n    chat.append_user(transcript)\n"
-                                  '    reply = (await endpoints.ANTHROPIC.send(chat, model="claude-opus-5-5", effort=Effort.LOW)).text\n'))
+                                  '    reply = (await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5", effort=Effort.LOW)).text\n'))
         self.assertIsNone(migrate.convert_node(text))  # Converting again changes nothing.
 
     def test_each_earlier_call_has_its_new_form(self):
         for body, expected in (
                 ("    return value.with_text(await ask(LUNA, value.text, instructions=prompt('a.md'), headers=mine))\n",
-                 "    return value.with_text((await endpoints.OPENAI.send(Conversation(system=prompt('a.md')).append_user(value.text), "
+                 "    return value.with_text((await endpoints.OPENAI_RESPONSES.send(Conversation(system=prompt('a.md')).append_user(value.text), "
                  'model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY, headers=mine)).text)\n'),
                 ("    reply = await respond(Model('openrouter', 'openai/gpt-6-luna'), value.text, history=turns)\n    return value.with_text(reply.text)\n",
                  "    chat = Conversation(turns=turns)\n    chat.append_user(value.text)\n"
-                 '    reply = await endpoints.OPENROUTER.send(chat, model="openai/gpt-6-luna")\n    return value.with_text(reply.text)\n'),
+                 '    reply = await endpoints.OPENROUTER_COMPLETIONS.send(chat, model="openai/gpt-6-luna")\n    return value.with_text(reply.text)\n'),
                 ("    reply = await ask(Model('openai', 'gpt-6-luna', 'high'), value.text, api='chat/completions')\n    return value.with_text(reply)\n",
                  "    chat = Conversation()\n    chat.append_user(value.text)\n"
-                 '    reply = (await endpoints.OPENAI_CHAT.send(chat, model="gpt-6-luna", effort=Effort.HIGH)).text\n    return value.with_text(reply)\n'),
+                 '    reply = (await endpoints.OPENAI_COMPLETIONS.send(chat, model="gpt-6-luna", effort=Effort.HIGH)).text\n    return value.with_text(reply)\n'),
                 ("    scores = await score(JEV, value.text, topic='New topic?', code='Is it code?')\n    return value.with_data(**scores)\n",
                  '    scores = await judges.ask_all(endpoints.OPENROUTER_DECISIONS, {"topic": \'New topic?\', "code": \'Is it code?\'}, '
                  'value.text, model="typesafe/jev-1.16")\n    return value.with_data(**scores)\n'),
@@ -589,4 +589,4 @@ class Code(unittest.IsolatedAsyncioTestCase):
         with patch("sys.argv", [*arguments, "--apply"]), patch("builtins.print") as shown:
             self.assertEqual(cli.main(), 0)
         self.assertRegex(shown.call_args.args[0], r"^Rewritten\. The files as they were are in .*/\.before-conversion/\d{8}-\d{6}\.$")
-        self.assertIn("endpoints.ANTHROPIC.send(chat", (self.root / "Opus/clean.py").read_text())
+        self.assertIn("endpoints.ANTHROPIC_MESSAGES.send(chat", (self.root / "Opus/clean.py").read_text())

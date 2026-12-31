@@ -215,7 +215,7 @@ class Requests(unittest.IsolatedAsyncioTestCase):
         chat.append_user("original")
         with StandIn(lambda request: (400, "Use adaptive thinking.")):
             with self.assertRaisesRegex(endpoints.Refused, r"HTTP 400\)\. It said: Use adaptive thinking\."):
-                await endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5")
+                await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5")
         with StandIn(score=.2):
             self.assertEqual(await judges.ask(endpoints.OPENROUTER_DECISIONS, "New topic?", "x", model="typesafe/jev-1.16"), .2)
         self.assertIs(Tier("priority"), Tier.PRIORITY)

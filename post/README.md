@@ -46,16 +46,16 @@ else (writes a file, updates a counter) and lets the words flow on.
 
 ## Where a request goes
 
-An endpoint is an address, the protocol spoken there and the sign-in that pays. `print(endpoints.CODEX)` prints all three.
+An endpoint is an address, the protocol spoken there and the sign-in that pays. `print(endpoints.CODEX_RESPONSES)` prints all three.
 
 <!-- endpoints -->
 | Constant | The request goes to | Protocol | Paid by |
 | --- | --- | --- | --- |
-| `endpoints.ANTHROPIC` | `https://api.anthropic.com/v1/messages` | Messages | the saved anthropic key |
-| `endpoints.OPENAI` | `https://api.openai.com/v1/responses` | Responses | the saved openai key |
-| `endpoints.OPENAI_CHAT` | `https://api.openai.com/v1/chat/completions` | Chat completions | the saved openai key |
-| `endpoints.CODEX` | `https://chatgpt.com/backend-api/codex/responses` | Responses | the ChatGPT subscription (npi token openai-codex) |
-| `endpoints.OPENROUTER` | `https://openrouter.ai/api/v1/chat/completions` | Chat completions | the saved openrouter key |
+| `endpoints.ANTHROPIC_MESSAGES` | `https://api.anthropic.com/v1/messages` | Messages | the saved anthropic key |
+| `endpoints.OPENAI_RESPONSES` | `https://api.openai.com/v1/responses` | Responses | the saved openai key |
+| `endpoints.OPENAI_COMPLETIONS` | `https://api.openai.com/v1/chat/completions` | Chat completions | the saved openai key |
+| `endpoints.CODEX_RESPONSES` | `https://chatgpt.com/backend-api/codex/responses` | Responses | the ChatGPT subscription (npi token openai-codex) |
+| `endpoints.OPENROUTER_COMPLETIONS` | `https://openrouter.ai/api/v1/chat/completions` | Chat completions | the saved openrouter key |
 | `endpoints.OPENROUTER_RESPONSES` | `https://openrouter.ai/api/v1/responses` | Responses | the saved openrouter key |
 | `endpoints.OPENAI_DECISIONS` | `https://api.openai.com/v1/decisions` | Decisions | the saved openai key |
 | `endpoints.OPENROUTER_DECISIONS` | `https://openrouter.ai/api/v1/decisions` | Decisions | the saved openrouter key |
@@ -68,7 +68,7 @@ Keys are saved with `gruve keys set openai` (or `anthropic`, `openrouter`). Neve
 One call sends a conversation. It is the same on every text endpoint:
 
 ```python
-reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY, cache=True)
+reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY, cache=True)
 ```
 
 | Argument | What it is | Values |
@@ -88,10 +88,10 @@ What each endpoint takes:
 
 | Endpoint | `effort=` | `thinking=` | `tier=` |
 | --- | --- | --- | --- |
-| `ANTHROPIC` | `LOW` `MEDIUM` `HIGH` `XHIGH` `MAX` | `ADAPTIVE` `DISABLED` | `AUTO` `STANDARD_ONLY` |
-| `OPENAI`, `OPENAI_CHAT` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `AUTO` `DEFAULT` `FLEX` `PRIORITY` `SCALE` `FAST` |
-| `CODEX` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `PRIORITY` `ULTRAFAST` |
-| `OPENROUTER`, `OPENROUTER_RESPONSES` | all seven | none | none |
+| `ANTHROPIC_MESSAGES` | `LOW` `MEDIUM` `HIGH` `XHIGH` `MAX` | `ADAPTIVE` `DISABLED` | `AUTO` `STANDARD_ONLY` |
+| `OPENAI_RESPONSES`, `OPENAI_COMPLETIONS` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `AUTO` `DEFAULT` `FLEX` `PRIORITY` `SCALE` `FAST` |
+| `CODEX_RESPONSES` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `PRIORITY` `ULTRAFAST` |
+| `OPENROUTER_COMPLETIONS`, `OPENROUTER_RESPONSES` | all seven | none | none |
 
 A setting the endpoint or the model does not take is an error **before** anything is sent. The error says what to change:
 
@@ -100,7 +100,7 @@ Codex subscription does not take tier=FLEX. It takes PRIORITY or ULTRAFAST.
 Anthropic API: claude-opus-5-5 does not take thinking=DISABLED. It takes ADAPTIVE.
 ```
 
-`endpoints.CODEX.check(model="gpt-6-luna", tier=Tier.FLEX)` runs the same check without sending.
+`endpoints.CODEX_RESPONSES.check(model="gpt-6-luna", tier=Tier.FLEX)` runs the same check without sending.
 
 `send` returns a `Reply`:
 
@@ -127,9 +127,9 @@ Catch `PostError` to try somewhere else:
 
 ```python
 try:
-    reply = await endpoints.CODEX.send(chat, model="gpt-6-luna")
+    reply = await endpoints.CODEX_RESPONSES.send(chat, model="gpt-6-luna")
 except endpoints.PostError:
-    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna")
+    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna")
 ```
 
 ## A conversation
@@ -161,7 +161,7 @@ from gruve.post import Conversation, Effort, Transcript, endpoints, prompt
 async def process(said: Transcript) -> Transcript:
     chat = Conversation(system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
-    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW)
+    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW)
     return said.with_text(reply.text)
 ```
 
@@ -199,7 +199,7 @@ from gruve.post import Conversation, Transcript, endpoints, prompt
 async def process(said: Transcript) -> Transcript:
     chat = Conversation.load("memory.json", system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
-    reply = await endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5", cache=True)
+    reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5", cache=True)
     chat.append_assistant(reply.text)
     chat.save("memory.json")
     return said.with_text(reply.text)
@@ -229,7 +229,7 @@ async def process(said: Transcript) -> Transcript:
         state["turns"] = []                     # too long, or an hour old: start again
     chat = Conversation.from_data(state["turns"], system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
-    reply = await endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5", cache=True)
+    reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5", cache=True)
     chat.append_assistant(reply.text)
     state["turns"] = chat.to_data()
     state["saved"] = time.time()
@@ -249,10 +249,10 @@ from gruve.post import Conversation, Transcript, endpoints, prompt
 async def process(said: Transcript) -> Transcript:
     chat = Conversation(system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
-    draft = await endpoints.OPENAI.send(chat, model="gpt-6-luna")
+    draft = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna")
     chat.append(draft.turn)
     chat.append_user("Read your answer again. Fix anything you changed that I did not say. Return only the text.")
-    final = await endpoints.OPENAI.send(chat, model="gpt-6-luna")
+    final = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna")
     return said.with_text(final.text)
 ```
 
@@ -276,7 +276,7 @@ async def process(said: Transcript) -> Transcript:
         system = prompt("prose.md")
     chat = Conversation(system=system)
     chat.append_user(words)
-    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna")
+    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna")
     return said.with_text(reply.text)
 ```
 
@@ -293,9 +293,9 @@ async def process(said: Transcript) -> Transcript:
     chat = Conversation(system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
     first = await race(
-        endpoints.CODEX.send(chat, model="gpt-6-luna", effort=Effort.LOW),
-        endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW),
-        endpoints.OPENROUTER.send(chat, model="openai/gpt-6-luna", effort=Effort.LOW),
+        endpoints.CODEX_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW),
+        endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW),
+        endpoints.OPENROUTER_COMPLETIONS.send(chat, model="openai/gpt-6-luna", effort=Effort.LOW),
         timeout=5,
     )
     return said.with_text(first.text).with_data(winner=first.endpoint.name, seconds=first.seconds)
@@ -318,8 +318,8 @@ async def process(said: Transcript) -> Transcript:
     chat.append_user(said.text or "")
     try:
         first = await race(
-            endpoints.OPENAI.send(chat, model="gpt-6-luna"),
-            endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5"),
+            endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna"),
+            endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5"),
             timeout=1,
         )
     except (TimeoutError, ExceptionGroup):
@@ -335,9 +335,9 @@ from functools import partial
 
 from gruve.post import Conversation, Effort, Transcript, endpoints, fastest, prompt
 
-codex = partial(endpoints.CODEX.send, model="gpt-6-luna", effort=Effort.LOW)
-openai = partial(endpoints.OPENAI.send, model="gpt-6-luna", effort=Effort.LOW)
-openrouter = partial(endpoints.OPENROUTER.send, model="openai/gpt-6-luna", effort=Effort.LOW)
+codex = partial(endpoints.CODEX_RESPONSES.send, model="gpt-6-luna", effort=Effort.LOW)
+openai = partial(endpoints.OPENAI_RESPONSES.send, model="gpt-6-luna", effort=Effort.LOW)
+openrouter = partial(endpoints.OPENROUTER_COMPLETIONS.send, model="openai/gpt-6-luna", effort=Effort.LOW)
 
 
 async def process(said: Transcript) -> Transcript:
@@ -381,9 +381,9 @@ async def process(said: Transcript) -> Transcript:
     roleplay = await judges.ask(endpoints.OPENROUTER_DECISIONS, "Is the speaker playing a character in a story?",
                                 words, model="typesafe/jev-1.16")
     if roleplay > 0.5:
-        endpoint, model, system = endpoints.OPENROUTER, "anthropic/claude-opus-5.6", prompt("roleplay.md")
+        endpoint, model, system = endpoints.OPENROUTER_COMPLETIONS, "anthropic/claude-opus-5.6", prompt("roleplay.md")
     else:
-        endpoint, model, system = endpoints.OPENAI, "gpt-6-luna", prompt("system-prompt.md")
+        endpoint, model, system = endpoints.OPENAI_RESPONSES, "gpt-6-luna", prompt("system-prompt.md")
     chat = Conversation(system=system)
     chat.append_user(words)
     reply = await endpoint.send(chat, model=model)
@@ -456,10 +456,10 @@ from gruve.post import Conversation, Transcript, endpoints, prompt
 async def process(said: Transcript) -> Transcript:
     chat = Conversation(system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
-    body = endpoints.ANTHROPIC.payload(chat, model="claude-opus-5-5")    # the JSON that send would post
+    body = endpoints.ANTHROPIC_MESSAGES.payload(chat, model="claude-opus-5-5")    # the JSON that send would post
     body["speed"] = "fast"                                               # Anthropic's fast mode
-    raw = await endpoints.ANTHROPIC.post(body, headers={"anthropic-beta": "fast-mode-2026-02-01"})
-    reply = endpoints.ANTHROPIC.read(raw)                                # the provider's JSON as a Reply
+    raw = await endpoints.ANTHROPIC_MESSAGES.post(body, headers={"anthropic-beta": "fast-mode-2026-02-01"})
+    reply = endpoints.ANTHROPIC_MESSAGES.read(raw)                                # the provider's JSON as a Reply
     return said.with_text(reply.text).with_data(speed=raw["usage"].get("speed"))
 ```
 
@@ -486,7 +486,7 @@ from gruve.post import Conversation, Transcript, endpoints, prompt
 def codex_used() -> float:
     """Percent of the subscription's limit used in the current window. Your own HTTP request."""
     request = urllib.request.Request("https://chatgpt.com/backend-api/wham/usage",
-                                     headers=endpoints.CODEX.signin.headers())
+                                     headers=endpoints.CODEX_RESPONSES.signin.headers())
     with urllib.request.urlopen(request, timeout=3) as answer:
         return json.load(answer)["rate_limit"]["primary_window"]["used_percent"]
 
@@ -496,14 +496,14 @@ async def process(said: Transcript) -> Transcript:
         used = await asyncio.to_thread(codex_used)
     except OSError:
         used = 100                                # no answer: do not count on the subscription
-    endpoint = endpoints.OPENAI if used > 95 else endpoints.CODEX
+    endpoint = endpoints.OPENAI_RESPONSES if used > 95 else endpoints.CODEX_RESPONSES
     chat = Conversation(system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
     reply = await endpoint.send(chat, model="gpt-6-luna")
     return said.with_text(reply.text).with_data(endpoint=endpoint.name, used=used)
 ```
 
-`endpoints.CODEX.signin.headers()` gives the sign-in headers for a request of your own to the same service.
+`endpoints.CODEX_RESPONSES.signin.headers()` gives the sign-in headers for a request of your own to the same service.
 
 ### 8. A slower reviewer that teaches the fast model
 
@@ -542,7 +542,7 @@ async def review() -> None:
     shown = "\n\n".join(f"{turn.role.value}: {turn.content}" for turn in memory.turns[-20:])
     chat = Conversation(system=prompt("reviewer.md"))
     chat.append_user(shown)
-    advice = await endpoints.ANTHROPIC.send(chat, model="claude-opus-5-6", effort=Effort.HIGH)
+    advice = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-6", effort=Effort.HIGH)
     memory = Conversation.load("memory.json")     # read it again: the cleaner may have saved meanwhile
     memory.append_user("A reviewer read your last corrections. This is its advice:\n" + advice.text)
     memory.append_assistant("Understood. I will follow that advice from now on.")

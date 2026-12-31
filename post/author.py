@@ -352,8 +352,8 @@ class Writer:
         return f"{self.endpoint.name} · {self.model}"
 
 
-LUNA = Writer(endpoints.OPENAI, "gpt-6-luna", "OpenAI", endpoints.Tier.PRIORITY)
-HAIKU = Writer(endpoints.ANTHROPIC, "claude-haiku-5-5", "Anthropic")
+LUNA = Writer(endpoints.OPENAI_RESPONSES, "gpt-6-luna", "OpenAI", endpoints.Tier.PRIORITY)
+HAIKU = Writer(endpoints.ANTHROPIC_MESSAGES, "claude-haiku-5-5", "Anthropic")
 
 
 async def ask(writer, payload, *, instructions):

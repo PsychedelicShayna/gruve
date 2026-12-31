@@ -47,7 +47,7 @@ async def process(said: Transcript) -> Transcript:
     \"\"\"One system prompt, one user turn, and the model's reply becomes the text.\"\"\"
     chat = Conversation(system="Fix spelling. Return only the corrected text.")
     chat.append_user(said.text or "")
-    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
+    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
     return said.with_text(reply.text)
 '''
 MODEL_PROMPT = "Fix spelling. Preserve meaning and voice. Return only the corrected text.\n"
@@ -58,7 +58,7 @@ async def process(said: Transcript) -> Transcript:
     \"\"\"The instructions are in system-prompt.md. One user turn, and the reply becomes the text.\"\"\"
     chat = Conversation(system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
-    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
+    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
     return said.with_text(reply.text)
 '''
 
@@ -277,8 +277,8 @@ async def process(said: Transcript) -> Transcript:
 
     sources = {
         ENTRY: entry,
-        "luna.py": candidate("Tier, ", 'endpoints.OPENAI.send(chat, model="gpt-6-luna", tier=Tier.PRIORITY)'),
-        "haiku.py": candidate("", 'endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5")'),
+        "luna.py": candidate("Tier, ", 'endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", tier=Tier.PRIORITY)'),
+        "haiku.py": candidate("", 'endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5")'),
         "clean.md": ("Clean up this dictated text. Fix punctuation and clear recognition errors. "
                      "Preserve the speaker’s meaning and tone. Return only the edited text.\n"),
     }

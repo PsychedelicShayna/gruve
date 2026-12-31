@@ -38,15 +38,15 @@ ENTRIES = {
     "load": (post.Conversation.load, 'chat = Conversation.load("memory.json", system=prompt("system-prompt.md"))',
              "Read the turns back. A missing file gives an empty conversation."),
     "Turn": (post.Turn, 'chat.append(Turn(Role.USER, "hello", cache=True))', "One turn: a role, the text, and whether to cache up to it."),
-    "endpoints": (endpoints, "print(endpoints.OPENAI)", "Where a request goes. Each constant prints its URL, protocol and who pays."),
-    "send": (post.Endpoint.send, 'reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW)',
+    "endpoints": (endpoints, "print(endpoints.OPENAI_RESPONSES)", "Where a request goes. Each constant prints its URL, protocol and who pays."),
+    "send": (post.Endpoint.send, 'reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW)',
              "Send the conversation as it is and get a Reply. A wrong setting is an error before the request."),
-    "payload": (post.Endpoint.payload, 'body = endpoints.ANTHROPIC.payload(chat, model="claude-haiku-5-5")',
+    "payload": (post.Endpoint.payload, 'body = endpoints.ANTHROPIC_MESSAGES.payload(chat, model="claude-haiku-5-5")',
                 "The JSON that send would post. Change it, then post it yourself."),
-    "post": (post.Endpoint.post, 'raw = await endpoints.ANTHROPIC.post(body, headers={"anthropic-beta": "..."})',
+    "post": (post.Endpoint.post, 'raw = await endpoints.ANTHROPIC_MESSAGES.post(body, headers={"anthropic-beta": "..."})',
              "Post your own JSON with the endpoint's sign-in. Returns the provider's JSON."),
-    "read": (post.Endpoint.read, "reply = endpoints.ANTHROPIC.read(raw)", "Turn the provider's JSON into a Reply."),
-    "check": (post.Endpoint.check, 'endpoints.CODEX.check(model="gpt-6-luna", tier=Tier.FLEX)',
+    "read": (post.Endpoint.read, "reply = endpoints.ANTHROPIC_MESSAGES.read(raw)", "Turn the provider's JSON into a Reply."),
+    "check": (post.Endpoint.check, 'endpoints.CODEX_RESPONSES.check(model="gpt-6-luna", tier=Tier.FLEX)',
               "Raise Unsupported, with what to change, when the endpoint or model does not take a setting."),
     "Reply": (post.Reply, "reply.text, reply.usage, reply.seconds, reply.raw", "What send returns. reply.turn is the answer as a turn."),
     "Effort": (post.Effort, "effort=Effort.LOW", "How much the model reasons."),
@@ -254,18 +254,12 @@ def combo(options=()):
     return widget
 
 
-def where(name):
-    """One row of the endpoint list: the constant, its protocol and the address the request goes to."""
-    endpoint = ENDPOINTS[name]
-    return f"{name}   ·   {endpoint.protocol.value}   ·   {endpoint.url.removeprefix('https://')}"
-
-
 def first_model(name, call):
     """The model a newly chosen endpoint starts with: the one in the code when the company is the same."""
     if written.COMPANIES[name] == written.COMPANIES[call.options["endpoint"]]:
         return call.options["model"]
     # OpenRouter has no model of its own to suggest for text. Its decision model is one address.
-    return "" if name in ("OPENROUTER", "OPENROUTER_RESPONSES") else ENDPOINTS[name].example
+    return "" if name in ("OPENROUTER_COMPLETIONS", "OPENROUTER_RESPONSES") else ENDPOINTS[name].example
 
 
 class ModelDialog(QDialog):
@@ -290,7 +284,7 @@ class ModelDialog(QDialog):
         self.lister.listed.connect(self.show_list)
         # Text endpoints and decision endpoints are never in the same list. A judge cannot use the first kind.
         self.endpoint = combo()
-        self.endpoint.fill([(where(name), name) for name in (written.DECISIONS if self.scoring else written.TEXT)],
+        self.endpoint.fill([(name, name) for name in (written.DECISIONS if self.scoring else written.TEXT)],
                            call.options["endpoint"])
         self.goes = label("", 12, MUTED, wrap=True)
         # A wrapping label asks for the height of its narrowest shape unless it is told its width.

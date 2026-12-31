@@ -17,11 +17,11 @@ async def process(said: Transcript) -> Transcript:
     chat = Conversation(system="Fix it.")
     chat.append_user(said.text or "")
     if await judges.ask(endpoints.OPENAI_DECISIONS, "Roleplay?", said.text, model="gpt-6-luna") > .5:
-        where = endpoints.OPENROUTER
+        where = endpoints.OPENROUTER_COMPLETIONS
     else:
-        where = endpoints.CODEX
+        where = endpoints.CODEX_RESPONSES
     await where.send(chat, model="x")
-    reply = await endpoints.ANTHROPIC.send(
+    reply = await endpoints.ANTHROPIC_MESSAGES.send(
         chat,
         model="claude-haiku-5-5",   # the small one
         effort="low",
@@ -40,7 +40,7 @@ class Reading(unittest.TestCase):
     def test_only_written_out_calls_are_found_and_every_named_company_is_listed(self):
         tree, (judge, send) = found(NODE)
         self.assertEqual([(c.kind, c.endpoint, c.model) for c in (judge, send)],
-                         [("judge", "OPENAI_DECISIONS", "gpt-6-luna"), ("send", "ANTHROPIC", "claude-haiku-5-5")])
+                         [("judge", "OPENAI_DECISIONS", "gpt-6-luna"), ("send", "ANTHROPIC_MESSAGES", "claude-haiku-5-5")])
         # The endpoint chosen by a condition has no form, but its companies are still named.
         self.assertEqual(calls.companies(tree), {"OpenAI", "OpenRouter", "Anthropic"})
         self.assertEqual(calls.models(tree), {"openai gpt-6-luna", "anthropic claude-haiku-5-5"})
@@ -52,29 +52,29 @@ class Reading(unittest.TestCase):
         self.assertFalse(set(calls.TEXT) & set(calls.DECISIONS))
 
     def test_a_name_with_another_meaning_is_not_the_library(self):
-        for text in ("from mine import endpoints\nendpoints.OPENAI.send(chat, model='a')\n",
-                     "from gruve.post import endpoints\nendpoints = mine\nendpoints.OPENAI.send(chat, model='a')\n",
-                     "from gruve.post import endpoints\ndef f(endpoints):\n    endpoints.OPENAI.send(chat, model='a')\n",
+        for text in ("from mine import endpoints\nendpoints.OPENAI_RESPONSES.send(chat, model='a')\n",
+                     "from gruve.post import endpoints\nendpoints = mine\nendpoints.OPENAI_RESPONSES.send(chat, model='a')\n",
+                     "from gruve.post import endpoints\ndef f(endpoints):\n    endpoints.OPENAI_RESPONSES.send(chat, model='a')\n",
                      "from gruve.post import endpoints\nendpoints.MINE.send(chat, model='a')\n",
-                     "from gruve.post import endpoints, judges\njudges.ask(endpoints.OPENAI, 'q', 't', model='a')\n"):
+                     "from gruve.post import endpoints, judges\njudges.ask(endpoints.OPENAI_RESPONSES, 'q', 't', model='a')\n"):
             self.assertEqual(found(text)[1], [], text)
 
     def test_settings_are_read_as_enum_members_text_or_unread(self):
         text = ("from gruve.post import Effort, endpoints\nfrom gruve.post.endpoints import Tier as T\n"
-                "endpoints.OPENAI.send(chat, model='a', effort=Effort.HIGH, tier=T.FLEX, thinking=endpoints.Thinking.ADAPTIVE, cache=on())\n")
+                "endpoints.OPENAI_RESPONSES.send(chat, model='a', effort=Effort.HIGH, tier=T.FLEX, thinking=endpoints.Thinking.ADAPTIVE, cache=on())\n")
         tree, (send,) = found(text)
         self.assertEqual(calls.settings(send, calls.names(tree)),
                          dict(effort=Effort.HIGH, thinking=Thinking.ADAPTIVE, tier=Tier.FLEX, cache=calls.UNREAD))
-        tree, (send,) = found("from gruve.post import endpoints\nendpoints.OPENAI.send(chat, model='a', effort='lowest', tier=None)\n")
+        tree, (send,) = found("from gruve.post import endpoints\nendpoints.OPENAI_RESPONSES.send(chat, model='a', effort='lowest', tier=None)\n")
         self.assertEqual(calls.settings(send, calls.names(tree)), dict(effort=calls.UNREAD, thinking=None, tier=None, cache=False))
 
 
 class Rewriting(unittest.TestCase):
     def test_a_call_over_several_lines_keeps_its_layout_and_comments(self):
         tree, (judge, send) = found(NODE)
-        text = calls.rewrite(NODE, tree, send, endpoint="OPENAI",
+        text = calls.rewrite(NODE, tree, send, endpoint="OPENAI_RESPONSES",
                              changes=dict(model="gpt-6-luna", effort=Effort.MEDIUM, tier=Tier.PRIORITY, cache=False))
-        self.assertIn('''    reply = await endpoints.OPENAI.send(
+        self.assertIn('''    reply = await endpoints.OPENAI_RESPONSES.send(
         chat,
         model="gpt-6-luna",   # the small one
         effort=Effort.MEDIUM, tier=Tier.PRIORITY,
@@ -93,26 +93,26 @@ class Rewriting(unittest.TestCase):
         self.assertIn('judges.ask(endpoints.OPENROUTER_DECISIONS, "Roleplay?", said.text, model="typesafe/jev-1.16") > .5', text)
 
     def test_constants_imported_by_name_are_imported_again_under_the_new_name(self):
-        text = "from gruve.post.endpoints import OPENAI\nasync def f(chat):\n    return await OPENAI.send(chat, model='a', tier='priority')\n"
+        text = "from gruve.post.endpoints import OPENAI_RESPONSES\nasync def f(chat):\n    return await OPENAI_RESPONSES.send(chat, model='a', tier='priority')\n"
         tree, (send,) = found(text)
-        changed = calls.rewrite(text, tree, send, endpoint="CODEX", changes=dict(tier=Tier.ULTRAFAST, effort=Effort.LOW))
-        self.assertEqual(changed, "from gruve.post.endpoints import OPENAI, CODEX, Tier, Effort\nasync def f(chat):\n"
-                                  "    return await CODEX.send(chat, model='a', tier=Tier.ULTRAFAST, effort=Effort.LOW)\n")
-        only = "from gruve.post import endpoints as e\ne.OPENAI.send(model='a')\n"
+        changed = calls.rewrite(text, tree, send, endpoint="CODEX_RESPONSES", changes=dict(tier=Tier.ULTRAFAST, effort=Effort.LOW))
+        self.assertEqual(changed, "from gruve.post.endpoints import OPENAI_RESPONSES, CODEX_RESPONSES, Tier, Effort\nasync def f(chat):\n"
+                                  "    return await CODEX_RESPONSES.send(chat, model='a', tier=Tier.ULTRAFAST, effort=Effort.LOW)\n")
+        only = "from gruve.post import endpoints as e\ne.OPENAI_RESPONSES.send(model='a')\n"
         tree, (send,) = found(only)
         self.assertEqual(calls.rewrite(only, tree, send, changes=dict(effort=Effort.LOW)).splitlines()[1],
-                         "e.OPENAI.send(model='a', effort=Effort.LOW)")
-        self.assertEqual(calls.rewrite(only, tree, send, changes=dict(model=None)).splitlines()[1], "e.OPENAI.send()")
+                         "e.OPENAI_RESPONSES.send(model='a', effort=Effort.LOW)")
+        self.assertEqual(calls.rewrite(only, tree, send, changes=dict(model=None)).splitlines()[1], "e.OPENAI_RESPONSES.send()")
 
     def test_text_beyond_ascii_before_the_call_does_not_shift_the_edit(self):
         text = ('from gruve.post import endpoints\nasync def f(chat):\n'
-                '    note = "naïve — ça"; return await endpoints.OPENAI.send(chat, model="a")\n')
+                '    note = "naïve — ça"; return await endpoints.OPENAI_RESPONSES.send(chat, model="a")\n')
         tree, (send,) = found(text)
-        self.assertIn('note = "naïve — ça"; return await endpoints.OPENAI_CHAT.send(chat, model="b \\"q\\"")',
-                      calls.rewrite(text, tree, send, endpoint="OPENAI_CHAT", changes=dict(model='b "q"')))
+        self.assertIn('note = "naïve — ça"; return await endpoints.OPENAI_COMPLETIONS.send(chat, model="b \\"q\\"")',
+                      calls.rewrite(text, tree, send, endpoint="OPENAI_COMPLETIONS", changes=dict(model='b "q"')))
 
     def test_the_starters_are_found(self):
-        for source, kind, endpoint in ((studio.NEW_MODEL, "send", "OPENAI"), (studio.MODEL_WITH_PROMPT, "send", "OPENAI"),
+        for source, kind, endpoint in ((studio.NEW_MODEL, "send", "OPENAI_RESPONSES"), (studio.MODEL_WITH_PROMPT, "send", "OPENAI_RESPONSES"),
                                        (studio.NEW_SCORE, "judge", "OPENAI_DECISIONS")):
             (call,) = found(source)[1]
             self.assertEqual((call.kind, call.endpoint, call.model), (kind, endpoint, "gpt-6-luna"))

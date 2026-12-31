@@ -1244,26 +1244,26 @@ class Workspace(unittest.TestCase):
 
     def test_the_form_reads_only_a_written_out_request_and_changes_only_that_call(self):
         self.assertEqual(calls(studio.NEW_FUNCTION), ())
-        source, call, dialog = self.form("endpoints.OPENAI.send(chat, model='gpt-6-luna', tier=Tier.PRIORITY, headers=mine)")
+        source, call, dialog = self.form("endpoints.OPENAI_RESPONSES.send(chat, model='gpt-6-luna', tier=Tier.PRIORITY, headers=mine)")
         source = source.replace("Transcript, endpoints", "Tier, Transcript, endpoints")
         call, = calls(source)
         self.assertEqual(at_cursor(source, 6, 30), call)
         self.assertIsNone(at_cursor(source, 4, 10))
-        self.assertEqual((call.operation, call.options["endpoint"], call.options["tier"].name), ("send", "OPENAI", "PRIORITY"))
+        self.assertEqual((call.operation, call.options["endpoint"], call.options["tier"].name), ("send", "OPENAI_RESPONSES", "PRIORITY"))
         dialog = ModelDialog(self.page, call)
         self.assertEqual(call.rewrite(source, dialog.options()), source)
-        dialog.endpoint.setCurrentIndex(dialog.endpoint.findData("ANTHROPIC"))
+        dialog.endpoint.setCurrentIndex(dialog.endpoint.findData("ANTHROPIC_MESSAGES"))
         updated = call.rewrite(source, dialog.options())
         # The tier belonged to the other endpoint. Her own headers= and the conversation stay as written.
-        self.assertIn("    reply = await endpoints.ANTHROPIC.send(chat, model=\"claude-haiku-5-5\", headers=mine)\n", updated)
-        self.assertEqual(calls(updated)[0].options["endpoint"], "ANTHROPIC")
+        self.assertIn("    reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model=\"claude-haiku-5-5\", headers=mine)\n", updated)
+        self.assertEqual(calls(updated)[0].options["endpoint"], "ANTHROPIC_MESSAGES")
         # A model or an endpoint that is computed stays in the editor.
-        self.assertEqual(calls(self.SEND.format(call="endpoints.OPENAI.send(chat, model=name_from_env())")), ())
+        self.assertEqual(calls(self.SEND.format(call="endpoints.OPENAI_RESPONSES.send(chat, model=name_from_env())")), ())
         self.assertEqual(calls(self.SEND.format(call="pick().send(chat, model='gpt-6-luna')")), ())
         self.assertEqual(calls(source.replace("from gruve.post import", "from another import")), ())
         self.assertEqual(calls(source + "endpoints = something_else\n"), ())
-        alias = source.replace("Transcript, endpoints", "Transcript, endpoints as to").replace("endpoints.OPENAI", "to.OPENAI")
-        self.assertIn("await to.ANTHROPIC.send(chat, model=", calls(alias)[0].rewrite(alias, dialog.options()))
+        alias = source.replace("Transcript, endpoints", "Transcript, endpoints as to").replace("endpoints.OPENAI_RESPONSES", "to.OPENAI_RESPONSES")
+        self.assertIn("await to.ANTHROPIC_MESSAGES.send(chat, model=", calls(alias)[0].rewrite(alias, dialog.options()))
         # The older helper is not offered a form here any more.
         self.assertEqual(calls((self.files / "cleanup-haiku" / "10-cleanup.py").read_text()), ())
         self.assertEqual(definition("send")[0].name, "endpoints.py")
@@ -1273,16 +1273,18 @@ class Workspace(unittest.TestCase):
     def test_text_and_decision_endpoints_are_never_in_the_same_list_and_each_says_where_it_goes(self):
         text = ModelDialog(self.page, calls(studio.NEW_MODEL)[0])
         self.assertEqual(self.values(text.endpoint),
-                         ["ANTHROPIC", "OPENAI", "OPENAI_CHAT", "CODEX", "OPENROUTER", "OPENROUTER_RESPONSES"])
-        self.assertEqual(text.endpoint.currentText(), "OPENAI   ·   Responses   ·   api.openai.com/v1/responses")
+                         ["ANTHROPIC_MESSAGES", "OPENAI_RESPONSES", "OPENAI_COMPLETIONS", "CODEX_RESPONSES", "OPENROUTER_COMPLETIONS", "OPENROUTER_RESPONSES"])
+        self.assertEqual(text.endpoint.currentText(), "OPENAI_RESPONSES")
         self.assertEqual(text.goes.text(), "OpenAI API: POST https://api.openai.com/v1/responses · Responses protocol · "
                                            "paid by the saved openai key")
-        self.assertIn("chatgpt.com/backend-api/codex/responses", self.names(text.endpoint)[3])
-        text.endpoint.setCurrentIndex(text.endpoint.findData("CODEX"))
+        # The list shows the constant alone, so nothing is cut. The address is on the line below it.
+        self.assertEqual(self.names(text.endpoint), self.values(text.endpoint))
+        text.endpoint.setCurrentIndex(text.endpoint.findData("CODEX_RESPONSES"))
+        self.assertIn("chatgpt.com/backend-api/codex/responses", text.goes.text())
         self.assertEqual(text.model.currentText(), "gpt-6-luna")  # The same company, so the model stays.
         self.assertEqual(self.values(text.tier), [None, "priority", "ultrafast"])
         self.assertIn("ChatGPT subscription", text.goes.text())
-        text.endpoint.setCurrentIndex(text.endpoint.findData("OPENROUTER"))
+        text.endpoint.setCurrentIndex(text.endpoint.findData("OPENROUTER_COMPLETIONS"))
         self.assertEqual((text.model.currentText(), text.model.count()), ("", 0))  # No list, and no invented name.
         self.assertEqual(text.model.lineEdit().placeholderText(), "Choose or type a model")
         self.assertFalse(text.form.isRowVisible(text.tier))
@@ -1306,7 +1308,7 @@ class Workspace(unittest.TestCase):
         source = ("from gruve.post import endpoints, judges\n"
                   "async def process(said) -> None:\n"
                   "    p = await judges.pick_one(endpoints.OPENROUTER_DECISIONS, choices, said.text, model='typesafe/jev-1.16')\n"
-                  "    await endpoints.OPENROUTER.send(chat, model='openai/gpt-6-luna')\n")
+                  "    await endpoints.OPENROUTER_COMPLETIONS.send(chat, model='openai/gpt-6-luna')\n")
         judge, send = calls(source)
         self.assertEqual((judge.operation, send.operation), ("judge", "send"))
         dialog = ModelDialog(self.page, judge)
@@ -1318,7 +1320,7 @@ class Workspace(unittest.TestCase):
 
     def test_the_form_lists_what_the_provider_lists_and_offers_what_the_endpoint_and_model_take(self):
         listed(self)
-        source, call, dialog = self.form('endpoints.ANTHROPIC.send(chat, model="claude-opus-5-5")')
+        source, call, dialog = self.form('endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5")')
         self.asked.assert_called_once_with("anthropic")
         self.assertEqual(self.names(dialog.model), [entry.id for entry in LISTED["anthropic"]])
         self.assertEqual(dialog.model.currentText(), "claude-opus-5-5")
@@ -1326,7 +1328,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.names(dialog.thinking), ["Not set", "ADAPTIVE"])
         self.assertEqual(self.names(dialog.effort), ["Not set", "LOW", "MEDIUM", "HIGH", "XHIGH", "MAX"])
         self.assertEqual(self.names(dialog.tier), ["Not set", "AUTO", "STANDARD_ONLY"])
-        self.assertEqual(dialog.options(), dict(endpoint="ANTHROPIC", model="claude-opus-5-5", effort=None,
+        self.assertEqual(dialog.options(), dict(endpoint="ANTHROPIC_MESSAGES", model="claude-opus-5-5", effort=None,
                                                 thinking=None, tier=None, cache=False))
         self.assertEqual(call.rewrite(source, dialog.options()), source)
         self.assertIn("7 models from Anthropic, newest first.", dialog.told.text())
@@ -1350,16 +1352,16 @@ class Workspace(unittest.TestCase):
                       call.rewrite(source, dialog.options()))
         dialog.model.setEditText("claude-not-listed")  # Nothing is known, so everything the endpoint takes is offered.
         self.assertEqual(len(self.names(dialog.effort)), 6)
-        dialog.endpoint.setCurrentIndex(dialog.endpoint.findData("OPENAI"))
+        dialog.endpoint.setCurrentIndex(dialog.endpoint.findData("OPENAI_RESPONSES"))
         self.assertEqual(self.names(dialog.model), [entry.id for entry in LISTED["openai"]])
         self.assertEqual((dialog.model.currentText(), dialog.tier.currentText()), ("gpt-6-luna", "Not set"))
         self.assertFalse(dialog.form.isRowVisible(dialog.thinking))
-        self.assertIn('endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.HIGH, cache=True)\n',
+        self.assertIn('endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.HIGH, cache=True)\n',
                       call.rewrite(source, dialog.options()))
 
     def test_the_form_refuses_what_the_endpoint_refuses_and_says_what_to_change(self):
         listed(self)
-        written = 'endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5", effort="medium", thinking=pick(), max_tokens=900)'
+        written = 'endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5", effort="medium", thinking=pick(), max_tokens=900)'
         source, call, dialog = self.form(written)
         # A setting that is computed is not shown and stays as written. One written as text is read.
         self.assertEqual((call.unread, call.options["effort"].name), (("thinking",), "MEDIUM"))
@@ -1370,7 +1372,7 @@ class Workspace(unittest.TestCase):
         self.assertIn('effort=Effort.LOW, thinking=pick(), max_tokens=900)', call.rewrite(source, dialog.options()))
         # A model typed by hand that the saved list knows takes no such effort: the form stays open.
         source, call, dialog = self.form(
-            'endpoints.ANTHROPIC.send(chat, model="claude-opus-5-5", thinking=Thinking.DISABLED)', "Thinking, Transcript")
+            'endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5", thinking=Thinking.DISABLED)', "Thinking, Transcript")
         self.assertEqual(self.names(dialog.thinking), ["Not set", "ADAPTIVE"])  # Opus refuses DISABLED, so it is not offered.
         self.assertIsNone(dialog.options()["thinking"])
         self.assertIn('send(chat, model="claude-opus-5-5")', call.rewrite(source, dialog.options()))
@@ -1385,7 +1387,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(dialog.result(), 1)
 
     def test_a_fresh_list_arrives_without_disturbing_the_form(self):
-        source, call, dialog = self.form('endpoints.ANTHROPIC.send(chat, model="claude-opus-5-5")')
+        source, call, dialog = self.form('endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5")')
         self.assertEqual(self.names(dialog.model), ["claude-opus-5-5"])
         self.asked.return_value = True
         dialog.update_endpoint()
@@ -1409,7 +1411,7 @@ class Workspace(unittest.TestCase):
         self.asking.stop()  # The real background request, up to the provider call itself.
         refresh = self.enterContext(patch.object(catalog, "refresh", side_effect=catalog.Unavailable(
             "No Anthropic key is saved", "Add one with: gruve keys set anthropic")))
-        source, call, dialog = self.form('endpoints.ANTHROPIC.send(chat, model="claude-opus-5-5")')
+        source, call, dialog = self.form('endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5")')
         for _ in range(200):
             if "key" in dialog.told.text():
                 break
