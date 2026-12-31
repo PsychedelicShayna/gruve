@@ -149,6 +149,15 @@ class Projects(unittest.IsolatedAsyncioTestCase):
         names = self.home.processor_names()
         self.assertIn("Notes/Inner", names)
         self.assertFalse({"Notes/Linked", "Notes/Plain", "Notes/Inner/" + ENTRY, "Alias/Inner"} & set(names))
+        part = studio.make_processor(self.home, "Part", folder=inner.parent).path
+        self.assertNotIn("Notes/Inner/Part", self.home.processor_names())
+        self.home.select_preset("Notes/Inner/Part")
+        self.assertIn("Notes/Inner/Part", self.home.processor_names())
+        rows = {r["name"]: r for r in gallery.catalog(self.home, include_graphs=True)}
+        self.assertEqual([n for n, r in rows.items() if r["selected"]], ["Notes/Inner/Part"])
+        self.assertFalse(rows["Notes/Inner/Part"]["error"])
+        self.home.select_preset(None)
+        part.chmod(0o600)
         inner.chmod(0o600)
         self.assertNotIn("Notes/Inner", self.home.processor_names())
         self.assertEqual(studio.owner_of(self.root, inner), "")

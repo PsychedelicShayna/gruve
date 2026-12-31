@@ -56,15 +56,25 @@ class Presets:
         return sorted(names, key=str.casefold)
 
     def nested_processors(self):
-        """A folder below the top level is a choice only when it holds an executable graph."""
+        """A folder below the top level is a choice only when it holds an executable graph.
+
+        A graph kept inside another post-processor is one of its parts. It is not
+        a choice of its own unless someone has already selected it.
+        """
+        names = []
         for base, dirs, filenames in os.walk(self.presets, followlinks=False):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
             folder = Path(base)
-            if folder == self.presets or folder.parent == self.presets or ENTRY not in filenames:
+            if folder == self.presets or ENTRY not in filenames:
                 continue
+            dirs.clear()
             path = folder / ENTRY
-            if not path.is_symlink() and executable(path):
-                yield str(folder.relative_to(self.presets))
+            if folder.parent != self.presets and not path.is_symlink() and executable(path):
+                names.append(str(folder.relative_to(self.presets)))
+        active = self.preset()
+        if active and "/" in active and not os.path.isabs(active) and active not in names:
+            names.append(active)
+        return names
 
     def preset(self):
         """Display name of the active preset, or None for raw."""

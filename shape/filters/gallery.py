@@ -147,7 +147,8 @@ class _Index:
                 self.callers.setdefault(child, []).append(caller)
         direct = library.active_path(home) if home.active_preset.is_symlink() else None
         owner = self.active
-        if direct and direct.is_relative_to(root := home.presets.resolve()) and direct != root:
+        if (self.active not in self.rows and direct
+                and direct.is_relative_to(root := home.presets.resolve()) and direct != root):
             owner = direct.relative_to(root).parts[0]
         self.selection = (self.active, chain._identity(home.active_preset)) if direct else self.active
         current = _reachable(owner, self.graph)
