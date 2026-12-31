@@ -6,8 +6,11 @@ import unittest
 from unittest.mock import Mock, patch
 
 try:
-    from PySide6.QtWidgets import QApplication
-    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtWidgets import (
+        QApplication, QComboBox, QFrame, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QSlider,
+    )
+    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtGui import QWindow
     from PySide6.QtTest import QTest
 except ImportError:
     raise unittest.SkipTest("PySide6 is optional")
@@ -21,11 +24,43 @@ from .pipelines import Pipelines
 from .recognize import Recognize, MODES
 from .results import HistoryPage, QueuePage, changes
 from .session import Session
-from .ui import Shell
+from .theme import panel
+from .ui import Page, Shell
 from .voices import Voices
 from ...core.engines import AFTER_STOP, SEGMENTED, STREAMING, RECOGNITION
 from ...core.segmentation import Segmentation
 from ...service.pipeline import Home
+
+
+def drag(shell, start, by=QPoint(60, 40)):
+    """Press, move and release as the window system would report it. `start` is a widget or a point in the window.
+    Say how far the window moved."""
+    window, before = shell.windowHandle(), shell.pos()
+    if not isinstance(start, QPoint):
+        start = start.mapTo(shell, start.visibleRegion().boundingRect().center())
+    start += before
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start - shell.pos())
+    for step in range(1, 5):
+        QTest.mouseMove(window, start + by * step / 4 - shell.pos())
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, start + by - shell.pos())
+    return shell.pos() - before
+
+
+class Plain(Page):
+    """A page that knows nothing about dragging."""
+
+    def __init__(self, shell):
+        super().__init__(shell)
+        self.card = panel(self.body, margin=30)
+        self.words, self.selectable = QLabel("Words"), QLabel("Words to select")
+        self.selectable.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.off, self.still = QPushButton("Off"), QSlider(Qt.Horizontal)
+        self.off.setEnabled(False)
+        self.still.setRange(0, 0)
+        self.used = [self.selectable, self.off, self.still, QPushButton("On"), QSlider(Qt.Horizontal), QComboBox(),
+                     QLineEdit("Text"), QPlainTextEdit("Text"), QListWidget()]
+        for widget in (self.words, *self.used):
+            self.card.addWidget(widget)
 
 
 class MenuTests(unittest.TestCase):
@@ -91,6 +126,64 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(self.shell.current, self.menu)
         self.assertEqual(self.menu.rows["Provider"].value.text(), "Offline")
         self.assertFalse(self.sent)
+
+    def test_the_window_can_be_dragged_by_what_does_nothing_else(self):
+        self.shell.open(Plain)
+        page = self.shell.current
+        by = QPoint(60, 40)
+        self.app.processEvents()
+        frame = page.words.parentWidget()
+        self.assertIsInstance(frame, QFrame)
+        for start in (self.shell.title, self.shell.orb, self.shell.status, self.shell.footer, page.words,
+                      QPoint(5, 300), frame.mapTo(self.shell, QPoint(8, 8))):
+            with self.subTest(start=start):
+                self.assertEqual(drag(self.shell, start), by)
+        for widget in (*page.used, self.shell.back_button):
+            with self.subTest(widget=widget):
+                self.assertEqual(drag(self.shell, widget), QPoint())
+        first = page.selectable.mapTo(self.shell, QPoint(1, page.selectable.height() // 2))
+        self.assertEqual(drag(self.shell, first), QPoint())
+        self.assertTrue(page.selectable.selectedText())
+
+    def test_a_click_or_another_button_does_not_move_the_window(self):
+        near = QPoint(QApplication.startDragDistance() - 1, 0)
+        self.assertEqual(drag(self.shell, self.shell.title, near), QPoint())
+        with patch.object(QWindow, "startSystemMove") as handed:
+            window, at = self.shell.windowHandle(), self.shell.orb.geometry().center() + QPoint(23, 16)
+            QTest.mousePress(window, Qt.RightButton, Qt.NoModifier, at)
+            QTest.mouseMove(window, at + QPoint(50, 50))
+            QTest.mouseRelease(window, Qt.RightButton, Qt.NoModifier, at + QPoint(50, 50))
+        handed.assert_not_called()
+
+    def test_the_window_manager_moves_the_window_when_it_can(self):
+        with patch.object(QWindow, "startSystemMove", return_value=True) as handed:
+            self.assertEqual(drag(self.shell, self.shell.title), QPoint())
+        handed.assert_called_once_with()
+
+    def test_a_page_opens_where_the_window_was_dragged_and_stays_on_the_screen(self):
+        area = self.shell.screen_area = QApplication.primaryScreen().availableGeometry()
+        by = QPoint(60, 40)
+        self.shell.open(Plain)
+        self.shell.current.width_hint, self.shell.current.height_hint = 400, 500
+        self.shell.fit(self.shell.current)
+        middle = self.shell.geometry().center()
+        self.assertLessEqual((middle - area.center()).manhattanLength(), 2)
+        self.assertEqual(drag(self.shell, self.shell.title, by), by)
+        with patch.multiple(Plain, width_hint=300, height_hint=400):
+            self.shell.open(Plain)
+            self.assertLessEqual((self.shell.geometry().center() - middle - by).manhattanLength(), 2)
+            self.shell.back()
+            self.assertLessEqual((self.shell.geometry().center() - middle - by).manhattanLength(), 2)
+            drag(self.shell, self.shell.title, QPoint(area.width() // 2, area.height() // 2))
+            self.assertFalse(area.contains(self.shell.geometry()))
+            self.shell.open(Plain)
+            self.assertTrue(area.contains(self.shell.geometry()))
+
+    def test_the_header_shows_that_it_can_be_dragged(self):
+        for part in (self.shell.title, self.shell.orb, self.shell.status):
+            self.assertEqual(part.cursor().shape(), Qt.OpenHandCursor)
+        self.assertEqual(self.shell.back_button.cursor().shape(), Qt.PointingHandCursor)
+        self.assertEqual(self.menu.search.cursor().shape(), Qt.IBeamCursor)
 
     def test_every_advertised_engine_can_be_selected(self):
         self.shell.open(Recognize)
