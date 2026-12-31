@@ -21,7 +21,7 @@ from . import endpoints
 
 
 @dataclass
-class Request:
+class Sent:
     """One request the stand-in received.
 
     url, headers, body: what the endpoint posted, as posted.
@@ -70,22 +70,22 @@ def _read(url, headers, body):
             system, turns = turns[0][1], turns[1:]
     if protocol != "decisions":
         text = next((said for role, said in reversed(turns) if role == "user"), "")
-    return Request(url, dict(headers), body, protocol, body.get("model", ""), system, turns, text, questions)
+    return Sent(url, dict(headers), body, protocol, body.get("model", ""), system, turns, text, questions)
 
 
 class StandIn:
     """Answers every endpoint while the `with` block runs.
 
-    answer: the text to reply with, or a function of the Request that returns it. A function may
+    answer: the text to reply with, or a function of the Sent that returns it. A function may
             also return (status, message) to refuse, for example (400, "No such model").
-    score:  for decisions, a probability, or a function of (Request, name, question).
-    delay:  seconds before answering, or a function of the Request. For a race.
+    score:  for decisions, a probability, or a function of (Sent, name, question).
+    delay:  seconds before answering, or a function of the Sent. For a race.
     usage:  token counts to report: input, output, cached.
     """
 
     def __init__(self, answer="ok", *, score=0.5, delay=0.0, usage=(10, 5, 0)):
         self.answer, self.score, self.delay, self.usage = answer, score, delay, usage
-        self.requests: list[Request] = []
+        self.requests: list[Sent] = []
         self._patches = []
 
     def __enter__(self):
@@ -101,7 +101,7 @@ class StandIn:
         for patch in reversed(self._patches):
             patch.stop()
 
-    async def _exchange(self, url, headers, body):
+    async def _exchange(self, url, headers, body, seconds=None):
         request = _read(url, headers, json.loads(json.dumps(body)))
         self.requests.append(request)
         wait = self.delay(request) if callable(self.delay) else self.delay

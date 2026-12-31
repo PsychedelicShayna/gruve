@@ -63,23 +63,37 @@ class Examples(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows, printed)
 
     def test_the_settings_table_is_what_the_endpoints_take(self):
+        from typing import get_type_hints
+        shared = set(get_type_hints(endpoints.Settings))
         for name, endpoint in calls.TEXT.items():
-            row = next(line for line in README.splitlines() if line.startswith("| `") and f"`{name}`" in line and "effort" not in line
-                       and "endpoints." not in line)
+            row = next(line for line in README.splitlines() if line.startswith(f"| `{name}` |") and "endpoints." not in line)
             cells = [cell.strip() for cell in row.strip("|").split("|")]
-            for cell, allowed in zip(cells[1:], (endpoint.efforts, endpoint.thinkings, endpoint.tiers)):
-                want = {item.name for item in allowed}
+            for key, cell in zip(("effort", "thinking", "tier", "speed"), cells[1:]):
+                want = {item.name for item in endpoint.takes(key)}
                 found = set(re.findall(r"`(\w+)`", cell))
                 self.assertEqual(found or ({item.name for item in endpoints.Effort} if cell == "all seven" else set()), want, (name, cell))
+            others = set(get_type_hints(endpoint.Settings)) - shared - {"effort", "thinking", "tier", "speed"}
+            self.assertEqual(set(re.findall(r"`(\w+)`", cells[5])), others, name)
+        for key in shared:
+            self.assertIn(f"| `{key}=` |", README)
 
     def test_the_errors_quoted_are_the_errors_raised(self):
-        for call, message in (
-                (lambda: endpoints.CODEX_RESPONSES.check(model="gpt-6-luna", tier=endpoints.Tier.FLEX),
-                 "Codex subscription does not take tier=FLEX. It takes PRIORITY or ULTRAFAST."),):
+        from .catalog_fixture import listed
+        listed(self)
+        for settings in (dict(tier=endpoints.Tier.FLEX), dict(store=True)):
             with self.assertRaises(endpoints.Unsupported) as error:
-                call()
-            self.assertEqual(str(error.exception), message)
-            self.assertIn(message, README)
+                endpoints.CODEX_RESPONSES.check(model="gpt-6-luna", **settings)
+            self.assertIn("\n" + str(error.exception) + "\n", README)
+        with self.assertRaises(endpoints.Unsupported) as error:
+            endpoints.ANTHROPIC_MESSAGES.check(model="claude-opus-5-5", thinking=endpoints.Thinking.DISABLED)
+        self.assertIn("\n" + str(error.exception) + "\n", README)
+
+    def test_the_printed_endpoint_and_request_are_what_print_shows(self):
+        from .conversation import Conversation
+        self.assertIn("\n" + str(endpoints.CODEX_RESPONSES) + "\n", README)
+        chat = Conversation(system="Fix the spelling. Return only the text.").append_user("teh cat")
+        request = endpoints.ANTHROPIC_MESSAGES.request(chat, model="claude-opus-5-5", effort=endpoints.Effort.LOW)
+        self.assertIn("```text\n" + str(request) + "\n```", README)
 
     async def test_1_the_cleaner_sends_the_prompt_file_and_one_user_turn(self):
         folder = self.folder("cleaner")
@@ -150,7 +164,7 @@ class Examples(unittest.IsolatedAsyncioTestCase):
 
     async def test_4_three_endpoints_get_the_same_turn_and_the_fastest_pastes(self):
         result = await self.check_race(self.folder("fastest"))
-        self.assertEqual(result.values[0].data["winner"], "OpenAI API")
+        self.assertEqual(result.values[0].data["winner"], "OPENAI_RESPONSES")
         # One of them refusing does not lose the race for the others.
         os.chdir(self.root)
         with StandIn(lambda request: (500, "down") if "api.openai.com" in request.url else "slow but there", delay=.01):
@@ -167,7 +181,7 @@ class Examples(unittest.IsolatedAsyncioTestCase):
 
     async def test_4_the_same_race_as_one_step(self):
         result = await self.check_race(self.folder("fastest-step"))
-        self.assertEqual(result.values[0].data["winner"], "OpenAI API")
+        self.assertEqual(result.values[0].data["winner"], "OPENAI_RESPONSES")
 
     async def test_4_the_same_race_as_wires(self):
         folder = self.folder("fastest-wired")
@@ -207,7 +221,7 @@ class Examples(unittest.IsolatedAsyncioTestCase):
                                          "def f(): pass", model="gpt-6-luna")
         self.assertEqual((pick.name, pick.score, pick.scores), ("code", .93, {"cooking": .02, "code": .93}))
 
-    async def test_6_the_raw_request_is_payload_then_post_then_read(self):
+    async def test_6_the_raw_request_is_built_changed_and_sent(self):
         folder = self.folder("raw")
         with StandIn("Fast.") as provider:
             result = await self.run_folder(folder)
@@ -216,6 +230,10 @@ class Examples(unittest.IsolatedAsyncioTestCase):
                          (ANTHROPIC_URL, "fast", "fast-mode-2026-02-01"))
         self.assertEqual((request.model, request.system, request.turns), ("claude-opus-5-5", "Clean it up.", [("user", "teh words")]))
         self.assertEqual(result.delivery, "Fast.")
+        seen = (folder / "last-request.txt").read_text()
+        self.assertTrue(seen.startswith("POST https://api.anthropic.com/v1/messages\nsign-in: the saved anthropic key\n"))
+        self.assertIn('"speed": "fast"', seen)
+        self.assertNotIn("stand-in", seen)
 
     async def test_7_her_own_request_chooses_the_endpoint(self):
         folder = self.folder("by-usage")

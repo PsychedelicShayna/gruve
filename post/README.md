@@ -9,8 +9,8 @@ A post-processor is a folder. GRUVE runs it on the words of each dictation.
 Everything comes from one import:
 
 ```python
-from gruve.post import (Transcript, Outputs, Conversation, Turn, Role, Reply, endpoints, judges,
-                        Effort, Thinking, Tier, prompt, race, fastest, defer)
+from gruve.post import (Transcript, Outputs, Conversation, Turn, Role, Request, Reply, endpoints, judges,
+                        Effort, Thinking, Tier, Speed, prompt, race, fastest, defer)
 ```
 
 Nothing in the library decides for you what is sent. You build the conversation, you choose the
@@ -46,16 +46,20 @@ else (writes a file, updates a counter) and lets the words flow on.
 
 ## Where a request goes
 
-An endpoint is an address, the protocol spoken there and the sign-in that pays. `print(endpoints.CODEX_RESPONSES)` prints all three.
+An endpoint is an address, the protocol spoken there and the sign-in that pays. The constant's name is the provider and the protocol. `print(endpoints.CODEX_RESPONSES)` prints all three:
+
+```text
+CODEX_RESPONSES: POST https://chatgpt.com/backend-api/codex/responses · Responses protocol · paid by the ChatGPT subscription (npi token openai-codex)
+```
 
 <!-- endpoints -->
 | Constant | The request goes to | Protocol | Paid by |
 | --- | --- | --- | --- |
 | `endpoints.ANTHROPIC_MESSAGES` | `https://api.anthropic.com/v1/messages` | Messages | the saved anthropic key |
 | `endpoints.OPENAI_RESPONSES` | `https://api.openai.com/v1/responses` | Responses | the saved openai key |
-| `endpoints.OPENAI_COMPLETIONS` | `https://api.openai.com/v1/chat/completions` | Chat completions | the saved openai key |
+| `endpoints.OPENAI_COMPLETIONS` | `https://api.openai.com/v1/chat/completions` | Chat Completions | the saved openai key |
 | `endpoints.CODEX_RESPONSES` | `https://chatgpt.com/backend-api/codex/responses` | Responses | the ChatGPT subscription (npi token openai-codex) |
-| `endpoints.OPENROUTER_COMPLETIONS` | `https://openrouter.ai/api/v1/chat/completions` | Chat completions | the saved openrouter key |
+| `endpoints.OPENROUTER_COMPLETIONS` | `https://openrouter.ai/api/v1/chat/completions` | Chat Completions | the saved openrouter key |
 | `endpoints.OPENROUTER_RESPONSES` | `https://openrouter.ai/api/v1/responses` | Responses | the saved openrouter key |
 | `endpoints.OPENAI_DECISIONS` | `https://api.openai.com/v1/decisions` | Decisions | the saved openai key |
 | `endpoints.OPENROUTER_DECISIONS` | `https://openrouter.ai/api/v1/decisions` | Decisions | the saved openrouter key |
@@ -71,36 +75,86 @@ One call sends a conversation. It is the same on every text endpoint:
 reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY, cache=True)
 ```
 
-| Argument | What it is | Values |
-| --- | --- | --- |
-| `chat` | a `Conversation`. It is sent as it is. Nothing is added to it and it is not changed | |
-| `model=` | the model's name as that provider writes it. Required | `"gpt-6-luna"`, `"claude-haiku-5-5"`, on OpenRouter `"openai/gpt-6-luna"` |
-| `effort=` | how much the model reasons | `Effort.NONE`, `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, `XHIGH`, `MAX` |
-| `thinking=` | Anthropic's thinking setting | `Thinking.ADAPTIVE`, `Thinking.DISABLED` |
-| `tier=` | the provider's service tier | `Tier.PRIORITY`, `Tier.FLEX`, `Tier.AUTO` and others |
-| `cache=` | `True` asks the provider to cache the prompt | `True`, `False` |
-| `max_tokens=` | the longest answer allowed | a whole number |
-| `headers=`, `body=` | extra HTTP headers and extra fields of the JSON body, for anything not listed here | dictionaries |
+`chat` is a `Conversation`. It is sent as it is. Nothing is added to it and it is not changed.
+Everything after it is a setting. Leave a setting out and it is not sent, so the provider uses its own default.
 
-Leave a setting out and the provider uses its own default.
+Every text endpoint takes these:
 
-What each endpoint takes:
+| Setting | What it is |
+| --- | --- |
+| `model=` | the model's name as that provider writes it. Required. `"gpt-6-luna"`, `"claude-haiku-5-5"`, on OpenRouter `"openai/gpt-6-luna"` |
+| `cache=` | `True` asks the provider to reuse the unchanged start of the request |
+| `timeout=` | seconds until the whole answer must be there. Left out, 60 |
+| `headers=` | extra HTTP headers. They win over GRUVE's |
+| `body=` | fields of the JSON in the provider's own words. They win over GRUVE's. `None` removes a field |
 
-| Endpoint | `effort=` | `thinking=` | `tier=` |
-| --- | --- | --- | --- |
-| `ANTHROPIC_MESSAGES` | `LOW` `MEDIUM` `HIGH` `XHIGH` `MAX` | `ADAPTIVE` `DISABLED` | `AUTO` `STANDARD_ONLY` |
-| `OPENAI_RESPONSES`, `OPENAI_COMPLETIONS` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `AUTO` `DEFAULT` `FLEX` `PRIORITY` `SCALE` `FAST` |
-| `CODEX_RESPONSES` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `PRIORITY` `ULTRAFAST` |
-| `OPENROUTER_COMPLETIONS`, `OPENROUTER_RESPONSES` | all seven | none | none |
+Each endpoint adds its own. Its `send` lists exactly these, so the editor completes them and marks one that does not belong:
 
-A setting the endpoint or the model does not take is an error **before** anything is sent. The error says what to change:
+| Endpoint | `effort=` | `thinking=` | `tier=` | `speed=` | and |
+| --- | --- | --- | --- | --- | --- |
+| `ANTHROPIC_MESSAGES` | `LOW` `MEDIUM` `HIGH` `XHIGH` `MAX` | `ADAPTIVE` `DISABLED` | `AUTO` `STANDARD_ONLY` | `STANDARD` `FAST` | `max_tokens` |
+| `OPENAI_RESPONSES` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `AUTO` `DEFAULT` `FLEX` `PRIORITY` `SCALE` `FAST` | none | `max_tokens` `store` `previous` |
+| `OPENAI_COMPLETIONS` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `AUTO` `DEFAULT` `FLEX` `PRIORITY` `SCALE` `FAST` | none | `max_tokens` |
+| `CODEX_RESPONSES` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `PRIORITY` `ULTRAFAST` | none | `max_tokens` |
+| `OPENROUTER_COMPLETIONS` | all seven | none | none | none | `max_tokens` |
+| `OPENROUTER_RESPONSES` | all seven | none | none | none | `max_tokens` |
+
+- The values are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY`, `Speed.FAST`. Type `Effort.` and the editor lists them.
+- `max_tokens=` is the longest answer allowed, a whole number.
+- `store=True` lets OpenAI keep the answer. `previous=reply.id` continues from it, and then the conversation holds only the new turns.
+- The saved model list narrows `effort=` and `thinking=` for a model it knows. A model it does not know is never refused by GRUVE.
+
+A setting the endpoint or the model does not take is an error **before** anything is sent. The error names the endpoint and the setting, says what works, and says how to send it anyway:
 
 ```text
-Codex subscription does not take tier=FLEX. It takes PRIORITY or ULTRAFAST.
-Anthropic API: claude-opus-5-5 does not take thinking=DISABLED. It takes ADAPTIVE.
+CODEX_RESPONSES does not take tier=Tier.FLEX. It takes Tier.PRIORITY or Tier.ULTRAFAST. To send it anyway, use body={"service_tier": "flex"}.
+CODEX_RESPONSES does not take store=. Leave it out. It takes model, effort, tier, max_tokens, cache, timeout, headers and body. To send the provider's own field anyway, use body={"store": ...}.
+ANTHROPIC_MESSAGES: claude-opus-5-5 does not take thinking=Thinking.DISABLED. It takes Thinking.ADAPTIVE. That is what the saved model list says. To send it anyway, write the provider's own field in body={...}.
 ```
 
 `endpoints.CODEX_RESPONSES.check(model="gpt-6-luna", tier=Tier.FLEX)` runs the same check without sending.
+
+### See a request before it goes
+
+`send` is two steps: `request`, then `send`. Stop after the first and look.
+
+```python
+request = endpoints.ANTHROPIC_MESSAGES.request(chat, model="claude-opus-5-5", effort=Effort.LOW)
+print(request)
+```
+
+```text
+POST https://api.anthropic.com/v1/messages
+sign-in: the saved anthropic key
+anthropic-version: 2023-06-01
+
+{
+  "model": "claude-opus-5-5",
+  "max_tokens": 16000,
+  "system": "Fix the spelling. Return only the text.",
+  "messages": [
+    {
+      "role": "user",
+      "content": "teh cat"
+    }
+  ],
+  "output_config": {
+    "effort": "low"
+  }
+}
+```
+
+| | |
+| --- | --- |
+| `request.url` | where it goes |
+| `request.headers` | the HTTP headers, without the sign-in. The secret is added while sending and is never printed |
+| `request.body` | the JSON as a dictionary. Change anything in it |
+| `await request.send()` | send it and get a `Reply` |
+| `await request.send_raw()` | send it and get the provider's JSON as it is |
+
+`Request(endpoints.OPENAI_RESPONSES, {"model": ..., "input": [...]})` is a request written entirely by hand. Nothing in it is checked.
+
+A `print` inside a node shows nothing during a dictation. GRUVE throws a node's output away, so that your words do not end up in a log. To look at a request from a node, write it to a file in the folder: `Path("last-request.txt").write_text(str(request))`.
 
 `send` returns a `Reply`:
 
@@ -112,6 +166,7 @@ Anthropic API: claude-opus-5-5 does not take thinking=DISABLED. It takes ADAPTIV
 | `reply.seconds` | how long the request took |
 | `reply.endpoint`, `reply.model` | who answered |
 | `reply.id`, `reply.raw` | the provider's id and its whole JSON answer |
+| `reply.request` | the `Request` that was sent |
 
 When a request fails, `send` raises one of these. All are `endpoints.PostError`.
 
@@ -446,28 +501,38 @@ pick.name, pick.score, pick.scores       # "code", 0.93, {"cooking": 0.02, "code
 
 ### 6. The raw request
 
-`send` is three steps. You can do them yourself and change anything in between.
+Build the request, change anything in it, then send it.
 
 <!-- file: raw/clean.py -->
 ```python
+from pathlib import Path
+
 from gruve.post import Conversation, Transcript, endpoints, prompt
 
 
 async def process(said: Transcript) -> Transcript:
     chat = Conversation(system=prompt("system-prompt.md"))
     chat.append_user(said.text or "")
-    body = endpoints.ANTHROPIC_MESSAGES.payload(chat, model="claude-opus-5-5")    # the JSON that send would post
-    body["speed"] = "fast"                                               # Anthropic's fast mode
-    raw = await endpoints.ANTHROPIC_MESSAGES.post(body, headers={"anthropic-beta": "fast-mode-2026-02-01"})
-    reply = endpoints.ANTHROPIC_MESSAGES.read(raw)                                # the provider's JSON as a Reply
-    return said.with_text(reply.text).with_data(speed=raw["usage"].get("speed"))
+    request = endpoints.ANTHROPIC_MESSAGES.request(chat, model="claude-opus-5-5")
+    request.body["speed"] = "fast"                                   # a field in Anthropic's own words
+    request.headers["anthropic-beta"] = "fast-mode-2026-02-01"
+    Path("last-request.txt").write_text(str(request))                # what goes out, without the key
+    raw = await request.send_raw()                                   # Anthropic's JSON, untouched
+    text = "".join(block["text"] for block in raw["content"] if block["type"] == "text")
+    return said.with_text(text).with_data(speed=raw["usage"].get("speed"))
 ```
 
-- `payload` builds the JSON and sends nothing. `print(json.dumps(body, indent=2))` shows it.
-- `post` sends your JSON with the endpoint's sign-in. It adds nothing and checks nothing. `headers=` are added to the request.
-- `read` is optional. `raw` is the provider's own answer.
+- `request` builds the JSON and sends nothing.
+- `send_raw` sends exactly what is in the request, with the endpoint's sign-in. It returns the provider's own answer.
+- `await request.send()` instead gives a `Reply`, with `reply.raw` and `reply.request` on it.
 
-The short form of the same request: `send(chat, model="claude-opus-5-5", body={"speed": "fast"}, headers={...})`.
+The same request in one line, with a setting or with the provider's own words:
+
+```python
+reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5", speed=Speed.FAST)
+reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5", body={"speed": "fast"},
+                                                headers={"anthropic-beta": "fast-mode-2026-02-01"})
+```
 
 ### 7. Choose the endpoint from a request of your own
 
@@ -562,21 +627,20 @@ async def process(said: Transcript) -> None:
 
 ## An endpoint of your own
 
-Call a class with another address. The class sets the company's dialect, `protocol=` the protocol.
+Call the class of the protocol your server speaks, with a name and the address.
 
 ```python
-from gruve.post import Anonymous, Key, OpenAIEndpoint, Protocol, TokenCommand
+from gruve.post import Anonymous, CompletionsEndpoint, Key, ResponsesEndpoint, TokenCommand
 
-LOCAL = OpenAIEndpoint("My server", "http://localhost:8080/v1/chat/completions",
-                       Anonymous(), protocol=Protocol.CHAT_COMPLETIONS)
-XAI = OpenAIEndpoint("xAI", "https://api.x.ai/v1/chat/completions",
-                     TokenCommand(("npi", "token", "xai-oauth")), protocol=Protocol.CHAT_COMPLETIONS)
+LOCAL = CompletionsEndpoint("LOCAL", "http://localhost:8080/v1/chat/completions")
+XAI = CompletionsEndpoint("XAI", "https://api.x.ai/v1/chat/completions", TokenCommand(("npi", "token", "xai-oauth")))
 ```
 
+- `MessagesEndpoint`, `ResponsesEndpoint` and `CompletionsEndpoint` are the three protocols. `print(LOCAL)` shows what you built.
+- The third argument is the sign-in. Left out, none is sent.
 - `Key("openai")` is a key saved with `gruve keys set openai`.
 - `TokenCommand((...))` runs a command that prints a token.
-- `Anonymous()` sends no sign-in.
-- `AnthropicEndpoint`, `OpenAIEndpoint`, `CodexEndpoint` and `OpenRouterEndpoint` are the four classes. `print(LOCAL)` shows what you built.
+- An endpoint of your own takes every setting its protocol has. Your server decides which ones it accepts.
 
 ## Testing a node without a provider
 

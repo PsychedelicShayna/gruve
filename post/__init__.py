@@ -10,11 +10,13 @@
 
 What is here, by what you want to do:
 
-  Say where a request goes     endpoints.ANTHROPIC_MESSAGES, OPENAI_RESPONSES, OPENAI_COMPLETIONS, CODEX_RESPONSES, OPENROUTER_COMPLETIONS, ...
-                               Endpoint, Protocol, and the classes to make your own
+  Say where a request goes     endpoints.ANTHROPIC_MESSAGES, OPENAI_RESPONSES, OPENAI_COMPLETIONS,
+                               CODEX_RESPONSES, OPENROUTER_COMPLETIONS, OPENROUTER_RESPONSES
+                               MessagesEndpoint, ResponsesEndpoint, CompletionsEndpoint for a server of your own
   Say what is sent             Conversation, Turn, Role
+  See it before it goes        Request, from endpoint.request(chat, model=...)
   Read what came back          Reply, Usage
-  Choose settings              Effort, Thinking, Tier (checked before the request: Unsupported)
+  Choose settings              Effort, Thinking, Tier, Speed (checked before the request: Unsupported)
   Ask a yes-or-no question     judges.ask, ask_all, pick_one, pick_several, rank
   Receive and return           Transcript, Outputs (several named outputs)
   Wire nodes into a graph      source, node, paste, graph, run
@@ -27,9 +29,9 @@ from . import endpoints, judges
 from .concurrent import defer, fastest, race
 from .conversation import Conversation, Role, Turn
 from .diagram import Graph, graph, node, paste, source
-from .endpoints import (Anonymous, AnthropicEndpoint, CodexEndpoint, DecisionEndpoint, Effort, Endpoint, Incomplete,
-                        Key, NoSignIn, OpenAIEndpoint, OpenRouterEndpoint, PostError, Protocol, Refused, Reply,
-                        SignIn, Thinking, Tier, TokenCommand, Unreachable, Unsupported, Usage)
+from .endpoints import (Anonymous, CompletionsEndpoint, DecisionEndpoint, Effort, Endpoint, Incomplete, Key,
+                        MessagesEndpoint, NoSignIn, PostError, Protocol, Refused, Reply, Request, ResponsesEndpoint,
+                        SignIn, Speed, Thinking, Tier, TokenCommand, Unreachable, Unsupported, Usage)
 from .judges import Pick
 from .prompts import prompt
 from .runtime import run
@@ -38,9 +40,9 @@ from .transcript import NodeError, Outputs, Transcript
 __all__ = [
     "Transcript", "Outputs", "NodeError",
     "Conversation", "Turn", "Role",
-    "endpoints", "Endpoint", "Protocol", "AnthropicEndpoint", "OpenAIEndpoint", "CodexEndpoint", "OpenRouterEndpoint",
+    "endpoints", "Endpoint", "Protocol", "MessagesEndpoint", "ResponsesEndpoint", "CompletionsEndpoint",
     "DecisionEndpoint", "SignIn", "Key", "TokenCommand", "Anonymous",
-    "Reply", "Usage", "Effort", "Thinking", "Tier",
+    "Request", "Reply", "Usage", "Effort", "Thinking", "Tier", "Speed",
     "PostError", "Unsupported", "Refused", "Incomplete", "Unreachable", "NoSignIn",
     "judges", "Pick",
     "prompt", "race", "fastest", "defer",

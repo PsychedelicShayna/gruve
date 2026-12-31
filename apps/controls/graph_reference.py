@@ -41,20 +41,19 @@ ENTRIES = {
     "endpoints": (endpoints, "print(endpoints.OPENAI_RESPONSES)", "Where a request goes. Each constant prints its URL, protocol and who pays."),
     "send": (post.Endpoint.send, 'reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW)',
              "Send the conversation as it is and get a Reply. A wrong setting is an error before the request."),
-    "payload": (post.Endpoint.payload, 'body = endpoints.ANTHROPIC_MESSAGES.payload(chat, model="claude-haiku-5-5")',
-                "The JSON that send would post. Change it, then post it yourself."),
-    "post": (post.Endpoint.post, 'raw = await endpoints.ANTHROPIC_MESSAGES.post(body, headers={"anthropic-beta": "..."})',
-             "Post your own JSON with the endpoint's sign-in. Returns the provider's JSON."),
-    "read": (post.Endpoint.read, "reply = endpoints.ANTHROPIC_MESSAGES.read(raw)", "Turn the provider's JSON into a Reply."),
+    "request": (post.Endpoint.request, 'request = endpoints.ANTHROPIC_MESSAGES.request(chat, model="claude-haiku-5-5")',
+                "Build the request without sending it. print(request) shows the address, the headers and the JSON."),
+    "Request": (post.Request, 'request.body["speed"] = "fast"\nreply = await request.send()',
+                "A request that has not been sent: url, headers, body. Change it, then send() or send_raw()."),
     "check": (post.Endpoint.check, 'endpoints.CODEX_RESPONSES.check(model="gpt-6-luna", tier=Tier.FLEX)',
               "Raise Unsupported, with what to change, when the endpoint or model does not take a setting."),
-    "Reply": (post.Reply, "reply.text, reply.usage, reply.seconds, reply.raw", "What send returns. reply.turn is the answer as a turn."),
+    "Reply": (post.Reply, "reply.text, reply.usage, reply.seconds, reply.raw, reply.request", "What send returns. reply.turn is the answer as a turn."),
     "Effort": (post.Effort, "effort=Effort.LOW", "How much the model reasons."),
     "Thinking": (post.Thinking, "thinking=Thinking.ADAPTIVE", "Anthropic's thinking setting."),
     "Tier": (post.Tier, "tier=Tier.PRIORITY", "The provider's service tier."),
-    "OpenAIEndpoint": (post.OpenAIEndpoint, 'LOCAL = OpenAIEndpoint("My server", "http://localhost:8080/v1/chat/completions",\n'
-                       '                       signin=Anonymous())',
-                       "An endpoint of your own that speaks an OpenAI protocol."),
+    "Speed": (post.Speed, "speed=Speed.FAST", "Anthropic's fast mode."),
+    "CompletionsEndpoint": (post.CompletionsEndpoint, 'LOCAL = CompletionsEndpoint("LOCAL", "http://localhost:8080/v1/chat/completions")',
+                            "A server of your own that speaks Chat Completions. ResponsesEndpoint and MessagesEndpoint work the same way."),
     "judges": (judges, "from gruve.post import judges", "Questions answered with a probability. They need a decision endpoint."),
     "ask": (judges.ask, 'p = await judges.ask(endpoints.OPENAI_DECISIONS, "Is this roleplay?", said.text or "", model="gpt-6-luna")',
             "One yes or no question. The text comes last. Returns a probability from 0 to 1."),
@@ -398,7 +397,7 @@ class ModelDialog(QDialog):
         listed = dict(effort=getattr(entry, "efforts", None), thinking=getattr(entry, "thinking", None), tier=None)
         self.problem.hide()
         for key in ("effort", "thinking", "tier"):
-            allowed = getattr(endpoint, key + "s", ())  # A decision endpoint takes none of them.
+            allowed = endpoint.takes(key)  # A decision endpoint takes none of them.
             offered = [item for item in allowed if listed[key] is None or item.value in listed[key]]
             # Not set writes nothing, and the provider then uses its own default.
             self.fields[key].fill([("Not set", None), *((item.name, item.value) for item in offered)],

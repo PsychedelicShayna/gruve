@@ -335,7 +335,7 @@ def _target(kind, args, kwargs, api=None):
             member = calls.SETTINGS[key](value)
         except ValueError:
             raise Unrecognised(f"{key}={value!r} is not a setting any endpoint takes") from None
-        if member in getattr(target, key + "s"):
+        if member in target.takes(key):
             settings[key] = member
         else:
             dropped.append(f"{key}={value!r} is left out, because {target.name} does not take it")
@@ -390,7 +390,7 @@ class _Node:
                 elif kind in ("score", "judge", "rank"):
                     self.decide(node, kind, models)
                 elif kind == "request":
-                    raise Unrecognised("it calls request(), which sent a body of your own. Use endpoint.post(body) there")
+                    raise Unrecognised("it calls request(), which sent a body of your own. Use Request(endpoint, body).send_raw() there")
         for name, (stmt, _, uses) in models.items():
             if uses[0] != uses[1]:
                 raise Unrecognised(f"the Model in {name} is used for more than a request")

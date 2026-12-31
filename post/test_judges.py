@@ -73,7 +73,7 @@ class Judges(unittest.IsolatedAsyncioTestCase):
                 await judges.pick_several(endpoints.OPENAI_DECISIONS, {"a": "b"}, "x", threshold=60, model="m")
             with self.assertRaisesRegex(TypeError, "pass said.text"):
                 await judges.ask(endpoints.OPENAI_DECISIONS, "q?", object(), model="m")
-            with self.assertRaisesRegex(Unsupported, "model= is the decision model's name"):
+            with self.assertRaisesRegex(Unsupported, "model= is the model's name as the provider writes it"):
                 await judges.ask(endpoints.OPENAI_DECISIONS, "q?", "x", model="")
 
     async def test_a_malformed_answer_is_not_a_score(self):

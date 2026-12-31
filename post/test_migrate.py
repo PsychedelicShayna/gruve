@@ -467,7 +467,7 @@ class Code(unittest.IsolatedAsyncioTestCase):
             "    m = Model('anthropic', 'claude-haiku-5-5', tier='priority', thinking='adaptive')\n"
             "    return value.with_text(await ask(m, value.text))\n"))
         self.assertIn('model="claude-haiku-5-5", effort=Effort.LOW, thinking=Thinking.ADAPTIVE)', text)
-        self.assertEqual(notes, ["tier='priority' is left out, because Anthropic API does not take it"])
+        self.assertEqual(notes, ["tier='priority' is left out, because ANTHROPIC_MESSAGES does not take it"])
 
     def test_what_cannot_be_read_is_left_alone_with_the_reason(self):
         for body, imports, reason in (
@@ -476,7 +476,7 @@ class Code(unittest.IsolatedAsyncioTestCase):
                 ("    m = Model('openai', 'x')\n    print(m.name)\n    return value.with_text(await ask(m, value.text))\n",
                  "Model, Value, ask", "used for more than a request"),
                 ("    return value.to('edit')\n", "Value", "routes with .to"),
-                ("    return await request(LUNA, {})\n", "LUNA, Value, request", "endpoint.post"),
+                ("    return await request(LUNA, {})\n", "LUNA, Value, request", r"Request\(endpoint, body\).send_raw\(\)"),
                 ("    return value.with_text(await ask(Model('mistral', 'x'), value.text))\n", "Model, Value, ask", "no endpoint for the provider 'mistral'"),
                 ("    return value.with_text(await ask(LUNA, value.text, temperature=1))\n", "LUNA, Value, ask", "does not know")):
             with self.subTest(body=body), self.assertRaisesRegex(migrate.Unrecognised, reason):

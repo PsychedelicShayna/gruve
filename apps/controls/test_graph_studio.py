@@ -1275,7 +1275,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.values(text.endpoint),
                          ["ANTHROPIC_MESSAGES", "OPENAI_RESPONSES", "OPENAI_COMPLETIONS", "CODEX_RESPONSES", "OPENROUTER_COMPLETIONS", "OPENROUTER_RESPONSES"])
         self.assertEqual(text.endpoint.currentText(), "OPENAI_RESPONSES")
-        self.assertEqual(text.goes.text(), "OpenAI API: POST https://api.openai.com/v1/responses · Responses protocol · "
+        self.assertEqual(text.goes.text(), "OPENAI_RESPONSES: POST https://api.openai.com/v1/responses · Responses protocol · "
                                            "paid by the saved openai key")
         # The list shows the constant alone, so nothing is cut. The address is on the line below it.
         self.assertEqual(self.names(text.endpoint), self.values(text.endpoint))
@@ -1376,7 +1376,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.names(dialog.thinking), ["Not set", "ADAPTIVE"])  # Opus refuses DISABLED, so it is not offered.
         self.assertIsNone(dialog.options()["thinking"])
         self.assertIn('send(chat, model="claude-opus-5-5")', call.rewrite(source, dialog.options()))
-        with self.assertRaisesRegex(Exception, r"claude-opus-5-5 does not take thinking=DISABLED\. It takes ADAPTIVE\."):
+        with self.assertRaisesRegex(Exception, r"claude-opus-5-5 does not take thinking=Thinking.DISABLED. It takes Thinking.ADAPTIVE."):
             call.rewrite(source, dict(dialog.options(), thinking=call.options["thinking"], effort=None))
         dialog.model.setEditText("  ")
         dialog.accept()

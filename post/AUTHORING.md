@@ -60,12 +60,12 @@ async def process(said: Transcript) -> Transcript:
 ```
 
 - Text endpoints: `endpoints.ANTHROPIC_MESSAGES`, `OPENAI_RESPONSES`, `OPENAI_COMPLETIONS`, `CODEX_RESPONSES`, `OPENROUTER_COMPLETIONS`, `OPENROUTER_RESPONSES`. `print(endpoints.CODEX_RESPONSES)` says where it goes and who pays.
-- `send(chat, *, model=, effort=, thinking=, tier=, cache=, max_tokens=, headers=, body=)`. Only `model` is required. Settings are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY` and so on. A setting the endpoint or model does not take raises `endpoints.Unsupported` before anything is sent, and the message says what to change.
+- `send(chat, model=, ...)`. Only `model` is required. Every endpoint takes `cache=`, `timeout=`, `headers=` and `body=`. Each adds its own: `effort=` everywhere, `thinking=` and `speed=` on `ANTHROPIC_MESSAGES` only, `tier=` on the OpenAI, Codex and Anthropic endpoints, `max_tokens=` everywhere, `store=` and `previous=` on `OPENAI_RESPONSES` only. Values are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY`, `Speed.FAST`. A setting the endpoint or model does not take raises `endpoints.Unsupported` before anything is sent, and the message says what to change.
 - Model names are the provider's: `"gpt-6-luna"`, `"claude-haiku-5-5"`, on OpenRouter `"openai/gpt-6-luna"`.
 - `reply.text`, `reply.turn`, `reply.usage`, `reply.seconds`, `reply.raw`.
 - `send` does not change the conversation. To remember: `chat.append_assistant(reply.text)`.
 - Memory between dictations is a file: `chat = Conversation.load("memory.json", system=...)`, append, send, append the reply, `chat.save("memory.json")`. Each dictation is a new process, so a variable does not survive.
-- The raw request: `body = endpoint.payload(chat, model=...)`, change it, `raw = await endpoint.post(body, headers={...})`, `reply = endpoint.read(raw)`.
+- See or change a request before it goes: `request = endpoint.request(chat, model=...)`, `print(request)`, change `request.body` or `request.headers`, then `reply = await request.send()` or `raw = await request.send_raw()`.
 - Never put a key in a file. Keys are saved with `gruve keys set openai`.
 
 ## Several at once
