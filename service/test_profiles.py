@@ -230,6 +230,20 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call("erase", name="Journal")
 
+    def test_a_name_that_is_still_selected_is_not_reused(self):
+        """Its files are gone, but a new one of that name would be active without a call to use."""
+        for name, make in (("Ghost", dict(action="create", name="Ghost")),
+                           ("Ghost", dict(action="duplicate", name="cleanup-haiku", new_name="Ghost")),
+                           ("Ghost/later.post.py", dict(action="create", name="Ghost")),
+                           ("Luna direct", dict(action="live_editing", name="none", mode="apply", allow_luna=True))):
+            self.home.active_preset.unlink(missing_ok=True)
+            self.home.active_preset.symlink_to(f"presets/{name}")
+            with self.subTest(make), self.assertRaisesRegex(ValueError, "still selected"):
+                self.call(**make)
+            self.assertFalse((self.home.presets / name.split("/")[0]).exists())
+        self.call("use", name="none")
+        self.assertFalse(self.call("create", name="Ghost")["active"])
+
     def test_open_shows_the_named_profile_in_studio(self):
         self.call("create", name="Journal")
         with patch.object(native, "menu", return_value={}) as menu:

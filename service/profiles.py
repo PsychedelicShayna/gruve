@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 from ..post import files, models, studio
-from ..shape.filters import chain, gallery, source_files, stages
+from ..shape.filters import chain, gallery, library, source_files, stages
 from . import settings
 
 COMPANIES = dict(openai="OpenAI", anthropic="Anthropic", openrouter="OpenRouter")
@@ -163,6 +163,14 @@ def show(home, name=None):
     return result
 
 
+def unselected(home, name):
+    """A selection can outlive its files. Something new under that name would be active at once."""
+    active = library.active_path(home)
+    if active is not None and active.is_relative_to(home.presets.resolve() / name):
+        raise ValueError(f"{name} is still selected although its files are gone, so a new one would be active at once. "
+                         "Use another post-processor or none first, or choose another name.")
+
+
 def new_name(home, name):
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Give the new post-processor a name.")
@@ -171,6 +179,7 @@ def new_name(home, name):
         raise ValueError(f"{name} has a special meaning here. Choose another name.")
     if os.path.lexists(home.presets / name):
         raise FileExistsError(f"{name} already exists. Choose another name.")
+    unselected(home, name)
     return name
 
 
@@ -258,6 +267,7 @@ def live_editing(home, name=None, mode=None, *, repairs=None, context=None, allo
         if not settings.boolean(allow_luna):
             raise ValueError(f"This needs her approval, given as allow_luna. {about}")
         if row is None:
+            unselected(home, name)
             gallery.create(home, name, [step])
     if changed and row:
         # A window for the preview is part of what she approved, as in the menu.
