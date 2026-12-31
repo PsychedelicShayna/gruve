@@ -425,6 +425,9 @@ class Library(unittest.TestCase):
         presets.save("paste", "Wired", {"method": INPUT, "gone": 3})
         self.assertEqual(presets.load(spec, "Wired"), {"method": INPUT})
         self.assertEqual(presets.names("paste"), ["Terminal", "Wired"])
+        for value in ({"input": True}, {"choice": "CTRL_V"}, {"values": {}, "inputs": ["value"]}, None):  # Data stays data.
+            presets.save("data", "Odd", {"value": value})
+            self.assertEqual(presets.load(store.catalogue()["data"], "Odd"), {"value": value})
         presets.forget("paste", "Terminal")
         self.assertEqual(presets.names("paste"), ["Wired"])
 
