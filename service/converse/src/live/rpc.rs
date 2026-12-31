@@ -1,5 +1,5 @@
 use super::speech::Speech;
-use super::{LiveCommand, Notify, Order, Phase, Update};
+use super::{Changed, LiveCommand, Notify, Order, Phase, Update};
 use anyhow::{Context, ensure};
 use gruve_neopi::{Launch, NeoPi};
 use serde_json::{Value, json};
@@ -74,7 +74,15 @@ pub(super) async fn run(launch: Launch, voice: String, commands: Requests, notif
     }
     notify.tell(Update::Phase(0, Phase::Ready, None));
     let mut speech = Speech::of(pi.process_id());
-    let result = drive(&mut pi, &voice, commands, &notify, &mut speech).await;
+    let result = drive(
+        &mut pi,
+        &voice,
+        commands,
+        &notify,
+        &mut speech,
+        Some(&launch),
+    )
+    .await;
     // After a failure NeoPi may still have its stream.
     speech.release().await;
     let _ = pi.end().await;
@@ -106,6 +114,10 @@ struct Call<'a> {
     deadline: Option<Instant>,
     failure: Option<&'static str>,
     speech: &'a mut Speech,
+    /// Says where the backend's session is noted, and which model it has to keep.
+    launch: Option<&'a Launch>,
+    /// NeoPi has not answered a change of session yet.
+    changing: bool,
 }
 
 impl<'a> Call<'a> {
@@ -121,7 +133,37 @@ impl<'a> Call<'a> {
             mute_request: None,
             mute_serial: 0,
             speech,
+            launch: None,
+            changing: false,
         }
+    }
+
+    /// Between calls only. NeoPi answers in order, so the state that follows names the session
+    /// it ended up in.
+    async fn change_session(
+        &mut self,
+        pi: &mut NeoPi,
+        target: Option<std::path::PathBuf>,
+    ) -> anyhow::Result<()> {
+        if self.phase.active() || self.changing {
+            self.notify.tell(Update::Session(Changed::Later));
+            return Ok(());
+        }
+        let mut command = json!({"type":"new_session","id":"session-change"});
+        if let Some(file) = target {
+            command["type"] = json!("switch_session");
+            command["sessionPath"] = json!(file);
+            // An older session would bring back the model it was last used with.
+            let model = self.launch.and_then(|launch| launch.model.as_deref());
+            if let Some((provider, id)) = model.and_then(|model| model.split_once('/')) {
+                command["provider"] = json!(provider);
+                command["modelId"] = json!(id);
+            }
+        }
+        self.changing = true;
+        pi.send(&command).await?;
+        pi.send(&json!({"type":"get_state","id":"session-state"}))
+            .await
     }
 
     fn set(&mut self, phase: Phase) {
@@ -175,6 +217,7 @@ impl<'a> Call<'a> {
                 let _ = reply.send(result.map(|()| json!({"speech_muted":muted})));
                 return Ok(());
             }
+            Order::Session(target) => return self.change_session(pi, target).await,
         };
         match command {
             LiveCommand::Start if !self.phase.active() && epoch > self.epoch => {
@@ -319,6 +362,30 @@ impl<'a> Call<'a> {
                     _ => {}
                 }
             }
+            "response" if self.changing && frame["id"] == "session-change" => {
+                if frame["success"] != true || frame["data"]["cancelled"] == true {
+                    self.changing = false;
+                    let why = if frame["code"] == "session_in_use" {
+                        "Another NeoPi has its session open."
+                    } else {
+                        "NeoPi could not open its session."
+                    };
+                    self.notify.tell(Update::Session(Changed::Failed(why)));
+                }
+            }
+            "response" if self.changing && frame["id"] == "session-state" => {
+                self.changing = false;
+                let store = self.launch.and_then(|launch| launch.conversation.as_ref());
+                let noted = frame["data"]["sessionFile"]
+                    .as_str()
+                    .zip(store)
+                    .is_some_and(|(file, store)| store.remember(file).is_ok());
+                self.notify.tell(Update::Session(if noted {
+                    Changed::Done
+                } else {
+                    Changed::Failed("Its session could not be noted.")
+                }));
+            }
             "response" if frame["id"] == self.id("start") && self.phase == Phase::Connecting => {
                 if frame["success"] != true || frame["data"]["voice"] != voice {
                     self.stop(
@@ -369,8 +436,10 @@ async fn drive(
     mut commands: Requests,
     notify: &Notify,
     speech: &mut Speech,
+    launch: Option<&Launch>,
 ) -> anyhow::Result<()> {
     let mut call = Call::new(notify, speech);
+    call.launch = launch;
     loop {
         let until = call.deadline;
         let look = call.speech.look;

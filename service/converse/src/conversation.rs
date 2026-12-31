@@ -131,6 +131,10 @@ pub struct Conversation {
     opening: Option<Option<u32>>,
     /// The same, for a change that waits until nothing is under way.
     scheduled: Option<Option<u32>>,
+    /// Epsilon's NeoPi has not answered a change of session yet.
+    epsilon_changing: bool,
+    /// Epsilon could not follow into the open conversation. Asking again would fail again.
+    epsilon_stuck: bool,
 }
 
 fn find_moment(envelope: &Envelope) -> Moment {
@@ -207,6 +211,8 @@ impl Conversation {
             sessions: None,
             opening: None,
             scheduled: None,
+            epsilon_changing: false,
+            epsilon_stuck: false,
         };
         Ok((conversation, handle))
     }
@@ -264,6 +270,15 @@ impl Conversation {
     }
 
     fn live_changed(&mut self, update: live::Update) {
+        if let live::Update::Session(changed) = update {
+            return self.epsilon_changed(changed);
+        }
+        self.live_changed_without_session(update);
+        // It may be free now to follow into the open conversation.
+        self.follow_with_epsilon();
+    }
+
+    fn live_changed_without_session(&mut self, update: live::Update) {
         if let Some(live) = &mut self.live {
             let previous = live.status.phase;
             let silent = live.status.speech_muted;

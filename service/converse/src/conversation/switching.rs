@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 use super::Conversation;
 use crate::complain::complain;
-use crate::conversations::{Conversations, Listed, Who};
+use crate::conversations::{Conversations, Listed, Wanted, Who};
+use crate::live::Changed;
 
 /// What a person or an assistant asks for over the socket.
 #[derive(Debug, Deserialize)]
@@ -197,7 +198,52 @@ impl Conversation {
             Event::User {
                 command: Command::Stop,
             } => self.scheduled = None,
-            _ => {}
+            _ => return,
         }
+        if matches!(event, Event::NewSessionWanted) {
+            self.epsilon_stuck = false;
+        }
+        self.follow_with_epsilon();
+    }
+
+    /// Epsilon has a NeoPi of its own, which the machine knows nothing about. It follows into
+    /// the open conversation as soon as it is free: at once if it idles, and otherwise after
+    /// its call or its turn.
+    pub(super) fn follow_with_epsilon(&mut self) {
+        let (Some(all), Some(live)) = (&mut self.conversations, &self.live) else {
+            return;
+        };
+        if self.epsilon_changing || self.epsilon_stuck || !live.is_free() {
+            return;
+        }
+        // It notes its session before it is ready, and after every change.
+        all.arrived(Who::Epsilon);
+        let target = match all.wanted() {
+            Wanted::Nothing => return,
+            Wanted::Open(file) => Some(file),
+            Wanted::New => None,
+        };
+        self.epsilon_changing = live.change_session(target);
+    }
+
+    pub(super) fn epsilon_changed(&mut self, changed: Changed) {
+        self.epsilon_changing = false;
+        match changed {
+            Changed::Done => {}
+            // Its call or its turn ends with another change, which asks again.
+            Changed::Later => return,
+            Changed::Failed(why) => {
+                self.epsilon_stuck = true;
+                let text = format!("Epsilon stays in the conversation from before. {why}");
+                let notice = Event::Notice {
+                    text,
+                    hint: None,
+                    problem: None,
+                };
+                self.publish(notice, None, self.now());
+                return;
+            }
+        }
+        self.follow_with_epsilon();
     }
 }
