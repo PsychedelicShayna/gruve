@@ -48,7 +48,9 @@ def process(transcript: str) -> None:
 
 You can edit the Coconut by hand. Studio compiles it again when it opens it, and shows it as long as it only has nodes and wires in it. Nodes of your own are in `nodes`, beside `presets`, in the same form. A Python file there with one function of the same name is a node as well.
 
-A node of your own with several inputs or outputs is called with their names: `pair(left=transcript, right=words).first`. You can change such a node while other graphs that use it are closed. They find the right socket by its name, and say so when it is gone.
+A node of your own with several inputs or outputs is called with their names: `pair(left=transcript, right=words).first`. You can change such a node while other graphs that use it are closed. They find the right socket by its name, and say so when it is gone. A node with one input is called without it, `transcript |> tidy`, so give it further inputs after the first one.
+
+A graph that is running does not notice a second one. When two of them write the same file at the same moment, such as a trial in Studio and a dictation with one conversation, the last one to finish decides what is in it.
 
 Saving needs Coconut on your computer: `pipx install coconut`. Running a graph does not.
 
