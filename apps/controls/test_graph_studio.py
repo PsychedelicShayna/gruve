@@ -1,9 +1,9 @@
 """Exercise Studio with a real Python worker, a synthetic library and no model provider."""
 import asyncio
+import json
 import os
 from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -16,10 +16,10 @@ except ImportError:
     raise unittest.SkipTest("PySide6 is optional")
 
 from ...post import files as post_files
-from ...post import studio, syntax
+from ...post import author, migrate, studio, syntax
 from ...post.diagram import Wire
 from ...service.pipeline import Home
-from . import graph_authoring, graph_canvas, graph_menus, graph_new
+from . import graph_canvas, graph_menus, graph_new
 from .graph_authoring import Conversation, Scope
 from .graph_reference import ModelDialog, at_cursor, calls, definition
 from .graph_studio import Studio
@@ -30,77 +30,20 @@ from .ui import Shell
 HERE = Path(__file__).parent
 
 
-class Context:
-    """What `gruve.post.author.collect` returns, as far as Studio reads it."""
-
-    def __init__(self, root, targets, opened):
-        self.root, self.targets, self.files = root, tuple(targets), {}
-        for target in self.targets:
-            paths = [p for p in opened if p.parent == target] if target not in opened and not target.suffix else [target]
-            if target.is_dir():
-                paths += [p for p in sorted(target.iterdir()) if p.is_file() and p not in paths]
-            for path in paths:
-                doc = opened.get(path)
-                self.files[path] = SimpleNamespace(text=doc.source if doc else path.read_text(),
-                                                   stamp=doc.stamp if doc else post_files.identity(path))
-
-    def name(self, path):
-        return str(path.relative_to(self.root))
-
-    def payload(self, instruction, previous=()):
-        earlier = "".join(f"EARLIER {request} -> {summary}\n" for request, summary in previous)
-        return earlier + "FILES " + ", ".join(sorted(map(self.name, self.files))) + "\nREQUEST " + instruction
-
-    def check(self, opened):
-        for path, source in self.files.items():
-            if path in opened and opened[path].source != source.text:
-                raise ValueError(f"{path.name} changed after this request was prepared.")
-
-
-class Proposal:
-    def __init__(self, context, summary, changes, created=()):
-        self.context, self.summary, self.changes, self.created = context, summary, changes, tuple(created)
-
-    def diff(self, path):
-        return f"+++ {path.name}\n+{self.changes[path]}"
-
-    def stage(self, opened):
-        self.context.check(opened)
-        for path, text in self.changes.items():
-            doc = opened.get(path)
-            if doc is None and path.exists():
-                doc = studio.open_file(self.context.root, path)
-            if doc is None:
-                doc = studio.Document(path, text, None)
-                doc.original = ""
-            doc.edit(text, focus=doc.focus)
-            opened[path] = doc
-
-
-class Author:
-    """Stands in for `gruve.post.author` with the contract the Chat tab is written against."""
-    RULES = "Rules.\n"
-    GUIDE = HERE.parent.parent / "post" / "AUTHORING.md"
+class Provider:
+    """The model provider, and nothing more. Collecting, checking and saving run in `gruve.post.author`."""
 
     def __init__(self):
-        self.reply = lambda context: Proposal(context, "Nothing to change.", {})
-        self.sent = []
+        self.sent, self.summary, self.files = [], "Nothing to change.", {}
 
-    def collect(self, root, targets, opened):
-        return Context(root, targets, opened)
+    def reply(self, summary, files=None):
+        """What the model answers next: a summary, and complete files by their name in the library."""
+        self.summary, self.files = summary, dict(files or {})
 
-    async def generate(self, writer, context, payload):
-        self.sent.append((writer, payload))
+    async def ask(self, model, payload, *, instructions):
+        self.sent.append((model, json.loads(payload)))
         await asyncio.sleep(0)
-        return self.reply(context)
-
-
-def entry_name():
-    """The file name that this checkout's backend gives a graph. Studio only ever asks `files`."""
-    with tempfile.TemporaryDirectory() as folder:
-        home = Home(Path(folder) / "config")
-        home.ensure()
-        return studio.make_processor(home, "probe").path.name
+        return json.dumps({"summary": self.summary, "files": self.files})
 
 
 def titles(groups):
@@ -116,12 +59,11 @@ class Workspace(unittest.TestCase):
         with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
             cls.app = QApplication.instance() or QApplication([])
         cls.app.setQuitOnLastWindowClosed(False)
-        cls.entry = entry_name()
+        cls.entry = post_files.ENTRY
 
     def setUp(self):
-        self.enterContext(patch.object(post_files, "ENTRY", self.entry))
-        self.author = Author()
-        self.enterContext(patch.object(graph_authoring, "author", self.author))
+        self.provider = Provider()
+        self.enterContext(patch.object(author.models, "ask", self.provider.ask))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.home = Home(root / "config")
         self.home.ensure()
@@ -562,33 +504,85 @@ class Workspace(unittest.TestCase):
         self.assertEqual((copy / "edit.py").read_text(), (self.folder / "edit.py").read_text())
         self.assertEqual(self.home.preset(), "journal")
 
-    def test_tidy_up_says_so_when_this_build_cannot_move_loose_files(self):
-        p = self.page
-        (self.files / "notes.py").write_text(studio.STARTER)
-        p.refresh_from_disk()
-        with patch.dict("sys.modules", {"gruve.post.migrate": None}):
-            p.sidebar.tidy.click()
-        self.settle()
-        self.assertIn("Tidy up", self.said())
-        self.assertTrue((self.files / "notes.py").is_file())
-
     def test_tidy_up_previews_the_plan_and_moves_nothing_until_confirmed(self):
         p = self.page
         loose = self.files / "notes.py"
         loose.write_text(studio.STARTER)
         p.refresh_from_disk()
-        plan = SimpleNamespace(steps=[SimpleNamespace(source=loose, target=self.files / "notes" / self.entry)])
-        applied = []
-        migrate = SimpleNamespace(plan=lambda home: plan, apply=lambda home, value: applied.append(value))
-        with patch.dict("sys.modules", {"gruve.post.migrate": migrate}), \
-                patch.object(graph_new.Tidy, "exec", return_value=0) as shown:
+        self.settle()
+        self.assertTrue(self.row(loose).loose)
+        dialogs = []
+
+        def answer(code):
+            def show(dialog):
+                dialogs.append(([dialog.steps.item(i).text() for i in range(dialog.steps.count())],
+                                dialog.apply.text(), dialog.apply.isEnabled(), dialog.warning.text()))
+                return code
+            return patch.object(graph_new.Tidy, "exec", show)
+
+        with answer(0):
             p.sidebar.tidy.click()
-            self.assertTrue(shown.called)
-            self.assertFalse(applied)
-        with patch.dict("sys.modules", {"gruve.post.migrate": migrate}), \
-                patch.object(graph_new.Tidy, "exec", return_value=1):
+        self.settle()
+        rows, button, enabled, _ = dialogs[-1]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("notes.py → unsorted/notes.py", rows[0])
+        self.assertEqual((button, enabled), ("Move 1 file", True))
+        self.assertTrue(loose.is_file())
+        # A draft that is not saved yet is not on disk, so it survives the move and stays open.
+        chat = p.chat
+        p.sidebar.tab("chat")
+        chat.may.setCurrentIndex(chat.may.findData("new"))
+        chat.may.activated.emit(chat.may.currentIndex())
+        new = self.files / "terse"
+        self.provider.reply("A new one.", {f"terse/{self.entry}": self.graph.read_text(),
+                                           "terse/edit.py": studio.NEW_FUNCTION})
+        self.ask("Make terse").take.click()
+        self.settle()
+        p.sidebar.tab("files")
+        with answer(1):
             p.sidebar.tidy.click()
-        self.assertEqual(applied, [plan])
+        self.settle()
+        self.assertFalse(loose.exists(), self.said())
+        self.assertEqual((self.files / "unsorted" / "notes.py").read_text(), studio.STARTER)
+        self.assertIn("Moved 1 file", self.said())
+        self.assertIsNone(p.sidebar.loose)
+        self.assertIsNone(p.sidebar.tidy)
+        self.assertNotIn("loose", p.sidebar.summary.text())
+        self.assertTrue(p.docs[new / self.entry].pending)
+        self.assertEqual(p.doc.path, new / self.entry)
+        self.assertEqual(self.row(new).role, "processor")
+
+    def test_tidy_up_shows_what_cannot_move_and_will_not_start_until_it_is_sorted_out(self):
+        p = self.page
+        old = self.files / ("journal" + migrate.OLD)  # An earlier graph whose folder already has one.
+        old.write_text(self.graph.read_text())
+        loose = self.files / "notes.py"
+        loose.write_text(studio.STARTER)
+        p.refresh_from_disk()
+        seen = []
+
+        def show(dialog):
+            seen.append((dialog.apply.isEnabled(), dialog.steps.item(0).text(), dialog.warning.text()))
+            return 1  # Even if the dialog were accepted, a plan with a conflict is never applied.
+        with patch.object(graph_new.Tidy, "exec", show):
+            p.sidebar.tidy.click()
+        self.settle()
+        (enabled, first, warning), = seen
+        self.assertFalse(enabled)
+        self.assertIn("already exists", first)
+        self.assertIn("1 file cannot move", warning)
+        self.assertTrue(old.is_file() and loose.is_file())
+        # An edit to a saved file would be moved or relinked under its own draft, so it also waits.
+        old.unlink()
+        p.open_path(self.folder / "edit.py")
+        self.type("def process(value):\n    return value\n")
+        seen.clear()
+        with patch.object(graph_new.Tidy, "exec", show):
+            p.sidebar.tidy.click()
+        self.settle()
+        self.assertFalse(seen[0][0])
+        self.assertIn("edit.py", seen[0][2])
+        self.assertTrue(loose.is_file())
 
     # Menus ---------------------------------------------------------------------------------------
 
@@ -729,22 +723,25 @@ class Workspace(unittest.TestCase):
         request = dict((title, text) for title, text, _ in chat.reader.pages)["Your request"]
         self.assertIn("You may change or add files only inside journal/.", request)
         self.assertIn("3 files", chat.reader.count.text())
-        self.assertFalse(self.author.sent)
+        self.assertFalse(self.provider.sent)
         chat.back()
         self.assertFalse(p.reviewing())
         card = self.ask("Make it shorter")
-        (writer, payload), = self.author.sent
-        self.assertIn("FILES journal/edit.py, journal/" + self.entry + ", terminal/edit.py\n", payload)
-        self.assertTrue(payload.endswith(request))
+        (writer, payload), = self.provider.sent
+        self.assertEqual(list(payload["files"]), [f"journal/{self.entry}", "journal/edit.py", "terminal/edit.py"])
+        self.assertEqual(payload["attached"], ["journal/", "terminal/edit.py"])
+        self.assertEqual(payload["request"], request)
+        self.assertNotIn("previous", payload)
         self.assertEqual(card.words.text(), "Nothing to change.")
         self.assertIsNone(card.take)
         self.ask("And again")
-        self.assertIn("EARLIER Make it shorter -> Nothing to change.", self.author.sent[-1][1])
+        self.assertEqual(self.provider.sent[-1][1]["previous"],
+                         [{"request": "Make it shorter", "summary": "Nothing to change."}])
         chat.fresh.click()
         self.assertEqual(chat.reads, [self.folder])
         self.assertFalse(chat.cards)
         self.ask("Start over")
-        self.assertNotIn("EARLIER", self.author.sent[-1][1])
+        self.assertNotIn("previous", self.provider.sent[-1][1])
 
     def test_a_reply_outside_the_limit_cannot_be_used_and_one_inside_becomes_unsaved_drafts(self):
         p = self.page
@@ -753,15 +750,21 @@ class Workspace(unittest.TestCase):
         code = self.folder / "edit.py"
         other = studio.make_processor(self.home, "terminal").path.parent
         p.refresh_from_disk()
-        self.author.reply = lambda context: Proposal(context, "Changed both.", {
-            code: "def process(v): return v\n", other / "edit.py": "def process(v): return None\n"})
+        # The library refuses a reply that touches a file that was not sent. Nothing can be used then.
+        self.provider.reply("Changed both.", {"journal/edit.py": "def process(v): return v\n",
+                                              "terminal/edit.py": "def process(v): return None\n"})
+        self.assertIsNone(self.ask("Tidy"))
+        self.assertEqual(chat.input.toPlainText(), "Tidy")
+        self.assertFalse(any(doc.dirty for doc in p.docs.values()))
+        # A file that was sent for reading can come back changed. The chosen limit still bars it.
+        chat.attach([other / "edit.py"])
         card = self.ask("Tidy")
         self.assertIn("terminal/edit.py", card.state.text())
         self.assertFalse(card.take.isEnabled())
         chat.use(card)
         self.assertNotIn(other / "edit.py", p.docs)
         self.assertFalse(any(doc.dirty for doc in p.docs.values()))
-        self.author.reply = lambda context: Proposal(context, "Shorter.", {code: "def process(v): return v\n"})
+        self.provider.reply("Shorter.", {"journal/edit.py": "def process(v): return v\n"})
         card = self.ask("Tidy only here")
         self.assertTrue(card.take.isEnabled(), card.state.text())
         card.review.click()
@@ -786,10 +789,10 @@ class Workspace(unittest.TestCase):
         chat.may.setCurrentIndex(chat.may.findData("new"))
         chat.may.activated.emit(chat.may.currentIndex())
         new = self.files / "journal-terse"
-        self.author.reply = lambda context: Proposal(context, "A terse clone.", {
-            new / self.entry: self.graph.read_text(), new / "edit.py": studio.NEW_FUNCTION}, created=(new,))
+        self.provider.reply("A terse clone.", {f"journal-terse/{self.entry}": self.graph.read_text(),
+                                               "journal-terse/edit.py": studio.NEW_FUNCTION})
         card = self.ask("Clone this as journal-terse")
-        self.assertIn("Do not change any existing file", self.author.sent[-1][1])
+        self.assertIn("Do not change any existing file", self.provider.sent[-1][1]["request"])
         self.assertEqual(card.state.text(), "")
         card.take.click()
         self.settle()
@@ -809,14 +812,16 @@ class Workspace(unittest.TestCase):
         talk = Conversation(self.files)
         draft = talk.prepare({}, [self.folder], "  Shorten it  ", Scope("folder", self.folder))
         self.assertEqual(draft.words, "Shorten it")
-        self.assertIn("only inside journal/", draft.payload)
+        self.assertIn("only inside journal/", json.loads(draft.payload)["request"])
         proposal = asyncio.run(talk.ask("writer", draft))
         self.assertEqual(talk.record(draft, proposal), [])
         other = self.files / "elsewhere" / "edit.py"
-        stray = Proposal(draft.context, "Moved.", {other: "x"})
+        stray = author.Proposal(draft.context, "Moved.", {other: "x"})
         self.assertEqual(talk.record(draft, stray), [other])
         self.assertEqual(Scope("none").outside(stray), [other])
-        self.assertEqual(Scope("new").outside(Proposal(draft.context, "", {other: "x"}, (other.parent,))), [])
+        whole = author.Proposal(draft.context, "", {other: "x", other.with_name(self.entry): "y"})
+        self.assertEqual(whole.created, (other.parent,))
+        self.assertEqual(Scope("new").outside(whole), [])
         self.assertEqual(Scope("files", frozenset({other})).outside(stray), [])
         self.assertEqual(len(talk.prepare({}, [], "More", Scope()).previous), 2)
         talk.clear()

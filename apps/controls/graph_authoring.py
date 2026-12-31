@@ -32,7 +32,7 @@ class Scope:
 
     def outside(self, proposal):
         """The proposed files that the chosen limit does not cover."""
-        created = tuple(getattr(proposal, "created", ()) or ())
+        created = proposal.created
         if self.kind == "folder":
             return [p for p in proposal.changes if not p.is_relative_to(self.anchor)]
         if self.kind == "files":

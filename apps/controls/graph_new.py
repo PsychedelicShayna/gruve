@@ -3,12 +3,13 @@
 Both name the real folders and files before anything is written.
 """
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QDoubleSpinBox, QFrame, QLineEdit, QListWidget, QListWidgetItem,
     QBoxLayout, QRadioButton, QScrollArea, QSizePolicy, QWidget,
 )
 
-from ...post import studio
+from ...post import migrate, studio
 from ...post import files as post_files
 from .graph_code import file_icon
 from .theme import (
@@ -366,45 +367,16 @@ class Create(QWidget):
                  change="New post-processor", finish_on_close=True)
 
 
-def describe(step):
-    """One line for a planned move, whatever shape the migration gives it."""
-    if isinstance(step, str):
-        return step, False
-    conflict = bool(getattr(step, "conflict", None) or getattr(step, "problem", None))
-    for name in ("description", "text", "summary"):
-        if text := getattr(step, name, None):
-            return str(text), conflict
-    if isinstance(step, dict):
-        text = step.get("description") or " → ".join(str(step[k]) for k in ("source", "target") if k in step)
-        return text or str(step), bool(step.get("conflict"))
-    if isinstance(step, (tuple, list)) and len(step) == 2:
-        return f"{step[0]}  →  {step[1]}", False
-    if hasattr(step, "source") and hasattr(step, "target"):
-        return f"{step.source}  →  {step.target}", conflict
-    return str(step), conflict
-
-
-def steps_of(plan):
-    """The moves of a plan, whether it is a list of them or carries them under a name."""
-    for name in ("steps", "moves"):
-        if hasattr(plan, name):
-            return list(getattr(plan, name))
-    try:
-        return list(plan or ())
-    except TypeError:
-        return [plan]
-
-
 class Tidy(QDialog):
-    """Show what tidying would move. Nothing moves before the button is pressed."""
+    """Show what tidying would move. Nothing moves before the button is pressed, and then all of it or none."""
 
-    def __init__(self, page, migrate):
+    def __init__(self, page, layouts):
         super().__init__(page)
-        self.page, self.plan, self.migrate = page, None, migrate
+        self.page, self.layouts, self.plan, self.conflicts, self.ready = page, layouts, [], [], False
         self.setWindowTitle("GRUVE · Tidy up loose files")
         self.setObjectName("shell")
         self.setStyleSheet(STYLE)
-        self.setMinimumSize(620, 420)
+        self.setMinimumSize(720, 440)
         body = box(self, vertical=True, gap=12, margin=20)
         body.addWidget(label("Tidy up loose files", 16, weight=700))
         self.about = label("", 13, MUTED, wrap=True)
@@ -412,44 +384,63 @@ class Tidy(QDialog):
         self.steps = QListWidget()
         self.steps.setAccessibleName("Planned moves")
         self.steps.setFont(font(13))
+        self.steps.setWordWrap(True)
         self.steps.setFocusPolicy(Qt.NoFocus)
         body.addWidget(self.steps, 1)
+        self.warning = label("", 13, RED, wrap=True)
+        body.addWidget(self.warning)
         self.apply = Button("Move files", self.accept, "primary")
         self.close_button = Button("Cancel", self.reject)
+        for button in (self.apply, self.close_button):
+            button.setFont(font(13, 600))
+            button.setFixedHeight(30)
         body.addLayout(line(None, self.close_button, self.apply))
         self.read()
 
     def read(self):
         self.apply.setEnabled(False)
-        migrate = self.migrate
+        self.warning.hide()
         try:
             self.plan = migrate.plan(self.page.home)
         except (OSError, ValueError, RuntimeError) as error:
             self.about.setText(f"Could not plan the move. {error}")
             self.steps.hide()
+            self.close_button.setText("Close")
             return
-        steps = steps_of(self.plan)
-        conflicts = 0
-        for step in steps:
-            text, conflict = describe(step)
-            row = QListWidgetItem(text, self.steps)
-            if conflict:
-                conflicts += 1
-                row.setForeground(Qt.GlobalColor.yellow)
-        if not steps:
-            self.about.setText("Every file is already in a post-processor folder. Nothing to move.")
+        # What cannot move comes first, because it has to be dealt with before anything moves.
+        moves = sorted(self.plan, key=lambda move: not move.conflict)
+        self.conflicts = [move for move in moves if move.conflict]
+        for move in moves:
+            row = QListWidgetItem(move.describe(), self.steps)
+            if move.conflict:
+                row.setForeground(QColor(RED))
+        if not moves:
+            self.about.setText("Every file is already in a folder. Nothing to move.")
             self.steps.hide()
             self.close_button.setText("Close")
             return
-        self.about.setText("Each loose file moves into a folder of its own, and links between files are kept. "
-                           "Nothing has moved yet." + (f" {conflicts} need your attention first." if conflicts else ""))
-        self.apply.setText(f"Move {len(steps)} item{'s' if len(steps) != 1 else ''}")
-        self.apply.setEnabled(True)
+        count = len(moves)
+        self.about.setText("Each loose file moves into a folder, and the links between files are rewritten to match. "
+                           "Either all of it happens or none of it. Nothing has moved yet.")
+        self.apply.setText(f"Move {count} file{'s' if count != 1 else ''}")
+        if self.conflicts:
+            many = len(self.conflicts)
+            self.warning.setText(f"{many} file{'s' if many != 1 else ''} cannot move yet, shown in red. "
+                                 "Fix or rename them in your file manager, then open Tidy up again.")
+            self.warning.show()
+        # A saved file with unsaved edits would be moved or relinked underneath its own draft.
+        edited = sorted(d.path.name for d in self.page.docs.values() if d.dirty and not d.pending)
+        if edited and not self.conflicts:
+            self.warning.setText(f"Save or discard your changes to {edited[0]} first. "
+                                 "Tidying rewrites saved files, and an open edit would fall behind.")
+            self.warning.show()
+        self.ready = not self.conflicts and not edited
+        self.apply.setEnabled(self.ready)
 
     def run(self):
-        """Ask, then apply the plan that was shown. Returns whether anything moved."""
-        if self.exec() != QDialog.Accepted or self.plan is None:
-            return False
-        self.migrate.apply(self.page.home, self.plan)
-        return True
+        """Ask, then apply exactly the plan that was shown. Returns how many files moved, or None."""
+        if self.exec() != QDialog.Accepted or not self.plan or not self.ready:
+            return None
+        migrate.apply(self.page.home, self.plan, layouts=self.layouts)
+        return len(self.plan)
 

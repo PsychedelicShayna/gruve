@@ -10,7 +10,6 @@ from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QLabel, QMenu, QWidgetAction
 
-from ...post import studio
 from ...post.diagram import Wire
 from .graph_code import file_icon
 from .theme import MUTED, RED, font
@@ -309,6 +308,3 @@ def tab(page, path):
     return [[Item("Reveal in Files", lambda: page.reveal(path)), Item("Find uses", do("show_uses", path))] if inside else [],
             [Item("Revert to saved", do("revert", path), enabled=bool(doc and doc.dirty and not doc.pending))]]
 
-
-def examples():
-    return [(key, title) for key, (title, _) in studio.DEMOS.items()]

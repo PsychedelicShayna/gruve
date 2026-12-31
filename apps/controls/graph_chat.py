@@ -283,7 +283,7 @@ class Card(QFrame):
         inner.setObjectName("card")
         column.addWidget(inner)
         rows = box(inner, vertical=True, gap=6, margin=(11, 9, 11, 10))
-        created = tuple(getattr(proposal, "created", ()) or ())
+        created = proposal.created
         head = caption("Proposed new post-processor" if created else "Proposed changes")
         rows.addWidget(head)
         rows.addWidget(rule())

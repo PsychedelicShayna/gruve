@@ -7,10 +7,10 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QPointF, Qt
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
-from ...post import library, studio, syntax
+from ...post import author, library, studio, syntax
 from ...post.diagram import Wire
 from ...post import files as post_files
-from ...post.files import checked, describe, identity, is_graph
+from ...post.files import checked, describe, is_graph
 from . import graph_menus as menus
 from . import graph_reference
 from .graph_canvas import DY
@@ -298,24 +298,27 @@ class Actions:
                  finally_=self.finished, finish_on_close=True)
 
     def tidy(self):
-        try:
-            from ...post import migrate
-        except ImportError:
-            raise ValueError("Tidy up needs gruve.post.migrate, which this build does not have yet. "
-                             "Nothing was moved.") from None
-        dialog = Tidy(self, migrate)
+        """Move loose files into folders. Drafts of files that are not saved yet stay open."""
+        dialog = Tidy(self, Path(self.session.state).parent / "studio-layouts")
         try:
             moved = dialog.run()
         finally:
             dialog.deleteLater()
-        if moved:
-            self.docs = {p: d for p, d in self.docs.items() if d.dirty or d.pending}
-            self.doc = None
-            self.active = self.home.preset()
-            self.refresh()
+        if moved is None:
+            return
+        # Saved files are read again from where they are now. A draft that is not on disk did not move.
+        self.docs = {p: d for p, d in self.docs.items() if d.pending}
+        was = self.doc if self.doc and self.doc.path in self.docs else None
+        self.doc = None
+        self.trail.clear()
+        self.active = self.home.preset()
+        self.refresh()
+        if was:
+            self.open_path(was.path)
+        else:
             self.open_processor(self.active)
-            self.session.saved.emit()
-            self.shell.notify("Moved the loose files into post-processor folders")
+        self.session.saved.emit()
+        self.shell.notify(f"Moved {moved} file{'s' if moved != 1 else ''} into folders. Links were updated.")
 
     # Creating ----------------------------------------------------------------------------------
 
@@ -432,9 +435,10 @@ class Actions:
         self.flush(write)
 
     def write(self, doc):
+        """Save through the one call that a caller without a window uses too."""
         group = self.group(doc)
-        changes = {d.path: (d.source, d.stamp) for d in group if d.dirty or d.pending}
-        if not changes:
+        changed = [d for d in group if d.dirty or d.pending]
+        if not changed:
             return
         for item in group:
             if not is_graph(item.path):
@@ -444,43 +448,24 @@ class Actions:
             elif not studio.callable_source(item.source):
                 raise ValueError(f"{post_files.ENTRY} needs a graph or a process(value) function.")
         home = self.home
-        # A folder that a draft introduced is published whole. Everything else is saved in place.
-        fresh = {}
-        for path, (text, stamp) in changes.items():
-            folder = self.folder_of(path)
-            if stamp is None and folder and not folder.exists():
-                fresh.setdefault(folder, {})[path] = text
-        rest = {path: pair for path, pair in changes.items() if not any(path in made for made in fresh.values())}
-        entry = doc.path if is_graph(doc.path) and doc.path in rest else None
+        names = ", ".join(d.name if is_graph(d.path) else d.path.name for d in changed)
         self.lock()
 
-        def work():
-            stamps = {}
-            for folder, contents in fresh.items():
-                if folder / post_files.ENTRY not in contents:
-                    raise ValueError(f"{folder.name} needs {post_files.ENTRY} before it can be saved.")
-                library.publish(home, folder, folder / post_files.ENTRY, contents)
-                stamps.update({path: identity(path) for path in contents})
-            if rest:
-                stamps.update(library.save_many(home, rest, entry=entry))
-            return stamps
-
-        def done(stamps):
-            for item in group:
-                if item.path in stamps:
-                    item.stamp, item.original = stamps[item.path], changes[item.path][0]
-                    item.owner = studio.owner_of(self.root, item.path)
-                    if self.source.doc is item:
-                        self.source.code.mark_saved(item.original)
+        def done(created):
+            for item in changed:
+                item.owner = studio.owner_of(self.root, item.path)
+                if self.source.doc is item:
+                    self.source.code.mark_saved(item.original)
             if doc.graph:
                 self.store_layout(doc)
             self.draft_key = None
             self.source.files(self.source_paths, self.source.doc.path)
             self.session.saved.emit()
-            self.shell.notify("Saved " + ", ".join(p.name for p in changes))
+            made = ", ".join(folder.name for folder in created)
+            self.shell.notify(f"Created {made}. Nothing uses it for dictation yet." if made else "Saved " + names)
 
-        self.run(work, lambda stamps: self.safe(lambda: done(stamps)), finally_=self.finished,
-                 change="Save post-processor", finish_on_close=True)
+        self.run(lambda: author.save(home, changed), lambda created: self.safe(lambda: done(created)),
+                 finally_=self.finished, change="Save post-processor", finish_on_close=True)
 
     def apply(self):
         def choose():
@@ -597,7 +582,7 @@ class Actions:
         """A proposal became drafts. Show the first of them, saved nowhere yet."""
         self.draft_key = None
         self.refresh()
-        created = tuple(getattr(proposal, "created", ()) or ())
+        created = proposal.created
         changed = list(proposal.changes)
         first = created[0] / post_files.ENTRY if created and created[0] / post_files.ENTRY in self.docs else None
         if first is None and self.doc and (self.doc.path in changed or set(changed) & set(self.source_paths)):
