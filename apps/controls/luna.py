@@ -4,13 +4,15 @@ import threading
 import time
 from contextlib import suppress
 
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QTextCharFormat
-from PySide6.QtWidgets import QButtonGroup, QCheckBox, QPlainTextEdit, QTextEdit
+from PySide6.QtWidgets import QBoxLayout, QButtonGroup, QCheckBox, QPlainTextEdit, QTextEdit, QWidget
 
 from .gallery import plain
-from .theme import Button, GOLD, MINT, RED, SKY, caption, font, label, line, note, panel, rule
+from .theme import Button, GOLD, MUTED, RED, SKY, box as layout, caption, font, label, line, note, panel
+from .timeline_art import VIOLET
 from .ui import Page
-from ...core.engines import RECOGNITION, STREAMING
+from ...core.engines import RECOGNITION
 from ...shape.luna.judge import ADDRESS
 from ...shape.luna.session import Session
 
@@ -27,107 +29,143 @@ def capture_details(engine, protocols):
     return RECOGNITION.get(engine), engine in ("parakeet", "parakeet-classic")
 
 
-class Settings(Page):
-    title = "Filter Studio   /   Luna"
-    width_hint = 746
-    height_hint = 757
-    hint = "Changes stay in the timeline until you save the pipeline."
+class Card(Button):
+    """One of three choices, with what it sends, shows and passes on."""
+    def __init__(self, name, *sentences):
+        super().__init__("", None, "card", name=". ".join((name, *sentences)))
+        self.setCheckable(True)
+        self.setStyleSheet(
+            "QPushButton#card {background:#212b3a; border:1px solid #354254; border-radius:9px; padding:0;}"
+            "QPushButton#card:hover {background:#263245;}"
+            f"QPushButton#card:checked {{background:rgba(209,183,255,24); border:1px solid {VIOLET};}}"
+            f"QPushButton#card:focus {{border:2px solid {SKY};}} QPushButton#card:disabled {{background:#1c2430;}}")
+        body = layout(self, vertical=True, gap=3, margin=(12, 9, 12, 10))
+        self.heading = label(name, 15, weight=500)
+        body.addWidget(self.heading)
+        self.lines = [label(text, 13, MUTED, wrap=True) for text in sentences]
+        for text in self.lines:
+            body.addWidget(text)
+        body.addStretch()
+        for text in (self.heading, *self.lines):
+            text.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.toggled.connect(lambda on: self.heading.setText(("●  " if on else "") + name))
 
-    def __init__(self, shell, stage, accept, *, adding):
-        super().__init__(shell)
-        self.accept = accept
-        self.body.addLayout(line(label("Edit as you speak", 22, weight=500), None,
-                                 label("GPT-6 Luna   ·   OpenAI", 14, SKY, 500)))
-        sample = panel(self.body, gap=8)
-        sample.addLayout(line(caption("Example"), None, Button("Try with text", self.try_text)))
-        sample.addWidget(note("“I opened the red folder. Luna, change red to blue.”"))
-        marked = label("blue", 20, GOLD, 500)
-        mark_font = marked.font()
-        mark_font.setUnderline(True)
-        marked.setFont(mark_font)
-        sample.addLayout(line(label("I opened the", 20), marked, label("folder.", 20), None, gap=5))
-        sample.addWidget(note("Yellow marks an edit. Red strikes out a removal. Say “Luna, undo that” to reverse it."))
-        mode = panel(self.body)
-        mode.addWidget(caption("What goes to the next step"))
-        self.group = QButtonGroup(self)
-        self.preview = Button("Preview only")
-        self.apply = Button("Apply edits")
-        for i, button in enumerate((self.preview, self.apply)):
-            button.setCheckable(True)
-            self.group.addButton(button, i)
-        self.initial = self.apply if stage["mode"] == "apply" else self.preview
-        self.initial.setChecked(True)
-        mode.addLayout(line((self.preview, 1), (self.apply, 1)))
-        self.effect = note()
-        mode.addWidget(self.effect)
-        mode.addWidget(rule())
-        self.repairs = QCheckBox("Also check spelling as I dictate")
-        self.repairs.setChecked(stage["repairs"])
-        mode.addWidget(self.repairs)
-        mode.addWidget(note("Luna can correct names and terms even when you don’t address it."))
-        self.context = QCheckBox("Remember the last result for 60 seconds")
-        self.context.setChecked(stage["context"])
-        mode.addWidget(self.context)
-        mode.addWidget(note("Up to 3,000 characters in the same pipeline and window. Tabs can share a window."))
-        current = panel(self.body, gap=8)
-        self.timing = label("", 15, MINT, 500, wrap=True)
-        current.addLayout(line((self.timing, 1), Button("Overlay settings", self.overlay, "link")))
-        self.guidance = note()
-        current.addWidget(self.guidance)
-        self.commit = Button("Add to timeline" if adding else "Update step", self.save, "primary")
-        self.body.addLayout(line((note("Sends transcript text to OpenAI using your API key. Usage may be billed."), 1),
-                                 self.commit))
-        self.group.idToggled.connect(self.refresh)
-        self.session.changed.connect(self.refresh)
-        self.refresh()
+    def hasHeightForWidth(self):
+        return True
 
-    def shown(self):
-        self.refresh()
-        super().shown()
+    def heightForWidth(self, width):
+        return self.layout().heightForWidth(width)
 
-    def refresh(self, *_):
-        preview = self.preview.isChecked()
-        self.effect.setText("Keep the original words, including instructions. Show the proposed changes on screen."
-                            if preview else "Use the edited words. History keeps the original. Later filters still run.")
-        engine = self.session.data.get("engine")
-        route, listener = capture_details(engine, self.shell.protocols)
-        words = (self.home.root / "show-words").exists()
-        if listener:
-            timing = "Unavailable for the phrase listener"
-            detail = "Choose an on-demand recording mode to use Luna."
-        elif preview and not words:
-            timing = "Preview is off · Enable word display"
-            detail = "Without an overlay, Preview skips the model. Change this in Overlay settings."
-        elif not engine:
-            timing, detail = "Recorder offline", "You can still try a text example or save this step."
-        elif not route:
-            timing = "Custom recognizer   ·   After stop"
-            detail = "Luna checks the final transcript. Interim words depend on the custom launcher."
-        elif route and route.words_during_capture:
-            timing = f"{route.label}   ·   While speaking and at stop"
-            detail = ("Say “Luna” for feedback. Streaming revisions do not identify when you spoke each word."
-                      if route.mode == STREAMING else
-                      "You can respond to a visible edit in a later segment, or address Luna by name.")
-            if not words:
-                detail = "Edits still run with the overlay off. Address Luna by name to give feedback."
+    def sizeHint(self):
+        return self.layout().sizeHint()
+
+    def minimumSizeHint(self):
+        return QSize(120, self.layout().heightForWidth(max(120, self.width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setMinimumHeight(self.layout().heightForWidth(self.width()))
+
+    def keyPressEvent(self, event):
+        step = {Qt.Key_Left: -1, Qt.Key_Right: 1}.get(event.key())
+        if step and self.group():
+            cards = self.group().buttons()
+            card = cards[(cards.index(self) + step) % len(cards)]
+            card.setFocus()
+            card.click()
         else:
-            timing = (route.label if route else "This engine") + "   ·   After stop"
-            detail = "Choose Segmented or a Streaming model with interim words for edits during speech."
-        self.timing.setText(timing)
-        self.guidance.setText(detail)
+            super().keyPressEvent(event)
 
-    def overlay(self):
-        from .extras import Overlay
-        self.shell.open(Overlay)
+
+class LunaPanel(QWidget):
+    """Off, Preview or Use edits. A choice changes the draft only. It never sends or saves anything."""
+    MODES = (None, "preview", "apply")
+
+    def __init__(self, timeline):
+        super().__init__()
+        self.timeline = timeline
+        body = layout(self, vertical=True, gap=9)
+        row = layout(gap=9)
+        self.group = QButtonGroup(self)
+        self.off = Card("Off", "Nothing is sent for Luna.", "Step 1 gets what you said.")
+        self.preview = Card("Preview", "OpenAI gets your words. You see Luna’s changes.",
+                            "Step 1 still gets what you said.")
+        self.apply = Card("Use edits", "OpenAI gets your words. Luna’s changes are kept.",
+                          "Step 1 gets the edited words.")
+        for i, card in enumerate((self.off, self.preview, self.apply)):
+            self.group.addButton(card, i)
+            row.addWidget(card, 1)
+        body.addLayout(row)
+        self.example = label("", 14, wrap=True)
+        self.example.setTextFormat(Qt.RichText)
+        body.addWidget(self.example)
+        self.repairs = QCheckBox("Also fix spelling without being asked")
+        self.context = QCheckBox("Remember my last result for 60 seconds")
+        self.context.setToolTip("Up to 3,000 characters, in the same pipeline and window. Tabs can share a window.")
+        self.trial = Button("Try with text", self.try_text)
+        self.options = QBoxLayout(QBoxLayout.LeftToRight)
+        self.options.setSpacing(9)
+        self.options.addWidget(self.repairs)
+        self.options.addWidget(self.context)
+        self.options.addStretch()
+        self.options.addWidget(self.trial, 0, Qt.AlignLeft)
+        body.addLayout(self.options)
+        self.guidance = label("", 13, MUTED, wrap=True)
+        body.addWidget(self.guidance)
+        body.addStretch()
+        self.group.idClicked.connect(lambda _: self.choose())
+        for option in (self.repairs, self.context):
+            option.clicked.connect(lambda _: self.choose())
+
+    def minimumSizeHint(self):
+        return QSize(330, super().minimumSizeHint().height())  # The options stack before they are cut.
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        need = sum(w.sizeHint().width() for w in (self.repairs, self.context, self.trial)) + 3*self.options.spacing()
+        self.options.setDirection(QBoxLayout.LeftToRight if self.width() >= need else QBoxLayout.TopToBottom)
+
+    def show_step(self, step, *, live, listener, terminal, words, approved):
+        mode = step["mode"] if step else None
+        self.group.button(self.MODES.index(mode)).setChecked(True)
+        if step:
+            self.repairs.setChecked(step["repairs"])
+            self.context.setChecked(step["context"])
+        for card in (self.preview, self.apply):
+            card.setEnabled(not terminal)
+        for option in (self.repairs, self.context):
+            option.setEnabled(bool(step))
+        said = "I opened the red folder. Luna, change red to blue."
+        edited = f"I opened the <span style='color:{GOLD}; font-weight:600'>blue</span> folder."
+        quiet = f"<span style='color:{MUTED}'>"
+        self.example.setText(
+            f"{quiet}You say&nbsp; </span>{said}<br>" +
+            (f"{quiet}You see&nbsp; </span>{edited}&nbsp;&nbsp; " if mode == "preview" else "") +
+            f"{quiet}Step 1 gets&nbsp; </span>{edited if mode == 'apply' else said}")
+        if terminal:
+            text = "This pipeline ends in a command. Luna needs pasted text, so it stays off."
+        elif listener:
+            text = "Your recognizer sends whole phrases, so Luna does not run with it. Choose another mode in Speech to text."
+        elif mode == "preview" and not approved:
+            text = ("GPT-6 Luna from OpenAI, with your key. Usage is billed. Nothing is sent until you approve this "
+                    "when you save or apply. Edits then show in their own window" +
+                    ("." if words else ", even though Words on screen is off."))
+        else:
+            when = "while you speak and when you stop" if live else "when you stop, because this model has no live words"
+            text = f"GPT-6 Luna from OpenAI, with your key. Usage is billed. Luna works {when}."
+            if mode is None:
+                text = f"If you turn it on, Luna works {when}. It uses GPT-6 Luna from OpenAI, with your key."
+        self.guidance.setText(text)
+
+    def stage(self):
+        mode = self.MODES[self.group.checkedId()]
+        return mode and dict(type="luna", mode=mode, repairs=self.repairs.isChecked(), context=self.context.isChecked())
+
+    def choose(self):
+        self.timeline.set_luna(self.stage())
 
     def try_text(self):
-        self.shell.open(Example, self.repairs.isChecked())
-
-    def save(self):
-        step = dict(type="luna", mode="apply" if self.apply.isChecked() else "preview",
-                    repairs=self.repairs.isChecked(), context=self.context.isChecked())
-        self.shell.back()
-        self.accept(step)
+        self.timeline.shell.open(Example, self.repairs.isChecked() and self.group.checkedId() > 0)
 
 
 class Trial:

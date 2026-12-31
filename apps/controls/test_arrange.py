@@ -63,7 +63,10 @@ class DraftTests(TestCase):
         for operation in (lambda: d.add(terminal.stage), lambda: d.move(2, -1), lambda: d.move(1, 1)):
             with self.assertRaises(ValueError):
                 operation()
-        d.save(self.home)
+        with self.assertRaisesRegex(ValueError, "Confirm"):
+            d.save(self.home)  # This pipeline is in use, so its ending needs consent.
+        self.assertEqual(self.home.stages(), (self.script,))
+        d.save(self.home, allow_action=True)
         self.assertEqual(self.home.stages()[-1], self.action)
 
     def test_remove_all_and_redo(self):

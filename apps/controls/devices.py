@@ -137,13 +137,15 @@ class Assistant(Page):
                                  "The trial listens locally for those names and pauses during dictation."))
         self.body.addWidget(note("A running assistant can execute commands as you without asking again. "
                                  "A wake name does not verify who spoke.", GOLD))
-        for program, title in ((REGULAR, "Regular assistant"), (TRIAL, "Codex trial")):
+        self.body.addWidget(note("Both profiles use a [converse] section in GRUVE settings. "
+                                 "The scout model helps Number One look things up."))
+        for program, title in ((REGULAR, "Regular"), (TRIAL, "Codex trial")):
             body = panel(self.body)
             status = note("Checking…", MINT)
             body.addLayout(line(caption(title), (status, 1), gap=18))
-            body.addWidget(note("Uses your regular configuration. Wake words are optional."
+            body.addWidget(note("config.toml   ·   Wake words are optional."
                                 if program == REGULAR else
-                                "Uses a separate profile. The trial temporarily pauses the idle regular assistant."))
+                                "converse/codex.toml   ·   Temporarily pauses the idle regular assistant."))
             actions = line()
             buttons = {}
             for name, args in (("Turn on", ["on"]), ("Start trial", ["try"]), ("Test names · 15 s", ["check", "15"]),

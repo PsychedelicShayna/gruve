@@ -56,6 +56,120 @@ def changes(raw, result):
     return "".join(pieces), count
 
 
+class Unsent(Page):
+    title = "Unsent results"
+    hint = "Copying leaves the original here. Discard removes it from memory."
+    height_hint = 560
+
+    def __init__(self, shell):
+        super().__init__(shell)
+        self.body.addWidget(label("In memory only", 21, weight=500))
+        self.body.addWidget(note("GRUVE keeps up to three delivery failures and three unconfirmed insertions "
+                                 "until you discard them or restart the service."))
+        self.initial = self.list = QListWidget()
+        self.list.setAccessibleName("Results awaiting recovery")
+        self.list.setFixedHeight(186)
+        self.list.setTextElideMode(Qt.ElideRight)
+        self.body.addWidget(self.list)
+        self.detail = note("", GOLD)
+        self.body.addWidget(self.detail)
+        self.raw = Button("Copy original", lambda: self.retrieve(True))
+        self.result = Button("Copy result", lambda: self.retrieve(False), "primary")
+        self.forget = Button("Discard", self.discard, "danger")
+        self.body.addLayout(line(self.forget, None, self.raw, self.result))
+        self.list.currentItemChanged.connect(self.select)
+        self.list.itemActivated.connect(lambda _: self.retrieve(False))
+        self.items = None
+        self.session.changed.connect(self.refresh)
+        self.refresh(self.session.data)
+
+    def refresh(self, data):
+        rows = {row["id"]: row for row in data.get("unsent", ())}
+        if rows == self.items:
+            return
+        self.items = rows
+        selected = self.selected()
+        self.list.blockSignals(True)
+        self.list.clear()
+        index = 0
+        for key, row in rows.items():
+            reason = "Insertion unconfirmed" if row.get("awaiting_insert") else "Not delivered"
+            title = row.get("preset") or "Processing off"
+            item = QListWidgetItem(f"{stamp(row['started'])}    {title}    ·    {reason}")
+            item.setData(Qt.UserRole, key)
+            if key == selected:
+                index = self.list.count()
+            self.list.addItem(item)
+        self.list.setCurrentRow(index)
+        self.list.blockSignals(False)
+        self.select()
+
+    def selected(self):
+        item = self.list.currentItem()
+        return item.data(Qt.UserRole) if item else None
+
+    def select(self, *_):
+        row = self.items.get(self.selected())
+        for button in (self.raw, self.forget, self.result):
+            button.setEnabled(row is not None)
+        if row is None:
+            text = "Nothing waiting for recovery."
+        else:
+            text = "The editor may already contain this result." if row.get("awaiting_insert") else ""
+            if row.get("incomplete"):
+                text += " The recording ended early. Some words may be missing."
+        self.detail.setText(text.strip())
+
+    def retrieve(self, raw):
+        from ...deliver.desktop import copy_clipboard
+        ident = self.selected()
+        if ident is None:
+            return
+
+        def copy(reply):
+            if self.shell.current is self and self.selected() == ident:
+                self.run(lambda: copy_clipboard(reply["text"]), lambda _: self.shell.notify(
+                    "Copied original words" if raw else "Copied result"))
+
+        self.session.command(dict(command="unsent-text", id=ident, raw=raw), copy, owner=self)
+
+    def discard(self):
+        ident = self.selected()
+        if ident and self.confirm("Discard this result?", "You won’t be able to recover it from memory again."):
+            self.session.command(dict(command="discard-unsent", id=ident),
+                                 lambda _: self.shell.notify("Removed from memory"), owner=self,
+                                 change="Discard result")
+
+
+def route_summary(row):
+    """Show the route that actually ran, including a switch before cleanup."""
+    name = row.get("preset") or "Processing off"
+    if "started_preset" in row and row["started_preset"] != row.get("preset"):
+        name = f"{row['started_preset'] or 'Processing off'} → {name}"
+    return name
+
+
+def step_summary(row):
+    parts = []
+    if row.get("raw_fallback"):
+        parts.append("A step failed. GRUVE used the original words.")
+    steps = row.get("step_info", ())
+    for index, item in enumerate(row.get("trace", ())):
+        name = item.get("name", "")
+        if index < len(steps) and steps[index].get("name") == name:
+            step = steps[index]
+            if step.get("model"):
+                name = f"{step['model']}  ·  {name}"
+        outcome = item.get("reason") or item.get("outcome")
+        timing = f"{item['ms']} ms" if "ms" in item else ""
+        parts.append("  ·  ".join(part for part in (name, timing,
+                                                   outcome if outcome != "ok" else "") if part))
+    if row.get("delivery"):
+        from .pipelines import delivery_name
+        parts.append(f"Delivery  ·  {delivery_name(row['delivery'])}")
+    return "\n".join(parts)
+
+
 class HistoryPage(Page):
     title = "Dictation history"
     width_hint = 750
@@ -70,10 +184,17 @@ class HistoryPage(Page):
         self.search.setPlaceholderText("Search original words, edits, pipelines or models…")
         self.search.setAccessibleName("Search dictations")
         clear = Button("Clear history", self.clear_history, "danger")
-        self.body.addLayout(line((self.search, 1), clear))
+        from .extras import Privacy
+        privacy = shell.back if isinstance(shell.current, Privacy) else lambda: shell.open(Privacy)
+        self.body.addLayout(line((self.search, 1), Button("Privacy", privacy), clear))
+        self.retention = note()
+        self.body.addWidget(self.retention)
+        self.session.changed.connect(self.storage)
+        self.session.saved.connect(self.storage)
+        self.storage()
         self.list = QListWidget()
         self.list.setAccessibleName("Saved dictations")
-        self.list.setFixedHeight(218)
+        self.list.setFixedHeight(130)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setTextElideMode(Qt.ElideRight)
         self.body.addWidget(self.list)
@@ -85,6 +206,8 @@ class HistoryPage(Page):
         self.detail.addLayout(line((self.engine, 1), self.state))
         self.wave = Wave(35)
         self.detail.addWidget(self.wave)
+        self.trace = note()
+        self.detail.addWidget(self.trace)
         self.view = {}
         switch = line()
         for name in ("Result", "Original", "Changes"):
@@ -102,7 +225,7 @@ class HistoryPage(Page):
         self.text = QTextEdit()
         self.text.setReadOnly(True)
         self.text.setAccessibleName("Dictation text")
-        self.text.setMinimumHeight(208)
+        self.text.setMinimumHeight(130)
         self.detail.addWidget(self.text)
         self.copy_actions = line(Button("Copy original", lambda: self.copy(self.selected, True)),
                             None, Button("Copy result", lambda: self.copy(self.selected), "primary"))
@@ -113,6 +236,10 @@ class HistoryPage(Page):
         self.session.results.connect(self.load)
         self.load(self.session.entries)
         self.session.read_history()
+
+    def storage(self, *_):
+        self.retention.setText("Saving is off. Earlier dictations are still available.")
+        self.retention.setVisible(not self.session.history.enabled())
 
     def load(self, entries):
         rows = {row["id"]: row for row in entries}
@@ -132,7 +259,7 @@ class HistoryPage(Page):
         for key, row in self.rows.items():
             engine = ENGINE_LABELS.get(row["engine"], row["engine"])
             if search and not any(search in (v or "").casefold() for v in
-                                  (row["text"], row["raw"], row["preset"], engine)):
+                                  (row["text"], row["raw"], route_summary(row), engine, step_summary(row))):
                 continue
             item = QListWidgetItem(f"{stamp(row['started'])}      {single(row['text'], 125)}")
             item.setData(Qt.UserRole, key)
@@ -140,6 +267,8 @@ class HistoryPage(Page):
                 choice = self.list.count()
             self.list.addItem(item)
         self.list.setCurrentRow(choice)
+        rows = min(6, max(2, self.list.count()))
+        self.list.setFixedHeight(18 + rows * max(28, self.list.sizeHintForRow(0)))
         if preserve and self.list.currentItem() and self.list.currentItem().data(Qt.UserRole) == self.selected:
             scroll.setValue(position)
         self.list.blockSignals(False)
@@ -159,8 +288,11 @@ class HistoryPage(Page):
             return
         self.selected = item.data(Qt.UserRole)
         row = self.rows[self.selected]
-        self.engine.setText(f"{ENGINE_LABELS.get(row['engine'], row['engine'])}   /   {row['preset'] or 'Raw words'}")
+        self.engine.setText(f"{ENGINE_LABELS.get(row['engine'], row['engine'])}   /   {route_summary(row)}")
         self.state.setText(row["status"])
+        info = step_summary(row)
+        self.trace.setText(info)
+        self.trace.setVisible(bool(info))
         clip = checked(row.get("clip"))
         self.wave.show_peaks(clip["peaks"] if clip else [])
         self.duration.setText(duration(clip))
@@ -212,16 +344,19 @@ class QueuePage(Page):
         self.body.addWidget(label("In recording order", 21, weight=500))
         self.body.addWidget(note("Record again when the mic is free. Recognition and filters can overlap. "
                                  "On X11, paste waits up to 20 seconds while this menu has focus. "
-                                 "Return to the original window for delivery or find the result in History."))
+                                 "Return to the original window for delivery. Check History or Unsent results for held words."))
         self.empty = note()
         self.body.addWidget(self.empty)
         self.jobs = {}
         self.open_history = Button("View dictation history   ›", lambda: shell.open(HistoryPage))
+        self.unsent = Button("Unsent results", lambda: shell.open(Unsent))
+        self.body.addWidget(self.unsent)
         self.body.addWidget(self.open_history)
         self.session.changed.connect(self.refresh)
         self.refresh(self.session.data)
 
     def refresh(self, data):
+        self.unsent.setVisible(bool(data.get("unsent")))
         jobs = {(item["id"], item["started"]): item for item in data.get("queue", ())}
         self.empty.setVisible(not jobs)
         self.empty.setText("No recordings in the queue." if data else "The service is offline.")
@@ -248,6 +383,8 @@ class QueuePage(Page):
                 phase += "   ·   " + item["pipeline"]
             if item["history_only"]:
                 phase += "   ·   History only"
+            if "preset" in item:
+                phase += "   ·   " + route_summary(item)
             state.setText(phase)
             hold.setVisible(item["can_hold"])
 

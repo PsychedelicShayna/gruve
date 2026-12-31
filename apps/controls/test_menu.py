@@ -14,11 +14,14 @@ except ImportError:
 
 from . import home
 from .devices import Assistant, REGULAR, TRIAL
-from .extras import Overlay
+from .extras import Overlay, Privacy
+from .launcher_stand_in import Recorder
+from .launcher_studio import StudioHome
 from .pipelines import Pipelines
 from .recognize import Recognize, MODES
 from .results import HistoryPage, QueuePage, changes
 from .session import Session
+from .timeline import Timeline
 from .ui import Shell
 from .voices import Voices
 from ...core.engines import AFTER_STOP, SEGMENTED, STREAMING, RECOGNITION
@@ -58,14 +61,19 @@ class MenuTests(unittest.TestCase):
         self.shell.deleteLater()
         self.app.sendPostedEvents(None, QEvent.DeferredDelete)
 
-    def inline(self, task, done=None, *, finally_=None, **kwargs):
-        value = task()
-        if done:
-            done(value)
-        if finally_:
-            finally_()
+    def inline(self, task, done=None, *, finally_=None, failed=None, **kwargs):
+        try:
+            value = task()
+        except (OSError, RuntimeError, ValueError) as error:
+            (failed or self.shell.warn)(str(error))
+        else:
+            if done:
+                done(value)
+        finally:
+            if finally_:
+                finally_()
 
-    def command(self, message, done, **kwargs):
+    def command(self, message, done=None, **kwargs):
         if message["command"] == "engines":
             done(dict(engine="segments-soniox", engines=[*RECOGNITION, "third-party"]))
         else:
@@ -167,11 +175,19 @@ class MenuTests(unittest.TestCase):
         self.assertIn("line-through", self.menu.preview.text())
         self.assertIn("underline", self.menu.preview.text())
         self.assertIsNone(changes("large"*5000, "small")[1])
-        self.shell.open(Overlay)
-        self.shell.current.hide_preview.setChecked(True)
-        self.shell.current.apply()
-        self.assertTrue(self.menu.clip.parentWidget().isHidden())
-        self.assertFalse(self.menu.preview.text())
+        for keep, hide, shown in ((True, True, False), (True, False, True), (False, False, False), (True, False, True)):
+            self.menu.rows["Privacy"].click()
+            page = self.shell.current
+            self.assertIsInstance(page, Privacy)
+            page.keep.setChecked(keep)
+            page.hide_preview.setChecked(hide)
+            page.save.click()
+            self.assertIs(self.shell.current, self.menu)
+            self.assertEqual(history.enabled(), keep)
+            self.assertEqual(self.menu.clip.parentWidget().isHidden(), not shown)
+            self.assertEqual(bool(self.menu.preview.text()), shown)
+            self.assertEqual(self.menu.rows["Privacy"].value.text(),
+                             "Saving dictations" if keep else "Not saving dictations")
         self.shell.open(HistoryPage)
         page = self.shell.current
         page.search.setText("red")
@@ -262,9 +278,11 @@ class MenuTests(unittest.TestCase):
         page = self.shell.current
         page.load("demo.action")
         self.assertFalse(page.method.isEnabled())
-        with patch.object(page, "confirm", return_value=False):
-            page.activate()
+        page.activate()
+        self.assertFalse(page.decision.card.isHidden())
+        page.decision.decline.click()
         self.assertIsNone(self.home.preset())
+        self.assertFalse(self.sent)
 
     def test_missing_pipeline_is_not_silently_replaced_by_raw(self):
         self.home.active_preset.symlink_to(self.home.presets / "missing")
@@ -275,27 +293,25 @@ class MenuTests(unittest.TestCase):
         page.activate()
         self.assertEqual(self.home.preset(), "missing")
 
-    def test_listener_blocks_switching_into_or_out_of_an_action(self):
+    def test_a_busy_listener_leaves_the_decision_to_the_recorder(self):
         action = self.home.presets / "demo.action"
         action.write_text("#!/bin/sh\nexit 7\n")
         action.chmod(0o700)
-        self.shell.open(Pipelines)
-        page = self.shell.current
-        for engine in ("parakeet", "parakeet-classic"):
-            for current, desired in ((None, "demo.action"), ("demo.action", None)):
-                self.home.select_preset(current)
-                page.load(desired)
-                for phase in ("recording", "transcribing", "delivering"):
-                    self.session.data.update(state=phase, engine=engine)
-                    self.session.changed.emit(self.session.data)
-                    self.assertFalse(page.use.isEnabled())
-                    with patch.object(page, "confirm", return_value=True):
-                        page.activate()
-                    self.assertEqual(self.home.preset(), current)
-                for ended in ("error", "idle"):
-                    self.session.data.update(state=ended, pipeline=ended)
-                    self.session.changed.emit(self.session.data)
-                    self.assertTrue(page.use.isEnabled())
+        for current, desired in ((None, "demo.action"), ("demo.action", None)):
+            self.home.select_preset(current)
+            recorder = Recorder(self.session)
+            recorder.record(begun=1)
+            self.shell.open(Pipelines)
+            page = self.shell.current
+            page.load(desired)
+            self.assertIn("requires a new recording", page.decision.effect.text())
+            page.activate()
+            if desired:
+                page.decision.approve.click()
+            self.assertEqual(recorder.take.plan.preset, current)
+            self.assertEqual(self.home.preset(), desired)
+            self.assertIn("next recording", page.decision.message)
+            self.shell.back()
 
     def test_pipeline_that_gains_an_action_requires_a_second_review(self):
         self.home.select_preset(None)
@@ -307,9 +323,71 @@ class MenuTests(unittest.TestCase):
         action = folder / "later.action"
         action.write_text("#!/bin/sh\nexit 7\n")
         action.chmod(0o700)
+        Recorder(self.session)
         page.activate()
         self.assertIsNone(self.home.preset())
+        self.assertIn("Review it again", page.decision.message)
+        page.activate()
+        self.assertFalse(page.decision.card.isHidden())
+        self.assertIsNone(self.home.preset())
         self.assertFalse(page.method.isEnabled())
+
+    def test_the_recording_in_front_and_the_next_one_are_named_separately(self):
+        for name in ("one", "two"):
+            (self.home.presets / name).mkdir()
+        self.home.select_preset("one")
+        recorder = Recorder(self.session)
+        self.session.changed.emit(self.session.data)
+        self.assertTrue(self.menu.now.isHidden())
+        self.assertEqual(self.menu.next.text(), "Next recording: one")
+        recorder.record()
+        self.home.select_preset("two")
+        self.session.saved.emit()
+        self.assertEqual(self.menu.now.text(), "Recording now: one")
+        self.assertEqual(self.menu.next.text(), "Next recording: two")
+        self.assertEqual(self.menu.rows["Pipeline"].value.text(), "two")
+        recorder.advance(1)
+        self.assertEqual(self.menu.now.text(), "Finishing now: one")
+        recorder.finish()
+        self.assertTrue(self.menu.now.isHidden())
+
+    def test_a_typed_pipeline_name_opens_it_for_review(self):
+        for name in ("tidy-notes", "tidy-mail"):
+            (self.home.presets / name).mkdir()
+        self.session.saved.emit()
+        self.home.select_preset("tidy-notes")
+        self.menu.search.setText("mail")
+        self.assertEqual([row.name for row in self.menu.matches()], ["tidy-mail"])
+        self.assertTrue(self.menu.empty.isHidden())
+        QTest.keyClick(self.menu.search, Qt.Key_Return)
+        page = self.shell.current
+        self.assertIsInstance(page, Pipelines)
+        self.assertEqual(page.picker.currentData(), "tidy-mail")
+        self.assertEqual(self.home.preset(), "tidy-notes")
+        self.shell.back()
+        self.menu.search.setText("nothing here")
+        self.assertFalse(self.menu.matches())
+        self.assertFalse(self.menu.empty.isHidden())
+
+    def test_studio_and_the_timeline_open_from_the_menu(self):
+        (self.home.presets / "tidy").mkdir()
+        self.home.select_preset("tidy")
+        for words in ("studio", "scripts", "timeline"):
+            self.menu.search.setText(words)
+            self.assertIn(self.menu.rows["Studio"], self.menu.matches())
+        self.menu.rows["Studio"].click()
+        self.assertIsInstance(self.shell.current, StudioHome)
+        self.shell.back()
+        self.menu.search.clear()
+        self.menu.more.click()
+        self.assertIsInstance(self.shell.current, Timeline)
+        self.assertEqual(self.shell.current.name, "tidy")
+        self.shell.back()
+        self.assertIsInstance(self.shell.current, Pipelines)
+        self.shell.back()
+        self.assertIs(self.shell.current, self.menu)
+        self.menu.search.setText("API keys")
+        self.assertEqual(self.menu.matches(), [self.menu.rows["API keys"]])
 
     def test_read_aloud_settings_are_sent_only_on_apply(self):
         row = dict(id="local:bm_fable", name="Fable", style="Male", language_name="British",

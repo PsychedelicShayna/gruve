@@ -22,11 +22,10 @@ def describe(draft):
 def keep(draft, current):
     result = Draft(current)
     for step in draft.steps:
-        try:
-            if draft.action(step) != result.action(step):
-                raise ValueError(f"{title(step)} changed its delivery behavior. Remove it before keeping your order.")
-        except StopIteration:
-            raise ValueError(f"{title(step)} is missing. Remove it from the draft or restore it first.") from None
+        if result.missing(step):
+            raise ValueError(f"{title(step)} is missing. Remove it from the draft or restore it first.")
+        if draft.action(step) != result.action(step):
+            raise ValueError(f"{title(step)} changed its delivery behavior. Remove it before keeping your order.")
     result.change(draft.steps.copy(), "recognition")
     return result
 

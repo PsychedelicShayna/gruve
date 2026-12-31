@@ -1,169 +1,251 @@
-"""Quick selection and explicit entry points for editing the processing chain."""
+"""Choose the pipeline, see which recordings a change reaches, and open its timeline."""
 from pathlib import Path
 
-from PySide6.QtWidgets import QInputDialog
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QInputDialog, QWidget
 
-from .theme import Button, Choice, caption, label, line, note, panel
-from .ui import Page
-from ...core.process import detach
-from ...shape.filters import chain, library
-from ...shape.filters.presets import preset_stages
-from ...shape.filters.stages import Luna
+from .launcher_apply import COMMAND, Decision, Owner, active_plan
+from .launcher_parts import Watch
+from .launcher_rows import Entry, NowNext, Picker, Search, Switch, badges, entry
+from .launcher_status import delivery_name, listener_busy, pipeline_name, recording
+from .theme import Button, Choice, GOLD, MINT, box, caption, label, line
+from ...shape.filters import gallery
 
-COMMAND = str(Path(__file__).resolve().parents[2] / "service/bin/gruve")
-
-
-def delivery_name(method):
-    return {"ctrl-shift-v": "Ctrl + Shift + V", "ctrl-v": "Ctrl + V", "type": "Type the text"}.get(method, method)
+__all__ = ("COMMAND", "Pipelines", "delivery_name", "listener_busy", "pipeline_name")
 
 
-def pipeline_name(name):
-    return name or "Raw words"
-
-
-def listener_busy(data):
-    # A process engine can choose the pipeline for each phrase right up to delivery.
-    return bool(data and not data.get("queue") and
-                (data.get("state") not in ("idle", "error") or data.get("pipeline", "idle") not in ("idle", "error")))
-
-
-class Pipelines(Page):
+class Pipelines(Owner):
     title = "Pipeline"
-    height_hint = 642
-    hint = "Queued recordings keep their steps. Phrase listeners select steps at delivery."
+    width_hint = 660
+    height_hint = 768
+    hint = "↑ ↓  Choose     ↵  Apply     ⇧↵  Next recording only     Ctrl O  Edit"
 
-    def __init__(self, shell):
+    def __init__(self, shell, name=None):
         super().__init__(shell)
-        self.body.addWidget(label("Speech processing", 21, weight=500))
-        self.body.addWidget(note("Choose how GRUVE handles recognized text. A final action takes over delivery."))
-        group = panel(self.body)
-        group.addLayout(line(caption("Pipeline"), None, Button("+  New pipeline", self.new)))
-        self.initial = self.picker = Choice("Pipeline")
-        group.addWidget(self.picker)
-        self.detail = note()
-        group.addWidget(self.detail)
-        self.edit = Button("Edit timeline", self.editor)
-        self.script = Button("Python gallery", lambda: self.editor(python=True))
-        group.addLayout(line(self.edit, self.script, None, Button("Manage…", self.classic, "link")))
-        delivery = panel(self.body)
-        delivery.addWidget(caption("Delivery"))
+        self.rows, self.active, self.loading = {}, None, 0
+        self.unavailable = None
+        self.picked_method = None  # Chosen here for unprocessed words. It waits for Apply.
+        self.body.setSpacing(9)
+        self.body.setAlignment(Qt.AlignmentFlag(0))
+        self.strip = NowNext()
+        self.body.addWidget(self.strip)
+        self.initial = self.search = Search("Find a pipeline or script")
+        self.process = Switch("Process my words")
+        self.process.setAccessibleDescription("Off delivers your words as recognized. Apply confirms the change.")
+        words = label("Process my words", 14)
+        words.setBuddy(self.process)
+        self.body.addLayout(line((self.search, 1), words, self.process, gap=10))
+        self.picker = Picker("Pipelines")
+        self.picker.setMinimumHeight(128)
+        self.body.addWidget(self.picker, 1)
+        self.decision = Decision(self, self.editor, self.explain)
+        self.use, self.edit = self.decision.use, self.decision.edit
+        self.edit.setToolTip("Change its steps, or how every pipeline delivers your words")
+        self.body.addWidget(self.decision)
+        # A pipeline's timeline ends in Deliver, which chooses the method. With processing off there
+        # is no timeline to open, so the choice is here.
+        self.raw = QWidget()
         self.method = Choice("Delivery method")
-        self.delivery = note()
-        delivery.addWidget(self.method)
-        delivery.addWidget(self.delivery)
-        self.use = Button("Use pipeline", self.activate, "primary")
-        self.reason = note("")
-        self.body.addLayout(line((self.reason, 1), self.use))
-        self.method.fill([(delivery_name(n), n) for n in self.home.input_names()], self.home.input_method())
-        self.picker.currentIndexChanged.connect(self.describe)
+        deliver = box(self.raw, gap=10)
+        deliver.addWidget(caption("Deliver with"))
+        deliver.addWidget(self.method, 1)
+        space = self.raw.sizePolicy()
+        space.setRetainSizeWhenHidden(True)  # The list keeps its size when the switch moves.
+        self.raw.setSizePolicy(space)
+        self.create = Button("+  New", self.new, name="New pipeline")
+        self.open_studio = Button("Studio   ›", self.studio_home, "link", name="Open Studio")
+        self.body.addLayout(line((self.raw, 1), self.create, self.open_studio, gap=10))
+        self.fill_methods()
+        for key, callback in (("Ctrl+O", self.editor), ("Ctrl+N", self.new)):
+            QShortcut(QKeySequence(key), self, activated=callback, context=Qt.WidgetWithChildrenShortcut)
+        self.search.textChanged.connect(self.filter)
+        self.search.moved.connect(self.picker.step)
+        self.search.chosen.connect(self.decision.apply)
+        self.picker.chosen.connect(self.decision.apply)
+        self.picker.currentItemChanged.connect(lambda *_: self.pick())
+        self.process.clicked.connect(self.toggle)
+        self.method.currentIndexChanged.connect(lambda _: self.pick_method())
+        self.decision.settled.connect(self.describe)
         self.session.changed.connect(self.status)
-        self.load(self.home.preset())
+        self.session.saved.connect(self.reload)
+        self.watch = Watch(self, self.sync)
+        self.load(name or self.home.preset())
+
+    # The list
+
+    def names(self):
+        """Folders first, then scripts that also run on their own. A folder's name proves nothing."""
+        names = self.home.preset_names()
+        return sorted(names, key=lambda n: (not self.is_folder(n), n.casefold()))
+
+    def is_folder(self, name):
+        row = self.rows.get(name)
+        return row["folder"] if row else Path(self.home.presets / name).is_dir()
 
     def load(self, selection):
+        """Show a selection without applying it. None means processing off."""
         names = self.home.preset_names()
         self.unavailable = selection if selection and selection not in names else None
-        choices = [("Raw words", None), *((n, n) for n in names)]
+        self.switch(selection is not None)
+        self.fill(selection or self.remembered())
+        self.reload(reread=False)
+        self.consider()
+
+    def remembered(self):
+        """Turning processing back on proposes the pipeline used before."""
+        try:
+            return (self.home.root / ".last-pipeline").read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            return None
+
+    def fill(self, selected=None):
+        terms = self.search.text().casefold().split()
+        folders, scripts = [], []
         if self.unavailable:
-            choices.insert(0, (f"{selection}  ·  Outside the library", selection))
-        self.picker.fill(choices, selection)
-        self.describe()
+            folders.append(Entry(self.unavailable, problem="In use, but no longer in this library. Choose another."))
+        method = self.home.input_method()
+        for name in self.names():
+            row = self.rows.get(name)
+            item = entry(row, method) if row else Entry(name, steps="…", terms=name.casefold(), folder=self.is_folder(name))
+            if all(word in item.terms or word in item.name.casefold() for word in terms):
+                (folders if item.folder else scripts).append(item)
+        rows = folders + (["Scripts on their own", *scripts] if scripts else [])
+        self.picker.show_entries(rows, selected)
+        self.mark()
+
+    def filter(self, *_):
+        before = self.picker.name()
+        self.fill(before)
+        if self.picker.name() != before:
+            self.pick()
+
+    def reload(self, *, reread=True):
+        """Read the whole library away from the Qt thread. Names show at once, details follow."""
+        self.loading += 1
+        turn, home = self.loading, self.home
+
+        def done(found):
+            if turn == self.loading:
+                rows, self.active = found
+                self.rows = {row["name"]: row for row in rows}
+                self.fill(self.picker.name())
+                if self.decision.problem and self.picker.currentData():
+                    self.decision.problem = self.explain(self.decision.problem)
+                    self.decision.refresh()
+                self.describe()
+
+        self.run(lambda: (gallery.catalog(home), active_plan(home)), done)
+        if reread and not self.decision.pending:
+            self.decision.reread()
+
+    def sync(self):
+        """Another program changed the settings folder. Keep her place in the list."""
+        if self.departed:
+            return
+        self.unavailable = self.unavailable if self.unavailable == self.home.preset() else None
+        self.fill_methods()
+        self.fill(self.picker.name())
+        self.reload()
+
+    def mark(self):
+        take, active = recording(self.session.data), self.home.preset()
+        wanted = self.picker.currentData()
+
+        def change(row):
+            marks = badges(row.name, take, active)
+            staged = row.name == wanted and row.name != active
+            if staged:
+                marks.append(("Not applied", GOLD))
+            return dict(marks=tuple(marks), staged=staged, dot=MINT if row.name == active else "")
+
+        self.picker.remark(change)
+        self.process.staged = self.picker.off != (active is None)
+        self.process.update()
+
+    # What she is considering
+
+    def pick(self):
+        """Choosing a pipeline turns processing back on in this draft. Apply confirms it."""
+        self.toggle(True)
+
+    def toggle(self, on):
+        self.switch(on)
+        self.consider()
+
+    def switch(self, on):
+        """Drop a delivery choice when its control leaves the page. A hidden choice is never applied."""
+        self.picker.off = not on
+        self.process.setChecked(on)
+        self.picked_method = None
+        self.fill_methods()
+
+    def fill_methods(self):
+        value = self.picked_method or self.home.input_method()
+        self.method.fill([(delivery_name(n), n) for n in self.home.input_names()], value)
+
+    def pick_method(self):
+        self.picked_method = self.method.currentData()
+        self.consider()
+
+    def consider(self):
+        name = self.picker.currentData()
+        self.mark()
+        self.raw.setVisible(self.picker.off)
+        self.method.setEnabled(self.picker.off)
+        self.edit.setEnabled(bool(name) and name != self.unavailable)
+        if name is None and not self.picker.off:
+            self.decision.choose(None)
+            self.decision.problem = "No pipeline matches. Clear the search or create one."
+            self.decision.refresh()
+            return
+        self.decision.choose(name, self.picked_method)
+
+    def explain(self, message):
+        """Name the broken step when the library knows it."""
+        row = self.rows.get(self.picker.currentData())
+        problem = next(filter(None, row["problems"]), "") if row else ""
+        return f"{problem}. Edit the timeline to repair it." if problem else message
 
     def status(self, data):
-        busy = listener_busy(data)
-        self.use.setEnabled(not busy and self.stages is not None)
-        self.reason.setText("Wait for the listener to finish its pending phrases." if busy else "")
+        self.mark()
+        self.describe()
 
     def describe(self):
-        name = self.picker.currentData()
-        self.stages = None
-        self.edit.setEnabled(bool(name))
-        self.script.setEnabled(bool(name))
-        try:
-            if name and name == self.unavailable:
-                self.edit.setEnabled(False)
-                self.script.setEnabled(False)
-                raise ValueError("Active pipeline unavailable here. Select a different pipeline explicitly.")
-            stages = preset_stages(self.home.presets / name) if name else ()
-            self.stages = stages
-            action = bool(stages and stages[-1].suffix == ".action")
-            keys = [s.name for s in stages]
-            self.detail.setText("   →   ".join(keys[:7]) + ("  …" if len(keys) > 7 else "")
-                                if keys else "No filters. Pass through the recognized words.")
-            self.method.setEnabled(not action)
-            self.delivery.setText("This pipeline ends in an action. It will not paste automatically or save a history entry."
-                                  if action else "Used by all text pipelines. A final action bypasses this method.")
-            self.status(self.session.data)
-        except (OSError, ValueError) as error:
-            self.detail.setText(str(error))
-            self.method.setEnabled(False)
-            self.use.setEnabled(False)
+        review, take = self.decision.review, recording(self.session.data)
+        plan = review.active if review else self.active
+        earlier = max(0, len(self.session.data.get("queue") or ()) - 1) if take else 0
+        problem = "" if plan or not (review or self.rows) else "Can’t read its steps. Choose another."
+        self.strip.show_state(take, self.home.preset(), plan, earlier=earlier, problem=problem)
+
+    def activate(self):
+        self.decision.apply()
+
+    # Where to go next
+
+    def shown(self):
+        super().shown()
+        if not self.loading:
+            self.reload()
+
+    def find(self):
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def editor(self):
+        if self.edit.isEnabled() and (name := self.picker.currentData()):
+            self.edit_named(name)
+
+    def studio_home(self):
+        from .launcher_studio import StudioHome
+        self.shell.open(StudioHome)
 
     def new(self):
         name, ok = QInputDialog.getText(self, "New pipeline", "Pipeline name")
         if ok:
-            try:
-                with chain.lock(self.home):
-                    target = library.new_path(self.home, name)
-                    target.mkdir(mode=0o700)
-                self.load(name)
-                self.editor()
-            except (OSError, ValueError) as exc:
-                self.shell.warn(str(exc))
+            self.run(lambda: gallery.create(self.home, name), lambda doc: self.created(doc["name"]))
 
-    def activate(self):
-        name, method = self.picker.currentData(), self.method.currentData()
-        stages = self.stages
-        if stages is None:
-            return
-        if stages and isinstance(stages[0], Luna):
-            if not self.confirm(f"Use {name} with Luna?", stages[0].disclosure()):
-                return
-        action = bool(stages and stages[-1].suffix == ".action")
-        if action and not self.confirm(
-                "Enable the final action?", "The last step runs a command instead of pasting text. "
-                "This selection affects future recordings. Phrases already received keep their original pipeline."):
-            return
-        if listener_busy(self.session.data):
-            self.shell.warn("Wait for the listener to finish before changing the pipeline.")
-            return
-        selected = False
-        try:
-            with chain.lock(self.home):
-                if name != self.picker.currentData() or (name and stages != preset_stages(self.home.presets / name)):
-                    self.describe()
-                    raise ValueError("This pipeline changed. Review its steps before selecting it again.")
-                if not action and method not in self.home.input_names():
-                    raise ValueError("This delivery method is unavailable. Reopen the picker to refresh it.")
-                self.home.select_preset(name)
-                selected = True
-                if not action and method != self.home.input_method():
-                    self.home.select_input(method)
-        except (OSError, ValueError) as error:
-            self.session.saved.emit()
-            self.shell.warn(f"Pipeline changed, delivery method unchanged. {error}" if selected else str(error))
-            return
-        self.saved("Active pipeline · " + pipeline_name(name))
-
-    def editor(self, *, python=False):
-        from .timeline import Timeline
-        if self.edit.isEnabled() and (name := self.picker.currentData()):
-            self.shell.open(Timeline, name, self, python=python)
-
-    def launch(self, args):
-        command = [COMMAND, "--config", str(self.session.config), "--state", str(self.session.state),
-                   "--runtime", str(self.session.runtime), *args]
-
-        def start():
-            if args[0] == "studio":
-                chain.load(self.home, args[-1])
-            detach(command)
-
-        self.run(start, lambda _: self.shell.notify("Starting Filter Studio…" if args[0] == "studio"
-                                                   else "Starting the classic manager…"))
-
-    def studio(self, python, name=None):
-        if name := name or self.picker.currentData():
-            self.launch(["studio", *(["--python"] if python else []), "--", name])
-
-    def classic(self):
-        self.launch(["filters", "--classic"])
+    def created(self, name):
+        self.load(name)
+        if self.shell.current is self:
+            self.editor()

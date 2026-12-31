@@ -1,309 +1,218 @@
-"""Real asynchronous menu jobs against private presets. No active daemon or editor plugins."""
-import os
-from pathlib import Path
-import tempfile
-import threading
-import time
+"""Which script or prompt the page shows, and editing it with its real editor."""
 import unittest
 from unittest.mock import patch
 
-try:
-    from PySide6.QtCore import QEvent, Qt
-    from PySide6.QtGui import QTextCursor
-    from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
-except ImportError:
-    raise unittest.SkipTest("PySide6 is optional")
+from .script_testing import ScriptPageCase
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
-from .gallery import plain
-from .language import Language
-from .pipelines import Pipelines
-from .python_editor import PythonEditor
-from .session import Session
-from .ui import Page, Shell
+from .test_script_files import UPPER
+from ..editor.language_server import LanguageServer
 from ..filter_studio import nodes
-from ...service.pipeline import Home
-from ...shape.filters import chain
+from ...shape.filters import gallery
 
 
-class EditorTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
-            cls.app = QApplication.instance() or QApplication([])
-        cls.app.setQuitOnLastWindowClosed(False)
+class OwnershipTests(ScriptPageCase):
+    def test_the_script_of_a_step_opens_and_tells_whose_it_is(self):
+        page = self.open(step=dict(type='file', name='10-tidy.py'))
+        self.assertEqual((page.heading.text(), page.code.text()), ('10-tidy.py', nodes.FUNCTION))
+        self.assertIn('presets/notes/10-tidy.py', page.detail.text())
+        self.assertIn('Only this pipeline uses it', page.detail.text())
+        self.assertFalse(page.dirty or page.save_script.isEnabled())
+        self.choose('names.py', 'names.py')
+        self.assertIn('Shared by all pipelines. Used by notes and other.', page.detail.text())
+        self.assertEqual(page.save_script.text(), 'Save for all 2')
+        listed = [page.files.rows.item(row).text() for row in range(page.files.rows.count())]
+        self.assertEqual(listed[:4], ['IN THIS PIPELINE', '10-tidy.py', 'SHARED, USED HERE', 'names.py'])
 
-    def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.home = Home(root/"config")
-        self.home.ensure()
-        self.folder = self.home.presets/"notes"
-        self.folder.mkdir()
-        self.script = self.folder/"10-old.py"
-        self.script.write_text('#!/usr/bin/env python3\nraise RuntimeError("no implicit runs")\n')
-        self.script.chmod(0o700)
-        self.home.select_preset("notes")
-        self.enterContext(patch.object(Language, "start"))
-        self.enterContext(patch("gruve.apps.controls.syntax.parse", return_value=("Test", {})))
-        self.session = Session(self.home, root/"run", root/"state")
-        self.session.data = {"engine": "assemblyai", "state": "idle"}
-        self.shell = Shell(self.session)
-        self.shell.open(Pipelines)
-        self.picker = self.shell.current
-        self.shell.show()
-        self.addCleanup(self.close)
-        self.picker.editor()
-        self.timeline = self.shell.current
-        self.wait(lambda: self.timeline.editable)
+    def test_scripts_and_prompts_of_a_linked_pipeline_can_be_edited_from_here(self):
+        page = self.open('parent', dict(type='preset', name='cleanup-haiku'))
+        self.assertEqual(page.current.file.key, ('cleanup-haiku', '10-cleanup.py'))
+        self.assertIn('is linked here', page.detail.text())
+        self.assertIn('next recording', page.detail.text())
+        self.assertFalse(page.add_step.isVisible())
+        page.form.prompt.click()
+        self.wait(lambda: page.current.file.name == 'system-prompt.md')
+        self.write('Be brief.')
+        page.save_script.click()
+        self.saved()
+        self.assertEqual((self.presets / 'cleanup-haiku' / 'system-prompt.md').read_text(), 'Be brief.\n')
+        self.assertEqual(self.steps.told, [(None, False, False)])
 
-    def close(self):
-        with patch.object(Page, "confirm", return_value=True):
-            self.shell.close()
-        self.shell.deleteLater()
-        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
-
-    def wait(self, condition):
-        until = time.monotonic()+5
-        while not condition():
-            self.app.processEvents()
-            time.sleep(.005)
-            if time.monotonic() > until:
-                self.fail(self.shell.footer.text())
-
-    def editor(self):
-        self.wait(lambda: isinstance(self.shell.current, PythonEditor) and not self.shell.current.busy)
-        return self.shell.current
-
-    def test_create_add_undo_reopen_and_reuse_a_function(self):
-        t = self.timeline
-        t.add({"type": "trim"})
-        t.new.click()
-        editor = self.editor()
-        editor.name.setText("tidy")
-        body = nodes.FUNCTION.replace("return text", "return text.upper()")
-        editor.code.selectAll()
-        editor.code.insertPlainText(body)
-        QTest.keyClick(editor.code, Qt.Key_S, Qt.ControlModifier)
-        self.wait(lambda: self.shell.current is t)
-        new = self.home.presets/"tidy.py"
-        self.assertEqual(nodes.function_body(new.read_text()), body)
-        self.assertEqual(self.home.stages(), (self.script,))
-        self.assertEqual([item["type"] for item in t.draft.steps], ["file", "trim", "preset"])
-        t.undo.click()
-        self.assertEqual(t.draft.steps[-1], {"type": "trim"})
-        t.redo.click()
-        t.commit.click()
-        self.wait(lambda: not t.pending)
-        self.assertEqual(self.home.stages()[-1], new)
-        t.edit.click()
-        editor = self.editor()
-        self.assertTrue(editor.function)
-        self.assertEqual(plain(editor.code), body)
-        self.assertFalse(editor.dirty)
-        editor.add_step.click()
-        self.assertEqual(t.draft.steps[-1], t.draft.steps[-2])
-
-    def test_legacy_file_refuses_accidental_update_or_conflicting_save(self):
+    def test_the_ways_in_that_other_pages_use(self):
+        page = self.open('cleanup-luna', filename='system-prompt.md')
+        self.assertEqual(page.current.file.key, ('cleanup-luna', 'system-prompt.md'))
         self.shell.back()
-        self.picker.script.click()
-        editor = self.editor()
-        self.assertEqual(plain(editor.code), self.script.read_text())
-        self.assertFalse(editor.function)
-        editor.code.moveCursor(QTextCursor.End)
-        editor.code.insertPlainText("# edit\n")
-        self.assertTrue(editor.dirty)
-        with patch.object(editor, "confirm", return_value=False):
-            editor.choose(0)
-            self.assertIsNotNone(editor.stage)
-            editor.save_script.click()
-            self.shell.back()
-        self.assertIs(editor, self.shell.current)
-        self.assertNotIn("# edit", self.script.read_text())
-        self.session.data["queue"] = [{"id": 3}]
-        self.session.changed.emit(self.session.data)
-        self.assertFalse(editor.save_script.isEnabled())
-        self.session.data["queue"] = []
-        self.session.changed.emit(self.session.data)
-        self.script.write_text(nodes.STARTER)
-        with patch.object(editor, "confirm", return_value=True):
-            editor.save_script.click()
-            self.wait(lambda: not editor.busy)
-        self.assertIn("Clone", self.shell.footer.text())
-        self.assertTrue(editor.dirty)
-        editor.clone.click()
-        self.assertIn("companion", editor.detail.text())
-        editor.save_only.click()
-        self.wait(lambda: self.shell.current is editor.timeline)
-        self.assertEqual(self.script.read_text(), nodes.STARTER)
-        self.assertTrue((self.home.presets/"10-old-copy.py").read_text().endswith("# edit\n"))
-        self.assertEqual(self.home.stages(), (self.script,))
-        self.assertFalse(editor.timeline.compare.isHidden())
+        page = self.open_page(self.steps, file=('names.py', 'names.py'))
+        self.assertEqual(page.current.file.key, ('names.py', 'names.py'))
+        self.shell.back()
+        page = self.open_page(None, file=('names.py', 'names.py'))
+        self.assertFalse(page.add_step.isVisible() or page.save_only.isVisible())
+        self.write(nodes.FUNCTION)
+        page.save()
+        self.saved()
+        self.assertEqual((self.presets / 'names.py').read_text(), nodes.STARTER)
+        self.shell.back()
+        page = self.open_page(self.steps, file=('notes', 'gone.py'))
+        self.assertTrue(page.current.is_new_script)
+        self.assertIn('no longer there', self.shell.footer.text())
 
-    def test_literal_separators_are_never_silently_rewritten(self):
-        original = '#!/usr/bin/env python3\nvalue = """x\u2028y\u2029🪐\u00a0z"""\n# x\u2028print("comment")\n'
-        self.script.write_text(original)
-        self.timeline.reset()
-        self.wait(lambda: self.timeline.editable)
-        self.timeline.edit.click()
-        editor = self.editor()
-        self.assertTrue(editor.lossy)
-        self.assertEqual(editor.source(), original)
-        editor.code.moveCursor(QTextCursor.End)
-        editor.code.insertPlainText("# edit\n")
-        with patch.object(editor, "confirm", return_value=False) as prompt:
-            editor.save_script.click()
-            prompt.assert_called_once()
-        self.assertEqual(self.script.read_text(), original)
-        self.assertTrue(editor.dirty)
+    def test_the_buttons_stay_in_sight_on_every_screen(self):
+        page = self.open('parent', file=('cleanup-haiku', '10-cleanup.py'))  # The longest text about its owner.
+        self.check_sight(page.save_script, page.clone, page.insert_button, page.vim)
+        page.start_new()
+        self.settle()
+        self.check_sight(page.save_script, page.save_only, page.insert_button, page.vim)
 
-    def test_failed_save_does_not_discard_source_or_write_a_partial_file(self):
-        self.timeline.new.click()
-        editor = self.editor()
-        editor.name.setText("mistake.py")
-        editor.code.selectAll()
-        editor.code.insertPlainText("def broken(")
-        editor.save_script.click()
-        self.assertTrue(editor.dirty)
-        self.assertEqual(plain(editor.code), "def broken(")
-        self.assertFalse((self.home.presets/"mistake.py").exists())
-        editor.code.selectAll()
-        editor.code.insertPlainText(nodes.FUNCTION)
-        editor.name.setText("../invalid.py")
-        editor.save_script.click()
-        self.wait(lambda: not editor.busy)
-        self.assertIn("filename", self.shell.footer.text())
-        self.assertTrue(editor.inner.isEnabled())
-        self.assertFalse((self.home.root/"invalid.py").exists())
+    def test_the_list_finds_files_and_becomes_a_menu_in_a_narrow_window(self):
+        page = self.open()
+        page.find()
+        self.assertFalse(page.files.isVisible())  # This screen is 800 pixels wide.
+        self.assertTrue(page.picker.isVisible())
+        page.picker.hidePopup()
+        page.files.search.setText('names')
+        page.files.search.returnPressed.emit()
+        self.wait(lambda: page.current.file.name == 'names.py')
+        self.assertEqual(page.picker.currentData().key, ('names.py', 'names.py'))
 
-    def test_confirmed_save_waiting_on_a_lock_is_invalidated_by_recording_or_disconnect(self):
-        self.timeline.edit.click()
-        editor = self.editor()
-        original = self.script.read_text()
-        editor.code.moveCursor(QTextCursor.End)
-        editor.code.insertPlainText("# pending\n")
-        for status in ({"queue": [{"id": 1}], "state": "transcribing"}, {}):
-            with chain.lock(self.home), patch.object(editor, "confirm", return_value=True):
-                editor.save_script.click()
-                self.assertTrue(editor.saving)
-                self.session.data = status
-                self.session.changed.emit(status)
-                self.assertTrue(editor.invalidation.is_set())
-                self.session.data = {"state": "idle"}
-                self.session.changed.emit(self.session.data)
-            self.wait(lambda: not editor.busy)
-            self.assertTrue(editor.dirty)
-            self.assertEqual(self.script.read_text(), original)
-        self.session.data = {}
-        self.session.changed.emit({})
-        self.assertFalse(editor.save_script.isEnabled())
-        self.assertTrue(editor.clone.isEnabled())
 
-    def test_recovery_copy_survives_a_broken_parent_and_never_overwrites(self):
-        self.timeline.edit.click()
-        editor = self.editor()
-        editor.code.moveCursor(QTextCursor.End)
-        editor.code.insertPlainText("# keep me\n")
-        editor.clone.click()
-        chain.manifest(self.folder).write_text("invalid")
-        target = self.home.presets/"10-old-copy.py"
-        target.write_text("occupied")
-        editor.save_script.click()
-        self.wait(lambda: not editor.busy)
-        self.assertEqual(target.read_text(), "occupied")
-        self.folder.rename(self.home.presets/"renamed")
-        editor.name.setText("recovered")
-        editor.save_script.click()
-        self.wait(lambda: self.shell.current is self.timeline)
-        self.assertTrue((self.home.presets/"recovered.py").read_text().endswith("# keep me\n"))
-        self.assertFalse(self.timeline.compare.isHidden())
-        self.assertFalse(self.timeline.draft.dirty)
+class EditingTests(ScriptPageCase):
+    def test_vim_edits_and_saves_without_leaving(self):
+        page = self.open(step=dict(type='file', name='10-tidy.py'))
+        if not page.code.vim:
+            self.skipTest(page.code.vim_problem)
+        self.type('jA.upper()<Esc>')
+        self.assertTrue(page.dirty)
+        self.assertEqual(page.badge.text(), 'Edited')
+        self.type(':w<CR>')
+        self.wait(lambda: self.steps.told)
+        self.saved()
+        self.assertEqual((self.presets / 'notes' / '10-tidy.py').read_text(), UPPER)
+        self.assertEqual(self.steps.told, [(dict(type='file', name='10-tidy.py'), False, False)])
+        self.assertIs(self.shell.current, page)
+        self.assertFalse(page.dirty or self.steps.draft.dirty)
+        self.type('u')
+        self.assertTrue(page.dirty)
+        self.type(':q<CR>')
+        self.wait(lambda: self.shell.current is self.steps)
+        self.confirmed.assert_called_once()
 
-    def test_loading_a_new_chain_and_discarding_the_parent_never_applies_the_child(self):
-        self.timeline.add({"type": "upper"})
-        self.timeline.new.click()
-        editor = self.editor()
-        editor.name.setText("late")
-        chain.save(self.home, "notes", self.timeline.draft.doc["revision"], [{"type": "lower"}])
-        editor.save_script.click()
-        self.wait(lambda: self.shell.current is self.timeline)
-        self.assertEqual(self.timeline.draft.steps[-1], {"type": "upper"})
-        self.assertTrue((self.home.presets/"late.py").exists())
-        self.assertEqual(self.home.stages()[0].name, "lower")
-        self.assertFalse(self.timeline.compare.isHidden())
+    def test_write_and_quit_and_quit_without_saving(self):
+        page = self.open(step=dict(type='file', name='10-tidy.py'))
+        if not page.code.vim:
+            self.skipTest(page.code.vim_problem)
+        self.type('Go# kept<Esc>:wq<CR>')
+        self.wait(lambda: self.shell.current is self.steps)
+        self.assertTrue(gallery.read(self.home, 'notes', '10-tidy.py')['source'].rstrip().endswith('sys.stdin.read()))'))
+        self.assertIn('# kept', gallery.read(self.home, 'notes', '10-tidy.py')['source'])
+        self.open_page(self.steps, dict(type='file', name='10-tidy.py'))
+        self.type('dd:q!<CR>')
+        self.wait(lambda: self.shell.current is self.steps)
+        self.confirmed.assert_not_called()
+        self.assertIn('# kept', gallery.read(self.home, 'notes', '10-tidy.py')['source'])
 
-    def test_sample_is_opt_in_and_stale_results_cannot_reappear(self):
-        entered, release = threading.Event(), threading.Event()
+    def test_keys_of_the_window_do_not_take_those_of_vim(self):
+        page = self.open(step=dict(type='file', name='10-tidy.py'))
+        if not page.code.vim:
+            self.skipTest(page.code.vim_problem)
+        self.type('A one two<C-w><Esc>')
+        self.assertTrue(page.code.text().split('\n')[0].endswith(' one '))
+        self.assertIs(self.shell.current, page)
+        QTest.keyClick(page.code.surface, Qt.Key_S, Qt.ControlModifier)
+        self.wait(lambda: self.shell.footer.text().startswith('10-tidy.py, line '))
+        self.assertFalse(page.saving)
 
-        def hold(source, sample, cancelled):
-            entered.set()
-            release.wait(3)
-            self.assertTrue(cancelled.is_set())
-            return {"output": "old", "stderr": "", "exit": 0}
+    def test_a_prompt_and_its_script_are_saved_together(self):
+        page = self.open('cleanup-haiku', filename='system-prompt.md')
+        self.write('Be brief.')
+        self.assertTrue(page.form_panel.isVisible())
+        page.form.effort.setCurrentIndex(page.form.effort.findData('high'))
+        page.form.effort.activated.emit(0)
+        self.wait(lambda: len(page.edited) == 2)
+        self.assertEqual(page.badge.text(), '2 files edited')
+        self.choose('cleanup-haiku', '10-cleanup.py')
+        self.assertIn("effort='high'", page.code.text())
+        with patch.object(gallery, 'save', side_effect=gallery.save) as save:
+            page.save_script.click()
+            self.saved()
+            save.assert_called_once()
+        self.assertEqual((self.presets / 'cleanup-haiku' / 'system-prompt.md').read_text(), 'Be brief.\n')
+        self.assertIn("effort='high'", (self.presets / 'cleanup-haiku' / '10-cleanup.py').read_text())
+        self.assertFalse(page.dirty)
 
-        with patch.object(nodes, "preview", side_effect=hold) as runner:
-            self.timeline.edit.click()
-            editor = self.editor()
-            runner.assert_not_called()
-            editor.sample.button.click()
-            self.wait(entered.is_set)
-            editor.sample.input.setPlainText("changed")
-            release.set()
-            self.wait(lambda: not editor.sample.running)
-            self.assertEqual(editor.sample.output.toPlainText(), "")
-            self.assertEqual(editor.sample.status.text(), "Stopped")
-            runner.assert_called_once()
+    def test_mistakes_are_shown_where_they_are_and_nothing_is_written(self):
+        page = self.open(step=dict(type='file', name='10-tidy.py'))
+        self.write('def transform(text):\n    return text\nx = (\n')
+        page.save_script.click()
+        self.wait(lambda: not page.saving)
+        self.assertIn('line 3', self.shell.footer.text())
+        self.settle()
+        self.assertEqual(page.code.surface.find_caret_place()[0], 2)
+        self.write('print(1)\n')
+        page.save_script.click()
+        self.wait(lambda: not page.saving)
+        self.assertIn('transform', self.shell.footer.text())
+        self.assertTrue(page.dirty)
+        self.assertEqual((self.presets / 'notes' / '10-tidy.py').read_text(), nodes.STARTER)
 
-    def test_saving_blocks_close_until_revision_is_installed(self):
-        original = nodes.request
-        release = threading.Event()
-        self.timeline.new.click()
-        editor = self.editor()
-        editor.name.setText("slow.py")
+    def test_unusual_characters_come_back_exactly(self):
+        path = self.presets / 'notes' / '10-tidy.py'
+        source = '#!/usr/bin/env python3\nvalue = """x\u2028y\u2029🪐\u00a0z"""\n'
+        path.write_text(source)
+        page = self.open(step=dict(type='file', name=path.name))
+        self.write(source + '# more\n')
+        page.save_script.click()
+        self.saved()
+        self.assertEqual(path.read_text(), source + '# more\n')
 
-        def slow(*args, **kwargs):
-            release.wait(3)
-            return original(*args, **kwargs)
+    def test_line_endings_of_windows_stay(self):
+        path = self.presets / 'cleanup-haiku' / 'system-prompt.md'
+        path.write_bytes(b'Fix it.\r\nKeep it.\r\n')
+        page = self.open('cleanup-haiku', filename=path.name)
+        self.type('xGoEnd it.<Esc>')
+        page.save_script.click()
+        self.saved()
+        self.assertEqual(path.read_bytes(), b'ix it.\r\nKeep it.\r\nEnd it.\r\n')
 
-        with patch.object(nodes, "request", side_effect=slow):
-            editor.save_only.click()
-            self.assertTrue(editor.saving)
-            self.shell.back()
-            self.assertIs(self.shell.current, editor)
-            release.set()
-            self.wait(lambda: self.shell.current is self.timeline)
-        self.assertTrue(editor.departed)
-        self.assertTrue(editor.language.stopped)
-        self.assertFalse(self.timeline.draft.dirty)
-        self.assertIn({"type": "preset", "name": "slow.py"}, list(nodes.scripts(self.timeline.draft.doc)))
+    def test_another_model_can_be_undone_in_the_text(self):
+        page = self.open('cleanup-haiku', dict(type='file', name='10-cleanup.py'))
+        before = page.code.text()
+        page.form.model.setEditText('claude-opus-5-6')
+        page.form.model.lineEdit().editingFinished.emit()
+        self.wait(lambda: "model='claude-opus-5-6'" in page.code.text())
+        self.assertIn("thinking='adaptive'", page.code.text())
+        self.assertIn('Adaptive', page.form.told.text())
+        page.code.undo()
+        self.wait(lambda: page.code.text() == before)
+        self.wait(lambda: page.form.model.currentText() == 'claude-haiku-5-5')
+        page.form.model.setEditText('gpt-6-luna')
+        page.form.model.lineEdit().editingFinished.emit()
+        self.wait(lambda: 'valid model' in page.form.told.text())
+        self.assertEqual(page.code.text(), before)
 
-    def test_recognized_model_is_shown_as_skipped_instead_of_repeating_input(self):
-        self.timeline.new.click()
-        editor = self.editor()
-        with patch.object(nodes, "preview", return_value={"skipped": True, "exit": 0,
-                                                         "output": "echo", "stderr": "Requires OpenAI"}):
-            editor.sample.run()
-            self.wait(lambda: editor.sample.running is None)
-        self.assertEqual(editor.sample.status.text(), "Skipped offline")
-        self.assertEqual(editor.sample.output.toPlainText(), "Requires OpenAI")
+    def test_leaving_asks_about_every_edited_file(self):
+        page = self.open(step=dict(type='file', name='10-tidy.py'))
+        self.write(nodes.FUNCTION + '# a\n')
+        self.choose('names.py', 'names.py')
+        self.write(nodes.FUNCTION + '# b\n')
+        self.confirmed.return_value = False
+        self.shell.back()
+        self.assertIs(self.shell.current, page)
+        self.assertIn('10-tidy.py and names.py', self.confirmed.call_args.args[0])
+        self.choose('notes', '10-tidy.py')
+        self.assertTrue(page.code.text().endswith('# a\n'))
+        self.assertTrue(page.code.modified)
 
-    def test_invalid_or_empty_function_and_close_during_sample(self):
-        self.timeline.new.click()
-        editor = self.editor()
-        editor.code.selectAll()
-        editor.code.insertPlainText("def transform(text):\n    return ' '")
-        with patch.object(nodes, "preview", return_value={"exit": 0, "output": " ", "stderr": ""}):
-            editor.sample.run()
-            self.wait(lambda: editor.sample.running is None)
-        self.assertIn("raw words", editor.sample.status.text())
-        entered = threading.Event()
 
-        def slow(source, text, stop):
-            entered.set()
-            stop.wait(3)
-            return {"output": "", "stderr": "", "exit": 1}
+@unittest.skipIf(LanguageServer().state == 'missing', 'Pyright is optional')
+class CheckingTests(ScriptPageCase):
+    checks = True
 
-        with patch.object(nodes, "preview", side_effect=slow), patch.object(Page, "confirm", return_value=True):
-            editor.sample.run()
-            self.wait(entered.is_set)
-            self.shell.close()
-            self.assertTrue(editor.sample.finished.is_set())
+    def test_pyright_knows_the_function_that_cleanup_scripts_call(self):
+        page = self.open('cleanup-haiku', dict(type='file', name='10-cleanup.py'))
+        self.wait(lambda: page.code.checker.state == 'ready', 20)
+        self.assertEqual(page.code.problems, [])
+        self.write(page.code.text().replace('prompt=', 'promppt='))
+        self.wait(lambda: page.code.problems, 20)
+        self.assertIn('promppt', ' '.join(problem[2] for problem in page.code.problems))
+        self.assertEqual(page.code.services.language_server.libraries.keys(), {'gruve/shape/filters/cleanup.py'})
