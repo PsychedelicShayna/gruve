@@ -6,13 +6,16 @@ import unittest
 from unittest.mock import Mock, patch
 
 try:
-    from PySide6.QtWidgets import QApplication
-    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtWidgets import (
+        QApplication, QComboBox, QFrame, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QSlider,
+    )
+    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtGui import QWindow
     from PySide6.QtTest import QTest
 except ImportError:
     raise unittest.SkipTest("PySide6 is optional")
 
-from . import home
+from . import conversations, home
 from .devices import Assistant, REGULAR, TRIAL
 from .extras import Overlay, Privacy
 from .launcher_stand_in import Recorder
@@ -21,11 +24,43 @@ from .pipelines import Pipelines
 from .recognize import Recognize, MODES
 from .results import HistoryPage, QueuePage, changes
 from .session import Session
-from .ui import Shell
+from .theme import panel
+from .ui import Page, Shell
 from .voices import Voices
 from ...core.engines import AFTER_STOP, SEGMENTED, STREAMING, RECOGNITION
 from ...core.segmentation import Segmentation
 from ...service.pipeline import Home
+
+
+def drag(shell, start, by=QPoint(60, 40)):
+    """Press, move and release as the window system would report it. `start` is a widget or a point in the window.
+    Say how far the window moved."""
+    window, before = shell.windowHandle(), shell.pos()
+    if not isinstance(start, QPoint):
+        start = start.mapTo(shell, start.visibleRegion().boundingRect().center())
+    start += before
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start - shell.pos())
+    for step in range(1, 5):
+        QTest.mouseMove(window, start + by * step / 4 - shell.pos())
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, start + by - shell.pos())
+    return shell.pos() - before
+
+
+class Plain(Page):
+    """A page that knows nothing about dragging."""
+
+    def __init__(self, shell):
+        super().__init__(shell)
+        self.card = panel(self.body, margin=30)
+        self.words, self.selectable = QLabel("Words"), QLabel("Words to select")
+        self.selectable.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.off, self.still = QPushButton("Off"), QSlider(Qt.Horizontal)
+        self.off.setEnabled(False)
+        self.still.setRange(0, 0)
+        self.used = [self.selectable, self.off, self.still, QPushButton("On"), QSlider(Qt.Horizontal), QComboBox(),
+                     QLineEdit("Text"), QPlainTextEdit("Text"), QListWidget()]
+        for widget in (self.words, *self.used):
+            self.card.addWidget(widget)
 
 
 class MenuTests(unittest.TestCase):
@@ -91,6 +126,64 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(self.shell.current, self.menu)
         self.assertEqual(self.menu.rows["Provider"].value.text(), "Offline")
         self.assertFalse(self.sent)
+
+    def test_the_window_can_be_dragged_by_what_does_nothing_else(self):
+        self.shell.open(Plain)
+        page = self.shell.current
+        by = QPoint(60, 40)
+        self.app.processEvents()
+        frame = page.words.parentWidget()
+        self.assertIsInstance(frame, QFrame)
+        for start in (self.shell.title, self.shell.orb, self.shell.status, self.shell.footer, page.words,
+                      QPoint(5, 300), frame.mapTo(self.shell, QPoint(8, 8))):
+            with self.subTest(start=start):
+                self.assertEqual(drag(self.shell, start), by)
+        for widget in (*page.used, self.shell.back_button):
+            with self.subTest(widget=widget):
+                self.assertEqual(drag(self.shell, widget), QPoint())
+        first = page.selectable.mapTo(self.shell, QPoint(1, page.selectable.height() // 2))
+        self.assertEqual(drag(self.shell, first), QPoint())
+        self.assertTrue(page.selectable.selectedText())
+
+    def test_a_click_or_another_button_does_not_move_the_window(self):
+        near = QPoint(QApplication.startDragDistance() - 1, 0)
+        self.assertEqual(drag(self.shell, self.shell.title, near), QPoint())
+        with patch.object(QWindow, "startSystemMove") as handed:
+            window, at = self.shell.windowHandle(), self.shell.orb.geometry().center() + QPoint(23, 16)
+            QTest.mousePress(window, Qt.RightButton, Qt.NoModifier, at)
+            QTest.mouseMove(window, at + QPoint(50, 50))
+            QTest.mouseRelease(window, Qt.RightButton, Qt.NoModifier, at + QPoint(50, 50))
+        handed.assert_not_called()
+
+    def test_the_window_manager_moves_the_window_when_it_can(self):
+        with patch.object(QWindow, "startSystemMove", return_value=True) as handed:
+            self.assertEqual(drag(self.shell, self.shell.title), QPoint())
+        handed.assert_called_once_with()
+
+    def test_a_page_opens_where_the_window_was_dragged_and_stays_on_the_screen(self):
+        area = self.shell.screen_area = QApplication.primaryScreen().availableGeometry()
+        by = QPoint(60, 40)
+        self.shell.open(Plain)
+        self.shell.current.width_hint, self.shell.current.height_hint = 400, 500
+        self.shell.fit(self.shell.current)
+        middle = self.shell.geometry().center()
+        self.assertLessEqual((middle - area.center()).manhattanLength(), 2)
+        self.assertEqual(drag(self.shell, self.shell.title, by), by)
+        with patch.multiple(Plain, width_hint=300, height_hint=400):
+            self.shell.open(Plain)
+            self.assertLessEqual((self.shell.geometry().center() - middle - by).manhattanLength(), 2)
+            self.shell.back()
+            self.assertLessEqual((self.shell.geometry().center() - middle - by).manhattanLength(), 2)
+            drag(self.shell, self.shell.title, QPoint(area.width() // 2, area.height() // 2))
+            self.assertFalse(area.contains(self.shell.geometry()))
+            self.shell.open(Plain)
+            self.assertTrue(area.contains(self.shell.geometry()))
+
+    def test_the_header_shows_that_it_can_be_dragged(self):
+        for part in (self.shell.title, self.shell.orb, self.shell.status):
+            self.assertEqual(part.cursor().shape(), Qt.OpenHandCursor)
+        self.assertEqual(self.shell.back_button.cursor().shape(), Qt.PointingHandCursor)
+        self.assertEqual(self.menu.search.cursor().shape(), Qt.IBeamCursor)
 
     def test_every_advertised_engine_can_be_selected(self):
         self.shell.open(Recognize)
@@ -438,6 +531,87 @@ class MenuTests(unittest.TestCase):
             page.loaded(state)
             self.assertNotIn("Enter", page.signoff.text())
             self.assertNotIn("Super+End", hush.text())
+
+    def test_conversations_are_opened_renamed_and_found_from_the_keyboard(self):
+        held = "The voice service has it open. NeoPi offers to read it or to fork it."
+        found = [
+            dict(id=2, title="Plan the trip", named=True, began="2026-12-30T10:00:00Z", open=True,
+                 last_used="2026-12-31T09:00:00Z",
+                 number_one=dict(id="aaaa-1", file="/s/a.jsonl", resume="npi-nightly --resume '/s/a.jsonl'", note=held),
+                 epsilon=dict(id="bbbb-2", file="/s/b.jsonl", resume="npi-nightly --resume '/s/b.jsonl'")),
+            dict(id=1, title="fix the build on the laptop", named=False, began="2026-12-28T02:15:31Z", open=False,
+                 last_used="2026-12-29T02:15:31Z",
+                 number_one=dict(id="cccc-3", file="/s/c.jsonl", resume="npi-nightly --resume '/s/c.jsonl'")),
+        ]
+        state = {TRIAL: "Listening.", REGULAR: "Off", "conversations": found}
+        with patch("gruve.apps.controls.devices.assistant_state", return_value=state), \
+                patch("gruve.apps.controls.devices.converse") as converse, \
+                patch("gruve.apps.controls.devices.detach") as detach:
+            self.shell.open(Assistant)
+            page = self.shell.current
+            panel = page.conversations
+            self.assertTrue(panel.isVisibleTo(page))
+            self.assertEqual(panel.rows.count(), 2)
+            self.assertEqual(panel.chosen["id"], 2)
+            self.assertEqual(panel.ids["number_one"].text(), "aaaa-1")
+            self.assertEqual(panel.ids["epsilon"].text(), "bbbb-2")
+            self.assertIn(held, panel.words.text())
+            # The open one is not opened again.
+            QTest.keyClick(panel.rows, Qt.Key_Return)
+            converse.assert_not_called()
+            QTest.keyClick(panel.rows, Qt.Key_Down)
+            self.assertEqual(panel.ids["epsilon"].text(), "No session yet")
+            QTest.keyClick(panel.rows, Qt.Key_Return)
+            converse.assert_called_once_with(["conversations", "open", "#1"])
+            converse.reset_mock()
+            self.assertEqual(panel.chosen["id"], 1)
+            QTest.keyClick(panel.rows, Qt.Key_F2)
+            editor = panel.rows.itemWidget(panel.rows.currentItem())
+            self.assertEqual(editor.text(), "")  # Her first words are not a title she chose.
+            QTest.keyClicks(editor, "Laptop build")
+            QTest.keyClick(editor, Qt.Key_Return)
+            converse.assert_called_once_with(["conversations", "rename", "#1", "Laptop build"])
+            converse.reset_mock()
+            QTest.keyClick(panel.rows, Qt.Key_F2)
+            QTest.keyClick(panel.rows.itemWidget(panel.rows.currentItem()), Qt.Key_Escape)
+            converse.assert_not_called()
+            self.assertIs(self.shell.current, page)
+            panel.new.click()
+            converse.assert_called_once_with(["fresh"])
+
+            groups = panel.groups(panel.chosen)
+            self.assertTrue(groups[0][0].name)
+            self.assertEqual([item.title for item in groups[1]], ["Open", "Rename…"])
+            self.assertEqual([group[0].title for group in groups[2:]], ["Number One", "Epsilon"])
+            self.assertTrue(all(group[0].header for group in groups[2:]))
+            self.assertFalse(any(item.enabled for item in groups[3][1:]))
+            for group in groups:
+                for item in group:
+                    self.assertNotIn(".jsonl", item.title)
+            by_title = {item.title: item for item in groups[2]}
+            by_title["Copy session ID"].run()
+            self.assertEqual(QApplication.clipboard().text(), "cccc-3")
+            by_title["Copy terminal command"].run()
+            self.assertEqual(QApplication.clipboard().text(), "npi-nightly --resume '/s/c.jsonl'")
+            by_title["Open in a terminal"].run()
+            command = detach.call_args.args[0]
+            self.assertIn(command[0], conversations.TERMINALS)
+            self.assertEqual(command[1:5], ["--title", command[2], "-e", "sh"])
+            self.assertIn("npi-nightly --resume '/s/c.jsonl'", command[-1])
+            menu = panel.menu()
+            self.assertIsNotNone(menu)
+            menu.close()
+            self.assertEqual(len(panel.groups(panel.chosen, sessions_only=True)), 2)
+
+            # Off: the list stays, for the terminal. A service that cannot list shows no panel.
+            state[TRIAL] = "Off"
+            page.loaded(state)
+            self.assertFalse(panel.new.isEnabled())
+            self.assertFalse(panel.groups(panel.chosen)[1][0].enabled)
+            self.assertIn("Start Number One", panel.words.text())
+            del state["conversations"]
+            page.loaded(state)
+            self.assertFalse(panel.isVisibleTo(page))
 
     def test_live_controls_only_operate_on_the_call_and_show_who_is_speaking(self):
         live = dict(wake="Epsilon Zero", voice="miko", backend="openai-codex/gpt-6.3-astra-fast",

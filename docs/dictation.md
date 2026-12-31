@@ -89,7 +89,7 @@ same editor focused. Enter can run a command or send a message.
 Voice starts require the matching `gruve-segments` and `gruve-paste` binaries.
 The normal start and toggle commands keep the original keyboard behavior.
 
-Open **Voice controls** with `gruve menu`. Type to search, use the arrow keys and Enter to choose, and press Alt+Left to go back. Ctrl+K focuses search in the current Studio view or returns to the launcher search. In a Vim editor, Escape returns to normal mode. The native menu uses PySide6. Use `--classic` after `menu`, `configure` or `filters` to open the older rofi interface directly, including on systems without Qt.
+Open **Voice controls** with `gruve menu`. Type to search, use the arrow keys and Enter to choose, and press Alt+Left to go back. Ctrl+K focuses search in the current Studio view or returns to the launcher search. In a Vim editor, Escape returns to normal mode. To move the window, drag its header or any other part that is not a control. No modifier key is needed. A tiled window stays where it is. The native menu uses PySide6. Use `--classic` after `menu`, `configure` or `filters` to open the older rofi interface directly, including on systems without Qt.
 
 Provider, mode and exact model are separate choices. After stop processes a recording, Segmented is GRUVE's pause-based method, and Streaming sends continuous audio to a recognizer with its own boundaries. Unsupported modes are dimmed. The separate phrase listeners and custom engines can have their own controls. A custom launcher can ignore built-in settings.
 

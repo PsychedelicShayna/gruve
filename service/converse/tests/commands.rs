@@ -333,3 +333,104 @@ fn the_conversation_knows_when_somebody_dictates() {
     events.wait().unwrap();
     subscriber.join().unwrap();
 }
+
+/// Sessions as a profile has them today, before any index was written.
+fn leave_sessions(home: &Home) -> std::path::PathBuf {
+    let start = home
+        .folder
+        .path()
+        .join("state/gruve/converse/starts/2026-12-28T02-15-31");
+    let sessions = start.join("session");
+    fs::create_dir_all(&sessions).unwrap();
+    let order = "[gruve order 1]\\nbegan: typed\\nwords: required\\n\\nWhere is the tax form?\\n\\nAs heard: x\\n";
+    let entry = format!(
+        "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"{order}\"}}]}}}}\n"
+    );
+    let first = sessions.join("2026-12-28T02-15-33-518Z_0000-first.jsonl");
+    fs::write(&first, entry).unwrap();
+    let second = sessions.join("2026-12-30T20-30-51-002Z_0000-second.jsonl");
+    fs::write(&second, "").unwrap();
+    fs::write(sessions.join("current"), second.to_str().unwrap()).unwrap();
+    start
+}
+
+#[test]
+fn conversations_are_listed_with_a_terminal_command_even_while_the_service_is_off() {
+    let home = Home::with_settings();
+    assert!(
+        home.read(&["conversations"])
+            .contains("There is no conversation yet.")
+    );
+    let start = leave_sessions(&home);
+
+    let list = home.read(&["conversations"]);
+    assert!(list.contains("The voice service is off."), "{list}");
+    assert!(list.contains("Where is the tax form?"), "{list}");
+    assert!(list.contains("Number One  0000-first"), "{list}");
+    let command = format!(
+        "npi-nightly --resume '{}'",
+        start
+            .join("session/2026-12-28T02-15-33-518Z_0000-first.jsonl")
+            .display()
+    );
+    assert!(list.contains(&command), "{list}");
+    // Listing writes nothing.
+    assert!(!start.join("conversations.json").exists());
+
+    let json: serde_json::Value =
+        serde_json::from_str(&home.read(&["conversations", "--json"])).unwrap();
+    assert_eq!(json[0]["open"], true);
+    assert_eq!(json[0]["number_one"]["id"], "0000-second");
+    assert_eq!(json[1]["title"], "Where is the tax form?");
+
+    let why = home.complaint(&["conversations", "open", "tax"]);
+    assert!(why.contains("The voice service is off."), "{why}");
+}
+
+#[test]
+fn a_conversation_is_renamed_and_opened_from_the_command_line() {
+    let home = Home::with_settings();
+    leave_sessions(&home);
+    let service = home.switch_on();
+
+    let list = home.read(&["conversations"]);
+    assert!(list.contains("● is the open conversation."), "{list}");
+    assert!(list.contains("The voice service has it open."), "{list}");
+    let renamed = home.read(&["conversations", "rename", "tax", "Taxes", "2026"]);
+    assert!(renamed.contains("is called “Taxes 2026” now."), "{renamed}");
+    let why = home.complaint(&["conversations", "open", "nothing like it"]);
+    assert!(
+        why.contains("No conversation has “nothing like it”"),
+        "{why}"
+    );
+
+    let opened = home.read(&["conversations", "open", "taxes"]);
+    assert!(opened.contains("“Taxes 2026” is open."), "{opened}");
+    let status = home.read(&["status"]);
+    assert!(status.contains("· Taxes 2026"), "{status}");
+    let json: serde_json::Value =
+        serde_json::from_str(&home.read(&["conversations", "--json"])).unwrap();
+    assert_eq!(json[0]["title"], "Taxes 2026");
+    assert_eq!(json[0]["open"], true);
+
+    // "Fresh" leaves it for a new one, and it stays in the list.
+    home.read(&["fresh"]);
+    let json: serde_json::Value =
+        serde_json::from_str(&home.read(&["conversations", "--json"])).unwrap();
+    assert_eq!(json[0]["open"], true);
+    assert_ne!(json[0]["title"], "Taxes 2026");
+    assert!(
+        json.as_array()
+            .unwrap()
+            .iter()
+            .any(|it| it["title"] == "Taxes 2026")
+    );
+
+    home.read(&["off"]);
+    service.wait();
+    // After the service has ended, the one that was open last is still marked.
+    let json: serde_json::Value =
+        serde_json::from_str(&home.read(&["conversations", "--json"])).unwrap();
+    assert_eq!(json[0]["open"], true);
+    assert_ne!(json[0]["title"], "Taxes 2026");
+}

@@ -5,10 +5,14 @@ GRUVE turns her speech into text, edits it and pastes it into the focused window
 - A post-processor, also called a profile, a cleaner or a graph, edits the text before it is pasted. It is a folder of Python functions and prompts, joined by a graph. One is active at a time, or none.
 - Luna live editing is an optional first step of any profile that pastes text. The Luna model carries out her spoken corrections while she dictates, before the rest of the profile. Apply passes the edited text on. Preview only shows the edits. It sends her words to OpenAI.
 - Delivery is how the finished text gets into the window.
+- A conversation is what Number One and Epsilon remember together: one NeoPi session each. She can keep several and go back to an older one. gruve_conversations lists them, begins a new one, opens an older one and renames one.
 "Current" or "this one" means what is active. Call gruve status first, unless you already know it from this turn. Changes count from the next recording.
 Saving and activating are separate. A new or copied profile is not active until you call use. Say which one is active when you are done. If a tool refuses, say why. Ask only when the choice is hers to make.
 To make or change a profile, describe it in words with gruve_profile draft. A model writes the files, so do not write or edit them yourself. A new profile is saved at once and is not active. A change to an existing one waits as a draft and changes nothing until you call save. Tell her what the draft would do before you save it, unless she already told you to save. Saving a change to the active one changes her next dictation. The code runs with her permissions and GRUVE only checks its form, so say what it does and which companies it contacts.
+Opening or beginning a conversation leaves the one you are in. It happens after your turn has ended, and for Epsilon after the call has ended. So say first which conversation opens and when, and that you will not remember this one there. Do it only when she asks.
 Examples:
+- "Go back to the conversation about the tax form": gruve_conversations open, which "tax form". If several match, the reply names them. Ask her which, or use the number.
+- "Start a new conversation": gruve_conversations new.
 - "Switch from AssemblyAI to Soniox, and from segmented to streaming": gruve set, changes {"provider":"soniox","mode":"Streaming"}.
 - "Switch to the journal graph": gruve_profile use, name "journal".
 - "Turn on Luna live editing for the graph I'm using": gruve_profile live_editing, mode "apply", allow_luna true.
@@ -241,6 +245,18 @@ function operatorTools(pi) {
         }),
         async execute(_id,params,signal){
             return control({...params, action:"profile_" + params.action},signal);
+        },
+    });
+    pi.registerTool({
+        name:"gruve_conversations", label:"Voice conversations", loadMode:"essential",
+        description:"List, open, begin and rename her voice conversations. A conversation is what Number One and Epsilon remember together: one NeoPi session each. list shows every one with its number, title, when it began and was last used, which one is open, and both session IDs. open goes back to an older one: which is its number, or words from its title that no other has. new begins an empty one. open and new leave the conversation you are in, so they only happen once your turn has ended, and during a Live call once the call has ended. The reply says so. Tell her in this turn what will open and when. Call them only when she asked for it. stay gives up a change that has not happened yet. rename gives the conversation in which a title. An empty title brings back her first words.",
+        parameters:z.object({
+            action:z.enum(["list","new","open","rename","stay"]),
+            which:z.string().max(120).optional().describe("For open and rename: the number from list, or words from the title."),
+            title:z.string().max(80).optional().describe("For rename."),
+        }),
+        async execute(_id,params,signal){
+            return control({...params, action:"conversation_" + params.action},signal);
         },
     });
     pi.registerTool({

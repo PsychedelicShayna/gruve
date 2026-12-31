@@ -6,7 +6,8 @@ from PySide6.QtWidgets import (
 )
 
 from .art import Orb
-from .theme import Button, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, keys, label, line, note, rule
+from .drag import WindowDrag
+from .theme import Button, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, keys, label, note, rule
 
 
 class Page(QScrollArea):
@@ -110,6 +111,7 @@ class Shell(QDialog):
         self.setFont(font())
         self.setStyleSheet(STYLE)
         self.screen_area = (QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()).availableGeometry()
+        self.drag = WindowDrag(self)
         body = box(self, vertical=True, gap=13, margin=(23, 16, 16, 14))
         self.orb = Orb()
         self.title = Breadcrumb()
@@ -118,10 +120,14 @@ class Shell(QDialog):
         heading.addWidget(self.title)
         self.status = label("Offline", 14, MUTED, 500)
         self.back_button = Button("Esc", self.back)
-        header = line(self.orb, heading, self.status, self.back_button, gap=13)
-        header.setStretch(1, 1)
-        header.setContentsMargins(0, 0, 8, 0)
-        body.addLayout(header)
+        header = QWidget()
+        header.setCursor(Qt.OpenHandCursor)  # The window can be dragged by it.
+        row = box(header, gap=13, margin=(0, 0, 8, 0))
+        row.addWidget(self.orb)
+        row.addLayout(heading, 1)
+        row.addWidget(self.status)
+        row.addWidget(self.back_button)
+        body.addWidget(header)
         self.stack = QStackedWidget()
         body.addWidget(self.stack, 1)
         body.addWidget(rule())
@@ -138,6 +144,15 @@ class Shell(QDialog):
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.search)
         QShortcut(QKeySequence("Ctrl+W"), self, activated=self.close)
         self._state(self.session.data)
+
+    def mousePressEvent(self, event):
+        self.drag.press(event)
+
+    def mouseMoveEvent(self, event):
+        self.drag.move(event)
+
+    def mouseReleaseEvent(self, event):
+        self.drag.release()
 
     @property
     def current(self):
@@ -205,9 +220,18 @@ class Shell(QDialog):
         page.shown()
 
     def fit(self, page):
+        """Size the window for this page, in the middle of the screen or where the user dragged it."""
+        place = self.drag.chosen()
+        if place is not None:
+            screen = QApplication.screenAt(place)
+            if screen is not None:
+                self.screen_area = screen.availableGeometry()
         rect = self.screen_area
         self.setFixedSize(min(page.width_hint, rect.width()-20), min(page.height_hint, rect.height()-32))
-        self.move(rect.center() - self.rect().center())
+        corner = (place or rect.center()) - self.rect().center()
+        # A larger page may not fit around that place. Keep all of it on the screen.
+        self.move(max(rect.left(), min(corner.x(), rect.right() + 1 - self.width())),
+                  max(rect.top(), min(corner.y(), rect.bottom() + 1 - self.height())))
 
     def pop(self):
         if not self.current.can_leave():

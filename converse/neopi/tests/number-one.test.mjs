@@ -74,7 +74,8 @@ test("operator keeps native tools and adds GRUVE, T3 and window controls", async
     } finally {
         delete process.env.GRUVE_OPERATOR;
     }
-    assert.deepEqual(Object.keys(tools).sort(), ["gruve","gruve_profile","t3_code","voice_threads", "voice_window"]);
+    assert.deepEqual(Object.keys(tools).sort(),
+        ["gruve","gruve_conversations","gruve_profile","t3_code","voice_threads", "voice_window"]);
     const {signal} = new AbortController();
     const read = params => tools.voice_threads.execute("example", params, signal);
     assert.equal((await read({project: "one path"})).content[0].text, "project data");
@@ -126,6 +127,10 @@ test("both GRUVE tools send plain JSON to the control command, and each new orde
         await tools.gruve_profile.execute("save", { action: "save", draft: "0badcafe" });
         assert.deepEqual(await sent(), { action: "profile_save", draft: "0badcafe" });
         await assert.rejects(tools.gruve_profile.execute("three", { action: "use", name: "fail" }), /refused/);
+        await tools.gruve_conversations.execute("open", { action: "open", which: "tax form; $(id)" });
+        assert.deepEqual(await sent(), { action: "conversation_open", which: "tax form; $(id)" });
+        await tools.gruve_conversations.execute("list", { action: "list" });
+        assert.deepEqual(await sent(), { action: "conversation_list" });
     } finally {
         process.env.HOME = before;
         delete process.env.GRUVE_OPERATOR;

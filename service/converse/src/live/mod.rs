@@ -37,6 +37,17 @@ enum Order {
         muted: bool,
         reply: Reply,
     },
+    /// Leave the backend's session for an older one, or for an empty one without a file.
+    Session(Option<std::path::PathBuf>),
+}
+
+/// What came of a change of the backend's session.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Changed {
+    Done,
+    /// A call began first. Ask again when it is over.
+    Later,
+    Failed(&'static str),
 }
 
 /// Kept separate from status and normal event subscribers. The Debug
@@ -164,6 +175,7 @@ pub(crate) enum Update {
     Handoff(u64, String),
     Busy(bool),
     Speech(u64, bool),
+    Session(Changed),
     Offline(&'static str),
 }
 
@@ -372,8 +384,22 @@ impl Live {
         }
     }
 
+    /// Whether the backend can leave its session now: no call, and no turn of its own.
+    pub fn is_free(&self) -> bool {
+        matches!(self.status.phase, Phase::Ready | Phase::Failed) && !self.status.backend_busy
+    }
+
+    /// The answer arrives as [`Update::Session`].
+    pub fn change_session(&self, target: Option<std::path::PathBuf>) -> bool {
+        self.commands
+            .send((self.epoch, Order::Session(target)))
+            .is_ok()
+    }
+
     pub fn update(&mut self, change: Update) -> Option<LiveCaption> {
         match change {
+            // The conversation follows this one itself.
+            Update::Session(_) => return None,
             Update::Phase(epoch, phase, problem) => {
                 if epoch != self.epoch || self.status.phase == Phase::Ending && phase.active() {
                     return None;

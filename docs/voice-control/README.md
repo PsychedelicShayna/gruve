@@ -6,9 +6,30 @@ Number One and Epsilon can change everything that the menu and Studio can change
 | --- | --- | --- |
 | `gruve` | Reads the state, lists every setting with its allowed values, changes several at once | `converse/neopi/src/number-one.js` |
 | `gruve_profile` | Lists, shows, switches, creates, copies and changes post-processors, and sets Luna live editing | the same file |
+| `gruve_conversations` | Lists the voice conversations, begins a new one, goes back to an older one, renames one | the same file |
 | `mute` | Silences what Epsilon says while it keeps listening | `service/converse/src/live/rpc.rs` |
 
 A tool call runs `gruve control` with one JSON object on standard input. That reaches the recorder and the voice service over their Unix sockets, which only the owner can use. The same file gives both assistants a short explanation of the system (`VOICE_SYSTEM`).
+
+## Conversations
+
+A conversation is what the two assistants remember together: one NeoPi session of Number One and one of Epsilon's backend. A profile can have many. One is open, and a restart goes on with it.
+
+| You want | Say, or run |
+| --- | --- |
+| A new one | “Fresh conversation”, `number-one-codex fresh`, or **New conversation** on the Number One page |
+| The list, with both session IDs | `number-one-codex conversations`, add `--json` for a script |
+| An older one back | “Go back to the conversation about the tax form”, or `number-one-codex conversations open tax form`, or its number |
+| A title of your own | `number-one-codex conversations rename 3 Tax form` |
+| A session in a terminal | The line that begins with `npi-nightly --resume` under that session in the list |
+
+- **Nothing is left in the middle of something.** The menu and the command line refuse while an order is heard or carried out, Number One speaks, Epsilon works or a Live call is open. An assistant that is asked by voice is itself inside the conversation that is left. So its request waits until its turn and its speech have ended, and Epsilon's until the call has ended. It tells you first. “Stop” gives up a change that still waits.
+- **Epsilon follows Number One.** If its backend is busy when the conversation changes, it changes its own session as soon as it is free.
+- **A session that another NeoPi has open is not taken.** The voice service refuses to open a conversation whose session a terminal NeoPi holds. The other way round, a terminal NeoPi that is given a session the voice service holds does not write to it. It asks whether to fork it, to read it without saving, or to cancel.
+- **Titles.** Until you name a conversation, its title is the first thing you said in it.
+- **Where it is kept.** `conversations.json` beside the two session folders, in `~/.local/state/gruve/converse/profiles/codex/starts/<start>/`. The session files stay where NeoPi wrote them. Sessions from before this index appear in the list by themselves. Nothing is deleted.
+
+The socket of the voice service takes `{"conversations":true}` and `{"conversation":{"action":"open","which":"tax form"}}`. The other actions are `new`, `rename` (with `which` and `title`) and `stay`. `after_turn` on `open` and `new` makes the request wait instead of being refused.
 
 ## Post-processors from a description
 

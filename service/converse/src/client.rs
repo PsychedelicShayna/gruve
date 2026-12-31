@@ -97,6 +97,15 @@ impl Client {
         self.ask(&json!({"status": true}), "status")
     }
 
+    pub fn list_conversations(&mut self) -> anyhow::Result<Vec<crate::Listed>> {
+        self.ask(&json!({"conversations": true}), "conversations")
+    }
+
+    /// Opens, begins or renames a conversation. `change` is as the socket takes it.
+    pub fn change_conversation(&mut self, change: Value) -> anyhow::Result<Value> {
+        self.ask(&json!({"conversation": change}), "result")
+    }
+
     pub fn live(&mut self, command: crate::LiveCommand) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.ask::<bool>(&json!({"live":command}), "accepted")?,

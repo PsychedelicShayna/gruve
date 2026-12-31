@@ -9,6 +9,8 @@
 //! | `{"live_control":{"action":"speech","muted":true}}` | `{"v":1,"result":{"speech_muted":true}}` once the frontend is silent. It keeps listening. |
 //! | `{"watch_live":true}` | `{"v":1,"live":{…}}` on connection and each change, without conversation history |
 //! | `{"live_preview":"buffer"}` | Current call text, then replacements or reset. The "overlay" variant combines it with the display stream. |
+//! | `{"conversations":true}` | `{"v":1,"conversations":[…]}`, the open one first, with both assistants' session IDs |
+//! | `{"conversation":{"action":"open","which":"tax form"}}` | `{"v":1,"result":{"text":"…"}}`. Also new, rename and stay. It refuses while something is under way, unless `after_turn` asks it to wait for that. |
 //! | `{"end":true}` | nothing. The connection closes when the conversation has ended |
 //!
 //! A client can only send what a person does. Everything else is for GRUVE's own parts to say.
@@ -41,13 +43,33 @@ enum Preview {
 #[serde(untagged)]
 enum Request {
     Subscribe(Subscribe),
-    Tell { event: Event },
-    Status { status: bool },
-    Live { live: crate::LiveCommand },
-    WatchLive { watch_live: bool },
-    Preview { live_preview: Preview },
-    Control { live_control: crate::live::Control },
-    End { end: bool },
+    Tell {
+        event: Event,
+    },
+    Status {
+        status: bool,
+    },
+    Live {
+        live: crate::LiveCommand,
+    },
+    WatchLive {
+        watch_live: bool,
+    },
+    Preview {
+        live_preview: Preview,
+    },
+    Control {
+        live_control: crate::live::Control,
+    },
+    Conversations {
+        conversations: bool,
+    },
+    Conversation {
+        conversation: crate::conversation::Change,
+    },
+    End {
+        end: bool,
+    },
 }
 
 /// `kept.chosen` does as well, and is looked at before it is taken.
@@ -175,6 +197,25 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                     continue;
                 }
             },
+            Ok(Request::Conversations {
+                conversations: true,
+            }) => {
+                let Some(list) = handle.list_conversations().await else {
+                    return Ok(());
+                };
+                write_line(&mut output, &json!({"v": VERSION, "conversations": list})).await?;
+                continue;
+            }
+            Ok(Request::Conversation { conversation }) => {
+                match handle.change_conversation(conversation).await {
+                    None => return Ok(()),
+                    Some(Err(why)) => why,
+                    Some(Ok(value)) => {
+                        write_line(&mut output, &json!({"v": VERSION, "result": value})).await?;
+                        continue;
+                    }
+                }
+            }
             Ok(Request::Status { status: true }) => {
                 let Some(status) = handle.ask_status().await else {
                     return Ok(());
@@ -190,6 +231,7 @@ async fn attend(client: UnixStream, handle: Handle) -> io::Result<()> {
                 Request::Subscribe(_)
                 | Request::Status { .. }
                 | Request::WatchLive { .. }
+                | Request::Conversations { .. }
                 | Request::End { .. },
             ) => "leave it out instead of sending false".to_owned(),
             Err(why) => format!("not a request: {why}"),

@@ -227,6 +227,12 @@ impl Folders {
         }
     }
 
+    /// The same one, for somebody who only reads. Nothing is created.
+    pub fn find_conversation(&self) -> Option<Start> {
+        let starts = self.list_starts().ok()?;
+        Some(self.find_start(starts.last()?))
+    }
+
     /// Before the machine could restore itself, every start had a folder of its own.
     pub fn find_earlier_starts(&self) -> io::Result<Vec<Start>> {
         let starts = self.list_starts()?;
