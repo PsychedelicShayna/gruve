@@ -106,7 +106,8 @@ async def execute(flow, given: dict, prefix="", depth=0) -> dict:
         began = monotonic()
         try:
             if spec.early:
-                arrived = {s.key: value(s.link) for s in sockets if s.link and not s.property}
+                waited = {s.key: s.link for s in sockets if s.link and not s.property}
+                arrived = {key: value(link) for key, link in waited.items()}
                 arrived |= {s.key: await value(s.link) for s in sockets if s.link and s.property}
             else:
                 linked = [s for s in sockets if s.link]
@@ -130,7 +131,11 @@ async def execute(flow, given: dict, prefix="", depth=0) -> dict:
             made = await call(box, spec, sockets, arrived, name + "/", depth)
             result = dict(made)
             for out in outs:
-                if out.kept:  # Handed on after the node has done its work, whatever that was.
+                if out.kept and spec.early and out.kept in waited:  # It did not wait for every input. Hand on what is there.
+                    source = futures.get(waited[out.kept].box)
+                    there = source is None or source.done() and not source.cancelled() and source.exception() is None
+                    result[out.key] = await value(waited[out.kept]) if there else None
+                elif out.kept:  # Handed on after the node has done its work, whatever that was.
                     result[out.key] = arrived.get(out.kept)
             for out in outs:
                 run.tell(name, "value", port=out.key, value=result.get(out.key))

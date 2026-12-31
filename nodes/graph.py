@@ -391,6 +391,8 @@ def resolve(graph: Graph, specs) -> Typing:
             if out.kept:
                 link = next((s.link for s in sockets if s.key == out.kept), None)
                 kind = carries.get(link, takes[box.name, out.kept]) if link else takes[box.name, out.kept]
+                if spec.early and not any(field.name == out.kept for field in spec.fields):
+                    kind = types.maybe(kind)  # It may not have arrived yet when this node is done.
             else:
                 try:
                     kind = types.show(types.fill(out.type, bound))
