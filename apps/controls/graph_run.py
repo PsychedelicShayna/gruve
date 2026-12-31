@@ -34,8 +34,7 @@ class Bench(QFrame):
         self.setObjectName("bench")
         self.setStyleSheet("""
             QFrame#bench {background:#19212d; border:0;}
-            QFrame#drawer, QFrame#bar {background:#19212d; border:0; border-top:1px solid #303e51;}
-            QFrame#bench QPlainTextEdit {background:#111822; padding:5px 7px;}
+            QFrame#bar {background:#19212d; border:0; border-top:1px solid #303e51;}
             QFrame#bench QLineEdit {padding:5px 10px;}
             QFrame#bench QPushButton {padding:4px 11px;}
             QFrame#bench QComboBox {padding:4px 9px;}
@@ -49,6 +48,13 @@ class Bench(QFrame):
 
         self.drawer = QFrame()
         self.drawer.setObjectName("drawer")
+        # The drawer carries its own look: in Graph view it sits above the inspector, outside this frame.
+        self.drawer.setStyleSheet("""
+            QFrame#drawer {background:#19212d; border:0; border-top:1px solid #303e51;}
+            QFrame#drawer QPlainTextEdit {background:#111822; padding:5px 7px;}
+            QFrame#drawer QPushButton {padding:4px 11px;}
+            QFrame#drawer QComboBox {padding:4px 9px;}
+        """)
         self.output = QPlainTextEdit()
         self.output.setAccessibleName("Test output")
         self.output.setReadOnly(True)
@@ -105,7 +111,7 @@ class Bench(QFrame):
         row.addWidget(self.input, 1)
         for widget in (self.history, self.cancel, self.go):
             row.addWidget(widget)
-        content = box(self, vertical=True, gap=0)
+        self.content = content = box(self, vertical=True, gap=0)
         content.addWidget(self.drawer)
         content.addWidget(bar)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -149,6 +155,7 @@ class Bench(QFrame):
         self.input.setPlaceholderText("Test phrase (never pasted)" if small or tight else
                                       "Test phrase. Never pasted. Model calls are real.")
         self.drawer.setFixedHeight(118 if small else 150)
+        self.picker.setFixedWidth(120 if small or tight else 190)
 
     def close_drawer(self):
         self.reveal(False)
@@ -232,11 +239,19 @@ class Bench(QFrame):
             self.results.emit(events)
             self.display()
             count = len(reply["values"])
-            # What matters most comes first, because the end of the line is what a narrow pane cuts.
-            effect = ("dictation would paste this" if reply["delivery"] is not None else
-                      "nothing returned" if not count else "the graph asks for no paste")
-            self.say(f"Not pasted  ·  {monotonic()-self.began:.2f} s  ·  {path.name}  ·  "
-                     f"{count} result{'s' if count != 1 else ''}  ·  {effect}", MINT)
+            results = f"{count} result{'s' if count != 1 else ''}"
+            doc = self.page.doc
+            whole = doc is not None and doc.graph and path == doc.path
+            # What ran comes first, because the end of the line is what a narrow pane cuts. One node of a
+            # graph returns a value and pastes nothing, which says nothing about the graph around it.
+            if whole:
+                effect = (f"would paste {results}" if reply["delivery"] is not None else
+                          "returned nothing" if not count else f"returned {results}, asks for no paste")
+                what = "Whole graph"
+            else:
+                effect = "returned nothing" if not count else f"returned {results}"
+                what = f"{path.stem} only"
+            self.say(f"{what}  ·  {effect}  ·  {monotonic()-self.began:.2f} s  ·  nothing was pasted", MINT)
 
         def finish():
             self.task = None

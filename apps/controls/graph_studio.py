@@ -365,7 +365,9 @@ class Studio(Actions, Owner):
         rows = self.vertical.sizes()
         self.canvas.still = True
         try:
+            self.home_drawer()
             panel.setVisible(shown)
+            self.page.layout().activate()
             # Lay the stack out now, while the canvas is held still, and not at the next turn of the event loop.
             self.bench.layout().activate()
             self.bench.updateGeometry()
@@ -377,6 +379,17 @@ class Studio(Actions, Owner):
                 self.vertical.setSizes([top, total - top])
         finally:
             self.canvas.still = False
+
+    def home_drawer(self):
+        """In Graph view the result opens between the canvas and the inspector, which therefore stays
+        where it is, with the button that started the test. Otherwise it opens above the test bar."""
+        panel = self.bench.drawer
+        above = self.page.layout()
+        graph = not self.page.isHidden() and self.source.isHidden()
+        if graph and above.indexOf(panel) < 0:
+            above.insertWidget(1, panel)
+        elif not graph and self.bench.content.indexOf(panel) < 0:
+            self.bench.content.insertWidget(0, panel)
 
     def arrange_rows(self, reset=False):
         total = sum(self.vertical.sizes())
@@ -901,6 +914,11 @@ class Studio(Actions, Owner):
         shown = mode if d and d.graph else "code"
         self.page.setVisible(shown != "code")
         self.source.setVisible(shown != "graph")
+        self.canvas.still = True
+        try:
+            self.home_drawer()
+        finally:
+            self.canvas.still = False
         self.initial = self.source.code if self.page.isHidden() else self.canvas
         self.status()
         QTimer.singleShot(0, self, self.arrange_rows)

@@ -474,7 +474,9 @@ class Workspace(unittest.TestCase):
         self.settle()
         self.assertTrue(p.bench.showing(), self.said())
         self.assertEqual(p.bench.output.toPlainText(), "QUIET WORDS")
-        self.assertTrue(p.bench.status.text().startswith("Not pasted"))
+        said = p.bench.status.text()  # What ran, what dictation would do with it, and that nothing was pasted.
+        self.assertTrue(said.startswith("Whole graph  ·  would paste 1 result"), said)
+        self.assertIn("nothing was pasted", said)
         self.assertEqual(code.read_text(), studio.STARTER)
         self.assertFalse(self.recorder.sent)
         # The drawer took its height from the code. Nothing above the code moved or changed size.
@@ -489,17 +491,25 @@ class Workspace(unittest.TestCase):
         self.settle()
         self.assertEqual(p.bench.scope.currentData(), "graph")
         self.assertEqual(p.bench.output.toPlainText(), "QUIET WORDS")
-        self.assertIn("edit.py", p.bench.status.text())
+        self.assertTrue(p.bench.status.text().startswith("edit only  ·  returned 1 result"), p.bench.status.text())
+        self.assertNotIn("no paste", p.bench.status.text())
         self.assertEqual(self.home.preset(), "journal")
         # With the code hidden the drawer covers the foot of the canvas, and the graph is not drawn again.
         p.bench.shut.click()
         p.view.pick("graph")
         self.settle()
-        nodes = places()[:2]
+        still = places()[:3]  # In Graph view the inspector and its Test button stay put as well.
+        bar = p.bench.go.mapTo(p, QPoint(0, 0))
         p.bench.go.click()
         self.settle()
         self.assertTrue(p.bench.showing())
-        self.assertEqual(places()[:2], nodes)
+        self.assertEqual(places()[:3], still)
+        self.assertEqual(p.bench.go.mapTo(p, QPoint(0, 0)), bar)
+        self.assertLess(p.bench.drawer.mapTo(p, QPoint(0, 0)).y(), p.inputs.mapTo(p, QPoint(0, 0)).y())
+        p.view.pick("both")
+        self.settle()
+        self.assertTrue(p.bench.showing())
+        self.assertGreater(p.bench.drawer.mapTo(p, QPoint(0, 0)).y(), p.source.mapTo(p, QPoint(0, 0)).y())
 
     # Creating ------------------------------------------------------------------------------------
 
