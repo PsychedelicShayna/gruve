@@ -192,6 +192,7 @@ impl NeoPi {
                 "voice_window",
                 "voice_threads",
                 "gruve",
+                "gruve_profile",
                 "t3_code",
             ]);
         }

@@ -1,10 +1,10 @@
 // Run with node --test tests/number-one.test.mjs. No shell or model is started.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { mkdtemp, mkdir, realpath, readFile, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import numberOne, {threadStatus} from "../src/number-one.js";
+import numberOne, {threadStatus, VOICE_SYSTEM} from "../src/number-one.js";
 
 const prompt = "[gruve order 3]\nbegan: wake\nwords: your choice\nwindow step: fullscreen 31 42\nwindow then: \"first\"";
 const step = { reason: "prompt", prompt };
@@ -22,7 +22,7 @@ test("a bounded nested delegation gets the shared guide once, ordinary calls sta
     await writeFile(guide, "## Task tool usage\n| selector | [level] | cost |");
     const handlers = {};
     const rules = { min() {return this;}, max() {return this;}, int() {return this;},
-        optional() {return this;}, positive() {return this;} };
+        optional() {return this;}, positive() {return this;}, describe() {return this;} };
     try {
         process.env.GRUVE_OPERATOR = "1";
         process.env.GRUVE_TASK_GUIDE = guide;
@@ -61,7 +61,7 @@ test("a bounded nested delegation gets the shared guide once, ordinary calls sta
 
 test("operator keeps native tools and adds GRUVE, T3 and window controls", async () => {
     const rules = { min() {return this;}, max() {return this;}, int() {return this;},
-        optional() {return this;}, positive() {return this;} };
+        optional() {return this;}, positive() {return this;}, describe() {return this;} };
     const tools = {}, calls = [];
     process.env.GRUVE_OPERATOR = "1";
     try {
@@ -74,7 +74,7 @@ test("operator keeps native tools and adds GRUVE, T3 and window controls", async
     } finally {
         delete process.env.GRUVE_OPERATOR;
     }
-    assert.deepEqual(Object.keys(tools).sort(), ["gruve","t3_code","voice_threads", "voice_window"]);
+    assert.deepEqual(Object.keys(tools).sort(), ["gruve","gruve_profile","t3_code","voice_threads", "voice_window"]);
     const {signal} = new AbortController();
     const read = params => tools.voice_threads.execute("example", params, signal);
     assert.equal((await read({project: "one path"})).content[0].text, "project data");
@@ -90,6 +90,45 @@ test("operator keeps native tools and adds GRUVE, T3 and window controls", async
     const window = params => tools.voice_window.execute("example", params, signal);
     await assert.rejects(window({action: "type"}), /text/);
     await assert.rejects(window({action: "workspace"}), /destination/);
+});
+
+test("both GRUVE tools send plain JSON to the control command, and each new order gets the context", async t => {
+    const home = await mkdtemp(join(tmpdir(), "voice-home-"));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    await mkdir(join(home, ".local/bin"), { recursive: true });
+    const exe = join(home, ".local/bin/gruve");
+    await writeFile(exe, '#!/bin/sh\ncase "$(cat | tee "$HOME/input")" in *fail*) echo "gruve: refused" >&2; exit 1;; esac\necho "{\\"args\\":\\"$*\\"}"\n');
+    await chmod(exe, 0o755);
+    const tools = {}, handlers = [], enums = [];
+    const rules = new Proxy({}, { get: (_, key) => key === "then" ? undefined : () => rules });
+    const before = process.env.HOME;
+    process.env.GRUVE_OPERATOR = "1";
+    process.env.HOME = home;
+    try {
+        numberOne({
+            zod: new Proxy({}, { get: (_, key) => (...args) => { if (key === "enum") enums.push(args[0]); return rules; } }),
+            on(name, handler) { if (name === "before_agent_start") handlers.push(handler); },
+            registerTool(tool) { tools[tool.name] = tool; },
+            getActiveTools: () => ["gruve", "bash"],
+        });
+        const sent = async () => JSON.parse(await readFile(join(home, "input"), "utf8"));
+        const changes = { provider: "soniox", mode: "Streaming; rm -rf $HOME", max_seconds: null };
+        const reply = await tools.gruve.execute("one", { action: "set", changes });
+        assert.equal(JSON.parse(reply.content[0].text).args, "control");
+        assert.deepEqual(await sent(), { action: "set", changes });
+        await tools.gruve_profile.execute("two", { action: "duplicate", new_name: "Race $(id)" });
+        assert.deepEqual(await sent(), { action: "profile_duplicate", new_name: "Race $(id)" });
+        await assert.rejects(tools.gruve_profile.execute("three", { action: "use", name: "fail" }), /refused/);
+    } finally {
+        process.env.HOME = before;
+        delete process.env.GRUVE_OPERATOR;
+    }
+    // The settings catalogue names the settings. A second list here would go out of date.
+    assert.ok(!enums.flat().some(name => ["show_words", "engine", "provider"].includes(name)));
+    const { systemPrompt } = handlers[0]({ reason: "prompt", systemPrompt: ["Own instructions."] });
+    assert.deepEqual(systemPrompt.slice(0, 2), ["Own instructions.", VOICE_SYSTEM]);
+    assert.match(systemPrompt[2], /bash, gruve/);
+    for (const name of VOICE_SYSTEM.match(/\bgruve_\w+/g)) assert.ok(tools[name], name);
 });
 
 test("a waiting task is not automatically a request for the human",()=>{
