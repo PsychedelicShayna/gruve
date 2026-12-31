@@ -10,7 +10,7 @@ Everything comes from one import:
 
 ```python
 from gruve.post import (Conversation, Turn, Role, Request, Reply, endpoints, judges, Transcript,
-                        Effort, Thinking, Tier, Speed, prompt, race, fastest, defer)
+                        Effort, Thinking, Tier, Speed, prompt, race, fastest, defer, lock)
 ```
 
 Nothing in the library decides for you what is sent. You build the conversation, you choose the
@@ -614,6 +614,25 @@ The fast cleaner is example 2: it keeps `memory.json`. A second node hangs on th
 Every tenth dictation it shows the memory to a stronger model and writes the advice into
 `memory.json` as two turns that never happened. The fast model reads them next time.
 
+Now two things change `memory.json`: the cleaner, and a review that can still be running when the
+next dictation starts. Both hold `lock("memory.json")` from loading the file until it is saved.
+Whoever comes second waits, so no turn is lost.
+
+<!-- file: reviewer/clean.py -->
+```python
+from gruve.post import Conversation, endpoints, lock, prompt
+
+
+async def process(said: str) -> str:
+    async with lock("memory.json"):
+        chat = Conversation.load("memory.json", system=prompt("system-prompt.md"))
+        chat.append_user(said)
+        reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5", cache=True)
+        chat.append_assistant(reply.text)
+        chat.save("memory.json")
+    return reply.text
+```
+
 <!-- file: reviewer/main.graph.py -->
 ```python
 #!/usr/bin/env python3
@@ -633,7 +652,7 @@ if __name__ == "__main__":
 ```python
 from pathlib import Path
 
-from gruve.post import Conversation, Effort, defer, endpoints, prompt
+from gruve.post import Conversation, Effort, defer, endpoints, lock, prompt
 
 COUNT = Path("count.txt")
 
@@ -646,10 +665,11 @@ async def review() -> None:
     chat = Conversation(system=prompt("reviewer.md"))
     chat.append_user(shown)
     advice = await endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-6", effort=Effort.HIGH)
-    memory = Conversation.load("memory.json")     # read it again: the cleaner may have saved meanwhile
-    memory.append_user("A reviewer read your last corrections. This is its advice:\n" + advice.text)
-    memory.append_assistant("Understood. I will follow that advice from now on.")
-    memory.save("memory.json")
+    async with lock("memory.json"):                    # wait for a cleaner that is in the middle of its turn
+        memory = Conversation.load("memory.json")      # read it again: the cleaner may have saved meanwhile
+        memory.append_user("A reviewer read your last corrections. This is its advice:\n" + advice.text)
+        memory.append_assistant("Understood. I will follow that advice from now on.")
+        memory.save("memory.json")
 
 
 async def process(said: str) -> None:
@@ -661,7 +681,8 @@ async def process(said: str) -> None:
 
 - `-> None` makes this a node without an output. It never touches the paste.
 - `defer(...)` starts the review and lets the paste go out at once. The review finishes afterwards, within the 90 seconds a run may take.
-- Two dictations close together can both write `memory.json`. The later save wins. Lock the file yourself if that matters.
+- `lock` only holds back code that asks for the same lock. The review does not hold it while the slow model thinks, so the cleaner never waits for that.
+- Without the lock, two writers close together both save, and the later save wins.
 
 ## An endpoint of your own
 

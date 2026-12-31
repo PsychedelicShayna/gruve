@@ -65,7 +65,7 @@ async def process(said: str) -> str:
 - Model names are the provider's: `"gpt-6-luna"`, `"claude-haiku-5-5"`, on OpenRouter `"openai/gpt-6-luna"`.
 - `reply.text`, `reply.turn`, `reply.usage`, `reply.seconds`, `reply.raw`, `reply.request`. Return `reply.text`, not `reply`.
 - `send` does not change the conversation. To remember: `chat.append_assistant(reply.text)`.
-- Memory between dictations is a file: `chat = Conversation.load("memory.json", system=...)`, append, send, append the reply, `chat.save("memory.json")`. Each dictation is a new process, so a variable does not survive.
+- Memory between dictations is a file: `chat = Conversation.load("memory.json", system=...)`, append, send, append the reply, `chat.save("memory.json")`. Each dictation is a new process, so a variable does not survive. When a deferred job changes the same file, both writers wrap load to save in `async with lock("memory.json"):`.
 - See or change a request before it goes: `request = endpoint.request(chat, model=...)`, `print(request)`, change `request.body` or `request.headers`, then `reply = await request.send()` or `raw = await request.send_raw()`.
 - Never put a key in a file. Keys are saved with `gruve keys set openai`.
 

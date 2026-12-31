@@ -11,6 +11,8 @@ or use `save` and `load`, which do the file for you and nothing else.
 """
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 import json
@@ -156,3 +158,31 @@ class Conversation:
             return cls.from_data(json.loads(text), system=system)
         except ValueError as error:
             raise ValueError(f"{Path(path).name} is not a saved conversation. {error}") from None
+
+
+@asynccontextmanager
+async def lock(path):
+    """Keep a file to yourself from reading it until you have saved it.
+
+        async with lock("memory.json"):
+            chat = Conversation.load("memory.json")
+            ...
+            chat.save("memory.json")
+
+    Use it when two things change the same file: a deferred job of the last dictation can still
+    run when the next dictation starts. Whoever comes second waits here until the first has left
+    the block. It only holds back code that asks for the same lock, so every writer must use it.
+    The lock is a hidden file beside yours, `.memory.json.lock`. It is released when the block
+    ends, also after an error, and when the process dies.
+    """
+    import fcntl
+    path = Path(path)
+    with open(path.with_name(f".{path.name}.lock"), "w") as held:
+        while True:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                # Waiting must not stop the other nodes of this run, so it does not block.
+                await asyncio.sleep(.02)
+        yield

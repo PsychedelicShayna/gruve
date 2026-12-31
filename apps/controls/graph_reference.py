@@ -37,6 +37,8 @@ ENTRIES = {
                          "Add the model's answer, so the next request has it."),
     "append_system": (post.Conversation.append_system, 'chat.append_system("From now on, answer in German.")',
                       "Add an instruction in the middle of the conversation."),
+    "lock": (post.lock, 'async with lock("memory.json"):\n    chat = Conversation.load("memory.json")\n    ...\n    chat.save("memory.json")',
+             "Keep a file to yourself from loading it until it is saved, when a deferred job and the next dictation both change it."),
     "save": (post.Conversation.save, 'chat.save("memory.json")', "Write the turns to a file in this post-processor's folder."),
     "load": (post.Conversation.load, 'chat = Conversation.load("memory.json", system=prompt("system-prompt.md"))',
              "Read the turns back. A missing file gives an empty conversation."),

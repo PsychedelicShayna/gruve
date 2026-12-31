@@ -45,7 +45,7 @@ class Examples(unittest.IsolatedAsyncioTestCase):
             return await engine.evaluate(folder / "main.graph.py", Transcript(words))
 
     def test_every_marked_block_is_python_with_a_readable_signature_or_a_drawable_graph(self):
-        self.assertEqual(len(FILES), 17)
+        self.assertEqual(len(FILES), 18)
         for name, source in FILES.items():
             with self.subTest(name=name):
                 if name.endswith("main.graph.py"):
@@ -263,7 +263,6 @@ class Examples(unittest.IsolatedAsyncioTestCase):
 
     async def test_8_every_tenth_dictation_a_reviewer_writes_advice_into_the_fast_models_memory(self):
         folder = self.folder("reviewer", **{"reviewer.md": "Review these corrections."})
-        (folder / "clean.py").write_text(FILES["memory/clean.py"])
 
         def answer(request):
             return "Keep product names." if request.model == "claude-opus-5-6" else "Cleaned."
@@ -286,3 +285,25 @@ class Examples(unittest.IsolatedAsyncioTestCase):
         fast = provider.requests[-1]
         self.assertEqual(fast.model, "claude-haiku-5-5")
         self.assertEqual(fast.turns[-3:], [("user", saved[-2]["content"]), ("assistant", saved[-1]["content"]), ("user", "take 11")])
+
+    async def test_8_whoever_comes_second_to_a_locked_file_waits_and_no_turn_is_lost(self):
+        from . import Conversation, lock
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        file, order = folder / "memory.json", []
+
+        async def writer(name, pause):
+            async with lock(file):
+                order.append(name + " in")
+                chat = Conversation.load(file)
+                await asyncio.sleep(pause)   # A request to a model, during which the other one arrives.
+                chat.append_user(name).save(file)
+                order.append(name + " out")
+        await asyncio.gather(writer("cleaner", .05), writer("reviewer", 0))
+        self.assertEqual(order, ["cleaner in", "cleaner out", "reviewer in", "reviewer out"])
+        self.assertEqual([turn.content for turn in Conversation.load(file).turns], ["cleaner", "reviewer"])
+        with self.assertRaises(RuntimeError):
+            async with lock(file):
+                raise RuntimeError("an error inside the block")
+        async with asyncio.timeout(1):       # The error let go of the lock.
+            async with lock(file):
+                pass

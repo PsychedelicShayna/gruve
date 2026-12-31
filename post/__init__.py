@@ -15,6 +15,7 @@ What is here, by what you want to do:
                                XAI_COMPLETIONS
                                MessagesEndpoint, ResponsesEndpoint, CompletionsEndpoint for a server of your own
   Say what is sent             Conversation, Turn, Role
+  Keep it between dictations   chat.save, Conversation.load, lock
   See it before it goes        Request, from endpoint.request(chat, model=...)
   Read what came back          Reply, Usage
   Choose settings              Effort, Thinking, Tier, Speed (checked before the request: Unsupported)
@@ -28,7 +29,7 @@ What is here, by what you want to do:
 """
 from . import endpoints, judges
 from .concurrent import defer, fastest, race
-from .conversation import Conversation, Role, Turn
+from .conversation import Conversation, Role, Turn, lock
 from .diagram import Graph, graph, node, paste, source
 from .endpoints import (Anonymous, CompletionsEndpoint, DecisionEndpoint, Effort, Endpoint, Incomplete, Key,
                         MessagesEndpoint, NoSignIn, PostError, Protocol, Refused, Reply, Request, ResponsesEndpoint,
@@ -40,7 +41,7 @@ from .transcript import NodeError, Transcript
 
 __all__ = [
     "Transcript", "NodeError",
-    "Conversation", "Turn", "Role",
+    "Conversation", "Turn", "Role", "lock",
     "endpoints", "Endpoint", "Protocol", "MessagesEndpoint", "ResponsesEndpoint", "CompletionsEndpoint",
     "DecisionEndpoint", "SignIn", "Key", "TokenCommand", "Anonymous",
     "Request", "Reply", "Usage", "Effort", "Thinking", "Tier", "Speed",
