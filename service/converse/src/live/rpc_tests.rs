@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::task::JoinHandle;
 
 struct Fixture {
-    tx: mpsc::UnboundedSender<(u64, LiveCommand)>,
+    tx: mpsc::UnboundedSender<(u64, Order)>,
     status: mpsc::UnboundedReceiver<Arrived>,
     io: BufReader<DuplexStream>,
     runner: JoinHandle<anyhow::Result<()>>,
@@ -16,6 +16,9 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::speaking(Speech::of(None))
+    }
+    fn speaking(mut speech: Speech) -> Self {
         let (local, remote) = tokio::io::duplex(8192);
         let (read, write) = tokio::io::split(local);
         let mut pi = NeoPi::over(BufReader::new(read), write);
@@ -25,9 +28,10 @@ impl Fixture {
             let notify = Notify {
                 tx: sender.downgrade(),
                 clock: Clock::start(),
-                debug: Default::default(),
+                // Handoffs are only reported while somebody inspects them.
+                debug: std::sync::Arc::new(true.into()),
             };
-            drive(&mut pi, "miko", commands, &notify).await
+            drive(&mut pi, "miko", commands, &notify, &mut speech).await
         });
         Self {
             tx,
@@ -37,7 +41,31 @@ impl Fixture {
         }
     }
     fn command(&self, epoch: u64, command: LiveCommand) {
-        self.tx.send((epoch, command)).unwrap();
+        self.tx.send((epoch, Order::Call(command))).unwrap();
+    }
+    async fn ask_speech(&self, epoch: u64, muted: bool) -> Result<Value, &'static str> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.tx
+            .send((epoch, Order::Speech { muted, reply }))
+            .unwrap();
+        answer.await.unwrap()
+    }
+    /// The `mute` tool. Returns whether it failed, and what the backend reads.
+    async fn mute(&mut self, arguments: Value) -> (bool, String) {
+        self.send(
+            json!({"type":"host_tool_call","id":"m","toolName":"mute","arguments":arguments}),
+        )
+        .await;
+        let answer = self.receive("host_tool_result").await;
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        (answer["isError"] == true, text.to_owned())
+    }
+    async fn speech(&mut self, expected: bool) {
+        let event = self.status.recv().await.unwrap();
+        let Input::LiveChanged(Update::Speech(_, muted)) = event.input else {
+            panic!("unexpected state")
+        };
+        assert_eq!(muted, expected);
     }
     async fn receive(&mut self, kind: &str) -> Value {
         let mut line = String::new();
@@ -185,4 +213,188 @@ async fn a_remote_disconnect_drains_the_controller_before_the_next_wake() {
     f.command(2, LiveCommand::Stop);
     f.stopped(Phase::Ready).await;
     f.done().await;
+}
+
+/// Acts like pactl on a folder: `streams` has one stream per line, `log` every change. With a
+/// file `deaf`, changes are accepted without any effect.
+const PACTL: &str = r#"
+cd "$0" || exit 1
+case "$1" in
+-f) echo '['; paste -sd, streams; echo ']' ;;
+set-sink-input-mute)
+    echo "$2 $3" >> log
+    [ -e deaf ] && exit 0
+    [ "$3" = 1 ] && now=true || now=false
+    sed -i "/\"index\":$2,/s/\"mute\":[a-z]*/\"mute\":$now/" streams ;;
+*) exit 1 ;;
+esac
+"#;
+
+const EPSILON: u32 = 4242;
+
+struct Sound(tempfile::TempDir);
+
+impl Sound {
+    /// Epsilon's stream among others that resemble it.
+    fn new() -> Self {
+        let sound = Self(tempfile::tempdir().unwrap());
+        sound.play(&[
+            (1, 4243, "voice", false),
+            (2, EPSILON, "Notification", false),
+            (3, EPSILON, "voice", false),
+            (4, 42, "voice", true),
+        ]);
+        sound
+    }
+    fn play(&self, streams: &[(u64, u32, &str, bool)]) {
+        let lines: String = streams
+            .iter()
+            .map(|(index, process, name, mute)| {
+                format!(
+                    r#"{{"index":{index},"mute":{mute},"properties":{{"application.name":"omp","application.process.id":"{process}","media.name":"{name}"}}}}"#
+                ) + "\n"
+            })
+            .collect();
+        // In one step, because the service may be reading it.
+        std::fs::write(self.0.path().join("new"), lines).unwrap();
+        std::fs::rename(self.0.path().join("new"), self.0.path().join("streams")).unwrap();
+    }
+    fn speech(&self) -> Speech {
+        let words = ["sh", "-c", PACTL].map(Into::into);
+        let folder = self.0.path().as_os_str().to_owned();
+        Speech::through(words.into_iter().chain([folder]).collect(), Some(EPSILON))
+    }
+    fn changes(&self) -> String {
+        std::fs::read_to_string(self.0.path().join("log")).unwrap_or_default()
+    }
+    /// The stand-in is a real process, so these tests run in real time.
+    async fn wait_for(&self, changes: &str) {
+        for _ in 0..200 {
+            if self.changes() == changes {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("expected {changes:?}, but got {:?}", self.changes());
+    }
+}
+
+#[tokio::test]
+async fn muting_speech_leaves_the_call_the_microphone_and_other_programs_alone() {
+    let sound = Sound::new();
+    let mut f = Fixture::speaking(sound.speech());
+    f.start(1).await;
+    assert!(!f.mute(json!({"muted":true})).await.0);
+    f.speech(true).await;
+    assert_eq!(sound.changes(), "3 1\n");
+
+    // Neither `live_mute` nor a phase was sent. The next words still reach the backend.
+    f.send(json!({"type":"message_start","message":{"role":"custom","customType":"live-delegation","content":"<realtime_delegation>"}})).await;
+    let event = f.status.recv().await.unwrap();
+    assert!(matches!(
+        event.input,
+        Input::LiveChanged(Update::Handoff(1, _))
+    ));
+    f.send(json!({"type":"live_phase","phase":"speaking"}))
+        .await;
+    f.phase(Phase::Speaking).await;
+
+    assert!(f.mute(json!({"muted":"yes"})).await.0);
+    assert!(!f.mute(json!({"muted":false})).await.0);
+    f.speech(false).await;
+    assert_eq!(sound.changes(), "3 1\n3 0\n");
+    f.command(1, LiveCommand::Stop);
+    f.stopped(Phase::Ready).await;
+    f.done().await;
+    assert_eq!(sound.changes(), "3 1\n3 0\n");
+}
+
+#[tokio::test]
+async fn a_new_stream_is_muted_too_and_the_next_call_is_audible() {
+    let sound = Sound::new();
+    let mut f = Fixture::speaking(sound.speech());
+    f.start(1).await;
+    assert_eq!(
+        f.ask_speech(1, true).await,
+        Ok(json!({"speech_muted":true}))
+    );
+    f.speech(true).await;
+    sound.play(&[(9, EPSILON, "voice", false)]);
+    sound.wait_for("3 1\n9 1\n").await;
+
+    // The sound server would remember the mute for every other NeoPi.
+    f.command(1, LiveCommand::Stop);
+    f.stopped(Phase::Ready).await;
+    assert_eq!(sound.changes(), "3 1\n9 1\n9 0\n");
+    assert!(f.ask_speech(1, true).await.is_err());
+
+    // An earlier service that was killed can have left it behind all the same.
+    sound.play(&[(12, EPSILON, "voice", true)]);
+    f.start(2).await;
+    sound.wait_for("3 1\n9 1\n9 0\n12 0\n").await;
+    assert_eq!(f.ask_speech(1, true).await, Err("That call has ended."));
+    f.command(2, LiveCommand::Stop);
+    f.stopped(Phase::Ready).await;
+    f.done().await;
+}
+
+#[tokio::test]
+async fn a_mute_without_effect_is_an_error() {
+    let sound = Sound::new();
+    let mut f = Fixture::speaking(sound.speech());
+    f.start(1).await;
+    std::fs::write(sound.0.path().join("deaf"), "").unwrap();
+    let (failed, why) = f.mute(json!({"muted":true})).await;
+    assert!(failed && why.contains("did not confirm"), "{why}");
+    sound.play(&[(1, 4243, "voice", false)]);
+    let (failed, why) = f.mute(json!({"muted":true})).await;
+    assert!(failed && why.contains("no playback stream"), "{why}");
+    assert_eq!(sound.changes(), "3 1\n");
+    f.command(1, LiveCommand::Stop);
+    f.stopped(Phase::Ready).await;
+    f.done().await;
+}
+
+#[tokio::test]
+async fn the_status_says_that_speech_is_muted_until_the_call_is_over() {
+    use super::super::{Control, Live, LiveStatus};
+    let request = json!({"action":"speech","muted":true});
+    assert!(matches!(
+        serde_json::from_value(request).unwrap(),
+        Control::Speech { muted: true }
+    ));
+    let status: LiveStatus = serde_json::from_value(json!({
+        "wake":"Epsilon Zero", "voice":"miko", "model":"m", "backend":"b", "thinking":"low",
+        "phase":"listening", "backend_busy":false,
+    }))
+    .unwrap();
+    let (commands, mut orders) = mpsc::unbounded_channel();
+    let mut live = Live {
+        updates: tokio::sync::watch::channel(status.clone()).0,
+        status,
+        epoch: 3,
+        captions: Default::default(),
+        debug: Default::default(),
+        capture: Default::default(),
+        commands,
+        worker: tokio::spawn(async {}),
+    };
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    live.speech(true, reply);
+    let order = orders.recv().await.unwrap();
+    assert!(matches!(order, (3, Order::Speech { muted: true, .. })));
+
+    live.update(Update::Speech(2, true));
+    assert!(!live.status.speech_muted);
+    live.update(Update::Speech(3, true));
+    assert!(live.follow().borrow().speech_muted);
+    assert!(live.status.describe().ends_with("Listening · Speech muted"));
+    live.update(Update::Phase(3, Phase::Ready, None));
+    assert!(!live.status.speech_muted);
+
+    drop((order, orders));
+    assert!(answer.await.is_err());
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    live.speech(true, reply);
+    assert_eq!(answer.await.unwrap(), Err("The Live backend stopped."));
 }

@@ -250,6 +250,11 @@ impl NeoPi {
         Ok(())
     }
 
+    /// While it runs. GRUVE finds the sound that it plays by this.
+    pub fn process_id(&self) -> Option<u32> {
+        self.process.as_ref()?.child.id()
+    }
+
     /// Whether it knows an optional command. Only after the greeting.
     pub fn can(&self, capability: &str) -> bool {
         self.capabilities.iter().any(|known| known == capability)

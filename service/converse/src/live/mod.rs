@@ -6,11 +6,12 @@ mod captions;
 mod debug;
 mod profile;
 mod rpc;
+mod speech;
 
 use gruve_events::{LiveCaption, LiveSource};
 use gruve_neopi::Launch;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
@@ -26,6 +27,18 @@ pub enum LiveCommand {
     Unmute,
 }
 
+pub(crate) type Reply = oneshot::Sender<Result<serde_json::Value, &'static str>>;
+
+/// What the task that drives the call is asked to do.
+enum Order {
+    Call(LiveCommand),
+    /// Whether the frontend can be heard. Answered once the sound server has confirmed it.
+    Speech {
+        muted: bool,
+        reply: Reply,
+    },
+}
+
 /// Kept separate from status and normal event subscribers. The Debug
 /// payload is available only on an explicit read of an opted-in capture.
 #[derive(Deserialize)]
@@ -34,6 +47,10 @@ pub(crate) enum Control {
     Display {
         preview: Option<bool>,
         monitor: Option<String>,
+    },
+    /// The frontend's voice. The microphone has [`LiveCommand::Mute`].
+    Speech {
+        muted: bool,
     },
     DebugStart,
     DebugStop,
@@ -99,6 +116,9 @@ pub struct LiveStatus {
     pub thinking: String,
     pub phase: Phase,
     pub backend_busy: bool,
+    /// The frontend cannot be heard. It still listens, unless `phase` is muted.
+    #[serde(default)]
+    pub speech_muted: bool,
     #[serde(default)]
     pub preview: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,7 +148,12 @@ impl LiveStatus {
             if let Some(first) = voice.get_mut(0..1) {
                 first.make_ascii_uppercase();
             }
-            format!("GPT Live · {voice} · {}", self.phase.label())
+            let speech = if self.speech_muted {
+                " · Speech muted"
+            } else {
+                ""
+            };
+            format!("GPT Live · {voice} · {}{speech}", self.phase.label())
         }
     }
 }
@@ -138,6 +163,7 @@ pub(crate) enum Update {
     Caption(u64, LiveCaption),
     Handoff(u64, String),
     Busy(bool),
+    Speech(u64, bool),
     Offline(&'static str),
 }
 
@@ -165,7 +191,7 @@ pub(crate) struct Live {
     pub captions: captions::Buffer,
     debug: debug::Debug,
     capture: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    commands: mpsc::UnboundedSender<(u64, LiveCommand)>,
+    commands: mpsc::UnboundedSender<(u64, Order)>,
     worker: JoinHandle<()>,
 }
 
@@ -191,6 +217,7 @@ impl Live {
         let status = LiveStatus {
             phase: Phase::Preparing,
             backend_busy: false,
+            speech_muted: false,
             preview: true,
             monitor: None,
             debug: false,
@@ -267,6 +294,7 @@ impl Live {
                     }
                 }
             }
+            Control::Speech { .. } => return Err("Only the call itself can change its speech."),
             Control::DebugStart => {
                 if matches!(self.status.phase, Phase::Ending | Phase::Offline) {
                     return Err("Wait for the Live backend to be ready.");
@@ -323,7 +351,7 @@ impl Live {
             }
         };
         self.commands
-            .send((self.epoch, command))
+            .send((self.epoch, Order::Call(command)))
             .map_err(|_| "The Live backend stopped.")?;
         self.status.phase = next;
         if next == Phase::Ending {
@@ -332,6 +360,16 @@ impl Live {
         self.status.problem = None;
         self.publish();
         Ok(())
+    }
+
+    /// The call answers for itself, because the sound server takes a moment to confirm it.
+    pub fn speech(&self, muted: bool, reply: Reply) {
+        if let Err(mpsc::error::SendError((_, Order::Speech { reply, .. }))) = self
+            .commands
+            .send((self.epoch, Order::Speech { muted, reply }))
+        {
+            let _ = reply.send(Err("The Live backend stopped."));
+        }
     }
 
     pub fn update(&mut self, change: Update) -> Option<LiveCaption> {
@@ -344,6 +382,11 @@ impl Live {
                 self.status.problem = problem.map(str::to_owned);
             }
             Update::Busy(busy) => self.status.backend_busy = busy,
+            Update::Speech(epoch, muted) => {
+                if epoch == self.epoch {
+                    self.status.speech_muted = muted;
+                }
+            }
             Update::Handoff(epoch, text) => {
                 if epoch == self.epoch
                     && self.status.phase.active()
@@ -381,6 +424,7 @@ impl Live {
         }
         if !self.status.phase.active() {
             self.status.monitor = None;
+            self.status.speech_muted = false;
         }
         if matches!(
             self.status.phase,

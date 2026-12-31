@@ -22,10 +22,7 @@ pub enum Input {
         accepted: oneshot::Sender<Result<(), &'static str>>,
     },
     LiveChanged(crate::live::Update),
-    LiveControl(
-        crate::live::Control,
-        oneshot::Sender<Result<serde_json::Value, &'static str>>,
-    ),
+    LiveControl(crate::live::Control, crate::live::Reply),
     WatchLive(oneshot::Sender<Option<tokio::sync::watch::Receiver<crate::LiveStatus>>>),
     /// Something happened. The number it gets goes back.
     Event {

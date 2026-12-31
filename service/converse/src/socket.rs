@@ -6,6 +6,7 @@
 //! | `{"event":{"type":"typed","text":"…"}}` | `{"v":1,"seq":41}`, the number of that event |
 //! | `{"status":true}` | `{"v":1,"status":{…}}`, for the commands `status` and `kept` |
 //! | `{"live":"start"}` | `{"v":1,"accepted":true}`. Also stop, mute and unmute. Read status.live for completion. |
+//! | `{"live_control":{"action":"speech","muted":true}}` | `{"v":1,"result":{"speech_muted":true}}` once the frontend is silent. It keeps listening. |
 //! | `{"watch_live":true}` | `{"v":1,"live":{…}}` on connection and each change, without conversation history |
 //! | `{"live_preview":"buffer"}` | Current call text, then replacements or reset. The "overlay" variant combines it with the display stream. |
 //! | `{"end":true}` | nothing. The connection closes when the conversation has ended |

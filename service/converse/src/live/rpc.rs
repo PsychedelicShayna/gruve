@@ -1,4 +1,5 @@
-use super::{LiveCommand, Notify, Phase, Update};
+use super::speech::Speech;
+use super::{LiveCommand, Notify, Order, Phase, Update};
 use anyhow::{Context, ensure};
 use gruve_neopi::{Launch, NeoPi};
 use serde_json::{Value, json};
@@ -6,7 +7,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 
-type Requests = mpsc::UnboundedReceiver<(u64, LiveCommand)>;
+type Requests = mpsc::UnboundedReceiver<(u64, Order)>;
 
 fn hang_up_tool() -> Value {
     json!({
@@ -16,10 +17,18 @@ fn hang_up_tool() -> Value {
     })
 }
 
+fn mute_tool() -> Value {
+    json!({
+        "name":"mute", "label":"Mute the frontend's speech",
+        "description":"Silence or restore the spoken output of Epsilon frontend, the voice she hears. It keeps listening and keeps delegating to you. Use when she asks it to be quiet, or to talk again. This is not her microphone. While muted she hears none of your answers, so keep working and answer as usual. Each call starts unmuted. `gruve` status shows it as live.speech_muted.",
+        "parameters":{"type":"object","properties":{"muted":{"type":"boolean","description":"true silences the voice, false restores it"}},"required":["muted"],"additionalProperties":false}
+    })
+}
+
 async fn connect(pi: &mut NeoPi, launch: &Launch) -> anyhow::Result<()> {
     let state = pi
         .greet(
-            vec![hang_up_tool()],
+            vec![hang_up_tool(), mute_tool()],
             &[
                 "agent_start",
                 "agent_end",
@@ -64,7 +73,10 @@ pub(super) async fn run(launch: Launch, voice: String, commands: Requests, notif
         return;
     }
     notify.tell(Update::Phase(0, Phase::Ready, None));
-    let result = drive(&mut pi, &voice, commands, &notify).await;
+    let mut speech = Speech::of(pi.process_id());
+    let result = drive(&mut pi, &voice, commands, &notify, &mut speech).await;
+    // After a failure NeoPi may still have its stream.
+    speech.release().await;
     let _ = pi.end().await;
     if result.is_err() {
         notify.tell(Update::Offline(
@@ -93,10 +105,11 @@ struct Call<'a> {
     mute_serial: u64,
     deadline: Option<Instant>,
     failure: Option<&'static str>,
+    speech: &'a mut Speech,
 }
 
 impl<'a> Call<'a> {
-    fn new(notify: &'a Notify) -> Self {
+    fn new(notify: &'a Notify, speech: &'a mut Speech) -> Self {
         Self {
             notify,
             epoch: 0,
@@ -107,6 +120,7 @@ impl<'a> Call<'a> {
             failure: None,
             mute_request: None,
             mute_serial: 0,
+            speech,
         }
     }
 
@@ -139,6 +153,7 @@ impl<'a> Call<'a> {
         self.failure = problem;
         self.deadline = Some(Instant::now() + Duration::from_secs(6));
         self.set(Phase::Ending);
+        self.speech.release().await;
         pi.send(&json!({"type":"live_stop","id":self.id("stop")}))
             .await
     }
@@ -148,8 +163,19 @@ impl<'a> Call<'a> {
         pi: &mut NeoPi,
         voice: &str,
         epoch: u64,
-        command: LiveCommand,
+        order: Order,
     ) -> anyhow::Result<()> {
+        let command = match order {
+            Order::Call(command) => command,
+            Order::Speech { muted, reply } => {
+                let result = match epoch == self.epoch {
+                    true => self.mute_speech(muted).await,
+                    false => Err("That call has ended."),
+                };
+                let _ = reply.send(result.map(|()| json!({"speech_muted":muted})));
+                return Ok(());
+            }
+        };
         match command {
             LiveCommand::Start if !self.phase.active() && epoch > self.epoch => {
                 self.epoch = epoch;
@@ -172,7 +198,44 @@ impl<'a> Call<'a> {
         }
     }
 
+    /// Leaves the phase alone, which also says whether the microphone is muted.
+    async fn mute_speech(&mut self, muted: bool) -> Result<(), &'static str> {
+        if !self.connected() {
+            return Err("Wait for a connected Live call.");
+        }
+        self.speech.set(muted).await?;
+        self.notify.tell(Update::Speech(self.epoch, muted));
+        Ok(())
+    }
+
     async fn tool(&mut self, pi: &mut NeoPi, frame: &Value) -> anyhow::Result<()> {
+        let (allowed, text) = if frame["toolName"] == "mute" {
+            match frame["arguments"]["muted"].as_bool() {
+                None => (false, "Say whether muted is true or false."),
+                Some(muted) => match self.mute_speech(muted).await {
+                    Err(why) => (false, why),
+                    Ok(()) if muted => (
+                        true,
+                        "Epsilon frontend is silent. It still listens and delegates. She cannot hear a confirmation.",
+                    ),
+                    Ok(()) => (true, "Epsilon frontend can be heard again."),
+                },
+            }
+        } else {
+            self.hang_up(pi, frame).await?
+        };
+        pi.send(
+            &json!({"type":"host_tool_result","id":frame["id"],"isError":!allowed,
+            "result":{"content":[{"type":"text","text":text}]}}),
+        )
+        .await
+    }
+
+    async fn hang_up(
+        &mut self,
+        pi: &mut NeoPi,
+        frame: &Value,
+    ) -> anyhow::Result<(bool, &'static str)> {
         let quote = frame["arguments"]["quote"]
             .as_str()
             .filter(|s| s.chars().count() <= 512)
@@ -182,17 +245,18 @@ impl<'a> Call<'a> {
             && self.connected()
             && !quote.is_empty()
             && format!(" {} ", self.latest).contains(&format!(" {quote} "));
-        let text = if allowed {
+        Ok(if allowed {
             self.stop(pi, None).await?;
-            "Closing voice only. Keep the session and all jobs. No further speech."
+            (
+                true,
+                "Closing voice only. Keep the session and all jobs. No further speech.",
+            )
         } else {
-            "No matching current user utterance. Do not retry a stale hang-up."
-        };
-        pi.send(
-            &json!({"type":"host_tool_result","id":frame["id"],"isError":!allowed,
-            "result":{"content":[{"type":"text","text":text}]}}),
-        )
-        .await
+            (
+                false,
+                "No matching current user utterance. Do not retry a stale hang-up.",
+            )
+        })
     }
 
     async fn frame(&mut self, pi: &mut NeoPi, voice: &str, frame: Value) -> anyhow::Result<()> {
@@ -264,6 +328,7 @@ impl<'a> Call<'a> {
                     .await?;
                 } else {
                     self.deadline = None;
+                    self.speech.begin();
                     self.set(Phase::Listening);
                 }
             }
@@ -303,10 +368,12 @@ async fn drive(
     voice: &str,
     mut commands: Requests,
     notify: &Notify,
+    speech: &mut Speech,
 ) -> anyhow::Result<()> {
-    let mut call = Call::new(notify);
+    let mut call = Call::new(notify, speech);
     loop {
         let until = call.deadline;
+        let look = call.speech.look;
         // Only frame reads are cancellation-safe. Bound the writes too. On
         // a stalled pipe, dropping this RPC process closes its audio device.
         let limit = Duration::from_secs(3);
@@ -329,6 +396,11 @@ async fn drive(
                 ensure!(call.phase!=Phase::Ending,"No stop receipt");
                 let message = if call.mute_request.is_some() { "Microphone change timed out. Call closed." } else { "Live connection timed out." };
                 timeout(limit,call.stop(pi,Some(message))).await??;
+            }
+            () = async { if let Some(look)=look { sleep_until(look).await } }, if look.is_some() => {
+                if let Some(muted) = call.speech.check().await {
+                    call.notify.tell(Update::Speech(call.epoch,muted));
+                }
             }
             frame=pi.next_frame()=>timeout(limit,call.frame(pi,voice,frame?)).await??,
         }

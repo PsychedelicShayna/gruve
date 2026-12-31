@@ -250,6 +250,7 @@ impl Conversation {
     fn live_changed(&mut self, update: live::Update) {
         if let Some(live) = &mut self.live {
             let previous = live.status.phase;
+            let silent = live.status.speech_muted;
             if let Some(caption) = live.update(update) {
                 if !self.wake.paused() && !self.wake.dictating {
                     self.show_live(
@@ -261,8 +262,23 @@ impl Conversation {
                 }
                 return;
             }
+            // A new phase shows the indicator anyway.
+            let changed = live.status.speech_muted != silent && live.status.phase == previous;
+            if changed && self.wake.in_call {
+                let indicator = self.live_indicator();
+                self.show_live(Event::LiveAudio { indicator }, self.now());
+            }
             self.show_call(previous);
         }
+    }
+
+    fn mute_speech(&mut self, muted: bool, reply: live::Reply) {
+        let refusal = match &self.live {
+            _ if self.wake.paused() => "Unlock the desktop to use Live controls.",
+            None => "Live is not configured.",
+            Some(live) => return live.speech(muted, reply),
+        };
+        let _ = reply.send(Err(refusal));
     }
 
     fn configure_live(&mut self, change: live::Control) -> Result<serde_json::Value, &'static str> {
@@ -1121,6 +1137,9 @@ impl Conversation {
                 let _ = accepted.send(self.call(command));
             }
             Input::LiveChanged(update) => self.live_changed(update),
+            Input::LiveControl(live::Control::Speech { muted }, reply) => {
+                self.mute_speech(muted, reply);
+            }
             Input::LiveControl(change, reply) => {
                 let _ = reply.send(self.configure_live(change));
             }
