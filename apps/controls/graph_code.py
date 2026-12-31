@@ -2,7 +2,7 @@
 import re
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor, QTextFormat
+from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication, QDialog, QFrame, QLabel, QMenu, QTabBar, QTextBrowser
 
 from ..editor import CodeEditor
@@ -55,14 +55,8 @@ class Source(QFrame):
         self.tabs.setDrawBase(False)
         self.tabs.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tabs.customContextMenuRequested.connect(self.tab_menu)
-        self.tabs.setStyleSheet("""
-            QTabBar { background:transparent; }
-            QTabBar::tab { color:#93a0b4; background:transparent; padding:0 14px; height:33px;
-                           border:0; border-right:1px solid #2a3647; border-top:2px solid transparent; }
-            QTabBar::tab:selected { color:#edeff6; background:#111822; border-top-color:#82e6c1; }
-            QTabBar::tab:hover:!selected { color:#edf4ff; background:#212c3a; }
-            QTabBar QToolButton { background:#19212d; border:0; padding:0; }
-        """)
+        self.tight = None
+        self.pad_tabs(False)
         self.tabs.currentChanged.connect(self.select_tab)
         shared = services(page.shell)
         self.code = code = CodeEditor(shared, vim=getattr(shared, "wants_vim", True))
@@ -107,7 +101,7 @@ class Source(QFrame):
         self.size_chips()
         column = box(self, vertical=True, gap=0, margin=1)
         column.addWidget(self.tabs)
-        rule = QFrame()
+        self.under = rule = QFrame()
         rule.setFixedHeight(1)
         rule.setStyleSheet("background:#303e51;")
         column.addWidget(rule)
@@ -119,6 +113,20 @@ class Source(QFrame):
         code.cursor_moved.connect(self.moved)
         code.save_requested.connect(page.save)
         code.close_requested.connect(lambda force: self.action.emit("close", force))
+
+    def pad_tabs(self, tight):
+        """In a narrow pane the tabs give up padding before any name is cut or scrolled away."""
+        if tight == self.tight:
+            return
+        self.tight = tight
+        self.tabs.setStyleSheet("""
+            QTabBar { background:transparent; }
+            QTabBar::tab { color:#93a0b4; background:transparent; padding:0 %s; height:33px;
+                           border:0; border-right:1px solid #2a3647; border-top:2px solid transparent; }
+            QTabBar::tab:selected { color:#edeff6; background:#111822; border-top-color:#82e6c1; }
+            QTabBar::tab:hover:!selected { color:#edf4ff; background:#212c3a; }
+            QTabBar QToolButton { background:#19212d; border:0; padding:0; }
+        """ % ("2px 0 7px" if tight else "6px 0 14px"))
 
     def select_tab(self, index):
         if index >= 0 and not self.opening:
@@ -137,8 +145,8 @@ class Source(QFrame):
                     tabs.addTab(path.name)
                     # Every tab keeps room for the unsaved dot, so an edit never moves the tabs beside it.
                     dot = QLabel()
-                    dot.setFixedSize(12, 12)
-                    dot.setAlignment(Qt.AlignCenter)
+                    dot.setFixedSize(20, 12)  # The dot and the room that keeps it off the tab's edge.
+                    dot.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
                     dot.setFont(font(8))
                     dot.setStyleSheet(f"background:transparent; color:{GOLD}")
                     tabs.setTabButton(i, QTabBar.RightSide, dot)
@@ -188,6 +196,9 @@ class Source(QFrame):
             page = document.readonly and document.path.suffix == ".md"
             self.reader.setVisible(page)
             self.code.setVisible(not page)
+            # A page that is read has one name, in the header. A tab would only repeat it, with a second lock.
+            self.tabs.setVisible(not page)
+            self.under.setVisible(not page)
             if page:
                 self.reader.setMarkdown(document.source)
                 # Qt sets code in the system's fixed face. Everything in Studio is in one face.
@@ -200,11 +211,31 @@ class Source(QFrame):
                 while block.isValid():  # Markdown arrives without air around its headings.
                     shape = block.blockFormat()
                     level = shape.headingLevel()
-                    if not (shape.nonBreakableLines() or shape.hasProperty(QTextFormat.BlockCodeFence)):
+                    code = shape.nonBreakableLines() or shape.hasProperty(QTextFormat.BlockCodeFence)
+                    following = block.next()
+                    if code:
+                        # A sample is a darker panel with room around it, set apart from the prose and the
+                        # list under it. Long lines wrap inside it instead of making the whole page scroll.
+                        before = block.previous().blockFormat() if block.previous().isValid() else None
+                        after = following.blockFormat() if following.isValid() else None
+                        fenced = lambda f: f is not None and (
+                            f.nonBreakableLines() or f.hasProperty(QTextFormat.BlockCodeFence))
+                        shape.setBackground(QColor("#0b1119"))
+                        shape.setNonBreakableLines(False)
+                        shape.setLeftMargin(0)
+                        shape.setTextIndent(12)
+                        shape.setTopMargin(0 if fenced(before) else 12)
+                        shape.setBottomMargin(0 if fenced(after) else 12)
+                        tint = QTextCharFormat()
+                        tint.setForeground(QColor("#b8caff"))
+                        whole = QTextCursor(block)
+                        whole.select(QTextCursor.BlockUnderCursor)
+                        whole.mergeCharFormat(tint)
+                    else:
                         shape.setTopMargin(18 if level > 1 else 0 if level else shape.topMargin())
                         shape.setBottomMargin(8 if level or not block.textList() else shape.bottomMargin())
-                        QTextCursor(block).setBlockFormat(shape)
-                    block = block.next()
+                    QTextCursor(block).setBlockFormat(shape)
+                    block = following
             # Opening a file closes the editor's find bar, which hands the keyboard to the editor. Showing
             # the code of a node that was clicked must not do that: Del and Ctrl+D still belong to the node.
             holder = QApplication.focusWidget()
@@ -245,6 +276,7 @@ class Source(QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.pad_tabs(self.width() < 700)
         if self.doc is not None and hasattr(self, "calls"):
             self.name_model()
 
@@ -257,15 +289,16 @@ class Source(QFrame):
             wide = self.width()
             words = options["model"]
             if wide >= 560 and extra:
-                words += ", " + extra[0]
+                words += " · " + extra[0]
             if wide >= 700:
                 words = f"{options['provider']} · {words}"
-            self.model.setText(f"Model: {words}…")
+            # A chevron, as on every other control that opens a choice. Dots read as cut-off text.
+            self.model.setText(f"{words}  {GLYPHS['down']}")
             role = "decision model" if call.operation == "score" else "model"
             self.model.setToolTip(f"Change the {role} on line {call.line}   ·   "
                                   + " · ".join([options["provider"], options["model"], *extra]))
         else:
-            self.model.setText(f"{len(self.calls)} model calls…")
+            self.model.setText(f"{len(self.calls)} model calls  {GLYPHS['down']}")
             self.model.setToolTip("Choose a model call to change.")
 
     def reveal(self, document, cursor):

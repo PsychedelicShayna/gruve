@@ -78,7 +78,7 @@ class Inputs(QFrame):
     def adapt(self):
         """In a narrow pane the settings stay and the extras go. Both extras are also in the node's menu."""
         wide = self.width()
-        self.runs.setVisible(self.timed and wide >= 700)
+        self.runs.setVisible(self.timed and wide >= 440)  # Without the word the box beside it says nothing.
         self.trial.setVisible(self.function and wide >= 560)
         self.rule.setFixedWidth(188 if wide >= 700 else 150)
 

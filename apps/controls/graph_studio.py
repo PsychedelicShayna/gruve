@@ -945,6 +945,7 @@ class Studio(Actions, Owner):
         if self.sidebar.current() == "chat":
             self.chat.set_target()
         self.sidebar.show_open(folder)
+        self.reference.read(guide)
         self.fit_header()
         self.show_keys()
 

@@ -134,7 +134,7 @@ class Block(QGraphicsItem):
         if not brief:
             ink(p, QRectF(35, 7, W - (112 if exported else 46), 22), self.label, 13, INK, 600)
         else:
-            ink(p, QRectF(35, 0, W - 46, self.height), self.label, 13, INK, 600, least=LEGIBLE)
+            ink(p, QRectF(31, 0, W - 37, self.height), self.label, 13, INK, 600, least=LEGIBLE)
         if exported and not brief:
             ink(p, QRectF(W-80, top, 69, tall), "RETURNED", 10, MINT, 600, align=Qt.AlignRight)
         if not brief:
@@ -317,7 +317,9 @@ class Canvas(QGraphicsView):
         if not self.blocks or self.viewport().width() < 40:
             return
         bounds = self.scene().itemsBoundingRect()
-        wide, high = self.viewport().width() - 2 * MARGIN, self.viewport().height() - 2 * MARGIN + 14
+        # A narrow canvas keeps less air at its sides, so that four nodes still show their names.
+        side = MARGIN if self.viewport().width() >= 520 else 12
+        wide, high = self.viewport().width() - 2 * side, self.viewport().height() - 2 * MARGIN + 14
         scaling = max(.1, min(1.0, wide / bounds.width(), high / bounds.height()))
         self.setTransform(QTransform.fromScale(scaling, scaling))
         self.centerOn(bounds.center())

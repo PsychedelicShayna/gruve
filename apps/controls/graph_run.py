@@ -94,6 +94,8 @@ class Bench(QFrame):
         self.input.textEdited.connect(self.typed)
         self.input.textChanged.connect(self.reset)
         self.input.returnPressed.connect(self.execute.emit)
+        # A phrase longer than the field is shown from its start again once typing is over.
+        self.input.editingFinished.connect(lambda: self.input.setCursorPosition(0))
         self.history = Button(GLYPHS["history"] + "  History", self.choose, name="Load a take from history")
         self.go = Button(GLYPHS["play"] + "  Run test", self.execute.emit, "primary", name="Run test")
         self.go.setToolTip("Test this draft   Ctrl+Enter or F5")
@@ -201,6 +203,7 @@ class Bench(QFrame):
     def load(self, text, *, history=False):
         self.input.setText(" ".join(text.split()) if "\n" in text else text)
         self.full, self.from_history = (text if "\n" in text else ""), history
+        self.input.setCursorPosition(0)
         if history:
             self.page.shell.notify("Copied from History. Run test sends this text through the open file.", GOLD)
 

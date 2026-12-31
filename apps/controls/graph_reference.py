@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import inspect
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import (
     QDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QWidget,
 )
@@ -80,7 +80,7 @@ class Reference(QWidget):
         self.names.setAccessibleName("gruve.post reference")
         self.names.setFont(font(13))
         self.names.setStyleSheet("QListWidget {padding:4px; background:transparent; border:0;}"
-                                 "QListWidget::item {padding:4px 6px;}")
+                                 "QListWidget::item {padding:0 6px; border-radius:0;}")
         column.addWidget(self.names, 1)
         self.summary = label("", 12, MUTED, wrap=True)
         self.code = QPlainTextEdit()
@@ -99,7 +99,7 @@ class Reference(QWidget):
             button.setFixedHeight(30)
             button.setStyleSheet("padding-left:4px; padding-right:4px")
         column.addLayout(line((self.use, 8), (self.jump, 7), gap=8))
-        guide = QListWidgetItem(glyph_icon("book", GOLD, 16), GUIDE)
+        guide = QListWidgetItem(glyph_icon("book", GOLD, 14), GUIDE)
         guide.setToolTip("How to write a post-processor. Opens as a read-only tab.")
         self.names.addItem(guide)
         self.guide = guide
@@ -107,15 +107,26 @@ class Reference(QWidget):
             item = QListWidgetItem(name)
             item.setToolTip(description)
             self.names.addItem(item)
+        self.names.setIconSize(QSize(14, 14))
+        for index in range(self.names.count()):  # One row height, as in the file tree, with or without a picture.
+            self.names.item(index).setSizeHint(QSize(0, 28))
         self.names.currentTextChanged.connect(self.display)
         self.names.itemActivated.connect(self.go)
         self.names.itemDoubleClicked.connect(self.go)
         self.search.textChanged.connect(self.filter)
+        self.reading = False
         self.names.setCurrentRow(1)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.use.setText("Insert at cursor" if self.width() >= 270 else "Insert")
+
+    def read(self, reading):
+        """Whether the guide is what is open now. Then there is nothing for Open guide to do."""
+        if reading != self.reading:
+            self.reading = reading
+            if item := self.names.currentItem():
+                self.display(item.text())
 
     def filter(self, text):
         first = None
@@ -135,7 +146,7 @@ class Reference(QWidget):
         self.summary.setText(info)
         self.code.setPlainText(snippet)
         self.code.setVisible(bool(snippet))
-        self.jump.setEnabled(bool(snippet) or name == GUIDE)
+        self.jump.setEnabled(bool(snippet) or name == GUIDE and not self.reading)
         self.jump.setText("Open guide" if name == GUIDE else "Definition F12")
         self.use.setEnabled(bool(snippet))
 
