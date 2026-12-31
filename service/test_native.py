@@ -7,7 +7,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from . import native, selection, choices
+from . import native, selection, settings, choices
 from .pipeline import Home
 
 
@@ -20,13 +20,15 @@ class VoiceActions(unittest.TestCase):
         self.state = self.base / "state/selection.json"
         self.runtime = self.base / "runtime"
         self.enterContext(patch.object(native, "voice", return_value={"status": {"live": None}}))
-        self.enterContext(patch.object(native, "request", side_effect=self.recorder))
+        self.enterContext(patch.object(settings, "ask", side_effect=self.recorder))
         self.engine = "segments-assemblyai"
 
-    def recorder(self, runtime, request, **options):
+    def recorder(self, runtime, request, service, **options):
+        if service != "GRUVE recorder":
+            raise ConnectionRefusedError("Not running.")
         self.assertEqual(runtime, self.runtime)
         if request["command"] == "engines":
-            return {"engines": ["segments-assemblyai", "segments-soniox"]}
+            return {"engines": ["segments-assemblyai", "segments-soniox"], "engine": self.engine}
         if request["command"] == "configure":
             selection.configure(request["name"], self.home.root, request).commit(lambda *_: None)
         if request["command"] == "engine":
@@ -45,11 +47,10 @@ class VoiceActions(unittest.TestCase):
         return native.dispatch(dict(action=action, **params), self.home, self.runtime, self.state)
 
     def test_public_inventory_and_persistence(self):
-        settings = self.call("settings")
-        self.assertNotIn("private_text", settings)
-        self.assertNotIn("queue", settings)
-        self.assertIn("ctrl-v", settings["deliveries"])
-        self.assertIn("segments-assemblyai", settings["engines"])
+        inventory = self.call("settings")
+        self.assertNotIn("private", str(inventory).lower())
+        self.assertIn("ctrl-v", inventory["settings"]["delivery"]["allowed"])
+        self.assertIn("segments-assemblyai", inventory["settings"]["engine"]["allowed"])
         self.assertEqual(self.call("set", key="soft", value=8)["segments"]["soft"], 8)
         self.assertEqual(self.call("set", key="max_seconds", value=210)["capture"]["max_seconds"], 210)
         self.assertEqual(self.call("set", key="threshold", value=71)["capture"]["threshold"], 71)

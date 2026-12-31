@@ -4,7 +4,6 @@ Inputs are data. No shell interpolation, simulated UI input or config includes.
 Return only the named setting, never a whole controller snapshot or key file.
 """
 
-from dataclasses import asdict, replace
 from http.client import HTTPConnection
 import json
 import os
@@ -15,13 +14,13 @@ import subprocess
 import sys
 import time
 
-from ..core.control import peer, request
-from ..core.engines import AFTER_STOP, RECOGNITION, SEGMENTED, STREAMING
-from ..core.gates import CaptureOptions
+from ..core.control import peer
 from ..core.process import detach, refuse_in_test
-from ..core.segmentation import Segmentation
 from ..core.menu_window import current
-from . import choices, selection
+from ..post.files import ENTRY
+from ..shape.filters import chain
+from ..shape.filters.stages import Luna
+from . import settings
 from .history import History
 
 PAGES = (
@@ -40,9 +39,6 @@ PAGES = (
     "keys",
     "more",
 )
-MARKERS = {"show_words": "show-words", "hide_last_preview": "hide-last-preview"}
-CAPTURE = ("detector", "threshold", "floor_db", "band_percent", "max_seconds", "timeout")
-CUTS = ("soft", "hard", "pause_db")
 CANVAS_PORT = 8790
 
 
@@ -114,107 +110,77 @@ def display_name(value, screens):
     raise ValueError("Monitor unavailable. Choose from " + ", ".join(s["name"] for s in screens))
 
 
-def boolean(v):
-    if type(v) is not bool:
-        raise ValueError("Choose true or false.")
-    return v
+def wanted_changes(data):
+    """The settings to change: several in `changes`, or the older single key and value."""
+    if "changes" not in data:
+        if "value" not in data or not isinstance(data.get("key"), str):
+            raise ValueError("Supply changes, or one setting key and value.")
+        return {data["key"]: data["value"]}
+    if "key" in data or data.get("value") is not None:
+        raise ValueError("Supply either changes or one key and value.")
+    return data["changes"]
 
 
-def mark(root, name, enabled):
-    path = root / name
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError("Unexpected settings marker.")
-    if enabled:
-        if not path.exists():
-            path.touch(mode=0o600, exist_ok=False)
-    else:
-        path.unlink(missing_ok=True)
+def change(desk, data):
+    report = settings.change(desk, wanted_changes(data))
+    if report.error and "changes" not in data:
+        raise report.error
+    result = dict(report.receipt, changed=report.changed)
+    if report.error:
+        error = str(report.error) or type(report.error).__name__
+        result.update(failed=dict(settings=report.failed, error=error), not_changed=report.not_changed)
+    return result
 
 
-def audio(name, root):
-    route = RECOGNITION.get(name)
-    if not route or route.mode not in (AFTER_STOP, STREAMING, SEGMENTED):
-        return None
-    if route.mode == SEGMENTED:
-        cut = Segmentation.read(route.provider, root)
-        return replace(cut, capture=cut.options)
-    return CaptureOptions.read(route.provider, route.mode, root)
+def profile_kind(home, name):
+    path = home.presets / name
+    if (path / ENTRY).is_file():
+        return "graph"
+    return "steps" if chain.has_manifest(path) else "scripts"
 
 
-def configure(home, runtime, engine, key, value):
-    file = selection.settings_path(engine, home.root)
-    revision = selection.revision(file)
-    before = audio(engine, home.root)
-    if key in CUTS and isinstance(before, Segmentation):
-        after = replace(before, **{key: value})
-    elif key in CAPTURE:
-        is_segmented = isinstance(before, Segmentation)
-        options = before.options if is_segmented else before
-        result = replace(options, **{key: value})
-        after = replace(before, capture=result, speech_only=result.enabled) if is_segmented else result
-    else:
-        raise ValueError("That setting is unavailable for the selected mode.")
-    change = dict(
-        command="configure",
-        name=engine,
-        root=str(home.root.resolve()),
-        revision=revision,
-        settings=asdict(after),
+def profile(home):
+    """What the active post-processor is, and whether Luna edits the words before it."""
+    name, stages = home.preset(), home.stages()
+    luna = stages[0] if stages and isinstance(stages[0], Luna) else None
+    return dict(
+        post_processor_kind=profile_kind(home, name) if name else "none",
+        live_editing=dict(mode=luna.mode, repairs=luna.repairs, context=luna.context) if luna else dict(mode="off"),
     )
-    selection.configure(engine, home.root, change)
-    response = request(runtime, change, reply=15)
-    if response["engine"] != engine or audio(engine, home.root) != after:
-        raise RuntimeError("The audio settings changed before confirmation. Refresh settings.")
 
 
-def change(home, runtime, history, data):
-    key, value = data.get("key"), data["value"]
-    if key in MARKERS:
-        mark(home.root, MARKERS[key], boolean(value))
-    elif key == "history":
-        history.configure(home, runtime, boolean(value))
-    elif key == "retry_paused":
-        from ..transcribe.retries import retry_paused_file
-
-        path = retry_paused_file()
-        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-        mark(path.parent, path.name, boolean(value))
-    elif key in ("post_processor", "delivery"):
-        if not isinstance(value, str):
-            raise ValueError("Choose a saved name or none.")
-        name = home.preset() if key == "delivery" else None if value == "none" else value
-        if name is not None and name not in home.processor_names():
-            raise ValueError("Choose a saved post-processor from settings.")
-        choice = choices.review(home, name, value if key == "delivery" else None)
-        if key == "delivery" and choice["action"]:
-            raise ValueError("The selected post-processor owns delivery.")
-        active = None
-        if boolean(data.get("current", False)):
-            active = request(runtime, {"command": "status"}, reply=3).get("recording_plan")
-        cmd = choices.command(
-            home,
-            choice,
-            current=active,
-            keep_delivery=key == "post_processor",
-            allow_luna=boolean(data.get("allow_luna", False)),
-            allow_action=boolean(data.get("allow_action", False)),
-        )
-        result = request(runtime, cmd, reply=12)
-        return {k: result.get(k) for k in ("applied", "reason")}
-    elif key == "engine":
-        if (
-            not isinstance(value, str)
-            or value not in request(runtime, {"command": "engines"}, reply=4)["engines"]
-        ):
-            raise ValueError("Choose an available engine name from settings.")
-        result = request(runtime, {"command": "engine", "name": value}, reply=15)
-        if result.get("engine") != value:
-            raise RuntimeError("Engine change unconfirmed. Refresh settings.")
-    elif key in CAPTURE or key in CUTS:
-        configure(home, runtime, request(runtime, {"command": "status"}, reply=4)["engine"], key, value)
-    else:
-        raise ValueError("Unknown setting. Inspect settings for available names.")
-    return {}
+def status(desk):
+    """What is active now, in one reply. Never the words of a recording."""
+    result, missing = settings.values(desk, [name for name in settings.SETTINGS if name != "api_keys"])
+    # The groups are the older form of these settings, which the voice tools already read.
+    for group, names in (("capture", settings.CAPTURE), ("segments", settings.CUTS)):
+        if values := {name: result.pop(name) for name in names if name in result}:
+            result[group] = values
+    # A setting that the current choice does not have is no fault. The inventory explains it.
+    unavailable = {name: why for name, why in missing.items() if name not in (*settings.CUTS, *settings.CAPTURE)}
+    if "capture" not in result:
+        try:
+            desk.audio()
+        except Exception as error:
+            unavailable["capture"] = str(error)
+    try:
+        result.update(profile(desk.home))
+    except (OSError, ValueError) as error:
+        unavailable["live_editing"] = str(error)
+    if unavailable:
+        result["unavailable"] = unavailable
+    try:
+        active = desk.recording()
+        result.update({k: active.get(k) for k in ("state", "pipeline")})
+        if plan := active.get("recording_plan"):
+            result["processing_now"] = plan.get("preset") or "none"
+    except (OSError, RuntimeError):
+        result["state"] = "offline"
+    try:
+        result["live"] = voice({"status": True})["status"].get("live")
+    except (OSError, ValueError, RuntimeError):
+        result["live"] = None
+    return result
 
 
 def canvas_running(port):
@@ -324,7 +290,7 @@ def dispatch(data, home, runtime, state):
     if action == "move_overlay":
         return live("display", monitor=display_name(data.get("monitor"), monitors()))
     if action == "preview":
-        return live("display", preview=boolean(data.get("enabled")))
+        return live("display", preview=settings.boolean(data.get("enabled")))
     if action in ("debug_read", "debug_export"):
         record = live("debug_read", id=data.get("id"))
         if action == "debug_export":
@@ -335,46 +301,12 @@ def dispatch(data, home, runtime, state):
     if action not in ("set", "settings", "status"):
         raise ValueError("Unknown GRUVE action.")
     history = History(state)
-    if action == "set" and ("value" not in data or not isinstance(data.get("key"), str)):
-        raise ValueError("Supply one setting key and value.")
-    receipt = change(home, runtime, history, data) if action == "set" else {}
-    from ..transcribe.retries import retry_paused_file
-
-    result = dict(
-        **receipt,
-        post_processor=home.preset() or "none",
-        delivery=home.input_method(),
-        history=history.enabled(),
-        retry_paused=retry_paused_file().exists(),
-        **{k: (home.root / marker).exists() for k, marker in MARKERS.items()},
-    )
-    try:
-        active = request(runtime, {"command": "status"}, reply=4)
-        result.update({k: active.get(k) for k in ("engine", "state", "pipeline")})
-        if plan := active.get("recording_plan"):
-            result["processing_now"] = plan.get("preset") or "none"
-    except (OSError, RuntimeError):
-        result["state"] = "offline"
-    try:
-        result["live"] = voice({"status": True})["status"].get("live")
-    except (OSError, ValueError, RuntimeError):
-        result["live"] = None
+    options = {k: data[k] for k in ("current", "allow_luna", "allow_action") if k in data}
     if action == "settings":
-        result.update(
-            post_processors=home.processor_names(), deliveries=home.input_names(), pages=list(PAGES)
-        )
-        if "engine" in result:
-            result["engines"] = request(runtime, {"command": "engines"}, reply=4)["engines"]
-    if result.get("engine"):
-        try:
-            prefs = audio(result["engine"], home.root)
-            if prefs:
-                result["capture"] = asdict(prefs.options if isinstance(prefs, Segmentation) else prefs)
-            if isinstance(prefs, Segmentation):
-                result["segments"] = {k: getattr(prefs, k) for k in CUTS}
-        except (OSError, ValueError):
-            result["capture_error"] = "See recognition settings."
-    return result
+        return dict(settings=settings.inventory(settings.Desk(home, runtime, history)), pages=list(PAGES))
+    receipt = change(settings.Desk(home, runtime, history, options), data) if action == "set" else {}
+    # Look again after a change, so that the reply says what is true now.
+    return dict(status(settings.Desk(home, runtime, history)), **receipt)
 
 
 def run(args, home):
