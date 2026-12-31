@@ -16,13 +16,15 @@ except ImportError:
     raise unittest.SkipTest("PySide6 is optional")
 
 from ...post import files as post_files
-from ...post import author, migrate, studio, syntax
+from ...post import author, catalog, migrate, studio, syntax
+from ...post.catalog_fixture import LISTED, listed
 from ...post.diagram import Wire
 from ...service.pipeline import Home
 from ...shape.filters import chain
 from . import deep_links, graph_actions, graph_canvas, graph_menus, graph_new
 from .graph_authoring import Conversation, Scope
 from .graph_reference import ModelDialog, at_cursor, calls, definition
+from .model_list import Lister
 from .graph_studio import Studio
 from .launcher_stand_in import Recorder
 from .session import Session
@@ -65,6 +67,11 @@ class Workspace(unittest.TestCase):
     def setUp(self):
         self.provider = Provider()
         self.enterContext(patch.object(author.models, "ask", self.provider.ask))
+        # A model form neither reads a saved list nor asks a provider, unless a test arranges one.
+        self.lists = listed(self, {})
+        self.asking = patch.object(Lister, "ask", return_value=False)
+        self.asked = self.asking.start()
+        self.addCleanup(self.asking.stop)
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.home = Home(root / "config")
         self.home.ensure()
@@ -1228,7 +1235,8 @@ class Workspace(unittest.TestCase):
         dialog.provider.setCurrentText("anthropic")
         updated = call.rewrite(source, dialog.options())
         self.assertEqual(calls(updated)[0].options["provider"], "anthropic")
-        self.assertIn("claude-haiku-5-5", updated)
+        # The tier belonged to the other provider, and nothing else was chosen, so nothing else is written.
+        self.assertIn("    model = Model('anthropic', 'claude-haiku-5-5')\n", updated)
         self.assertEqual(calls("m = Model('openai', name_from_env())"), ())
         self.assertEqual(calls("from another import Model\n" + line.strip()), ())
         self.assertEqual(calls(source + "Model = something_else\n"), ())
@@ -1247,7 +1255,8 @@ class Workspace(unittest.TestCase):
         self.assertEqual(providers(text), ["openai", "anthropic", "openrouter"])
         text.provider.setCurrentText("openrouter")
         self.assertEqual(text.model.findText("typesafe/jev-1.16"), -1)
-        self.assertEqual(text.model.currentText(), "openai/gpt-6-luna")
+        self.assertEqual((text.model.currentText(), text.model.count()), ("", 0))  # No list, and no invented name.
+        self.assertEqual(text.model.lineEdit().placeholderText(), "Choose or type a model")
         scoring, = calls(studio.NEW_SCORE)
         dialog = ModelDialog(self.page, scoring)
         self.assertEqual(providers(dialog), ["openai", "openrouter"])
@@ -1275,6 +1284,100 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         rewritten = classifier.rewrite(source, dialog.options())
         self.assertIn("DecisionModel('openai', 'gpt-6-luna')", rewritten)
         self.assertEqual(calls(rewritten)[0], editor)
+
+    def form(self, expression):
+        source = "from gruve.post import Model\nmodel = " + expression + "\n"
+        call, = calls(source)
+        return source, call, ModelDialog(self.page, call)
+
+    def names(self, field):
+        return [field.itemText(i) for i in range(field.count())]
+
+    def test_model_form_lists_what_the_provider_lists_and_offers_what_the_model_supports(self):
+        listed(self)
+        source, call, dialog = self.form('Model("anthropic", "claude-opus-5-5")')
+        self.asked.assert_called_once_with("anthropic")
+        self.assertEqual(self.names(dialog.model), [entry.id for entry in LISTED["anthropic"]])
+        self.assertEqual(dialog.model.currentText(), "claude-opus-5-5")
+        self.assertEqual(dialog.model.itemData(0, Qt.ToolTipRole), "Claude Sonnet 5.6")
+        self.assertEqual(self.names(dialog.thinking), ["Automatic", "adaptive"])
+        self.assertEqual(self.names(dialog.effort), ["low", "medium", "high", "xhigh", "max"])
+        self.assertEqual(dialog.options(), dict(provider="anthropic", model="claude-opus-5-5", effort="low", thinking=None))
+        self.assertEqual(call.rewrite(source, dialog.options()), source)
+        self.assertIn("7 models from Anthropic, newest first.", dialog.told.text())
+        dialog.model.setCurrentText("claude-haiku-5-5")
+        self.assertEqual(self.names(dialog.thinking), ["Automatic", "disabled", "adaptive"])
+        self.assertIn("model = Model('anthropic', 'claude-haiku-5-5')\n", call.rewrite(source, dialog.options()))
+        dialog.effort.setCurrentText("high")
+        dialog.thinking.setCurrentIndex(1)
+        self.assertIn("Model('anthropic', 'claude-haiku-5-5', effort='high', thinking='disabled')",
+                      call.rewrite(source, dialog.options()))
+        dialog.model.setCurrentText("claude-opus-4-6")  # It has no xhigh. High is kept.
+        self.assertEqual((self.names(dialog.effort), dialog.effort.currentText()), (["low", "medium", "high", "max"], "high"))
+        dialog.model.setEditText("claude-haiku-4-5")  # The list has only its dated name, and says it takes no effort.
+        self.assertFalse(dialog.form.isRowVisible(dialog.effort))
+        self.assertEqual(call.rewrite(source, dialog.options()).splitlines()[1],
+                         "model = Model('anthropic', 'claude-haiku-4-5', thinking='disabled')")
+        dialog.model.setEditText("claude-not-listed")  # Nothing is known, so everything is offered.
+        self.assertEqual(len(self.names(dialog.effort)), 7)
+        self.assertEqual(self.names(dialog.thinking), ["Automatic", "disabled", "adaptive"])
+        dialog.provider.setCurrentText("openai")
+        self.assertEqual(self.names(dialog.model), [entry.id for entry in LISTED["openai"]])
+        self.assertEqual((dialog.model.currentText(), dialog.tier.currentText()), ("gpt-6-luna", "default"))
+        self.assertIn("Model('openai', 'gpt-6-luna')\n", call.rewrite(source, dialog.options()))
+
+    def test_model_form_keeps_what_the_author_wrote_and_drops_a_thinking_the_model_refuses(self):
+        listed(self)
+        source, call, dialog = self.form('Model("anthropic", "claude-opus-5-5", thinking="disabled")')
+        self.assertEqual(dialog.options()["thinking"], None)  # Opus refuses "disabled". Automatic leaves it out.
+        self.assertIn("model = Model('anthropic', 'claude-opus-5-5')\n", call.rewrite(source, dialog.options()))
+        written = 'Model("anthropic", "claude-haiku-5-5", "medium", tier="priority", thinking="adaptive")'
+        source, call, dialog = self.form(written)
+        self.assertEqual(call.written, ("effort", "tier", "thinking"))
+        self.assertEqual(call.rewrite(source, dialog.options()), source)
+        dialog.model.setCurrentText("claude-opus-5-6")
+        self.assertIn("Model('anthropic', 'claude-opus-5-6', effort='medium', tier='priority', thinking='adaptive')",
+                      call.rewrite(source, dialog.options()))
+        dialog.thinking.setCurrentIndex(0)
+        self.assertIn("Model('anthropic', 'claude-opus-5-6', effort='medium', tier='priority')",
+                      call.rewrite(source, dialog.options()))
+
+    def test_a_fresh_list_arrives_without_disturbing_the_form(self):
+        source, call, dialog = self.form('Model("anthropic", "claude-opus-5-5")')
+        self.assertEqual(self.names(dialog.model), ["claude-opus-5-5"])
+        self.asked.return_value = True
+        dialog.update_provider()
+        self.assertEqual(dialog.told.text(), "Asking Anthropic for its models…")
+        dialog.model.setEditText("claude-son")
+        dialog.effort.setCurrentText("xhigh")
+        dialog.thinking.setCurrentIndex(2)
+        self.lists.side_effect = lambda provider: (list(LISTED[provider]), 1798000000.0)
+        dialog.lister.listed.emit("openai", "", "")  # An answer for a provider she has left changes nothing.
+        self.assertEqual(dialog.model.count(), 1)
+        dialog.lister.listed.emit("anthropic", "", "")
+        self.assertEqual(self.names(dialog.model), [entry.id for entry in LISTED["anthropic"]])
+        self.assertEqual((dialog.model.currentText(), dialog.effort.currentText(), dialog.thinking.currentData()),
+                         ("claude-son", "xhigh", "adaptive"))
+        self.assertEqual(dialog.told.text(), "7 models from Anthropic, newest first. Any name can be typed.")
+        dialog.lister.listed.emit("anthropic", "Anthropic could not be reached", "")
+        self.assertRegex(dialog.told.text(), r"^Anthropic could not be reached\. This list is from [\w ]+ ago\.$")
+        self.assertEqual(dialog.model.count(), 7)
+
+    def test_without_a_key_the_form_says_so_in_one_line_and_lists_the_model_in_the_code(self):
+        self.asking.stop()  # The real background request, up to the provider call itself.
+        refresh = self.enterContext(patch.object(catalog, "refresh", side_effect=catalog.Unavailable(
+            "No Anthropic key is saved", "Add one with: gruve keys set anthropic")))
+        source, call, dialog = self.form('Model("anthropic", "claude-opus-5-5")')
+        for _ in range(200):
+            if "key" in dialog.told.text():
+                break
+            self.settle(10)
+        refresh.assert_called_once_with("anthropic")
+        self.assertEqual(dialog.told.text(), "No Anthropic key is saved, so there is no list. "
+                                             "Add one with: gruve keys set anthropic. Any name can be typed.")
+        self.assertEqual(self.names(dialog.model), ["claude-opus-5-5"])
+        self.assertEqual(dialog.lister.asking, set())
+        self.assertEqual(call.rewrite(source, dialog.options()), source)
 
     # Panes and words -----------------------------------------------------------------------------
 

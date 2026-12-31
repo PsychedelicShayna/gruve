@@ -6,14 +6,16 @@ from dataclasses import dataclass
 import inspect
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QWidget,
+    QCompleter, QDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QWidget,
 )
 
 from ... import post
+from ...post import catalog
 from ...post.files import bindings
 from ...shape.filters import cleanup, source_files
+from .model_list import Lister, describe, efforts, thinking
 from .theme import Button, Choice, GOLD, MUTED, STYLE, box, caption, font, glyph_icon, label, line, note
 
 # Keep the Python objects here. Go to definition opens the same installed implementation.
@@ -172,6 +174,7 @@ class Call:
     legacy: bool
     name: str
     operation: str
+    written: tuple = ()  # The settings the author spelled out. The others are Model's own defaults.
 
     def rewrite(self, text, options):
         changed = {k: v for k, v in options.items() if self.options.get(k) != v}
@@ -182,11 +185,20 @@ class Call:
                 return source_files.switch_provider(text, options)
             return source_files.configure(text, changed)
         provider = options["provider"]
-        if (self.operation != "score" and provider in ("openai", "anthropic")
-                and not (provider == "anthropic" and options["model"].startswith("claude-haiku-4-5"))):
+        if self.operation != "score" and provider in ("openai", "anthropic"):
             source_files.validate_settings(options)
         parts = [repr(provider), repr(options["model"])]
-        parts.extend(f"{k}={v!r}" for k, v in options.items() if k in ("effort", "tier", "thinking"))
+        for key in ("effort", "tier", "thinking"):
+            if key in options:
+                # Write a setting the author wrote or just changed. None means it is left to the model.
+                value = options[key]
+                keep = value is not None and (key in self.written or value != self.options.get(key))
+            else:
+                # The form did not show this one. It stays as written while the provider stays.
+                value = self.options.get(key)
+                keep = key in self.written and value is not None and provider == self.options["provider"]
+            if keep:
+                parts.append(f"{key}={value!r}")
         expression = self.name + "(" + ", ".join(parts) + ")"
         raw = text.encode()
         return (raw[:self.start] + expression.encode() + raw[self.end:]).decode()
@@ -215,7 +227,7 @@ def calls(text):
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
             continue
         name = call.func.id
-        operation = "ask"
+        operation, written = "ask", ()
         if name == "clean" and (options := source_files.model_info(text)):
             legacy = True
         elif name in models:
@@ -235,15 +247,20 @@ def calls(text):
             if decision or legacy_score:
                 operation = "score"
             else:
-                if any(getattr(model, key) not in allowed for key, allowed in source_files._OPTIONS.items()):
+                # An unset thinking is the default. It means the request does not mention thinking.
+                if any(getattr(model, key) not in allowed and (key, getattr(model, key)) != ("thinking", None)
+                       for key, allowed in source_files._OPTIONS.items()):
                     continue
                 options.update(effort=model.effort, tier=model.tier, thinking=model.thinking)
+                order = ("provider", "name", "effort", "tier", "thinking")
+                written = tuple(key for key in (*order[:len(call.args)], *(k.arg for k in call.keywords))
+                                if key in order[2:])
             legacy = False
         else:
             continue
         results.append(Call(offsets[call.lineno-1] + call.col_offset,
                             offsets[call.end_lineno-1] + call.end_col_offset, call.lineno, options, legacy, name,
-                            operation))
+                            operation, written))
     return tuple(sorted(results, key=lambda x: x.start))
 
 
@@ -261,7 +278,15 @@ def combo(options):
     return widget
 
 
+# What a provider's field starts with when the code names a model of another provider.
+# These are the library's own presets, not a list of what exists.
+PRESETS = {("ask", "openai"): post.LUNA, ("ask", "anthropic"): post.HAIKU,
+           ("score", "openai"): post.LUNA_DECISIONS, ("score", "openrouter"): post.JEV}
+
+
 class ModelDialog(QDialog):
+    """Change one literal model call. The names come from the provider's own list."""
+
     def __init__(self, parent, call):
         super().__init__(parent)
         self.setWindowTitle("GRUVE · Model arguments")
@@ -274,6 +299,10 @@ class ModelDialog(QDialog):
         form = QFormLayout()
         form.setSpacing(10)
         self.call = call
+        self.scoring = call.operation == "score"
+        self.entries, self.when = [], None
+        self.lister = Lister(self)
+        self.lister.listed.connect(self.show_list)
         choices = {"ask": ["openai", "anthropic", "openrouter"], "score": ["openai", "openrouter"]}
         providers = ["openai", "anthropic"] if call.legacy else choices[call.operation]
         if call.options["provider"] not in providers:
@@ -282,9 +311,25 @@ class ModelDialog(QDialog):
         self.provider.setCurrentText(call.options["provider"])
         self.model = combo([])
         self.model.setEditable(True)
-        self.effort = combo(source_files._OPTIONS["effort"])
+        self.model.setInsertPolicy(Choice.NoInsert)
+        self.model.lineEdit().setPlaceholderText("Choose or type a model")
+        # Typing any part of a name narrows the list, so a long list needs no scrolling.
+        finder = QCompleter(self.model.model(), self.model)
+        finder.setFilterMode(Qt.MatchContains)
+        finder.setCaseSensitivity(Qt.CaseInsensitive)
+        finder.setCompletionMode(QCompleter.PopupCompletion)
+        self.model.setCompleter(finder)
+        # Its list is a window of its own, so it is given the look of the other lists here.
+        finder.popup().setFont(font(13))
+        finder.popup().setStyleSheet(STYLE + "QAbstractItemView { background:#1d2633; color:#eaf1ff; border:1px solid #414f61; }"
+                                     "QAbstractItemView::item { padding:6px 10px; }"
+                                     "QAbstractItemView::item:selected { background:#315052; color:#cbfff0; }")
+        # Each starts with what the code says. update_model then offers what the model supports.
+        self.effort = combo([call.options.get("effort", "low")])
         self.tier = combo(source_files._OPTIONS["tier"])
-        self.thinking = combo(source_files._OPTIONS["thinking"])
+        self.tier.setCurrentText(call.options.get("tier") or "default")
+        self.thinking = combo([])
+        self.thinking.addItem("", call.options.get("thinking"))
         self.fields = dict(provider=self.provider, model=self.model, effort=self.effort,
                            tier=self.tier, thinking=self.thinking)
         for name, field in self.fields.items():
@@ -293,11 +338,11 @@ class ModelDialog(QDialog):
             form.addRow(title, field)
         body.addLayout(form)
         self.form = form
+        self.told = label("", 12, MUTED, wrap=True)
+        body.addWidget(self.told)
         self.provider.currentTextChanged.connect(self.update_provider)
+        self.model.currentTextChanged.connect(self.update_model)
         self.update_provider()
-        for key, value in call.options.items():
-            if key in self.fields and isinstance(value, str):
-                self.fields[key].setCurrentText(value)
         text = ("Changing providers replaces the model settings, including any environment overrides. "
                 "The prompt stays linked." if call.legacy else
                 "Changing a setting replaces its Python expression, including any environment override."
@@ -307,21 +352,81 @@ class ModelDialog(QDialog):
 
     def update_provider(self, *_):
         provider = self.provider.currentText()
-        self.model.clear()
-        scoring = self.call.operation == "score"
-        if scoring:
-            catalog = {"openai": [post.LUNA_DECISIONS.name], "openrouter": [post.JEV.name]}
+        if provider == self.call.options["provider"]:
+            name = self.call.options["model"]
         else:
-            catalog = {"openai": [post.LUNA.name, "gpt-6.1-terra"],
-                       "anthropic": [post.HAIKU.name] if self.call.legacy else [post.HAIKU.name, "claude-haiku-4-5"],
-                       "openrouter": ["openai/gpt-6-luna", "anthropic/claude-haiku-5.5"]}
-        self.model.addItems(catalog.get(provider, []))
-        self.form.setRowVisible(self.tier, not scoring and provider == "openai")
-        self.form.setRowVisible(self.thinking, not scoring and provider == "anthropic")
-        self.form.setRowVisible(self.effort, not scoring and provider != "openrouter")
-        self.tier.setCurrentText("priority" if provider == "openai" else "default")
-        self.effort.setCurrentText("low")
+            preset = PRESETS.get((self.call.operation, provider))
+            name = preset.name if preset else ""
+            if self.call.legacy and provider == "openai":
+                self.tier.setCurrentText("priority")  # What the older cleanup script uses when none is written.
+        self.form.setRowVisible(self.tier, not self.scoring and provider == "openai")
+        if self.scoring:
+            # No provider's list says which models answer Decisions, so none is fetched for them.
+            self.fill(name)
+            self.told.setText("Providers do not list which models score decisions. Any name can be typed.")
+            return
+        self.entries, self.when = self.saved(provider)
+        self.fill(name)
+        # The saved list shows at once. This asks the provider for a fresh one in the background.
+        asking = provider in catalog.NAMES and (self.lister.ask(provider) or provider in self.lister.asking)
+        self.told.setText(describe(provider, len(self.entries), self.when, asking=asking)
+                          if asking or self.entries else "Any name can be typed.")
+
+    def saved(self, provider):
+        entries, when = catalog.saved(provider)
+        if self.call.legacy:  # The older cleanup script takes only these names.
+            entries = [entry for entry in entries if source_files._model_id(provider, entry.id)]
+        return entries, when
+
+    def fill(self, name):
+        """List the provider's models, newest first, and leave `name` in the field."""
+        names = [entry.id for entry in self.entries]
+        provider, own = self.provider.currentText(), self.call.options
+        start = own["model"] if provider == own["provider"] else getattr(PRESETS.get((self.call.operation, provider)), "name", "")
+        if start and start not in names:
+            names.insert(0, start)
+        edit = self.model.lineEdit()
+        position = edit.cursorPosition()
+        self.model.blockSignals(True)
+        self.model.clear()
+        self.model.addItems(names)
+        for index, entry in enumerate(self.entries, len(names) - len(self.entries)):
+            self.model.setItemData(index, entry.name, Qt.ToolTipRole)
+        self.model.setCurrentIndex(self.model.findText(name, Qt.MatchExactly | Qt.MatchCaseSensitive))
+        self.model.setEditText(name)
+        edit.setCursorPosition(min(position, len(name)) if edit.hasFocus() else 0)
+        self.model.blockSignals(False)
+        self.update_model()
+
+    def show_list(self, provider, reason, advice):
+        """A fresh list arrived, or could not. What was typed or chosen stays."""
+        if provider != self.provider.currentText() or self.scoring:
+            return
+        self.entries, self.when = self.saved(provider)
+        self.fill(self.model.currentText())
+        self.told.setText(describe(provider, len(self.entries), self.when, reason=reason, advice=advice))
+
+    def update_model(self, *_):
+        """Offer the effort and thinking that this model supports, or all of them when unknown."""
+        provider = self.provider.currentText()
+        entry = None if self.scoring else catalog.match(self.entries, self.model.currentText().strip())
+        levels, kinds = efforts(entry), thinking(entry)
+        if self.call.legacy:  # The older script always sends both, so both always have a value.
+            levels, kinds = levels or efforts(None), kinds or thinking(None)
+        current = self.effort.currentText()
+        self.effort.clear()
+        self.effort.addItems(levels)
+        self.effort.setCurrentText(current if current in levels else "low")
+        rows = [(kind, kind) for kind in kinds]
+        # Automatic writes nothing, and the model then follows its own default.
+        self.thinking.fill(rows if self.call.legacy else [("Automatic", None), *rows], self.thinking.currentData())
+        self.form.setRowVisible(self.effort, not self.scoring and provider != "openrouter" and bool(levels))
+        self.form.setRowVisible(self.thinking, not self.scoring and provider == "anthropic")
 
     def options(self):
-        return {key: field.currentText().strip() for key, field in self.fields.items()
-                if self.form.isRowVisible(field)}
+        """What the form says. Thinking is None when it is left to the model."""
+        result = {key: field.currentText().strip() for key, field in self.fields.items()
+                  if self.form.isRowVisible(field)}
+        if "thinking" in result:
+            result["thinking"] = self.thinking.currentData()
+        return result
