@@ -38,7 +38,7 @@ class Pipelines(Owner):
         words.setBuddy(self.process)
         self.body.addLayout(line((self.search, 1), words, self.process, gap=10))
         self.picker = Picker("Post-processors")
-        self.picker.setMinimumHeight(128)
+        self.picker.setMinimumHeight(116)
         self.body.addWidget(self.picker, 1)
         self.decision = Decision(self, self.editor, self.explain)
         self.use, self.edit = self.decision.use, self.decision.edit
