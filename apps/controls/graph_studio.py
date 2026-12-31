@@ -718,7 +718,11 @@ class Studio(Actions, Owner):
         self.icon.setVisible(wide >= 520)
         self.use_button.setText(self.use_title())
         self.show_tag()
-        self.remark.setVisible(bool(self.remark.text()) and wide >= (560 if "Luna" in self.remark.text() else 700))
+        # A remark is shown where the whole name is, never in place of its letters.
+        spare = self.name_row.width() - self.heading.sizeHint().width() - 10
+        self.remark.setMaximumWidth(max(90, spare))
+        self.remark.setVisible(bool(self.remark.text()) and spare >= 90
+                               and wide >= (560 if "Luna" in self.remark.text() else 700))
         self.offer.setVisible(bool(self.offer.text()) and wide >= 560)
 
     def live(self, folder):
@@ -771,7 +775,7 @@ class Studio(Actions, Owner):
         self.remark.setText(f"Luna live editing · {live.mode}" if live else
                             "" if d.readonly or whole or not inside else
                             "runs as a script, no graph" if folder else "loose file, not in a folder yet")
-        self.remark.setStyleSheet(f"background:transparent; color:{VIOLET if live else MUTED}")
+        self.remark.paint(VIOLET if live else MUTED)
         self.remark.setToolTip(f"Luna runs before this graph on every dictation. {live.disclosure()}"
                                if live else "")
         back = next((self.docs[p] for p in reversed(self.trail) if p in self.docs), None) if d.readonly else None
