@@ -5,6 +5,9 @@ Any other preset is a folder of executables, run in lexicographic filename order
 unless .chain.json specifies a chain, or a single executable. Each of those stages
 reads text on stdin and writes text to stdout. Hidden and non-executable files are
 not stages.
+
+A post-processor drawn with nodes also holds main.graph.coco, which main.graph.py
+is compiled from, and a hidden file with the places of its boxes.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +22,8 @@ def check_alias(link, target):
 
 
 ENTRY = "main.graph.py"
+DRAWING = "main.graph.coco"
+LAYOUT = ".main.graph.layout.json"
 
 
 def is_graph(path):
@@ -38,6 +43,8 @@ def post_entry(target: Path):
             if any(p != main and not p.name.startswith(".") and executable(p) for p in target.iterdir()):
                 raise ValueError(f"Keep {ENTRY} as the only executable. Wire other functions in the graph.")
             return main
+        if (target / DRAWING).is_file():
+            raise ValueError(f"{DRAWING} was not compiled yet. Open it in Studio and save it.")
     return None
 
 

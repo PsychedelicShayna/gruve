@@ -11,7 +11,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .stages import ENTRY, Luna, check_alias, preset_stages
+from .stages import DRAWING, ENTRY, Luna, check_alias, preset_stages
 from ...core import files
 from ...core.files import executable
 
@@ -45,7 +45,7 @@ class Presets:
         def can_select(name):
             path = self.presets / name
             try:
-                if name == active or not path.is_dir() or chain.has_manifest(path):
+                if name == active or not path.is_dir() or chain.has_manifest(path) or (path / DRAWING).is_file():
                     return True
                 return any(not child.name.startswith('.') and executable(child) for child in path.iterdir())
             except OSError:

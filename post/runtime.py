@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 import inspect
 import os
 from pathlib import Path
+import sys
 from time import monotonic
 
 from .concurrent import deferred_work
@@ -13,14 +14,35 @@ from .diagram import Graph
 from .endpoints import PostError
 from ..shape.filters.stages import ENTRY
 from . import signature
-from .transcript import Carried, NodeError, Transcript, carry, named, own, payload, plain
+from .transcript import Carried, NodeError, Transcript, carry, named, own, payload, plain, shown
 
 
 @dataclass(frozen=True)
 class Outcome:
     values: tuple[Transcript, ...]
-    delivery: str | None
+    pastes: tuple[dict, ...]  # {"text", "method"} in order. An empty method is the one chosen for dictation.
     events: tuple[dict, ...]
+
+    @property
+    def delivery(self) -> str | None:
+        return "\n".join(item["text"] for item in self.pastes) if self.pastes else None
+
+
+def drawn(function):
+    """Whether this was made with the nodes. Only a file that imports them has loaded them."""
+    build = sys.modules.get("gruve.nodes.build")
+    return build is not None and isinstance(function, build.Flow)
+
+
+def brief(value):
+    """A shown value for the editor, with long text and long lists cut."""
+    if isinstance(value, str):
+        return value if len(value) <= 4000 else value[:4000] + "…"
+    if isinstance(value, dict):
+        return {key: brief(item) for key, item in list(value.items())[:50]}
+    if isinstance(value, list):
+        return [brief(item) for item in value[:50]] + ["…"] * (len(value) > 50)
+    return value
 
 
 def inside(root: Path, file: Path) -> Path:
@@ -60,11 +82,14 @@ class Runtime:
         if path not in self.modules:
             namespace = {"__file__": str(path), "__name__": "gruve_post_processor"}
             source = self.drafts[path] if path in self.drafts else path.read_bytes()
+            if (b"gruve.nodes" if isinstance(source, bytes) else "gruve.nodes") in source:
+                from ..nodes import mine
+                mine.use(self.root.parent / "nodes")  # Before the file imports one of them.
             exec(compile(source, str(path), "exec", dont_inherit=True), namespace)
             function = namespace.get("process")
             if not callable(function):
                 raise NodeError(f"{path.name} needs a function: def process(said: Transcript) -> Transcript:")
-            if not isinstance(function, Graph) and (problem := getattr(self.signature(path), "problem", "")):
+            if not isinstance(function, Graph) and not drawn(function) and (problem := getattr(self.signature(path), "problem", "")):
                 raise NodeError(f"{path.name}: {problem}")
             self.modules[path] = function
         return self.modules[path]
@@ -109,6 +134,8 @@ class Runtime:
         if path in stack or len(stack) >= 32:
             raise ValueError(f"Recursive post-processor at {path.name}.")
         function = self.load(path)
+        if drawn(function):
+            raise NodeError(f"{path.parent.name} was made with the new nodes. An earlier graph cannot call it.")
         if isinstance(function, Graph):
             if path.name != ENTRY:
                 raise ValueError(f"{path.name} is a graph. A node can call another graph only as its folder’s {ENTRY}.")
@@ -169,12 +196,35 @@ class Runtime:
                 release(outcome)
         return outcome
 
+    async def _draw(self, flow, path, value: Transcript) -> Outcome:
+        """Run a graph made with the nodes. Its pastes count only when the whole graph has finished."""
+        from ..nodes import run as engine
+
+        def observe(event):
+            if "value" in event:
+                event = {**event, "value": brief(shown(event["value"]))}
+            if self.observe:
+                self.observe(event)
+            if self.trace:
+                self.events.append(event)
+
+        # A trial of a graph that was never saved has no folder. The worker then starts in an empty one.
+        folder = path.parent if path.parent.is_dir() else Path.cwd()
+        host = engine.Host(folder=folder, observe=observe if self.trace or self.observe else None)
+        engine.host.set(host)
+        first = next((item.name for item in flow.graph.params if not item.setting), None)
+        made = await engine.start(flow, {first: value.text} if first else {})
+        values = tuple(replace(carry(item), origin=name) for name, item in made.items() if item is not None)
+        return Outcome(values, tuple(dict(text=item.text, method=item.method) for item in host.pastes), tuple(self.events))
+
     async def _evaluate(self, entry, value: Transcript) -> Outcome:
         if isinstance(entry, Graph):
             result = await self._flow(entry, value, "", (entry.path,))
         else:
             path = self.address(Path(entry))
             function = self.load(path)
+            if drawn(function):
+                return await self._draw(function, path, value)
             if isinstance(function, Graph):
                 result = await self._flow(function, value, "", (path,))
             else:
@@ -185,7 +235,8 @@ class Runtime:
                 for item in result:
                     self.event(label, "value", item)
                 self.event(label, "done")
-        return Outcome(result, self.delivery, tuple(self.events))
+        pastes = () if self.delivery is None else (dict(text=self.delivery, method=""),)
+        return Outcome(result, pastes, tuple(self.events))
 
     def check_types(self, box, boxes, declared):
         """Compare what each wire sends with what the node at its end takes. Nothing has run yet."""

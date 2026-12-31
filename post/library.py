@@ -169,7 +169,8 @@ def publish(home, folder, entry, contents, *, originals=None, live=None):
         stage = temp / "files"
         stage.mkdir(mode=0o700)
         for path, text in contents.items():
-            checked(root, path, exists=False)
+            # The layout of a drawn graph is hidden. Every other file has a visible name.
+            checked(root, path.with_name(ENTRY) if path == folder / stages.LAYOUT else path, exists=False)
             target = stage / path.relative_to(folder)
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             raw = _stage(stack, target, text, 0o700 if path == entry else 0o600)
@@ -221,7 +222,7 @@ def trash(home, entry, move_to_trash):
         if source_files.identity(path.lstat()) != entry.stamp:
             raise ValueError("This file changed. Refresh Files and try again.")
         if entry.folder:
-            if any(path.iterdir()):
+            if any(item.name != stages.LAYOUT for item in path.iterdir()):
                 raise ValueError("Only empty folders can go to Trash. Move their contents first.")
         else:
             identity(path)
@@ -285,6 +286,8 @@ def move_many(home, changes):
             if any(old.is_relative_to(p) or p.is_relative_to(old) for p in moves):
                 raise ValueError("Select the folder alone to move everything in it.")
             folder = old.is_dir()
+            if old.name in (ENTRY, stages.DRAWING) and (old.parent / stages.DRAWING).is_file():
+                raise ValueError(f"{ENTRY} and {stages.DRAWING} belong together. Move their folder instead.")
             if not folder:
                 identity(old)
                 if is_graph(old) != is_graph(new):
