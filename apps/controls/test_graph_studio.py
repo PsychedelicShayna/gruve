@@ -172,6 +172,36 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.home.preset(), p.doc.name)
         self.assertEqual(self.home.resolve().step_info[0]["kind"], "graph")
 
+    def test_selection_never_moves_nodes_or_changes_zoom(self):
+        p = self.page
+        p.visit(studio.make_processor(self.home, "Journal"))
+        p.layout_mode("graph")
+        self.settle()
+        v = p.canvas
+        v.scene().clearSelection()
+        self.settle()
+        before = v.positions()
+        for scale in (1, .77, .64):
+            v.zoom(scale)
+            self.settle()
+            view = v.viewportTransform()
+            for name, block in v.blocks.items():
+                point = v.mapFromScene(block.mapToScene(QPointF(67, 39)))
+                for button in (Qt.LeftButton, Qt.RightButton):
+                    QTest.mousePress(v.viewport(), button, pos=point)
+                    self.settle()
+                    QTest.mouseMove(v.viewport(), point + QPoint(1, 1))
+                    QTest.mouseRelease(v.viewport(), button, pos=point + QPoint(1, 1))
+                    self.settle()
+                    self.assertEqual(before, v.positions(), name)
+                    self.assertEqual(view, v.viewportTransform(), name)
+                    self.assertFalse(p.layout_path(p.doc).exists())
+        v.fit()
+        self.settle()
+        self.assertGreater(v.transform().m11(), view.m11())
+        for block in v.blocks.values():
+            self.assertTrue(v.viewport().rect().contains(v.mapFromScene(block.sceneBoundingRect()).boundingRect()))
+
     def test_mouse_move_and_wire_round_trip(self):
         p = self.copy()
         v = p.canvas

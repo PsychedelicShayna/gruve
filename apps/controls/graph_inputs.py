@@ -47,6 +47,9 @@ class Inputs(QFrame):
         self.more = Button("•••", self.menu, name="Node and wire actions")
         for widget in (self.open, self.port, self.order, self.out, self.cut, self.more):
             row.addWidget(widget)
+        # Swapping the selection must never resize the canvas under the pointer.
+        self.ensurePolished()
+        self.setMinimumHeight(14 + max(w.sizeHint().height() for w in (self.rule, self.more, self.title)))
         self.key = self.diagram = None
 
     def select(self, diagram, key, readonly):

@@ -6,8 +6,8 @@ from math import floor
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QPointF, QRectF, Signal, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
-from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen, QTransform
+from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
 from .theme import GOLD, INK, MINT, MUTED, SKY, font, pen
 
@@ -88,7 +88,7 @@ class Block(QGraphicsItem):
         self.box, self.view = box, view
         self.shade = color(box)
         self.height = max(H, 24 + 16 * len(box.wires))
-        self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemSendsGeometryChanges)
+        self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemSendsGeometryChanges)
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.OpenHandCursor)
         self.setZValue(2)
@@ -234,13 +234,14 @@ class Canvas(QGraphicsView):
         self.setStyleSheet(f"background:{SURFACE};border:1px solid #303e51;border-radius:10px")
         self.setRenderHint(QPainter.Antialiasing)
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.diagram = None
         self.blocks, self.receipts, self.paths = {}, {}, []
         self.links = defaultdict(list)
-        self.snap = self.lead = self.pan = None
+        self.snap = self.lead = self.pan = self.drag = None
+        self.auto_fit = True
         self.moving = self.loading = False
         self.scene().selectionChanged.connect(self.selection)
 
@@ -273,7 +274,9 @@ class Canvas(QGraphicsView):
 
     def show_diagram(self, diagram, positions=None, focus=None, *, fit=True):
         self.loading = True
-        self.lead = self.snap = self.pan = None
+        self.lead = self.snap = self.pan = self.drag = None
+        self.moving = False
+        self.viewport().unsetCursor()
         self.links.clear()
         self.paths.clear()
         self.blocks.clear()
@@ -304,7 +307,9 @@ class Canvas(QGraphicsView):
                     break
         self.selection()
         if fit:
-            QTimer.singleShot(0, self, self.fit)
+            self.auto_fit = True
+            self.fit()
+            QTimer.singleShot(0, self, self.fit_if_needed)
 
     def positions(self):
         return {key: (round(block.x()), round(block.y())) for key, block in self.blocks.items()}
@@ -324,22 +329,27 @@ class Canvas(QGraphicsView):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        # Selecting a different node can resize the inspector without a splitter drag.
-        self.fit()
+        self.fit_if_needed()
+
+    def fit_if_needed(self):
+        if self.auto_fit and not (self.drag or self.lead or self.pan is not None):
+            self.fit()
 
     def fit(self):
+        self.auto_fit = True
         if not self.blocks or self.viewport().width() < 40:
             return
         bounds = self.scene().itemsBoundingRect().adjusted(-18,-8,18,8)
-        scaling = min(1.15, max(.24, min(self.viewport().width()/bounds.width(),
-                                         self.viewport().height()/bounds.height())))
-        self.resetTransform()
-        self.scale(scaling, scaling)
+        scaling = min(1.15, self.viewport().width()/bounds.width(), self.viewport().height()/bounds.height())
+        self.setTransform(QTransform.fromScale(scaling, scaling))
         self.centerOn(bounds.center())
 
     def zoom(self, factor):
-        if .24 <= self.transform().m11() * factor <= 2.5:
+        if (factor > 1 or self.transform().m11() * factor >= .1) and self.transform().m11() * factor <= 2.5:
+            self.auto_fit = False
+            self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
             self.scale(factor, factor)
+            self.setTransformationAnchor(QGraphicsView.AnchorViewCenter)
 
     def wheelEvent(self, event):
         self.zoom(1.12 if event.angleDelta().y() > 0 else 1/1.12)
@@ -399,6 +409,7 @@ class Canvas(QGraphicsView):
         return None
 
     def mousePressEvent(self, event):
+        self.drag = None
         pos = event.position().toPoint()
         item = self.itemAt(pos)
         point = self.mapToScene(pos)
@@ -409,6 +420,18 @@ class Canvas(QGraphicsView):
                 self.lead = (item, ghost)
                 self.viewport().setCursor(Qt.CrossCursor)
                 return
+        if event.button() == Qt.LeftButton and isinstance(item, Block):
+            # Qt can send mouse moves during selection/relayout. Gate movement
+            # on a real pointer drag, measured in screen pixels at every zoom.
+            self.drag = item, event.globalPosition(), item.pos(), self.transform().m11()
+            self.moving = False
+            if item.isSelected():
+                self.selection()
+            else:
+                self.scene().clearSelection()
+                item.setSelected(True)
+            event.accept()
+            return
         if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and item is None):
             self.scene().clearSelection()
             self.pan = pos
@@ -420,6 +443,10 @@ class Canvas(QGraphicsView):
 
     def mouseMoveEvent(self, event):
         pos = event.position().toPoint()
+        if self.drag:
+            if event.buttons() & Qt.LeftButton:
+                self.drag_to(event.globalPosition())
+            return
         if self.lead:
             item, ghost = self.lead
             point = self.mapToScene(pos)
@@ -432,12 +459,32 @@ class Canvas(QGraphicsView):
             return
         if self.pan is not None:
             delta, self.pan = pos-self.pan, pos
+            if not delta.isNull():
+                self.auto_fit = False
             for bar, step in ((self.horizontalScrollBar(), delta.x()), (self.verticalScrollBar(), delta.y())):
                 bar.setValue(bar.value()-step)
             return
         super().mouseMoveEvent(event)
 
+    def drag_to(self, point):
+        block, start, origin, scale = self.drag
+        delta = point - start
+        if not self.moving and delta.manhattanLength() < QApplication.startDragDistance():
+            return
+        self.auto_fit = False
+        self.viewport().setCursor(Qt.ClosedHandCursor)
+        block.setPos(origin + delta / scale)
+
     def mouseReleaseEvent(self, event):
+        if self.drag and event.button() == Qt.LeftButton:
+            self.drag_to(event.globalPosition())
+            block, _, origin, _ = self.drag
+            self.drag = None
+            self.viewport().unsetCursor()
+            if self.moving and block.pos() != origin:
+                self.layout_changed.emit()
+            self.moving = False
+            return
         if self.lead:
             block, ghost = self.lead
             target = self.target(self.mapToScene(event.position().toPoint()))
@@ -454,9 +501,6 @@ class Canvas(QGraphicsView):
             self.viewport().unsetCursor()
             return
         super().mouseReleaseEvent(event)
-        if self.moving:
-            self.moving = False
-            self.layout_changed.emit()
 
     def mouseDoubleClickEvent(self, event):
         item = self.itemAt(event.position().toPoint())
