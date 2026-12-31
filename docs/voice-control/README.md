@@ -28,42 +28,119 @@ A tool call runs `gruve control` with one JSON object on standard input. That re
 
 ## Installing
 
-Do this while nothing records and no call is open. The Python code and `gruve-converse` belong together. With only one of them updated, the new tools report errors.
+The Python code and `gruve-converse` belong together. With only one of them updated, the new tools report errors. This revision also changes how graphs are stored: a graph is a folder with `main.graph.py`. **An existing library has to be converted while the recorder is stopped, before the new recorder starts.** The new code does not run the old files as graphs, and the old code does not understand the new ones.
 
-1. **Merge the folder format and the authoring backend first.** `draft` needs the `post/author.py` with `collect(root, targets, opened)`. Before that merge every draft fails without writing anything.
+Do this while nothing records and no call is open. Run the blocks in one `bash` shell at the top of the checkout, because later blocks use the variables of earlier ones. Steps 1 to 4 stop nothing and leave the running release alone.
+
+1. **Test the revision.** `service/test_authoring.py` must pass without skipped tests. It runs the path of a voice draft through the real authoring backend with a made-up model reply.
 
    ```sh
-   cd <the merged checkout>
-   python core/python/run_tests.py post shape service apps/controls
+   python core/python/run_tests.py post shape service apps/controls core hear
    ```
 
-   `service/test_authoring.py` must no longer report skipped tests. They run the whole path through the real backend with a made-up model reply.
-2. **Build the voice service** from the same revision. An older build does not have the tools, because they are compiled in.
+   Do not install while `apps/controls/test_graph_studio.py` fails. Studio's graph pages then still expect the old file names and cannot be used with a converted library.
+
+2. **Build the voice service and its panel** from the same revision. An older build does not have the tools, because they are compiled in. Cargo downloads crates that are not in `~/.cargo` yet, `reqwest` among them.
 
    ```sh
    systemd-run --user --scope -p CPUQuota=400% nice cargo build --release --locked --manifest-path service/converse/Cargo.toml
+   systemd-run --user --scope -p CPUQuota=400% nice cargo build --release --locked --manifest-path apps/overlay/Cargo.toml
    ```
 
-   The program is then in `service/converse/target/release/`. An older `target/release/gruve-converse` at the top of the checkout lacks some of these tools. Cargo downloads crates that are not in `~/.cargo` yet, `reqwest` among them.
+   The programs are then in `service/converse/target/release/` and `apps/overlay/target/release/`. An older `target/release/gruve-converse` at the top of the checkout lacks some of these tools.
 
-3. **Install the Python code** as a new release under `~/.local/lib/gruve/`, in the way the present one was made, and point `current` at it. Keep the present release for undoing. `~/.local/bin/gruve` follows `current`, so `gruve control` is new from the next call. The recorder keeps its old code until it restarts: `systemctl --user restart gruve.service`.
-4. **Convert the library** if that has not been done. Look at the plan first.
+3. **Prepare the Python release** beside the present one. It takes the compiled programs and the two desktop files that are not in the repository from the present release.
 
    ```sh
-   gruve migrate-graphs
+   umask 077
+   LIB=~/.local/lib/gruve
+   OLD=$(readlink -f "$LIB/current")
+   NEW=$LIB/$(git rev-parse --short=12 HEAD)-voice/payload
+   mkdir -p "$NEW"
+   git archive HEAD | tar -x -C "$NEW"
+   (cd "$OLD" && tar -c apps/hub.py apps/number_one.py apps/overlay/target/release/gruve-overlay bin/gruve-* \
+       deliver/desk/target/release/gruve-paste hear/segments/target/release/gruve-segments service/bin/bnuuy-stt) | tar -x -C "$NEW"
+   git rev-parse HEAD > "$NEW/../version"
+   (cd "$NEW" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$NEW/../checksums"
+   ```
+
+4. **Look at the conversion.** This only reads. Resolve every line that says “cannot convert” first, because one of them blocks the whole conversion.
+
+   ```sh
+   "$NEW/service/bin/gruve" migrate-graphs
+   ```
+
+5. **End the voice operator** on the Number One page of the menu.
+6. **Stop the recorder, keep a copy, switch and convert.** The first line waits for unfinished recordings. The last line of the output should be “Converted.” or “Every post-processor is already a folder.”
+
+   ```sh
+   systemctl --user stop gruve.service
+   BACKUP=~/.local/state/gruve/before-graph-folders
+   mkdir "$BACKUP"
+   for name in presets active-preset .last-pipeline .luna-choice; do
+       if [ -e ~/.config/gruve/$name ] || [ -L ~/.config/gruve/$name ]; then cp -a ~/.config/gruve/$name "$BACKUP/"; fi
+   done
+   if [ -d ~/.local/state/gruve/dictation/studio-layouts ]; then cp -a ~/.local/state/gruve/dictation/studio-layouts "$BACKUP/"; fi
+   cp -a "$LIB/current" "$BACKUP/release"
+   ln -s "$NEW" "$LIB/.next" && mv -T "$LIB/.next" "$LIB/current"
    gruve migrate-graphs --apply
    ```
 
-5. **Install the voice service.** Put the new `gruve-converse` in an empty folder with `gruve-listen` and `gruve-overlay` from `~/.local/lib/number-one-codex/current/`, or newer builds of those two. This starts and stops nothing.
+   If the conversion is refused, nothing in the library has changed. Do not start the new recorder. Undo as described below.
+
+7. **Start the recorder** and see what is selected.
 
    ```sh
-   service/converse/tools/install-trial /path/to/that/folder
+   systemctl --user start gruve.service
+   gruve status
+   gruve preset
    ```
 
-6. **Update Epsilon's own prompt.** `~/.config/gruve/converse/codex/live-backend.md` replaces the built-in `service/converse/live-backend.md`. The tools work without this step. Compare the two and copy over the `gruve` and `gruve_profile` lines and the section “Silencing the frontend”.
-7. **Restart the voice operator** from the Number One page of the menu: end it, then start it. Close and reopen a menu window that was open before.
+   A selected graph that was a loose file with Luna live editing has to be approved for Luna again. Select it once more in the menu. Close and reopen a menu window that was open before.
 
-To undo, point both `current` links back to the earlier releases and restart the same two services. A converted library needs the newer Python code.
+8. **Install the voice service.** This starts and stops nothing.
+
+   ```sh
+   VOICE=~/.local/lib/number-one-codex
+   cp -a "$VOICE/current" "$BACKUP/voice"
+   PROGRAMS=$(mktemp -d)
+   cp service/converse/target/release/gruve-converse apps/overlay/target/release/gruve-overlay "$VOICE/current/gruve-listen" "$PROGRAMS/"
+   service/converse/tools/install-trial "$PROGRAMS"
+   ```
+
+9. **Update Epsilon's own prompt.** `~/.config/gruve/converse/codex/live-backend.md` replaces the built-in `service/converse/live-backend.md`. The tools work without this step. Keep a copy with `cp -a ~/.config/gruve/converse/codex/live-backend.md "$BACKUP/"`. Then compare the two files and copy over the `gruve` and `gruve_profile` lines and the section “Silencing the frontend”.
+10. **Start the voice operator** on the Number One page of the menu.
+
+### Undo the Python side
+
+The earlier release cannot use a converted library, so the copy goes back with it. Everything that was changed after the conversion stays in `presets-converted`.
+
+```sh
+LIB=~/.local/lib/gruve
+BACKUP=~/.local/state/gruve/before-graph-folders
+systemctl --user stop gruve.service
+cp -a "$BACKUP/release" "$LIB/.next" && mv -T "$LIB/.next" "$LIB/current"
+mv -T ~/.config/gruve/presets "$BACKUP/presets-converted"
+rm -f ~/.config/gruve/active-preset
+for name in presets active-preset .last-pipeline .luna-choice; do
+    if [ -e "$BACKUP/$name" ] || [ -L "$BACKUP/$name" ]; then cp -a "$BACKUP/$name" ~/.config/gruve/; fi
+done
+if [ -d "$BACKUP/studio-layouts" ]; then cp -a "$BACKUP/studio-layouts" ~/.local/state/gruve/dictation/; fi
+systemctl --user start gruve.service
+```
+
+If Luna was on, select the post-processor again to approve it. Undo the voice side too, or its new tools report errors. Rename the backup folder before another attempt.
+
+### Undo the voice side
+
+End the voice operator in the menu, then put the earlier build back and start it again.
+
+```sh
+VOICE=~/.local/lib/number-one-codex
+BACKUP=~/.local/state/gruve/before-graph-folders
+cp -a "$BACKUP/voice" "$VOICE/.next" && mv -T "$VOICE/.next" "$VOICE/current"
+if [ -f "$BACKUP/live-backend.md" ]; then cp -a "$BACKUP/live-backend.md" ~/.config/gruve/converse/codex/; fi
+```
 
 ### Check it without speaking
 
