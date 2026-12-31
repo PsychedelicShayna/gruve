@@ -800,7 +800,7 @@ class VisualEditor(QWidget):
         fresh = store.catalogue()
         for level in {id(v): v for v in (*self.levels, *self.kept.values())}.values():
             old = level.doc.specs
-            gone = {box.type for box in level.doc.graph.boxes if box.type not in fresh and box.type in old}
+            gone = {kind for kind in level.doc.graph.kinds(old) if kind not in fresh and kind in old}
             lost = {kind: replace(old[kind], flow=None, lost=old[kind].lost or f"There is no node named {kind} any more.") for kind in gone}
             level.doc.graph = level.doc.graph.follow(old, fresh | lost)
             level.doc.specs = fresh | lost
@@ -1044,7 +1044,7 @@ class VisualEditor(QWidget):
         self.say(f"{spec.title} is in the Trash.")
 
     def graph_kinds(self):
-        return {node.type for level in self.levels for node in level.doc.graph.boxes}
+        return {kind for level in self.levels for kind in level.doc.graph.kinds(level.doc.specs)}
 
     def unwire(self, name):
         graph = self.graph

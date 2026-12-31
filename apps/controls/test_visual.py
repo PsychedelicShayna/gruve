@@ -18,6 +18,7 @@ from ...nodes import Effort, Method, compiler, mine, presets, store
 from ...nodes.graph import BACK, INTO, Link, Result
 from ...nodes.spec import NodeProblem
 from . import graph_menus
+from .theme import Elided
 from .visual_editor import VisualEditor
 
 TURNS = "list[dict[str, str]]"
@@ -224,6 +225,38 @@ class Window(unittest.TestCase):
         self.assertEqual(e.graph.names[middle].type, "strip")
         self.assertGreater(e.doc.places[middle][0], e.doc.places[INTO][0])
         self.assertGreater(e.doc.places[said][0], e.doc.places[middle][0])
+
+    def test_a_node_is_chosen_as_a_property_of_another(self):
+        e = self.editor
+        each = self.add("for_each", 300, 0)
+        self.assertEqual(e.typing.problems[each, "node"], "Choose which node to run.")
+        choice = e.properties.fields["node"]
+        self.assertGreater(choice.findText("strip"), -1)
+        self.assertEqual(choice.findText("fastest"), -1)  # It needs its inputs while they arrive.
+        choice.setCurrentIndex(choice.findText("length"))
+        self.settle()
+        self.assertEqual(e.graph.names[each].values, {"node": "length", "type": "list[int]"})
+        self.assertNotIn((each, "node"), e.typing.problems)
+        self.assertEqual(e.typing.carries[Link(each, "items")], "list[int]")
+        choice.setCurrentIndex(choice.findText("filter_items"))  # It has two outputs, and both are lists.
+        self.assertEqual(e.graph.names[each].values["type"], "list[dict[str, list[Any]]]")
+        e.step_back()
+        self.assertEqual(e.graph.names[each].values.get("node", ""), "")
+
+    def test_no_letter_is_lost_while_a_field_changes_what_is_wrong(self):
+        e = self.editor
+        each = self.add("for_each", 300, 0)
+        for key, said in (("node", "length"), ("type", "list[dict[str, int]]")):
+            field = e.properties.fields[key]
+            field.lineEdit().setFocus()
+            field.lineEdit().selectAll()
+            for letter in said:
+                QTest.keyClicks(field.lineEdit(), letter)
+                self.assertIs(e.properties.fields[key], field, "The sidebar was built again under the hand.")
+            self.assertEqual(e.graph.names[each].values[key], said)
+        shown = [w.full for w in e.properties.findChildren(Elided) if w.isVisible()]
+        self.assertIn("list[dict[str, int]]", shown)
+        self.assertNotIn((each, "node"), e.typing.problems)
 
     @COCONUT
     def test_a_node_of_your_own_goes_inside_another_and_that_one_inside_a_third(self):
