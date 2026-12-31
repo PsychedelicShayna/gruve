@@ -2,25 +2,27 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QGridLayout, QWidget
 
+from ...post import catalog
+from ...shape.filters import source_files
+from .model_list import Lister, describe, efforts, thinking
 from .script_files import SERVICES
 from .theme import Button, Choice, GOLD, MUTED, box, caption, label, line, note
 
-# Suggestions only. Any other name can be typed, and only a real test shows whether a key may use it.
-MODELS = {
-    'openai': ('gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.3-astra'),
-    'anthropic': ('claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2'),
-}
-EFFORTS = {
-    'openai': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
-    'anthropic': ('low', 'medium', 'high', 'xhigh', 'max'),
-}
 NAMES = {'xhigh': 'Extra high', 'max': 'Maximum', 'disabled': 'Off', 'none': 'None'}
 TIERS = ('priority', 'default', 'flex', 'auto', 'scale')
-THINKING = ('disabled', 'adaptive')
 
 
 def name_value(value):
     return NAMES.get(value, value.capitalize())
+
+
+class Names(Choice):
+    """The model field. It says when its list is opened."""
+    opened = Signal()
+
+    def showPopup(self):
+        self.opened.emit()
+        super().showPopup()
 
 
 class ModelForm(QWidget):
@@ -30,9 +32,13 @@ class ModelForm(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.details = {}
+        self.details, self.entries = {}, []
+        # Showing a script reads the saved list only. Opening the model list asks the provider for a fresh one.
+        self.lister = Lister(self)
+        self.lister.listed.connect(self.show_list)
         self.service = label('', 15, weight=500)
-        self.model, self.effort, self.speed = Choice('Model'), Choice('Effort'), Choice('Speed')
+        self.model, self.effort, self.speed = Names('Model'), Choice('Effort'), Choice('Speed')
+        self.model.opened.connect(lambda: self.details and self.lister.ask(self.details['provider']))
         self.model.setEditable(True)
         self.model.setInsertPolicy(Choice.NoInsert)
         self.speed_name = caption('Speed')
@@ -78,21 +84,46 @@ class ModelForm(QWidget):
         """Fill in what the script says. `details` is that of source_files.model_info."""
         self.details, provider = details, details['provider']
         self.service.setText(SERVICES[provider])
-        self.model.blockSignals(True)
-        self.model.clear()
-        self.model.addItems(list(dict.fromkeys((details['model'], *MODELS[provider]))))
-        self.model.setCurrentIndex(0)
-        self.model.blockSignals(False)
-        self.effort.fill([(name_value(value), value) for value in EFFORTS[provider]], details['effort'])
-        key = self.speed_key
-        self.speed_name.setText('SPEED' if key == 'tier' else 'THINKING')
-        self.speed.setAccessibleName('Speed' if key == 'tier' else 'Thinking')
-        self.speed.fill([(name_value(value), value) for value in (TIERS if key == 'tier' else THINKING)], details[key])
+        self.list_models(details['model'])
         variables = sorted(details.get('overrides', {}).values())
         self.tell(f'{" and ".join(variables)} can still change this. A choice here ends that.' if variables else
                   f'Uses your {SERVICES[provider]} key each time it runs.')
         self.prompt.setText(f'Edit {prompt}' if prompt else 'Edit the prompt')
         self.prompt.setVisible(bool(prompt))
+
+    def list_models(self, text):
+        """Offer the provider's saved list and what this script's model supports. Keep `text` in the field."""
+        details, provider = self.details, self.details['provider']
+        # The older cleanup script takes only names of this form.
+        self.entries = [entry for entry in catalog.models(provider) if source_files._model_id(provider, entry.id)]
+        self.model.blockSignals(True)
+        self.model.clear()
+        self.model.addItems(list(dict.fromkeys((details['model'], *(entry.id for entry in self.entries)))))
+        self.model.setCurrentIndex(self.model.findText(text, Qt.MatchExactly | Qt.MatchCaseSensitive))
+        self.model.setEditText(text)
+        self.model.blockSignals(False)
+        entry = catalog.match(self.entries, details['model'])
+        key = self.speed_key
+        # What the script says is always shown, also when the model does not support it.
+        levels = list(dict.fromkeys((*(efforts(entry) or efforts(None)), details['effort'])))
+        speeds = TIERS if key == 'tier' else list(dict.fromkeys((*(thinking(entry) or thinking(None)), details[key])))
+        self.effort.fill([(name_value(value), value) for value in levels], details['effort'])
+        self.speed_name.setText('SPEED' if key == 'tier' else 'THINKING')
+        self.speed.setAccessibleName('Speed' if key == 'tier' else 'Thinking')
+        self.speed.fill([(name_value(value), value) for value in speeds], details[key])
+
+    def show_list(self, provider, reason, advice):
+        """A fresh list arrived, or could not. A name being typed stays."""
+        if provider != self.details.get('provider'):
+            return
+        opened = self.model.view().isVisible()
+        if opened:
+            self.model.hidePopup()
+        self.list_models(self.model.currentText())
+        if opened:
+            Choice.showPopup(self.model)
+        if reason and not self.entries:
+            self.tell(describe(provider, 0, reason=reason, advice=advice))
 
     def tell(self, text, *, problem=False):
         self.told.setText(text)
