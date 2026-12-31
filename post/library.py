@@ -9,7 +9,7 @@ import stat
 import tempfile
 
 from ..core import files
-from ..shape.filters import chain, library, source_files
+from ..shape.filters import chain, library, source_files, stages
 from .files import checked, identity, references, validate_edits
 
 
@@ -125,8 +125,16 @@ def save_many(home, changes, *, entry=None):
             raise
 
 
-def publish(home, folder, entry, contents, *, originals=None):
-    """Publish one new folder in a single rename, or leave no part of it visible."""
+def live_editing(path):
+    """The Luna step saved in front of a graph, for a copy of it."""
+    return chain.luna_step(chain._read(path)) if chain.has_manifest(path) else None
+
+
+def publish(home, folder, entry, contents, *, originals=None, live=None):
+    """Publish one new folder in a single rename, or leave no part of it visible.
+
+    `live` is a Luna step to run before the new graph.
+    """
     root = home.presets
     with chain.lock(home, timeout=.5), ExitStack() as stack:
         folder = destination(root, folder.parent, folder.name)
@@ -141,11 +149,19 @@ def publish(home, folder, entry, contents, *, originals=None):
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             raw = _stage(stack, target, text, 0o700 if path == entry else 0o600)
             library.rename(raw, target)
+        if live:
+            chain.write(chain.manifest(stage), stage, [live, {"type": "file", "name": entry.name}])
         validate_edits(root, entry, contents)
         for file, expected in (originals or {}).items():
             if identity(file) != expected:
                 raise ValueError(f"{file.name} changed while copying. Reload it first.")
         library.rename(stage, folder)
+
+
+def _keep_graph(path):
+    """Live editing belongs to the folder. Without its graph the folder would not run."""
+    if chain.has_manifest(path.parent) and stages.post_entry(path.parent) == path:
+        raise ValueError("Turn live editing off before removing the graph from this folder.")
 
 
 def translated(path, moves):
@@ -189,7 +205,10 @@ def trash(home, entry, move_to_trash):
             raise ValueError("Select a different post-processor before removing this file.")
         if path.parent == root:
             chain.check_unreferenced(home, path.name)
-        if chain.has_manifest(path) or (path.parent != root and chain.has_manifest(path.parent)):
+        if path.parent != root:
+            _keep_graph(path)
+        if chain.has_manifest(path) or (path.parent != root and chain.has_manifest(path.parent)
+                                        and not stages.post_entry(path.parent)):
             raise ValueError("This item is part of a step list. Remove it from the list first.")
         if links := uses(root, path):
             raise ValueError(f"{links[0].relative_to(root)} uses this file. Remove that link first.")
@@ -247,6 +266,8 @@ def move_many(home, changes):
                     raise ValueError("Keep the original file extension.")
             if old.parent == root:
                 chain.check_unreferenced(home, old.name)
+            elif not folder:
+                _keep_graph(old)
             if chain.has_manifest(old) and (not folder or new.parent != root):
                 raise ValueError("This entry uses a step list. Keep the original in place and use a graph copy.")
             if not folder and old.stat().st_mode & 0o111 and not old.name.endswith(".post.py"):
@@ -289,10 +310,8 @@ def move_many(home, changes):
                 moved.append((new, old))
             for parent in {p.parent for p in (*moves.keys(), *moves.values()) if p.parent != root}:
                 if (parent / "main.post.py").is_file():
-                    from ..shape.filters.stages import post_entry
-                    post_entry(parent)
-                    if chain.has_manifest(parent):
-                        raise ValueError("Keep main.post.py separate from an older step list.")
+                    # Only live editing may stand before a graph. An older step list may not.
+                    chain.before_graph(parent, stages.post_entry(parent))
             if selected != active:
                 files.point(home.active_preset, selected)
         except BaseException:

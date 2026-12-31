@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 
-from ..shape.filters import source_files, stages
+from ..shape.filters import chain, source_files, stages
 from . import library, syntax
 from .diagram import Diagram, Wire
 from .files import checked, identity, references, source_bundle
@@ -171,9 +171,6 @@ def direct_file(root, name):
     """An older selection can name a directory. Never give that directory a fictitious source."""
     file = checked(root, root / name)
     if entry := stages.post_entry(file):
-        from ..shape.filters import chain
-        if chain.has_manifest(file):
-            raise ValueError("A Python post-processor cannot also have a step manifest.")
         return checked(root, entry)
     steps = stages.preset_stages(file)
     if len(steps) != 1 or not isinstance(steps[0], Path):
@@ -338,6 +335,10 @@ def duplicate_processor(home, owner, name):
     group = project_folder(root, root, name)
     entry = group / "main.post.py"
     sources, stamps = source_bundle(root, old)
+    live = library.live_editing(root / owner)
+    if live:
+        manifest = chain.manifest(root / owner)
+        stamps = {**stamps, manifest: identity(manifest)}
     targets = {}
     for path in sources:
         if path == old and old.name.endswith(".post.py"):
@@ -366,7 +367,7 @@ def duplicate_processor(home, owner, name):
         base = syntax.read(initial())
         diagram, _ = insert(base.diagram, targets[old].name, "said")
         copies[entry] = base.write(diagram)
-    library.publish(home, group, entry, copies, originals=stamps)
+    library.publish(home, group, entry, copies, originals=stamps, live=live)
     return group.name
 
 

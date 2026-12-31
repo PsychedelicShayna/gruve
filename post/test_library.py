@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from ..service.pipeline import Home, stage_identity
-from ..shape.filters import chain, library
-from . import syntax, worker
+from ..shape.filters import chain, library, stages
+from . import studio, syntax, worker
 from .files import identity, program
 from .library import entries, mkdir, move, save, trash, uses
 
@@ -84,6 +84,37 @@ class Files(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(worker.output(await worker.execute(program(self.root, self.graph), "three")),
                          "✔ word three")
         self.assertEqual(self.change(self.graph, self.root/"new.post.py"), 0)
+
+    def test_live_editing_stays_with_the_folder_of_its_graph(self):
+        studio.make_processor(self.home, "Journal")
+        folder = self.root/"Journal"
+        entry = stages.post_entry(folder)
+        step = dict(type="luna", mode="apply", repairs=True, context=False)
+        chain.save(self.home, "Journal", chain.load(self.home, "Journal")["revision"],
+                   [step, dict(type="file", name=entry.name)])
+        self.assertEqual(studio.direct_file(self.root, "Journal"), entry)
+        # A list is copied with its graph, and a copy of a plain graph has none.
+        studio.duplicate_processor(self.home, "Journal", "Copy")
+        self.assertEqual(stages.preset_stages(self.root/"Copy")[0], stages.Luna("apply", True, False))
+        studio.make_processor(self.home, "Plain")
+        self.assertFalse(chain.has_manifest(self.root/studio.duplicate_processor(self.home, "Plain", "Plain two")))
+        # Helpers come and go. The graph cannot leave the list behind.
+        self.prompt.rename(self.root/"words.md")
+        self.change(self.root/"words.md", folder/"words.md")
+        self.change(folder/"words.md", self.root/"words.md")
+        self.change(self.root/"words.md", folder/"words.md")
+        def entry_of(path):
+            return next(e for e in entries(self.root) if e.path == path)
+        moved = []
+        trash(self.home, entry_of(folder/"words.md"), moved.append)
+        self.assertEqual(moved, [folder/"words.md"])
+        other = mkdir(self.home, self.root, "Other")
+        with self.assertRaisesRegex(ValueError, "Turn live editing off"):
+            trash(self.home, entry_of(entry), moved.append)
+        with self.assertRaisesRegex(ValueError, "Turn live editing off"):
+            self.change(entry, other/entry.name)
+        self.change(folder, self.root/"Diary")
+        self.assertEqual(stages.preset_stages(self.root/"Diary")[0], stages.Luna("apply", True, False))
 
     def test_no_lost_edits_links_or_clobbers(self):
         stamp = save(self.home, self.graph, self.draft, None)
