@@ -48,7 +48,7 @@ class Port:
 
 @dataclass(frozen=True)
 class Field:
-    """A property. `kind` chooses its editor: text, long, int, float, bool, choice, type, file, model or json."""
+    """A property. `kind` chooses its editor: text, long, int, float, bool, choice, type, file, model, node or json."""
     name: str
     type: str
     default: object = MISSING

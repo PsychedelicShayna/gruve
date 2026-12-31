@@ -81,6 +81,8 @@ class Builder:
                 raise NodeProblem(f"{spec.id} has no property named {key}. It has {', '.join(known) or 'none'}.")
             elif isinstance(value, Wire) or value is INPUT:
                 dynamic[key] = None if value is INPUT else self.link(value)
+            elif isinstance(value, Node):  # A node that is run by another one: for_each$(node=tidy)
+                values[key], self.specs[value.spec.id] = value.spec.id, value.spec
             else:
                 values[key] = types.text_of(value) if spec.field(key).kind == "type" else value
         keep = (keep,) if isinstance(keep, str) else tuple(keep)

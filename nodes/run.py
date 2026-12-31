@@ -19,6 +19,8 @@ from .graph import BACK, INTO, Link, resolve
 from .spec import MISSING, NodeProblem, humane
 
 
+within: ContextVar[tuple] = ContextVar("within", default=())  # The nodes that the running one is inside of.
+doing: ContextVar[str] = ContextVar("doing", default="")  # The same as a path of names, for what is told about the run.
 place: ContextVar[tuple] = ContextVar("place", default=())  # Where the running node stands in the graph.
 
 
@@ -78,10 +80,10 @@ def problems(flow, path=(), inside=()):
             yield from problems(spec.flow, (*path, spec.title), (*inside, kind))
 
 
-async def execute(flow, given: dict, prefix="", inside=()) -> dict:
+async def execute(flow, given: dict, prefix="") -> dict:
     """Run a graph with these inputs and return its outputs by name."""
     graph, specs, run = flow.graph, flow.specs, here()
-    if flow.spec.id in inside:  # Nodes may be nested as deep as anyone likes, only never in a circle.
+    if flow.spec.id in within.get():  # Nodes may be nested as deep as anyone likes, only never in a circle.
         raise NodeProblem(f"{flow.spec.title} contains itself.")
     loop = asyncio.get_running_loop()
     values = {}
@@ -106,6 +108,7 @@ async def execute(flow, given: dict, prefix="", inside=()) -> dict:
     async def work(box):
         place.set((*here_at, order[box.name]))
         name, spec = prefix + box.name, specs[box.type]
+        doing.set(name + "/")
         label = called(box.name, graph, specs)
         sockets, outs = graph.sockets(box.name, specs), graph.outputs(box.name, specs)
         began = monotonic()
@@ -176,7 +179,7 @@ async def execute(flow, given: dict, prefix="", inside=()) -> dict:
                 settings[item.name] = box.values[item.name]
         if spec.flow is not None:
             names = [port.name for port in spec.inputs]
-            return await execute(spec.flow, {**dict(zip(names, args)), **settings}, prefix, (*inside, flow.spec.id))
+            return await execute(spec.flow, {**dict(zip(names, args)), **settings}, prefix)
         if spec.early:
             args = [arrived[s.key] for s in fixed if s.key in arrived]
         if inspect.iscoroutinefunction(spec.run):
@@ -202,6 +205,7 @@ async def execute(flow, given: dict, prefix="", inside=()) -> dict:
 
     resolved = resolve(graph, specs)
     here_at, order = place.get(), {box.name: index for index, box in enumerate(graph.ordered())}
+    inside = within.set((*within.get(), flow.spec.id))  # Every box below runs in a copy of this.
     tasks = {box.name: asyncio.ensure_future(work(box)) for box in graph.boxes}
     ends = {tasks[name] for name in tasks if name not in readers} | {
         tasks[item.link.box] for item in graph.results or () if item.link and item.link.box != INTO}
@@ -215,11 +219,42 @@ async def execute(flow, given: dict, prefix="", inside=()) -> dict:
                 raise failed
         return {item.name: await value(item.link) for item in graph.results or () if item.link}
     finally:
+        within.reset(inside)
         # Whatever still runs lost a race. Nobody waits for it.
         rest = [task for task in tasks.values() if not task.done()]
         for task in rest:
             task.cancel()
         await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+
+async def apply(spec, args, index=0):
+    """Run a node on these inputs from inside another node. The result is that of its first output when it has one."""
+    if spec.early or spec.lost:
+        raise NodeProblem(spec.lost or f"{spec.title} chooses among its inputs while they arrive, so another node cannot run it.")
+    names = [port.name for port in spec.inputs]
+    if len(args) > len(names) and not spec.several:
+        raise NodeProblem(f"{spec.title} takes {len(names)} input{'s' * (len(names) != 1)}, and gets {len(args)}.")
+    if lacks := next((port for port in spec.inputs[len(args):] if not port.optional), None):
+        raise NodeProblem(f"{spec.title} also needs {lacks.name}. Add an input for what is the same every time.")
+    if lacks := next((item for item in spec.fields if item.default is MISSING), None):
+        raise NodeProblem(f"{spec.title} needs its property {lacks.name}. Put it in a node of your own with that set, and use that one.")
+    run = here()
+    run.calls += 1
+    if run.calls > 20000:
+        raise NodeProblem("This run has started more than 20,000 nodes. Check for a node that repeats itself.")
+    place.set((*place.get(), index))  # What it pastes comes in the order of the list.
+    if spec.flow is not None:
+        if found := next(problems(spec.flow), None):
+            raise NodeProblem(f"{spec.title} / {found[0]}: {found[1]}")
+        made = await execute(spec.flow, dict(zip(names, args)), f"{doing.get()}{index + 1}/")
+    elif inspect.iscoroutinefunction(spec.run):
+        made = await spec.run(*args)
+    else:
+        for port, value in zip(spec.inputs, args):
+            if value is not None and not types.holds(value, port.type):
+                raise NodeProblem(f"{spec.title}: {port.name} takes {port.type}, and received {types.name_of(value)}.")
+        made = await asyncio.to_thread(spec.run, *args)
+    return made[spec.outputs[0].name] if len(spec.outputs) == 1 and spec.flow is not None else made
 
 
 def choice(item, value):
