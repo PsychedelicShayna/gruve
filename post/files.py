@@ -13,6 +13,14 @@ from ..shape.filters import source_files
 from . import syntax
 
 
+ENTRY = "main.graph.py"
+
+
+def is_graph(path):
+    """A post-processor is a folder. This file inside it is the graph that runs."""
+    return Path(path).name == ENTRY
+
+
 @dataclass(frozen=True)
 class Reference:
     path: str
