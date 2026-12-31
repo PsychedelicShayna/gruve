@@ -191,7 +191,8 @@ def write(graph: Graph, specs) -> str:
 
 ALLOWED = (ast.Module, ast.FunctionDef, ast.arguments, ast.arg, ast.Assign, ast.Expr, ast.Return, ast.Pass, ast.Call, ast.keyword,
            ast.Name, ast.Attribute, ast.Constant, ast.Tuple, ast.List, ast.Dict, ast.Starred, ast.Subscript, ast.BinOp, ast.BitOr,
-           ast.UnaryOp, ast.USub, ast.Load, ast.Store, ast.ImportFrom, ast.alias, ast.IfExp, ast.Compare, ast.Is, ast.NamedExpr)
+           ast.UnaryOp, ast.USub, ast.Load, ast.Store, ast.ImportFrom, ast.alias, ast.IfExp, ast.Compare, ast.Is, ast.NamedExpr,
+           ast.Lambda)  # Older versions of Coconut write `|?>` as a lambda that checks for None.
 
 
 def check(python: str):
