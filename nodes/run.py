@@ -176,9 +176,8 @@ async def execute(flow, given: dict, prefix="") -> dict:
 
     async def call(box, spec, sockets, arrived, prefix):
         fixed = [s for s in sockets if not s.property]
-        args = [arrived.get(s.key) for s in fixed]
-        while args and args[-1] is None and fixed[len(args) - 1].optional and fixed[len(args) - 1].link is None:
-            args.pop()  # A default in the function stands for an input that is not connected.
+        args = [arrived[s.key] for s in fixed if s.key in arrived] if spec.early else \
+            filled(spec, [arrived.get(s.key) if s.link else MISSING for s in fixed])
         settings = {}
         for item in spec.fields:
             if item.name in box.dynamic:
@@ -186,10 +185,7 @@ async def execute(flow, given: dict, prefix="") -> dict:
             elif item.name in box.values:
                 settings[item.name] = box.values[item.name]
         if spec.flow is not None:
-            names = [port.name for port in spec.inputs]
-            return await execute(spec.flow, {**dict(zip(names, args)), **settings}, prefix)
-        if spec.early:
-            args = [arrived[s.key] for s in fixed if s.key in arrived]
+            return await execute(spec.flow, {**args, **settings}, prefix)
         if inspect.iscoroutinefunction(spec.run):
             made = await spec.run(*args, **settings)
         elif getattr(spec.run, "quick", False):
@@ -258,6 +254,24 @@ async def beside(function, *args, **settings):
     return await answer
 
 
+def filled(spec, args):
+    """What a node is called with. An input with nothing in it has the value from the first line of its function.
+
+    MISSING is an input that is not connected. None is one where nothing arrived.
+    """
+    inside = spec.flow is not None
+    first = {} if inside else inspect.signature(spec.run).parameters
+    made = []
+    for port, value in zip(spec.inputs, args):
+        if value is MISSING or value is None and not types.optional(port.type):
+            usual = MISSING if inside else first[port.name].default
+            value = None if usual is inspect.Parameter.empty else usual
+        made.append(value)
+    if inside:  # The graph has these values itself, so it is only told what there is.
+        return {port.name: value for port, value in zip(spec.inputs, made) if value is not MISSING}
+    return made + list(args[len(spec.inputs):])
+
+
 def lacking(spec, args):
     """The first input that needs a value and is given None. The node then does not run, here as anywhere."""
     ports = [*spec.inputs, *[spec.several] * (len(args) - len(spec.inputs))] if spec.several else spec.inputs
@@ -280,6 +294,10 @@ async def apply(spec, args, index=0):
         raise NodeProblem(f"{spec.title} needs its property {lacks.name}. Put it in a node of your own with that set, and use that one.")
     if lacking(spec, args):
         return None
+    for port, value in zip(spec.inputs, args):
+        if spec.flow is None and value is not None and not types.holds(value, port.type):
+            raise NodeProblem(f"{spec.title}: {port.name} takes {port.type}, and received {types.name_of(value)}.")
+    args = filled(spec, [*args, *[MISSING] * (len(names) - len(args))])
     run = here()
     run.calls += 1
     if run.calls > 20000:
@@ -288,13 +306,10 @@ async def apply(spec, args, index=0):
     if spec.flow is not None:
         if found := next(problems(spec.flow), None):
             raise NodeProblem(f"{spec.title} / {found[0]}: {found[1]}")
-        made = await execute(spec.flow, dict(zip(names, args)), f"{doing.get()}{index + 1}/")
+        made = await execute(spec.flow, args, f"{doing.get()}{index + 1}/")
     elif inspect.iscoroutinefunction(spec.run):
         made = await spec.run(*args)
     else:
-        for port, value in zip(spec.inputs, args):
-            if value is not None and not types.holds(value, port.type):
-                raise NodeProblem(f"{spec.title}: {port.name} takes {port.type}, and received {types.name_of(value)}.")
         made = await beside(spec.run, *args)
     return made[spec.outputs[0].name] if len(spec.outputs) == 1 and spec.flow is not None else made
 

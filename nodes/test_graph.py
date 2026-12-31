@@ -506,6 +506,28 @@ class Library(unittest.TestCase):
         graph = doc.graph.set(each, "node", "nobody", doc.specs)
         self.assertIn("no node named nobody", resolve(graph, doc.specs).problems[each, "node"])
 
+    def test_an_input_without_a_wire_has_the_value_from_the_function(self):
+        (self.root / "nodes").mkdir()
+        (self.root / "nodes/greet.py").write_text(
+            "def greet(title: str = 'Dr', name: str = 'Ada', end: str | None = '.', more: str | None = None) -> str:\n"
+            "    return f'{title} {name}{end}{more}'\n")
+        (self.root / "nodes/both.py").write_text("def both(text: str, extra: str | None) -> str:\n    return f'{text} {extra}'\n")
+        specs = store.catalogue()
+
+        def told(kind, *inputs):
+            graph, box = Graph("said").add(specs[kind])
+            for key in inputs:
+                graph = graph.connect(Link(INTO, "transcript"), box, key, specs)
+            doc = store.Document(self.root / "nodes/said.coco", graph.set_results([Result("said", Link(box, "result"))]), specs)
+            store.save(doc)
+            return asyncio.run(mine.find("said")("Eve"))["said"]
+        self.assertEqual(told("greet", "name"), "Dr Eve.None")
+        self.assertEqual(told("greet", "end"), "Dr AdaEveNone")
+        self.assertEqual(told("both", "text"), "Eve None")
+        each = lambda name, *items: asyncio.run(mine.known("for_each")(list(items), node=name))
+        self.assertEqual(each("both", "a"), ["a None"])
+        self.assertEqual(each("greet", "Mx", None), ["Mx Ada.None", "Dr Ada.None"])
+
     def test_a_node_cannot_run_itself_for_every_item(self):
         doc = self.make("tidy", "strip", "clean")
         doc.specs = store.catalogue()
