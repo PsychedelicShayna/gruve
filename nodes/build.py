@@ -50,7 +50,6 @@ class Builder:
         self.boxes, self.specs, self.names = [], {}, {}
 
     def add(self, spec, args, keep, fields):
-        ident = f"#{len(self.boxes)}"
         fixed = len(spec.inputs)
         if len(args) > fixed and not spec.several:
             raise NodeProblem(f"{spec.id} takes {fixed} input{'s' * (fixed != 1)}, and {len(args)} are given.")
@@ -70,6 +69,7 @@ class Builder:
                 values[key] = types.text_of(value) if spec.field(key).kind == "type" else value
         keep = (keep,) if isinstance(keep, str) else tuple(keep)
         self.specs[spec.id] = spec
+        ident = f"#{len(self.boxes)}"  # Counted here, because a plain value above became a box of its own.
         box = Box(ident, spec.id, tuple(wires), values, dynamic, keep)
         self.boxes.append(box)
         shape = Graph(params=(), boxes=(box,))
