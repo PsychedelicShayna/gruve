@@ -256,11 +256,15 @@ class Graph:
         box = made.names[name]
         return made.with_box(replace(box, keep=tuple(key for key in box.keep if key not in keys)))
 
-    def without(self, links):
-        cut = lambda link: None if link in links else link
-        boxes = tuple(replace(box, wires=tuple(map(cut, box.wires)), dynamic={k: cut(v) for k, v in box.dynamic.items()})
+    def moved(self, links):
+        """Every wire that starts at one of these outputs starts at the other one instead. None takes it out."""
+        move = lambda link: links.get(link, link)
+        boxes = tuple(replace(box, wires=tuple(map(move, box.wires)), dynamic={k: move(v) for k, v in box.dynamic.items()})
                       for box in self.boxes)
-        return replace(self, boxes=boxes, results=self.results and tuple(replace(r, link=cut(r.link)) for r in self.results))
+        return replace(self, boxes=boxes, results=self.results and tuple(replace(r, link=move(r.link)) for r in self.results))
+
+    def without(self, links):
+        return self.moved(dict.fromkeys(links))
 
     def pass_on(self, name, key, on, specs):
         """Return an input as an extra output, or stop. This is the same for every kind of node."""
@@ -321,6 +325,10 @@ class Graph:
                 dynamic={k: v for k, v in held.items() if k in fields and (k in box.dynamic or v is not None)},
                 keep=tuple(k for k in box.keep if k in fields or k in inputs or k not in held)))
         made = replace(self, boxes=tuple(boxes))
+        # The first output of a node that was gone is called `result` until the node is back and says its name.
+        back = {Link(b.name, "result"): Link(b.name, new[b.type].outputs[0].name) for b in boxes if b.type in new and new[b.type].outputs
+                and b.type in old and old[b.type].lost and not old[b.type].source and not new[b.type].lost}
+        made = made.moved(back) if back else made
         there = {Link(name, out.key) for name in (INTO, *(b.name for b in boxes if b.type in new)) for out in made.outputs(name, new)}
         return made.without({link for link, _, _ in made.links() if link not in there})
 
