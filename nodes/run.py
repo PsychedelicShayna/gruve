@@ -168,7 +168,7 @@ async def execute(flow, given: dict, prefix="") -> dict:
         except Exception as error:
             run.unsaid((*here_at, order[box.name]))
             if not isinstance(error, NodeProblem) or not getattr(error, "placed", False):
-                error = placed(error, label)
+                error = placed(error, label, run.observe is not None)
             run.tell(name, "error", reason=str(error))
             futures[box.name].set_exception(error)
             futures[box.name].exception()
@@ -327,8 +327,11 @@ def choice(item, value):
         str(option.value if isinstance(option, Enum) else option) for option in options) + ".")
 
 
-def placed(error, label):
-    """The same failure with the name of its node in front. Only written messages are shown in full."""
+def placed(error, label, watched):
+    """The same failure with the name of its node in front. Messages that were written for this are shown in full.
+
+    What Python says can have the words in it that were dictated. It is only told to somebody who is watching a trial.
+    """
     from ..post.endpoints import PostError
     if isinstance(error, (NodeProblem, PostError)):
         text = str(error)
@@ -337,7 +340,7 @@ def placed(error, label):
     elif isinstance(error, OSError):
         text = f"{error.strerror or type(error).__name__}: {error.filename or ''}".strip(": ")
     else:
-        text = type(error).__name__ + (f": {error}" if isinstance(error, (ValueError, TypeError, ZeroDivisionError)) and len(str(error)) < 200 else "")
+        text = type(error).__name__ + (f": {error}" if watched and str(error) and len(str(error)) < 200 else "")
     made = NodeProblem(f"{label}: {text}")
     made.placed = True
     made.__cause__ = error

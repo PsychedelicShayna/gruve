@@ -130,7 +130,8 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
             await launch(self.home.presets, doc.path.with_suffix(".py"), "my words")
         states = {(event["name"], event["state"]) for event in problem.exception.events}
         self.assertTrue({("pasted", "done"), ("broken_1", "error")} <= states, states)
-        self.assertEqual((await self.fail(self.pin(doc))).events, [])  # A recording keeps no trace.
+        failed = await self.fail(self.pin(doc))
+        self.assertEqual((str(failed), failed.events), ("Broken: ValueError", []))  # A recording keeps no trace, and no words.
 
     async def test_a_node_that_is_given_up_does_not_hold_back_the_rest(self):
         self.own("slow", "import time; time.sleep(20); return text")
