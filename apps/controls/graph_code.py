@@ -1,18 +1,40 @@
-"""Vim, completions and the functions actually called by the open Python file."""
+"""The code pane: one tab per file of the open post-processor, the editor, and its status line."""
 import re
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtWidgets import QDialog, QMenu, QTabBar, QWidget
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QMenu, QTabBar
 
 from ..editor import CodeEditor
 from ...post.files import references
 from . import graph_reference as ref
 from .insertion import bind_insert
 from .script_editor import services
-from .theme import Button, box, line
+from ...post.files import is_graph
+from .theme import FACE, GLYPHS, GOLD, MINT, MUTED, SKY, VIOLET, Button, box, font, glyph_icon
+
+DIRTY = "  ●"
+LINK = """
+QPushButton { background:transparent; border:0; border-radius:4px; padding:0 5px; color:#b8caff; }
+QPushButton:hover { background:#273342; color:#edf4ff; }
+QPushButton:focus { background:#273342; }
+"""
 
 
-class Source(QWidget):
+def file_icon(path, *, readonly=False):
+    """The same picture for one file in the tree, on its tab and in a menu."""
+    if readonly:
+        return glyph_icon("lock", MUTED, 16)
+    if is_graph(path):
+        return glyph_icon("graph", VIOLET, 16)
+    if path.suffix == ".py":
+        return glyph_icon("function", SKY, 16)
+    if path.suffix in (".md", ".txt"):
+        return glyph_icon("prompt", MINT, 16)
+    return glyph_icon("file", MUTED, 16)
+
+
+class Source(QFrame):
     action = Signal(str, object)
 
     def __init__(self, page):
@@ -20,31 +42,60 @@ class Source(QWidget):
         self.page = page
         self.doc = None
         self.opening = False
+        self.setObjectName("code")
+        self.setStyleSheet("QFrame#code {background:#19212d; border:0;}")
         self.tabs = QTabBar()
-        self.tabs.setAccessibleName("Source files for this node")
+        self.tabs.setAccessibleName("Files of this post-processor")
+        self.tabs.setFont(font(13))
         self.tabs.setElideMode(Qt.ElideMiddle)
         self.tabs.setExpanding(False)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.setDrawBase(False)
+        self.tabs.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tabs.customContextMenuRequested.connect(self.tab_menu)
         self.tabs.setStyleSheet("""
-            QTabBar::tab { color:#abb9ca; padding:5px 9px; border-bottom:2px solid #303e51; }
-            QTabBar::tab:selected { color:#c5f5e7; background:#203338; border-bottom-color:#82e6c1; }
-            QTabBar::tab:hover:!selected { color:#edf4ff; background:#273342; }
+            QTabBar { background:transparent; }
+            QTabBar::tab { color:#93a0b4; background:transparent; padding:0 14px; height:33px;
+                           border:0; border-right:1px solid #2a3647; border-top:2px solid transparent; }
+            QTabBar::tab:selected { color:#edeff6; background:#111822; border-top-color:#82e6c1; }
+            QTabBar::tab:hover:!selected { color:#edf4ff; background:#212c3a; }
+            QTabBar QToolButton { background:#19212d; border:0; padding:0; }
         """)
         self.tabs.currentChanged.connect(self.select_tab)
         shared = services(page.shell)
         self.code = code = CodeEditor(shared, vim=getattr(shared, "wants_vim", True))
         code.surface.setAccessibleName("Post-processor source")
         code.surface.viewport().installEventFilter(self)
-        self.model = Button("Model…", self.choose_model, name="Edit model arguments")
-        self.more = Button("•••", self.options, name="Source actions")
-        self.more.setToolTip("Definition, linked files and voice insertion")
-        self.insert = bind_insert(page, code, lambda: self.doc and (self.doc.path, self.doc.stamp))
-        self.vim = Button("Vim", self.toggle_vim)
-        self.vim.setCheckable(True)
+        face = QFont(code.surface.font())
+        face.setFamily(FACE)
+        code.surface.set_font(face)
+        # The model and the Vim switch describe this buffer, so they sit in its status line.
+        self.model = Button("", self.choose_model, name="Edit model arguments")
+        self.model.setStyleSheet(LINK)
+        self.locked = Button("READ-ONLY", name="This file cannot be edited")
+        self.locked.setEnabled(False)
+        self.locked.setStyleSheet("QPushButton, QPushButton:disabled {background:transparent; border:0; color:#ffda80;}")
+        self.vim = QCheckBox("Vim")
+        self.vim.setAccessibleName("Vim keys")
+        self.vim.setToolTip("Switch Vim keys on or off for this window")
+        self.vim.setStyleSheet("QCheckBox {background:transparent; color:#abb9ca; spacing:7px;}"
+                               "QCheckBox::indicator {width:12px; height:12px; border-radius:3px;}")
         self.vim.setChecked(code.wants_vim)
-        column = box(self, vertical=True, gap=6)
-        column.addLayout(line((self.tabs, 1), self.model, self.vim, self.more, gap=4))
+        self.vim.clicked.connect(self.toggle_vim)
+        strip = code.strip.layout()
+        # The strip is: mode, message, pending keys, problems, position. Ours go at the right end.
+        for widget in (self.locked, self.model, self.vim):
+            widget.setFocusPolicy(Qt.TabFocus)
+            strip.addWidget(widget)
+        self.insert = bind_insert(page, code, lambda: self.doc and (self.doc.path, self.doc.stamp))
+        code.font_size_changed.connect(self.size_chips)
+        self.size_chips()
+        column = box(self, vertical=True, gap=0, margin=1)
+        column.addWidget(self.tabs)
+        rule = QFrame()
+        rule.setFixedHeight(1)
+        rule.setStyleSheet("background:#303e51;")
+        column.addWidget(rule)
         column.addWidget(code, 1)
         self.timer = QTimer(self, interval=160, singleShot=True)
         self.timer.timeout.connect(self.index)
@@ -66,27 +117,41 @@ class Source(QWidget):
                 tabs.removeTab(tabs.count() - 1)
             for i, path in enumerate(paths):
                 doc = self.page.docs.get(path)
-                title = ("● " if doc and doc.dirty else "") + path.name
+                title = path.name + (DIRTY if doc and (doc.dirty or doc.pending) else "")
                 if i == tabs.count():
                     tabs.addTab(title)
                 else:
                     tabs.setTabText(i, title)
+                tabs.setTabIcon(i, file_icon(path, readonly=bool(doc and doc.readonly)))
+                tabs.setTabTextColor(i, QColor(GOLD) if title != path.name else QColor())
                 tabs.setTabData(i, path)
                 tabs.setTabToolTip(i, str(path))
             tabs.setCurrentIndex(paths.index(selected))
         finally:
             self.opening = False
 
-    def toggle_vim(self):
-        self.code.services.wants_vim = self.vim.isChecked()
-        self.code.set_vim(self.vim.isChecked())
+    def size_chips(self, *_):
+        size = self.code.strip.place.font()
+        for widget in (self.model, self.vim, self.locked):
+            widget.setFont(size)
+
+    def toggle_vim(self, *_):
+        on = self.vim.isChecked()
+        self.code.services.wants_vim = on
+        self.code.set_vim(on)
         self.code.setFocus()
+
+    def tab_menu(self, point):
+        index = self.tabs.tabAt(point)
+        if index >= 0:
+            self.action.emit("tab-menu", (self.tabs.tabData(index), self.tabs.mapToGlobal(point)))
 
     def show_doc(self, document):
         self.opening = True
         try:
             lang = {".py": "python", ".md": "markdown", ".json": "json"}.get(document.path.suffix, "text")
             self.doc = document
+            self.locked.setVisible(document.readonly)
             cursor = document.cursor
             if cursor == (0, 0) and document.python and not document.graph:
                 match = re.search(r"^(?:async )?def (?:process|transform)\s*\(", document.source, re.M)
@@ -125,13 +190,15 @@ class Source(QWidget):
         self.model.setVisible(bool(self.calls) and not self.doc.readonly)
         if len(self.calls) == 1:
             call = self.calls[0]
-            name = call.options["model"]
-            role = "Decisions" if call.operation == "score" else "Model"
-            self.model.setText(f"{role} · {name}…" if len(name) < 24 else f"{role}…")
-            self.model.setToolTip(f"Edit {call.options['provider']} / {name} on line {call.line}")
+            options = call.options
+            parts = [f"{options['provider']} / {options['model']}"]
+            parts += [options[key] for key in ("effort", "tier") if options.get(key)]
+            self.model.setText("  ·  ".join(parts) + "  " + GLYPHS["right"])
+            role = "decision model" if call.operation == "score" else "model"
+            self.model.setToolTip(f"Change the {role} on line {call.line}")
         else:
-            self.model.setText("Models…")
-            self.model.setToolTip("Choose a model call to edit.")
+            self.model.setText(f"{len(self.calls)} model calls  " + GLYPHS["right"])
+            self.model.setToolTip("Choose a model call to change.")
 
     def reveal(self, document, cursor):
         if self.doc is document and not self.page.departed:
@@ -151,26 +218,8 @@ class Source(QWidget):
                 if item.start() <= col <= item.end() and item[0] in ref.ENTRIES:
                     self.action.emit("definition", item[0])
                     return
-        self.page.sidebar.tab(1)
-        self.page.shell.notify("Place the cursor on an imported GRUVE function, or choose one in Reference.")
-
-    def options(self):
-        self.index()
-        menu = QMenu(self)
-        menu.setAttribute(Qt.WA_DeleteOnClose)
-        if self.doc.python:
-            menu.addAction("Go to definition     F12").triggered.connect(self.definition)
-        if not self.doc.readonly:
-            menu.addAction("Insert dictation     Ctrl+Shift+I").triggered.connect(self.insert)
-        if self.doc.path.is_relative_to(self.page.root):
-            menu.addAction("Show uses").triggered.connect(lambda: self.action.emit("uses", self.doc.path))
-            if self.paths:
-                linked = menu.addMenu("Open linked file")
-                for item in dict.fromkeys(p.path for p in self.paths):
-                    linked.addAction(item).triggered.connect(
-                        lambda _, path=item: self.action.emit("source", self.doc.path.parent / path))
-        menu.addAction("Find file     Ctrl+K").triggered.connect(self.page.find)
-        menu.popup(self.more.mapToGlobal(self.more.rect().bottomLeft()))
+        self.page.sidebar.tab("docs")
+        self.page.shell.notify("Place the cursor on an imported GRUVE function, or choose one in Docs.")
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.MouseButtonDblClick and self.doc and self.doc.python and not self.doc.readonly:
@@ -199,7 +248,7 @@ class Source(QWidget):
             for call in calls:
                 title = f"Line {call.line}   ·   {call.options['model']}"
                 menu.addAction(title).triggered.connect(lambda _, item=call: self.modify(text, item))
-            menu.popup(self.model.mapToGlobal(self.model.rect().bottomLeft()))
+            menu.popup(self.model.mapToGlobal(self.model.rect().topLeft()))
         self.code.read(read)
 
     def modify(self, text, call):

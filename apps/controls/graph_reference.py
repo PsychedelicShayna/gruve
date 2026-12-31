@@ -1,4 +1,4 @@
-"""Documentation, jump-to-definition and literal model arguments for the source view."""
+"""The Docs tab, jump-to-definition and literal model arguments for the code pane."""
 from __future__ import annotations
 
 import ast
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from ... import post
 from ...post.files import bindings
 from ...shape.filters import cleanup, source_files
-from .theme import Button, Choice, GOLD, MUTED, STYLE, box, caption, font, label, line, note
+from .theme import Button, Choice, GOLD, MUTED, STYLE, box, caption, font, glyph_icon, label, line, note
 
 # Keep the Python objects here. Go to definition opens the same installed implementation.
 ENTRIES = {
@@ -58,65 +58,90 @@ ENTRIES = {
 }
 
 
+GUIDE = "Authoring guide"
+
+
 class Reference(QWidget):
+    """Every public name of gruve.post, with the guide pinned above them. Nothing here edits a file."""
     definition = Signal(str)
     insert = Signal(str)
 
     def __init__(self):
         super().__init__()
         column = box(self, vertical=True)
-        self.guide = Button("Guide", lambda: self.definition.emit("guide"), "link", name="Open authoring guide")
-        column.addLayout(line(caption("gruve.post"), None, self.guide, gap=3))
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find a function…")
-        self.search.setAccessibleName("Search library reference")
+        self.search.setAccessibleName("Search the gruve.post reference")
         self.search.setClearButtonEnabled(True)
+        self.search.setFont(font(13))
+        self.search.setFixedHeight(30)
         column.addWidget(self.search)
         self.names = QListWidget()
-        self.names.setAccessibleName("Python library")
-        self.names.setFont(font(14, 500, face="monospace"))
-        self.names.setStyleSheet("QListWidget {padding:4px;} QListWidget::item {padding:4px;}")
+        self.names.setAccessibleName("gruve.post reference")
+        self.names.setFont(font(13))
+        self.names.setStyleSheet("QListWidget {padding:4px; background:transparent; border:0;}"
+                                 "QListWidget::item {padding:4px 6px;}")
         column.addWidget(self.names, 1)
-        self.summary = note("")
+        self.summary = label("", 12, MUTED, wrap=True)
         self.code = QPlainTextEdit()
         self.code.setReadOnly(True)
         self.code.setAccessibleName("Python example")
-        self.code.setFont(font(13, face="monospace"))
-        self.code.setFixedHeight(86)
-        self.code.setStyleSheet("QPlainTextEdit{color:#bfead9; padding:4px;}")
+        self.code.setFont(font(12))
+        self.code.setFixedHeight(84)
+        self.code.setStyleSheet("QPlainTextEdit{color:#bfead9; background:#111822; padding:5px 7px;}")
         column.addWidget(self.summary)
         column.addWidget(self.code)
-        self.use = Button("Insert", lambda: self.insert.emit(self.code.toPlainText()))
-        self.jump = Button("Definition", self.go)
-        column.addLayout(line(self.jump, self.use, gap=4))
+        self.use = Button("Insert at cursor", lambda: self.insert.emit(self.code.toPlainText()))
+        self.use.setAccessibleName("Insert at cursor")
+        self.jump = Button("Definition F12", self.go, name="Definition")
+        for button in (self.use, self.jump):
+            button.setFont(font(12, 500))
+            button.setFixedHeight(30)
+            button.setStyleSheet("padding-left:4px; padding-right:4px")
+        column.addLayout(line((self.use, 8), (self.jump, 7), gap=8))
+        guide = QListWidgetItem(glyph_icon("book", GOLD, 16), GUIDE)
+        guide.setToolTip("How to write a post-processor. Opens as a read-only tab.")
+        self.names.addItem(guide)
+        self.guide = guide
         for name, (obj, snippet, description) in ENTRIES.items():
             item = QListWidgetItem(name)
             item.setToolTip(description)
             self.names.addItem(item)
         self.names.currentTextChanged.connect(self.display)
         self.names.itemActivated.connect(self.go)
+        self.names.itemDoubleClicked.connect(self.go)
         self.search.textChanged.connect(self.filter)
-        self.names.setCurrentRow(0)
+        self.names.setCurrentRow(1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.use.setText("Insert at cursor" if self.width() >= 270 else "Insert")
 
     def filter(self, text):
         first = None
-        for idx, (name, (_, _, info)) in enumerate(ENTRIES.items()):
+        self.guide.setHidden(text.casefold() not in GUIDE.casefold())
+        for idx, (name, (_, _, info)) in enumerate(ENTRIES.items(), 1):
             match = text.casefold() in (name + " " + info).casefold()
             self.names.item(idx).setHidden(not match)
             if match and first is None:
                 first = idx
-        self.names.setCurrentRow(-1 if first is None else first)
+        self.names.setCurrentRow((-1 if self.guide.isHidden() else 0) if first is None else first)
 
     def display(self, name):
-        _, snippet, info = ENTRIES.get(name, (None, "", "No matching definitions."))
+        if name == GUIDE:
+            snippet, info = "", "The rules a post-processor follows, with worked examples. The same text is sent with a Chat request."
+        else:
+            _, snippet, info = ENTRIES.get(name, (None, "", "No matching definitions."))
         self.summary.setText(info)
         self.code.setPlainText(snippet)
-        self.jump.setEnabled(bool(snippet))
+        self.code.setVisible(bool(snippet))
+        self.jump.setEnabled(bool(snippet) or name == GUIDE)
+        self.jump.setText("Open guide" if name == GUIDE else "Definition F12")
         self.use.setEnabled(bool(snippet))
 
     def go(self, *_):
         if item := self.names.currentItem():
-            self.definition.emit(item.text())
+            self.definition.emit("guide" if item is self.guide else item.text())
 
 
 def definition(name):
