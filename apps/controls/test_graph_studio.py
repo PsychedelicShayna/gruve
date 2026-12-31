@@ -67,7 +67,7 @@ class Workspace(unittest.TestCase):
 
     def setUp(self):
         self.provider = Provider()
-        self.enterContext(patch.object(author.models, "ask", self.provider.ask))
+        self.enterContext(patch.object(author, "ask", self.provider.ask))
         # A model form neither reads a saved list nor asks a provider, unless a test arranges one.
         self.lists = listed(self, {})
         self.asking = patch.object(Lister, "ask", return_value=False)
@@ -476,7 +476,7 @@ class Workspace(unittest.TestCase):
         code = self.folder / "edit.py"
         p.open_path(code)
         self.settle()
-        self.type("def process(value):\n    return value.map(str.upper)\n")
+        self.type("def process(value) -> Transcript:\n    return value.map(str.upper)\n")
         self.assertIn("1 unsaved" if p.top.width() >= 820 else " 1", p.tag.text())
         self.assertIn("1 unsaved", p.tag.toolTip())
         self.assertEqual(p.save_button.text(), "Save")
@@ -521,7 +521,7 @@ class Workspace(unittest.TestCase):
         code = self.folder / "edit.py"
         p.open_path(code)
         self.settle()
-        changed = "def process(v): return v.map(str.upper)\n"
+        changed = "def process(v) -> Transcript: return v.map(str.upper)\n"
         code.write_text(changed)
         made = studio.make_processor(self.home, "by-voice").path.parent
         p.disk_changed()
@@ -546,7 +546,7 @@ class Workspace(unittest.TestCase):
         p = self.page
         code = self.folder / "edit.py"
         p.open_path(code)
-        self.type("def process(value):\n    return value.map(str.upper)\n")
+        self.type("def process(value) -> Transcript:\n    return value.map(str.upper)\n")
         self.assertIn("ever pasted", p.bench.input.placeholderText())
         p.bench.load("quiet words")
         self.assertEqual(p.bench.scope.currentData(), "graph")
@@ -760,7 +760,7 @@ class Workspace(unittest.TestCase):
         # An edit to a saved file would be moved or relinked under its own draft, so it also waits.
         old.unlink()
         p.open_path(self.folder / "edit.py")
-        self.type("def process(value):\n    return value\n")
+        self.type("def process(value) -> Transcript:\n    return value\n")
         seen.clear()
         with patch.object(graph_new.Tidy, "exec", show):
             p.sidebar.tidy.click()
@@ -845,7 +845,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(landing(where="free", point=QPointF(0, 0)), "Add to journal, unconnected")
         # An edit adds the one way to drop it, between the names and the Trash.
         p.open_path(code)
-        self.type("def process(value):\n    return value\n")
+        self.type("def process(value) -> Transcript:\n    return value\n")
         p.refresh()
         self.assertEqual(titles(graph_menus.tree(p, [self.row(code)]))[-2:],
                          [["Discard unsaved changes…"], ["Move to Trash"]])
@@ -907,7 +907,7 @@ class Workspace(unittest.TestCase):
         self.assertNotIn(manifest, p.sidebar.tree.items)  # A hidden file is not a file of the post-processor.
         self.assertNotIn(manifest, p.tab_paths(p.doc))
         p.open_path(self.folder / "edit.py")
-        self.type("def process(value):\n    return value.map(str.title)\n")
+        self.type("def process(value) -> Transcript:\n    return value.map(str.title)\n")
         p.save()
         self.settle()
         self.assertFalse(p.unsaved, self.said())
@@ -936,7 +936,7 @@ class Workspace(unittest.TestCase):
         p = self.page
         code = self.folder / "edit.py"
         p.open_path(code)
-        draft = "def process(value):\n    return value.map(str.swapcase)\n"
+        draft = "def process(value) -> Transcript:\n    return value.map(str.swapcase)\n"
         self.type(draft)
         studio.make_processor(self.home, "by-voice")
         done = []
@@ -1059,8 +1059,8 @@ class Workspace(unittest.TestCase):
         other = studio.make_processor(self.home, "terminal").path.parent
         p.refresh_from_disk()
         # The library refuses a reply that touches a file that was not sent. Nothing can be used then.
-        self.provider.reply("Changed both.", {"journal/edit.py": "def process(v): return v\n",
-                                              "terminal/edit.py": "def process(v): return None\n"})
+        self.provider.reply("Changed both.", {"journal/edit.py": "def process(v) -> Transcript: return v\n",
+                                              "terminal/edit.py": "def process(v) -> Transcript: return None\n"})
         self.assertIsNone(self.ask("Tidy"))
         self.assertEqual(chat.input.toPlainText(), "Tidy")
         self.assertFalse(any(doc.dirty for doc in p.docs.values()))
@@ -1120,14 +1120,14 @@ class Workspace(unittest.TestCase):
         self.assertEqual(len(card.reply.outside), 2)
         self.assertFalse(card.take.isEnabled())
         chat.limit("folder")
-        self.provider.reply("Shorter.", {"journal/edit.py": "def process(v): return v\n"})
+        self.provider.reply("Shorter.", {"journal/edit.py": "def process(v) -> Transcript: return v\n"})
         card = self.ask("Tidy only here")
         self.assertTrue(card.take.isEnabled(), card.state.text())
         self.assertEqual(card.reply.outside, ())
         card.review.click()
         self.settle()
         self.assertTrue(p.reviewing())
-        self.assertIn("+def process(v): return v", chat.reader.source.toPlainText())
+        self.assertIn("+def process(v) -> Transcript: return v", chat.reader.source.toPlainText())
         self.assertNotIn("+++", chat.reader.source.toPlainText())
         self.assertEqual((chat.reader.title.text(), chat.reader.count.text()), ("Review 1 file", "1 file changed"))
         QTest.keyClick(chat.reader.files, Qt.Key_Return)  # Enter takes the highlighted step.
@@ -1139,7 +1139,7 @@ class Workspace(unittest.TestCase):
         self.assertFalse(card.take.isEnabled())
         p.save()
         self.settle()
-        self.assertEqual(code.read_text(), "def process(v): return v\n")
+        self.assertEqual(code.read_text(), "def process(v) -> Transcript: return v\n")
 
     def test_a_proposed_new_post_processor_is_a_draft_folder_until_save_publishes_it(self):
         p = self.page
@@ -1244,138 +1244,183 @@ class Workspace(unittest.TestCase):
         self.assertNotEqual(p.source.code.text(), before)
         self.assertTrue(p.docs[self.folder / "edit.py"].dirty)
 
-    def test_source_form_is_local_to_the_recognized_constructor(self):
-        self.assertEqual(calls(studio.NEW_FUNCTION), ())
-        line = "    model = Model('openai', name='gpt-6-luna', tier='priority')"
-        source = "from gruve.post import Model\nif True:\n" + line + "\n"
-        call = at_cursor(source, 2, 14)
-        dialog = ModelDialog(self.page, call)
-        dialog.provider.setCurrentText("anthropic")
-        updated = call.rewrite(source, dialog.options())
-        self.assertEqual(calls(updated)[0].options["provider"], "anthropic")
-        # The tier belonged to the other provider, and nothing else was chosen, so nothing else is written.
-        self.assertIn("    model = Model('anthropic', 'claude-haiku-5-5')\n", updated)
-        self.assertEqual(calls("m = Model('openai', name_from_env())"), ())
-        self.assertEqual(calls("from another import Model\n" + line.strip()), ())
-        self.assertEqual(calls(source + "Model = something_else\n"), ())
-        alias = source.replace("import Model", "import Model as Pick").replace("Model(", "Pick(")
-        self.assertEqual(calls(alias)[0].rewrite(alias, dialog.options()), updated.replace(
-            "import Model", "import Model as Pick").replace("Model(", "Pick("))
-        adapter = (self.files / "cleanup-haiku" / "10-cleanup.py").read_text()
-        call, = calls(adapter)
-        self.assertEqual(call.rewrite(adapter, ModelDialog(self.page, call).options()), adapter)
-        self.assertEqual(definition("ask")[0].name, "models.py")
+    SEND = ("from gruve.post import Conversation, Transcript, endpoints\n\n\n"
+            "async def process(said: Transcript) -> Transcript:\n"
+            "    chat = Conversation(system='Fix it.')\n    chat.append_user(said.text or '')\n"
+            "    reply = await {call}\n    return said.with_text(reply.text)\n")
 
-    def test_model_form_offers_appropriate_providers_for_scores_and_text(self):
-        def providers(dialog):
-            return [dialog.provider.itemText(i) for i in range(dialog.provider.count())]
-        text = ModelDialog(self.page, calls(studio.NEW_MODEL)[0])
-        self.assertEqual(providers(text), ["openai", "anthropic", "openrouter"])
-        text.provider.setCurrentText("openrouter")
-        self.assertEqual(text.model.findText("typesafe/jev-1.16"), -1)
-        self.assertEqual((text.model.currentText(), text.model.count()), ("", 0))  # No list, and no invented name.
-        self.assertEqual(text.model.lineEdit().placeholderText(), "Choose or type a model")
-        scoring, = calls(studio.NEW_SCORE)
-        dialog = ModelDialog(self.page, scoring)
-        self.assertEqual(providers(dialog), ["openai", "openrouter"])
-        self.assertEqual(dialog.options(), {"provider": "openai", "model": "gpt-6-luna"})
-        dialog.provider.setCurrentText("openrouter")
-        modified = scoring.rewrite(studio.NEW_SCORE, dialog.options())
-        self.assertIn("typesafe/jev-1.16", modified)
-        self.assertNotIn("effort=", modified)
-        dialog.provider.setCurrentText("openai")
-        self.assertEqual(dialog.model.count(), 1)
-        self.assertEqual(dialog.model.currentText(), "gpt-6-luna")
-
-    def test_decisions_keep_their_own_menu_in_a_mixed_file(self):
-        source = """from gruve.post import Model, DecisionModel, score, ask
-editor = Model("openrouter", "openai/gpt-6-luna")
-classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
-"""
-        editor, classifier = calls(source)
-        self.assertEqual((editor.operation, classifier.operation), ("ask", "score"))
-        dialog = ModelDialog(self.page, classifier)
-        self.assertEqual(dialog.model.count(), 1)
-        self.assertEqual(dialog.model.currentText(), "typesafe/jev-1.16")
-        self.assertEqual(classifier.rewrite(source, dialog.options()), source)
-        dialog.provider.setCurrentText("openai")
-        rewritten = classifier.rewrite(source, dialog.options())
-        self.assertIn("DecisionModel('openai', 'gpt-6-luna')", rewritten)
-        self.assertEqual(calls(rewritten)[0], editor)
-
-    def form(self, expression):
-        source = "from gruve.post import Model\nmodel = " + expression + "\n"
-        call, = calls(source)
-        return source, call, ModelDialog(self.page, call)
+    def form(self, call, imports="Transcript"):
+        source = self.SEND.format(call=call).replace("Transcript, endpoints", imports + ", endpoints")
+        found, = calls(source)
+        return source, found, ModelDialog(self.page, found)
 
     def names(self, field):
         return [field.itemText(i) for i in range(field.count())]
 
-    def test_model_form_lists_what_the_provider_lists_and_offers_what_the_model_supports(self):
+    def values(self, field):
+        return [field.itemData(i) for i in range(field.count())]
+
+    def test_the_form_reads_only_a_written_out_request_and_changes_only_that_call(self):
+        self.assertEqual(calls(studio.NEW_FUNCTION), ())
+        source, call, dialog = self.form("endpoints.OPENAI_RESPONSES.send(chat, model='gpt-6-luna', tier=Tier.PRIORITY, headers=mine)")
+        source = source.replace("Transcript, endpoints", "Tier, Transcript, endpoints")
+        call, = calls(source)
+        self.assertEqual(at_cursor(source, 6, 30), call)
+        self.assertIsNone(at_cursor(source, 4, 10))
+        self.assertEqual((call.operation, call.options["endpoint"], call.options["tier"].name), ("send", "OPENAI_RESPONSES", "PRIORITY"))
+        dialog = ModelDialog(self.page, call)
+        self.assertEqual(call.rewrite(source, dialog.options()), source)
+        dialog.endpoint.setCurrentIndex(dialog.endpoint.findData("ANTHROPIC_MESSAGES"))
+        updated = call.rewrite(source, dialog.options())
+        # The tier belonged to the other endpoint. Her own headers= and the conversation stay as written.
+        self.assertIn("    reply = await endpoints.ANTHROPIC_MESSAGES.send(chat, model=\"claude-haiku-5-5\", headers=mine)\n", updated)
+        self.assertEqual(calls(updated)[0].options["endpoint"], "ANTHROPIC_MESSAGES")
+        # A model or an endpoint that is computed stays in the editor.
+        self.assertEqual(calls(self.SEND.format(call="endpoints.OPENAI_RESPONSES.send(chat, model=name_from_env())")), ())
+        self.assertEqual(calls(self.SEND.format(call="pick().send(chat, model='gpt-6-luna')")), ())
+        self.assertEqual(calls(source.replace("from gruve.post import", "from another import")), ())
+        self.assertEqual(calls(source + "endpoints = something_else\n"), ())
+        alias = source.replace("Transcript, endpoints", "Transcript, endpoints as to").replace("endpoints.OPENAI_RESPONSES", "to.OPENAI_RESPONSES")
+        self.assertIn("await to.ANTHROPIC_MESSAGES.send(chat, model=", calls(alias)[0].rewrite(alias, dialog.options()))
+        # The supplied cleaners write their request out, so they get the same form.
+        shipped, = calls((self.files / "cleanup-haiku" / "10-cleanup.py").read_text())
+        self.assertEqual((shipped.options["endpoint"], shipped.options["model"]), ("ANTHROPIC_MESSAGES", "claude-haiku-5-5"))
+        self.assertEqual(definition("send")[0].name, "endpoints.py")
+        self.assertEqual(definition("ask")[0].name, "judges.py")
+        self.assertEqual(definition("endpoints"), (Path(catalog.__file__).with_name("endpoints.py").resolve(), 0))
+
+    def test_text_and_decision_endpoints_are_never_in_the_same_list_and_each_says_where_it_goes(self):
+        text = ModelDialog(self.page, calls(studio.NEW_MODEL)[0])
+        self.assertEqual(self.values(text.endpoint),
+                         ["ANTHROPIC_MESSAGES", "OPENAI_RESPONSES", "OPENAI_COMPLETIONS", "CODEX_RESPONSES", "OPENROUTER_COMPLETIONS", "OPENROUTER_RESPONSES", "XAI_COMPLETIONS"])
+        self.assertEqual(text.endpoint.currentText(), "OPENAI_RESPONSES")
+        self.assertEqual(text.goes.text(), "OPENAI_RESPONSES: POST https://api.openai.com/v1/responses · Responses protocol · "
+                                           "paid by the saved openai key")
+        # The list shows the constant alone, so nothing is cut. The address is on the line below it.
+        self.assertEqual(self.names(text.endpoint), self.values(text.endpoint))
+        text.endpoint.setCurrentIndex(text.endpoint.findData("CODEX_RESPONSES"))
+        self.assertIn("chatgpt.com/backend-api/codex/responses", text.goes.text())
+        self.assertEqual(text.model.currentText(), "gpt-6-luna")  # The same company, so the model stays.
+        self.assertEqual(self.values(text.tier), [None, "priority", "ultrafast"])
+        self.assertIn("ChatGPT subscription", text.goes.text())
+        text.endpoint.setCurrentIndex(text.endpoint.findData("OPENROUTER_COMPLETIONS"))
+        self.assertEqual((text.model.currentText(), text.model.count()), ("", 0))  # No list, and no invented name.
+        self.assertEqual(text.model.lineEdit().placeholderText(), "Choose or type a model")
+        self.assertFalse(text.form.isRowVisible(text.tier))
+        text.accept()
+        self.assertEqual((text.result(), text.problem.text()), (0, "Enter a model name."))
+        scoring, = calls(studio.NEW_SCORE)
+        dialog = ModelDialog(self.page, scoring)
+        self.assertEqual(scoring.operation, "judge")
+        self.assertEqual(self.values(dialog.endpoint), ["OPENAI_DECISIONS", "OPENROUTER_DECISIONS"])
+        self.assertEqual(dialog.options(), {"endpoint": "OPENAI_DECISIONS", "model": "gpt-6-luna"})
+        for row in (dialog.effort, dialog.thinking, dialog.tier, dialog.cache):
+            self.assertFalse(dialog.form.isRowVisible(row))
+        dialog.endpoint.setCurrentIndex(1)
+        modified = scoring.rewrite(studio.NEW_SCORE, dialog.options())
+        self.assertIn('judges.ask(endpoints.OPENROUTER_DECISIONS, "Is the speaker asking a question?",', modified)
+        self.assertIn('model="typesafe/jev-1.16")', modified)
+        dialog.endpoint.setCurrentIndex(0)
+        self.assertEqual((dialog.model.count(), dialog.model.currentText()), (1, "gpt-6-luna"))
+
+    def test_each_request_in_a_file_has_its_own_form(self):
+        source = ("from gruve.post import endpoints, judges\n"
+                  "async def process(said) -> None:\n"
+                  "    p = await judges.pick_one(endpoints.OPENROUTER_DECISIONS, choices, said.text, model='typesafe/jev-1.16')\n"
+                  "    await endpoints.OPENROUTER_COMPLETIONS.send(chat, model='openai/gpt-6-luna')\n")
+        judge, send = calls(source)
+        self.assertEqual((judge.operation, send.operation), ("judge", "send"))
+        dialog = ModelDialog(self.page, judge)
+        self.assertEqual(judge.rewrite(source, dialog.options()), source)
+        dialog.endpoint.setCurrentIndex(0)
+        rewritten = judge.rewrite(source, dialog.options())
+        self.assertIn('judges.pick_one(endpoints.OPENAI_DECISIONS, choices, said.text, model="gpt-6-luna")', rewritten)
+        self.assertEqual(calls(rewritten)[1].options, send.options)
+
+    def test_the_form_lists_what_the_provider_lists_and_offers_what_the_endpoint_and_model_take(self):
         listed(self)
-        source, call, dialog = self.form('Model("anthropic", "claude-opus-5-5")')
+        source, call, dialog = self.form('endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5")')
         self.asked.assert_called_once_with("anthropic")
         self.assertEqual(self.names(dialog.model), [entry.id for entry in LISTED["anthropic"]])
         self.assertEqual(dialog.model.currentText(), "claude-opus-5-5")
         self.assertEqual(dialog.model.itemData(0, Qt.ToolTipRole), "Claude Sonnet 5.6")
-        self.assertEqual(self.names(dialog.thinking), ["Automatic", "adaptive"])
-        self.assertEqual(self.names(dialog.effort), ["low", "medium", "high", "xhigh", "max"])
-        self.assertEqual(dialog.options(), dict(provider="anthropic", model="claude-opus-5-5", effort="low", thinking=None))
+        self.assertEqual(self.names(dialog.thinking), ["Not set", "ADAPTIVE"])
+        self.assertEqual(self.names(dialog.effort), ["Not set", "LOW", "MEDIUM", "HIGH", "XHIGH", "MAX"])
+        self.assertEqual(self.names(dialog.tier), ["Not set", "AUTO", "STANDARD_ONLY"])
+        self.assertEqual(dialog.options(), dict(endpoint="ANTHROPIC_MESSAGES", model="claude-opus-5-5", effort=None,
+                                                thinking=None, tier=None, cache=False))
         self.assertEqual(call.rewrite(source, dialog.options()), source)
         self.assertIn("7 models from Anthropic, newest first.", dialog.told.text())
         dialog.model.setCurrentText("claude-haiku-5-5")
-        self.assertEqual(self.names(dialog.thinking), ["Automatic", "disabled", "adaptive"])
-        self.assertIn("model = Model('anthropic', 'claude-haiku-5-5')\n", call.rewrite(source, dialog.options()))
-        dialog.effort.setCurrentText("high")
-        dialog.thinking.setCurrentIndex(1)
-        self.assertIn("Model('anthropic', 'claude-haiku-5-5', effort='high', thinking='disabled')",
-                      call.rewrite(source, dialog.options()))
+        self.assertEqual(self.names(dialog.thinking), ["Not set", "ADAPTIVE", "DISABLED"])
+        self.assertIn('send(chat, model="claude-haiku-5-5")\n', call.rewrite(source, dialog.options()))
+        dialog.effort.setCurrentIndex(dialog.effort.findText("HIGH"))
+        dialog.thinking.setCurrentIndex(dialog.thinking.findText("DISABLED"))
+        dialog.cache.setCurrentIndex(1)
+        changed = call.rewrite(source, dialog.options())
+        self.assertIn('send(chat, model="claude-haiku-5-5", effort=Effort.HIGH, thinking=Thinking.DISABLED, cache=True)', changed)
+        # The enums it wrote are imported on the file's own import line.
+        self.assertIn("from gruve.post import Conversation, Transcript, endpoints, Effort, Thinking\n", changed)
+        again, = calls(changed)
+        self.assertEqual(again.rewrite(changed, ModelDialog(self.page, again).options()), changed)
         dialog.model.setCurrentText("claude-opus-4-6")  # It has no xhigh. High is kept.
-        self.assertEqual((self.names(dialog.effort), dialog.effort.currentText()), (["low", "medium", "high", "max"], "high"))
+        self.assertEqual((self.names(dialog.effort)[1:], dialog.effort.currentText()), (["LOW", "MEDIUM", "HIGH", "MAX"], "HIGH"))
         dialog.model.setEditText("claude-haiku-4-5")  # The list has only its dated name, and says it takes no effort.
         self.assertFalse(dialog.form.isRowVisible(dialog.effort))
-        self.assertEqual(call.rewrite(source, dialog.options()).splitlines()[1],
-                         "model = Model('anthropic', 'claude-haiku-4-5', thinking='disabled')")
-        dialog.model.setEditText("claude-not-listed")  # Nothing is known, so everything is offered.
-        self.assertEqual(len(self.names(dialog.effort)), 7)
-        self.assertEqual(self.names(dialog.thinking), ["Automatic", "disabled", "adaptive"])
-        dialog.provider.setCurrentText("openai")
+        self.assertIn('send(chat, model="claude-haiku-4-5", thinking=Thinking.DISABLED, cache=True)',
+                      call.rewrite(source, dialog.options()))
+        dialog.model.setEditText("claude-not-listed")  # Nothing is known, so everything the endpoint takes is offered.
+        self.assertEqual(len(self.names(dialog.effort)), 6)
+        dialog.endpoint.setCurrentIndex(dialog.endpoint.findData("OPENAI_RESPONSES"))
         self.assertEqual(self.names(dialog.model), [entry.id for entry in LISTED["openai"]])
-        self.assertEqual((dialog.model.currentText(), dialog.tier.currentText()), ("gpt-6-luna", "default"))
-        self.assertIn("Model('openai', 'gpt-6-luna')\n", call.rewrite(source, dialog.options()))
+        self.assertEqual((dialog.model.currentText(), dialog.tier.currentText()), ("gpt-6-luna", "Not set"))
+        self.assertFalse(dialog.form.isRowVisible(dialog.thinking))
+        self.assertIn('endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.HIGH, cache=True)\n',
+                      call.rewrite(source, dialog.options()))
 
-    def test_model_form_keeps_what_the_author_wrote_and_drops_a_thinking_the_model_refuses(self):
+    def test_the_form_refuses_what_the_endpoint_refuses_and_says_what_to_change(self):
         listed(self)
-        source, call, dialog = self.form('Model("anthropic", "claude-opus-5-5", thinking="disabled")')
-        self.assertEqual(dialog.options()["thinking"], None)  # Opus refuses "disabled". Automatic leaves it out.
-        self.assertIn("model = Model('anthropic', 'claude-opus-5-5')\n", call.rewrite(source, dialog.options()))
-        written = 'Model("anthropic", "claude-haiku-5-5", "medium", tier="priority", thinking="adaptive")'
+        written = 'endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5", effort="medium", thinking=pick(), max_tokens=900)'
         source, call, dialog = self.form(written)
-        self.assertEqual(call.written, ("effort", "tier", "thinking"))
+        # A setting that is computed is not shown and stays as written. One written as text is read.
+        self.assertEqual((call.unread, call.options["effort"].name), (("thinking",), "MEDIUM"))
+        self.assertFalse(dialog.form.isRowVisible(dialog.thinking))
+        self.assertNotIn("thinking", dialog.options())
         self.assertEqual(call.rewrite(source, dialog.options()), source)
-        dialog.model.setCurrentText("claude-opus-5-6")
-        self.assertIn("Model('anthropic', 'claude-opus-5-6', effort='medium', tier='priority', thinking='adaptive')",
-                      call.rewrite(source, dialog.options()))
-        dialog.thinking.setCurrentIndex(0)
-        self.assertIn("Model('anthropic', 'claude-opus-5-6', effort='medium', tier='priority')",
-                      call.rewrite(source, dialog.options()))
+        dialog.effort.setCurrentIndex(dialog.effort.findText("LOW"))
+        self.assertIn('effort=Effort.LOW, thinking=pick(), max_tokens=900)', call.rewrite(source, dialog.options()))
+        # A model typed by hand that the saved list knows takes no such effort: the form stays open.
+        source, call, dialog = self.form(
+            'endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5", thinking=Thinking.DISABLED)', "Thinking, Transcript")
+        self.assertEqual(self.names(dialog.thinking), ["Not set", "ADAPTIVE"])  # Opus refuses DISABLED, so it is not offered.
+        self.assertIsNone(dialog.options()["thinking"])
+        self.assertIn('send(chat, model="claude-opus-5-5")', call.rewrite(source, dialog.options()))
+        with self.assertRaisesRegex(Exception, r"claude-opus-5-5 does not take thinking=Thinking.DISABLED. It takes Thinking.ADAPTIVE."):
+            call.rewrite(source, dict(dialog.options(), thinking=call.options["thinking"], effort=None))
+        dialog.model.setEditText("  ")
+        dialog.accept()
+        self.assertEqual((dialog.result(), dialog.problem.isHidden()), (0, False))
+        dialog.model.setEditText("claude-opus-5-5")
+        self.assertTrue(dialog.problem.isHidden())
+        dialog.accept()
+        self.assertEqual(dialog.result(), 1)
 
     def test_a_fresh_list_arrives_without_disturbing_the_form(self):
-        source, call, dialog = self.form('Model("anthropic", "claude-opus-5-5")')
+        source, call, dialog = self.form('endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5")')
         self.assertEqual(self.names(dialog.model), ["claude-opus-5-5"])
         self.asked.return_value = True
-        dialog.update_provider()
+        dialog.update_endpoint()
         self.assertEqual(dialog.told.text(), "Asking Anthropic for its models…")
         dialog.model.setEditText("claude-son")
-        dialog.effort.setCurrentText("xhigh")
-        dialog.thinking.setCurrentIndex(2)
+        dialog.effort.setCurrentIndex(dialog.effort.findText("XHIGH"))
+        dialog.thinking.setCurrentIndex(dialog.thinking.findText("ADAPTIVE"))
         self.lists.side_effect = lambda provider: (list(LISTED[provider]), 1798000000.0)
         dialog.lister.listed.emit("openai", "", "")  # An answer for a provider she has left changes nothing.
         self.assertEqual(dialog.model.count(), 1)
         dialog.lister.listed.emit("anthropic", "", "")
         self.assertEqual(self.names(dialog.model), [entry.id for entry in LISTED["anthropic"]])
-        self.assertEqual((dialog.model.currentText(), dialog.effort.currentText(), dialog.thinking.currentData()),
-                         ("claude-son", "xhigh", "adaptive"))
+        self.assertEqual((dialog.model.currentText(), dialog.effort.currentText(), dialog.thinking.currentText()),
+                         ("claude-son", "XHIGH", "ADAPTIVE"))
         self.assertEqual(dialog.told.text(), "7 models from Anthropic, newest first. Any name can be typed.")
         dialog.lister.listed.emit("anthropic", "Anthropic could not be reached", "")
         self.assertRegex(dialog.told.text(), r"^Anthropic could not be reached\. This list is from [\w ]+ ago\.$")
@@ -1385,7 +1430,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         self.asking.stop()  # The real background request, up to the provider call itself.
         refresh = self.enterContext(patch.object(catalog, "refresh", side_effect=catalog.Unavailable(
             "No Anthropic key is saved", "Add one with: gruve keys set anthropic")))
-        source, call, dialog = self.form('Model("anthropic", "claude-opus-5-5")')
+        source, call, dialog = self.form('endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-opus-5-5")')
         for _ in range(200):
             if "key" in dialog.told.text():
                 break
@@ -1695,7 +1740,7 @@ class SmallWindow(Workspace):
         chat.input.clear()
         self.assertEqual(chat.input.height(), small)
         # A proposal that waits keeps its buttons in sight under the conversation.
-        self.provider.reply("Shorter.", {f"{other.parent.name}/luna.py": "def process(v): return v\n"})
+        self.provider.reply("Shorter.", {f"{other.parent.name}/luna.py": "def process(v) -> Transcript: return v\n"})
         chat.input.setPlainText("Shorten it")
         chat.go.click()
         self.settle(60)

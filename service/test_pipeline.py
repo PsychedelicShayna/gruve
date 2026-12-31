@@ -72,7 +72,7 @@ class PipelineTest(unittest.TestCase):
 
     def test_luna_edits_the_words_before_a_graph_receives_them(self):
         studio.make_processor(self.home, 'journal', source=(
-            'def process(value):\n    return value.map(lambda text: "[" + text + "]")\n'))
+            'def process(value) -> Transcript:\n    return value.map(lambda text: "[" + text + "]")\n'))
         entry = post_entry(self.home.presets/'journal')
         for mode, expected in (('apply', '[blue folder]'), ('preview', '[red folder, Luna, make it blue]')):
             step = dict(type='luna', mode=mode, repairs=False, context=False)

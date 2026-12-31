@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor, QTextForm
 from PySide6.QtWidgets import QApplication, QDialog, QFrame, QLabel, QMenu, QTabBar, QTextBrowser
 
 from ..editor import CodeEditor
+from ...post.endpoints import PostError
 from ...post.files import references
 from . import graph_reference as ref
 from .insertion import bind_insert
@@ -66,7 +67,7 @@ class Source(QFrame):
         face.setFamily(FACE)
         code.surface.set_font(face)
         # The model and the Vim switch describe this buffer, so they sit in its status line.
-        self.model = Button("", self.choose_model, name="Edit model arguments")
+        self.model = Button("", self.choose_model, name="Edit this request")
         self.model.setStyleSheet(LINK)
         self.locked = Button("READ-ONLY", name="This file cannot be edited")
         self.locked.setEnabled(False)
@@ -190,7 +191,7 @@ class Source(QFrame):
             self.locked.setVisible(document.readonly)
             cursor = document.cursor
             if cursor == (0, 0) and document.python and not document.graph:
-                match = re.search(r"^(?:async )?def (?:process|transform)\s*\(", document.source, re.M)
+                match = re.search(r"^(?:async )?def process\s*\(", document.source, re.M)
                 if match and document.source.count("\n", 0, match.start()) > 6:
                     cursor = document.cursor = (document.source.count("\n", 0, match.start()), 0)
             page = document.readonly and document.path.suffix == ".md"
@@ -281,25 +282,24 @@ class Source(QFrame):
             self.name_model()
 
     def name_model(self):
-        """The model as a button that says what it changes. A narrow pane drops the provider, then the effort."""
+        """The request as a button that says what it changes. A narrow pane drops the endpoint, then the effort."""
         if len(self.calls) == 1:
             call = self.calls[0]
             options = call.options
-            extra = [options[key] for key in ("effort", "tier") if options.get(key)]
+            extra = [options[key].name for key in ("effort", "tier") if getattr(options.get(key), "name", None)]
             wide = self.width()
             words = options["model"]
             if wide >= 560 and extra:
                 words += " · " + extra[0]
             if wide >= 700:
-                words = f"{options['provider']} · {words}"
+                words = f"{options['endpoint']} · {words}"
             # A chevron, as on every other control that opens a choice. Dots read as cut-off text.
             self.model.setText(f"{words}  {GLYPHS['down']}")
-            role = "decision model" if call.operation == "score" else "model"
-            self.model.setToolTip(f"Change the {role} on line {call.line}   ·   "
-                                  + " · ".join([options["provider"], options["model"], *extra]))
+            role = "judge" if call.operation == "judge" else "request"
+            self.model.setToolTip(f"Change the {role} on line {call.line}   ·   {call.endpoint}")
         else:
-            self.model.setText(f"{len(self.calls)} model calls  {GLYPHS['down']}")
-            self.model.setToolTip("Choose a model call to change.")
+            self.model.setText(f"{len(self.calls)} requests  {GLYPHS['down']}")
+            self.model.setToolTip("Choose a request to change.")
 
     def reveal(self, document, cursor):
         if self.doc is document and not self.page.departed:
@@ -347,7 +347,7 @@ class Source(QFrame):
             menu = QMenu(self)
             menu.setAttribute(Qt.WA_DeleteOnClose)
             for call in calls:
-                title = f"Line {call.line}   ·   {call.options['model']}"
+                title = f"Line {call.line}   ·   {call.options['endpoint']}   ·   {call.options['model']}"
                 menu.addAction(title).triggered.connect(lambda _, item=call: self.modify(text, item))
             menu.popup(self.model.mapToGlobal(self.model.rect().topLeft()))
         self.code.read(read)
@@ -358,11 +358,8 @@ class Source(QFrame):
             try:
                 if text != self.code.text():
                     raise ValueError("The source changed while the form was open. Try again.")
-                settings = dialog.options()
-                if not settings.get("model"):
-                    raise ValueError("Enter a model name.")
-                self.code.replace_all(call.rewrite(text, settings))
-            except ValueError as error:
+                self.code.replace_all(call.rewrite(text, dialog.options()))
+            except (ValueError, PostError) as error:
                 self.page.shell.warn(str(error))
         dialog.deleteLater()
         self.code.setFocus()

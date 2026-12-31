@@ -14,9 +14,8 @@ EXPLAINED = {
 
 
 def model_rows(info):
-    """Settings read from the script. An environment variable can still replace two of them."""
-    settings = [f"{EXPLAINED[k].lower()} {info[k]}" + (f" unless {info['overrides'][k]} is set"
-                if k in info.get("overrides", {}) else "") for k in EXPLAINED if k in info]
+    """Settings read from the script."""
+    settings = [f"{EXPLAINED[k].lower()} {info[k]}" for k in EXPLAINED if k in info]
     text = ", ".join(settings)
     return [("Model", f"{info['model']} from {SERVICES[info['provider']]}"), ("Settings", text[:1].upper() + text[1:])]
 

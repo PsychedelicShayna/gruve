@@ -23,8 +23,8 @@ class Files(unittest.IsolatedAsyncioTestCase):
         self.script = self.folder/"10-cleanup.py"
         self.graph = self.root/"notes"/ENTRY
         self.local = (
-            "#!/usr/bin/env python3\nfrom gruve.shape.filters.cleanup import instructions\n"
-            "def transform(text):\n    return '✔ ' + instructions(__file__) + text  # keep\n"
+            "#!/usr/bin/env python3\nfrom gruve.post import prompt\n"
+            "def process(said: str) -> str:\n    return '✔ ' + prompt('system-prompt.md') + said  # keep\n"
         )
         self.prompt.write_text("word ")
         self.script.write_text(self.local)
@@ -66,8 +66,7 @@ class Files(unittest.IsolatedAsyncioTestCase):
         shared = self.root/"system-prompt.md"
         self.assertEqual(self.change(self.prompt, shared), 1)
         self.assertEqual(uses(self.root, shared), (self.script,))
-        self.assertEqual(self.script.read_text(), self.local.replace("instructions(__file__)",
-                                                                  "instructions(__file__, '../system-prompt.md')"))
+        self.assertEqual(self.script.read_text(), self.local.replace("prompt('system-prompt.md')", "prompt('../system-prompt.md')"))
         self.assertTrue(os.access(self.script, os.X_OK))
         plan = program(self.root, self.graph)
         old = stage_identity(self.script)
@@ -191,13 +190,12 @@ class Files(unittest.IsolatedAsyncioTestCase):
         custom = self.folder / "private.py"
         shadow = "from gruve.post import prompt\ndef f(prompt): return prompt('system-prompt.md')\n"
         custom.write_text(shadow)
-        renamed = self.local.replace("import instructions", "import instructions as read").replace(
-            "instructions(__file__)", "read(__file__)")
+        renamed = self.local.replace("import prompt", "import prompt as read").replace("prompt('system", "read('system")
         self.script.write_text(renamed)
         self.assertEqual(self.change(self.prompt, shared), 1)
         self.assertEqual(custom.read_text(), shadow)
         self.assertEqual(other.read_text(), unrelated)
-        self.assertIn("read(__file__, '../shared.md')", self.script.read_text())
+        self.assertIn("read('../shared.md')", self.script.read_text())
 
     def test_move_rolls_back_all_replacements(self):
         original = library.rename

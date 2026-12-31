@@ -25,7 +25,7 @@ def _adapter(path, identity):
         info = source_files.model_info(source)
         if info:
             from ...post.files import references
-            prompt = next((ref.path for ref in references(source) if ref.kind in ('local', 'prompt')),
+            prompt = next((ref.path for ref in references(source) if ref.kind == 'prompt'),
                           path.with_suffix('.md').name)
             return info, prompt
     return None, None

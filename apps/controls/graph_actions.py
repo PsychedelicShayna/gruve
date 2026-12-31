@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QPointF, Qt
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
-from ...post import author, library, studio, syntax
+from ...post import author, library, signature, studio, syntax
 from ...post.diagram import Wire
 from ...post import files as post_files
 from ...post.files import checked, describe, is_graph
@@ -503,7 +503,7 @@ class Actions:
             if item.graph:
                 syntax.read(item.source).diagram.validate(runnable=True)
             elif not studio.callable_source(item.source):
-                raise ValueError(f"{post_files.ENTRY} needs a graph or a process(value) function.")
+                raise ValueError(f"{post_files.ENTRY} needs a graph or a process function.")
         home = self.home
         names = ", ".join(d.name if is_graph(d.path) else d.path.name for d in changed)
         self.lock()
@@ -709,7 +709,8 @@ class Actions:
             self.attach(Path(data[0]), where="free", point=data[1])
         elif op == "connect":
             origin, target = data
-            wires = (*diagram.names[target].wires, Wire(origin))
+            origin, port = origin if isinstance(origin, tuple) else (origin, "")  # Dragged from a named output.
+            wires = (*diagram.names[target].wires, Wire(origin, port))
             self.modify(diagram.with_wires(target, wires), (target, len(wires)-1))
         elif op == "modify":
             self.modify(*data)
@@ -750,6 +751,13 @@ class Actions:
         root = studio.EXAMPLES if self.doc.path.is_relative_to(studio.EXAMPLES) else self.root
         path = Path(os.path.abspath(self.doc.path.parent / b.path))
         return checked(root, path, exists=not (path in self.docs and self.docs[path].pending))
+
+    def declared(self, b):
+        """What a node's file says it takes and returns, including unsaved edits. None when it cannot be read."""
+        try:
+            return signature.read(self.buffer(self.node_path(b)).source)
+        except (OSError, ValueError):
+            return None
 
     def is_nested(self, b):
         """Whether a node runs another graph. Entering it opens that graph."""
@@ -808,7 +816,7 @@ class Actions:
                 raise ValueError("A graph cannot call itself.")
             content = self.buffer(file).source if create is None else create
             if file.suffix != ".py" or not studio.callable_source(content):
-                raise ValueError("Choose a graph or a file with process(value) or transform(text).")
+                raise ValueError("Choose a graph or a file with a process function.")
             if create is not None:
                 made[file] = create
             elif file.parent != d.path.parent and not file.is_relative_to(d.path.parent):

@@ -192,8 +192,10 @@ def _sample_io(child, sample, cancelled, trial_deadline):
 
 def network_imports(source):
     """A hint for offline trials. The sandbox still isolates every other script."""
-    modules = {'urllib.request', 'http.client', 'socket', 'requests', 'httpx', 'aiohttp',
-               'openai', 'anthropic', 'gruve.shape.filters.cleanup'}
+    modules = {'urllib.request', 'http.client', 'socket', 'requests', 'httpx', 'aiohttp', 'openai', 'anthropic',
+               # What a GRUVE node needs to send a request. A node that only edits text imports none of them.
+               *('gruve.post.' + name for name in ('endpoints', 'judges', 'Request', 'MessagesEndpoint', 'ResponsesEndpoint',
+                                                   'CompletionsEndpoint', 'DecisionEndpoint'))}
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):

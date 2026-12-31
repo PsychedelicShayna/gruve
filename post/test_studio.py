@@ -20,7 +20,7 @@ class Documents(unittest.TestCase):
 
     def test_one_source_for_canvas_runtime_and_recorder(self):
         script = self.root / "edit.py"
-        script.write_text("def process(value): return value.map(str.title)\n")
+        script.write_text("def process(value) -> Transcript: return value.map(str.title)\n")
         doc = studio.from_processor(self.root, None)
         self.assertEqual(doc.path, self.root/"untitled"/"main.graph.py")
         self.assertEqual(doc.name, "untitled")
@@ -109,33 +109,32 @@ class Documents(unittest.TestCase):
 
     def test_cleaners_are_editable_functions_sharing_one_prompt(self):
         from unittest.mock import patch
-        from . import Value
+        from . import Transcript
         from .runtime import Runtime
         doc = studio.make_processor(self.home, "Race", race=True)
         self.assertEqual({file.name for file in doc.path.parent.iterdir()},
                          {"main.graph.py", "luna.py", "haiku.py", "clean.md"})
         request = choices.review(self.home, doc.owner)
         self.assertEqual(request["step_info"][0]["providers"], ("Anthropic", "OpenAI"))
-        seen = []
+        from .stand_in import StandIn
 
-        async def generate(model, text, *, instructions):
-            seen.append((model.provider, text, instructions))
-            if model.provider == "openai":
-                raise RuntimeError("unavailable")
-            await asyncio.sleep(.01)
-            return "Revised."
+        def answer(request):
+            return (503, "unavailable") if "openai" in request.url else "Revised."
 
-        with patch("gruve.post.ask", generate):
-            result = asyncio.run(Runtime(self.root).evaluate(doc.path, Value("original")))
+        with StandIn(answer, delay=.01) as provider:
+            result = asyncio.run(Runtime(self.root).evaluate(doc.path, Transcript("original")))
         self.assertEqual(result.delivery, "Revised.")
-        self.assertEqual({p for p, _, _ in seen}, {"openai", "anthropic"})
-        self.assertEqual(len({(t, i) for _, t, i in seen}), 1)
+        self.assertEqual({r.url for r in provider.requests},
+                         {"https://api.openai.com/v1/responses", "https://api.anthropic.com/v1/messages"})
+        # Both candidates send the same prompt and the same single user turn.
+        self.assertEqual(len({(r.system, tuple(r.turns)) for r in provider.requests}), 1)
+        self.assertEqual(provider.requests[0].turns, [("user", "original")])
         self.assertEqual(result.values[0].data["editor"], "claude-haiku-5-5")
         self.assertIsNone(self.home.preset())
 
     def test_no_file_is_left_by_dangling_reference(self):
         child = self.root/"broken.py"
-        child.write_text("from gruve.post import prompt\ndef process(v): return v.with_text(prompt('missing.md'))")
+        child.write_text("from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(prompt('missing.md'))")
         with self.assertRaises(FileNotFoundError):
             studio.make_processor(self.home, "Test", use=child)
         self.assertFalse((self.root/"Test").exists())
@@ -190,7 +189,8 @@ class Documents(unittest.TestCase):
             self.assertEqual(result["values"], original["values"])
             self.assertEqual(result["delivery"], original["delivery"])
             if key == "inbox":
-                self.assertEqual([v["ports"] for v in result["values"]], [["calendar"], ["calendar"], ["note"]])
+                self.assertEqual([(v["origin"], v["text"][:9]) for v in result["values"]],
+                                 [("dates", "· Return "), ("dates", "· Bring a"), ("notes", "· The end")])
                 self.assertIsNone(result["delivery"])
             else:
                 self.assertEqual(result["delivery"], "# The lighthouse archive\n\nOpen questions\n"

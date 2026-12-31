@@ -1,10 +1,10 @@
-"""Pick out questions. A note without questions simply skips this branch."""
+"""Pick out the questions. A note without questions sends nothing, and the card gets None."""
 import re
 
-from gruve.post import Value
+from gruve.post import Transcript
 
 
-def process(value: Value) -> tuple[Value, ...]:
-    sentences = re.split(r"(?<=[.!?])\s+", (value.text or "").strip())
-    return tuple(value.with_text(s).with_data(section="question")
-                 for s in sentences if s.endswith("?"))
+def process(said: Transcript) -> Transcript | None:
+    sentences = re.split(r"(?<=[.!?])\s+", (said.text or "").strip())
+    asked = [s for s in sentences if s.endswith("?")]
+    return said.with_text("\n".join(asked)).with_data(section="question") if asked else None

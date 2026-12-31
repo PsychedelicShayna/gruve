@@ -28,7 +28,8 @@ def main():
     migrate = sub.add_parser('migrate', help='Show the move into GRUVE folders. Add --apply when idle.')
     migrate.add_argument('--apply', action='store_true')
     graphs = sub.add_parser('migrate-graphs', help='Show how earlier graphs and loose files move into folders, graphs as '
-                                                   '<folder>/main.graph.py. Add --apply to convert them.')
+                                                   '<folder>/main.graph.py, and how earlier nodes and cleaners are '
+                                                   'rewritten. Add --apply to convert them.')
     graphs.add_argument('--apply', action='store_true')
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
     post = sub.add_parser('post', help='Run a Python post-processor on stdin without pasting')
@@ -110,13 +111,25 @@ def main():
             moves = graphs.plan(home)
             for move in moves:
                 print(move.describe(home.presets))
+            blocked = any(move.conflict for move in moves)
             if not moves:
                 print('Every post-processor is already a folder.')
-            elif args.apply:
+            elif args.apply and not blocked:
                 graphs.apply(home, moves, layouts=state_folder() / 'studio-layouts')
-                print('Converted.')
-            else:
+                print('Moved.')
+            # Then the code inside the folders: earlier nodes and cleaners, file by file.
+            changes = graphs.review(home)
+            for change in changes:
+                print(change.describe(home.presets))
+            if not changes:
+                print('No file uses the earlier names.')
+            elif args.apply and not blocked:
+                kept = graphs.rewrite(home, changes)
+                print(f'Rewritten. The files as they were are in {kept}.' if kept else 'No file could be rewritten.')
+            if not args.apply and (moves or any(change.text is not None for change in changes)):
                 print('Nothing was changed. Add --apply to convert.')
+            elif blocked:
+                print('Nothing was changed. Sort out what cannot be converted first.')
             return int(any(move.conflict for move in moves))
         # An ambiguous profile must never disable the stop key. Socket
         # commands, including shutdown, need no persistent folders.

@@ -11,7 +11,8 @@ import stat
 
 from ..core.files import executable
 from ..shape.filters import chain, source_files
-from . import library, models, studio, syntax
+from . import endpoints, library, studio, syntax
+from .conversation import Conversation
 from .files import ENTRY, checked, identity, is_graph, validate_edits
 
 GUIDE = Path(__file__).with_name("AUTHORING.md")
@@ -44,7 +45,7 @@ A graph can link to files that are attached, part of the reply or already in the
 but were not attached cannot be changed.
 
 Every main.graph.py has the shebang, import and main guard shown in the guide, and every other Python file
-defines process(value). GRUVE holds the provider keys, so no file contains credentials. The summary explains
+defines process as the guide shows, with a return type. GRUVE holds the provider keys, so no file contains credentials. The summary explains
 provider calls and side effects. A question, or a request that needs clarification, is answered in the
 summary with an empty "files" object.
 
@@ -308,7 +309,7 @@ def _check_python(context, path, source):
     elif studio.Document(path, source, None).graph:
         raise ValueError(f"{name} is a graph. Each graph is the {ENTRY} of its own folder.")
     elif not studio.callable_source(source) and (original is None or studio.callable_source(original.text)):
-        raise ValueError(f"{name} needs a process(value) function.")
+        raise ValueError(f"{name} needs a function: def process(said: Transcript) -> Transcript:")
 
 
 def _links(path, text):
@@ -339,7 +340,31 @@ def _check_links(context, changes):
             raise ValueError(f"{name} · {reason}") from None
 
 
-async def generate(model, snapshot, payload):
+@dataclass(frozen=True)
+class Writer:
+    """Which model writes a draft, and where the request goes."""
+    endpoint: endpoints.Endpoint
+    model: str
+    company: str      # Who receives the files, as shown before sending.
+    tier: endpoints.Tier | None = None
+
+    def __str__(self):
+        return f"{self.endpoint.name} · {self.model}"
+
+
+LUNA = Writer(endpoints.OPENAI_RESPONSES, "gpt-6-luna", "OpenAI", endpoints.Tier.PRIORITY)
+HAIKU = Writer(endpoints.ANTHROPIC_MESSAGES, "claude-haiku-5-5", "Anthropic")
+
+
+async def ask(writer, payload, *, instructions):
+    """One request to the writer. The guide is the system prompt and the request is the one user turn."""
+    chat = Conversation(system=instructions)
+    chat.append_user(payload)
+    reply = await writer.endpoint.send(chat, model=writer.model, tier=writer.tier)
+    return reply.text
+
+
+async def generate(writer, snapshot, payload):
     """The caller must have shown and confirmed the exact file set."""
-    text = await models.ask(model, payload, instructions=RULES + GUIDE.read_text(encoding="utf-8"))
+    text = await ask(writer, payload, instructions=RULES + GUIDE.read_text(encoding="utf-8"))
     return parse(snapshot, text)

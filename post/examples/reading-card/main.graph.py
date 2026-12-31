@@ -5,7 +5,7 @@ from gruve.post import graph, node, paste, run, source
 said = source()
 headline = node("headline.py", said)
 questions = node("questions.py", said)
-card = node("card.py", headline, questions, when="all")
+card = node("card.py", headline, questions)
 deliver = paste(card)
 process = graph(deliver)
 

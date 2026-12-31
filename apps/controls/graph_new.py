@@ -18,7 +18,7 @@ from .theme import (
 
 # Key: title, source for the first function, what it does, and the files beside the graph.
 STARTS = {
-    "blank": ("Blank function", "def process(value):\n    return value\n",
+    "blank": ("Blank function", "from gruve.post import Transcript\n\n\ndef process(said: Transcript) -> Transcript:\n    return said\n",
               "Passes text through until you edit it.", ("edit.py",)),
     "tidy": ("Tidy spaces", studio.STARTER, "Collapses repeated spaces and line breaks.", ("edit.py",)),
     "model": ("Rewrite text · OpenAI", studio.NEW_MODEL, "One model call with a prompt file.",

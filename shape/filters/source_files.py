@@ -131,102 +131,87 @@ def entry(path, *, prompt=False):
     return dict(name=path.name, kind=what, editable=editable)
 
 
-def model_info(source):
-    """Recognize declarative cleanup calls. Everything else remains a custom script."""
-    try:
-        parsed = _template(source)
-    except (SyntaxError, TypeError, ValueError, RecursionError):
-        return None
-    return parsed[0] if parsed else None
-
-
+# What the form offers for a cleaner it recognises. The words are the values of Effort, Tier and Thinking.
 _OPTIONS = {
     'effort': ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
     'thinking': ('disabled', 'adaptive'),
     'tier': ('auto', 'default', 'flex', 'priority', 'scale'),
 }
+# The endpoints the form knows, with the provider it calls them by and the setting only that one has.
+_ENDPOINTS = {'OPENAI_RESPONSES': ('openai', 'tier'), 'ANTHROPIC_MESSAGES': ('anthropic', 'thinking')}
+_SHAPE = '''
+async def process(said: str) -> str:
+    chat = Conversation(system=INSTRUCTIONS)
+    chat.append_user(f"<transcript>\\n{said.strip()}\\n</transcript>")
+    reply = await ENDPOINT.send(chat)
+    return reply.text.strip().removeprefix("<transcript>").removesuffix("</transcript>").strip()
+
+
+if __name__ == "__main__":
+    run(process)
+'''
+_PAIRED = "Path(__file__).with_suffix('.md').read_text(encoding='utf-8')"
+
+
+def model_info(source):
+    """The settings of a cleaner that still has the steps of the supplied ones, or None.
+
+    The form and its real test know what such a script does without running it. A script
+    with other steps is a program of its own. Only its source shows what it does.
+    """
+    found = _template(source)
+    return found[0] if found else None
 
 
 def _template(source):
-    """Only describe the exact built-in adapter. Never infer a model from a folder name."""
-    # Inspection can run on the recording start path. The bundled adapters
-    # are under 1 KiB. Keep larger programs editable as ordinary Python.
-    if (not isinstance(source, str) or len(source) > 16 * 1024
-            or 'gruve' not in source or 'cleanup' not in source):
+    """(details, the send call, the syntax tree) for a recognised cleaner. Never infer a model from a folder name."""
+    # Inspection can run on the recording start path. The supplied cleaners are under 1 KiB.
+    if not isinstance(source, str) or len(source) > 16 * 1024 or 'gruve.post' not in source:
         return None
+    from ...post import calls
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError):
         return None
+    sends = calls.find(tree)
+    if len(sends) != 1 or sends[0].kind != 'send' or sends[0].endpoint not in _ENDPOINTS:
+        return None
+    call, = sends
+    provider, own = _ENDPOINTS[call.endpoint]
+    settings = calls.settings(call, calls.names(tree))
+    if (sorted(item.arg or '' for item in call.call.keywords) != sorted(('model', 'effort', own))
+            or call.call.args[1:] or not _model_id(provider, call.model)
+            or any(not isinstance(settings[key], calls.SETTINGS[key]) or settings[key].value not in _OPTIONS[key]
+                   for key in ('effort', own))):
+        return None
+    systems = [item for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == 'Conversation'
+               for item in node.keywords if item.arg == 'system']
+    if len(systems) != 1:
+        return None
+    system = systems[0].value
+    linked = (isinstance(system, ast.Call) and ast.unparse(system.func) == 'prompt' and len(system.args) == 1
+              and not system.keywords and isinstance(system.args[0], ast.Constant) and isinstance(system.args[0].value, str))
+    if not linked and ast.unparse(system) != _PAIRED:
+        return None
     body = tree.body[int(ast.get_docstring(tree) is not None):]
-    imports = []
-    while body and isinstance(body[0], (ast.Import, ast.ImportFrom)):
-        imports.append(ast.unparse(body.pop(0)))
-    local = 'from gruve.shape.filters.cleanup import clean, instructions, run'
-    shared = 'from gruve.shape.filters.cleanup import clean, run'
-    if (not set(imports).intersection((local, shared))
-            or set(imports) - {local, shared, 'from pathlib import Path', 'import os'}):
+    imports = set()
+    while body and isinstance(body[0], ast.ImportFrom):
+        imports.add(ast.unparse(body.pop(0)))
+    library = {line for line in imports if line.startswith('from gruve.post import ')}
+    if len(library) != 1 or imports - library != (set() if linked else {'from pathlib import Path'}):
         return None
-    if len(body) != 2 or not isinstance(body[0], ast.FunctionDef) or body[0].name != 'transform':
+    # Compare the steps with the supplied ones, with the prompt and the request taken out.
+    shape = ast.parse(ast.unparse(ast.Module(body, [])))
+    for node in ast.walk(shape):
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == 'Conversation':
+            node.keywords = [ast.keyword('system', ast.Name('INSTRUCTIONS'))]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'send':
+            node.func.value, node.keywords = ast.Name('ENDPOINT'), []
+    if ast.unparse(shape) != ast.unparse(ast.parse(_SHAPE)):
         return None
-    function, main = body
-    if (function.decorator_list or getattr(function, 'type_params', None)
-            or function.returns is not None and ast.unparse(function.returns) != 'str'
-            or ast.unparse(function.args) != 'text: str'
-            or len(function.body) != 1 or not isinstance(function.body[0], ast.Return)
-            or ast.unparse(main) != "if __name__ == '__main__':\n    raise SystemExit(run(transform))"):
-        return None
-    call = function.body[0].value
-    if (not isinstance(call, ast.Call) or ast.unparse(call.func) != 'clean'
-            or len(call.args) != 1 or ast.unparse(call.args[0]) != 'text'):
-        return None
-    args = {item.arg: item.value for item in call.keywords}
-    if len(args) != len(call.keywords):
-        return None
-    prompt = args.pop('prompt', None)
-    linked = (isinstance(prompt, ast.Call) and ast.unparse(prompt.func) == 'instructions'
-              and not prompt.keywords and len(prompt.args) == 2 and ast.unparse(prompt.args[0]) == '__file__'
-              and isinstance(prompt.args[1], ast.Constant) and isinstance(prompt.args[1].value, str))
-    if prompt is None or not linked and ast.unparse(prompt) not in (
-            'instructions(__file__)', "Path(__file__).with_suffix('.md').read_text(encoding='utf-8')"):
-        return None
-    if ((linked or ast.unparse(prompt) == 'instructions(__file__)') and local not in imports
-            or ast.unparse(prompt).startswith('Path(') and 'from pathlib import Path' not in imports):
-        return None
-    if set(args) - {'provider', 'model', 'tier', 'effort', 'thinking'}:
-        return None
-    details, overrides = {}, {}
-    for key, value in args.items():
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            details[key] = value.value
-        elif key in ('effort', 'thinking') and ast.unparse(value) == {
-                'effort': "os.getenv('CLEANUP_EFFORT', 'low')",
-                'thinking': "os.getenv('CLEANUP_THINKING', 'disabled')"}[key] and 'import os' in imports:
-            overrides[key] = value.args[0].value
-            details[key] = value.args[1].value
-        else:
-            return None
-    if details.get('provider') not in ('openai', 'anthropic'):
-        return None
-    if not _model_id(details['provider'], details.get('model', '')):
-        return None
-    # Both provider functions accept the same call signature. A hand-edited
-    # provider change can leave a harmless option from the previous service.
-    unused = 'thinking' if details['provider'] == 'openai' else 'tier'
-    if unused in details:
-        details['ignored'] = [unused]
-        details.pop(unused)
-        overrides.pop(unused, None)
-    if any(k in details and details[k] not in values for k, values in _OPTIONS.items()):
-        return None
-    if details['provider'] == 'openai':
-        details.setdefault('tier', 'priority')
-    else:
-        details.setdefault('thinking', 'disabled')
-    details.setdefault('effort', 'low')
-    if overrides:
-        details['overrides'] = overrides
-    return details, args, call
+    details = dict(provider=provider, model=call.model, effort=settings['effort'].value)
+    details[own] = settings[own].value
+    return details, call, tree
 
 
 def _model_id(provider, name):
@@ -237,98 +222,33 @@ def _model_id(provider, name):
 
 
 def validate_settings(details):
-    """Reject what the provider's own list rules out. A model it does not list is not judged."""
-    from ...post import catalog
-    provider, model = details['provider'], details['model']
-    for name in ('effort', 'tier' if provider == 'openai' else 'thinking'):
-        if details.get(name) is not None and details[name] not in _OPTIONS[name]:
-            raise ValueError(f'Choose a valid {name} for this provider')
-    # This reads the saved list and never asks the provider. Without a list there is nothing to check.
-    known = catalog.find(provider, model)
-    if not known:
-        return
-    effort, thinking = details.get('effort'), details.get('thinking')
-    if effort is not None and known.efforts is not None and effort not in known.efforts:
-        if not known.efforts:
-            raise ValueError(f'{model} does not accept an effort setting')
-        raise ValueError(f'Choose {_either(known.efforts)} effort for {model}')
-    if provider == 'anthropic' and thinking is not None and known.thinking is not None and thinking not in known.thinking:
-        usable = [kind for kind in _OPTIONS['thinking'] if kind in known.thinking]
-        if not usable:
-            raise ValueError(f'{model} does not accept a thinking setting')
-        raise ValueError(f'Choose {_either(usable)} thinking for {model}')
-
-
-def _either(words):
-    return ' or '.join(filter(None, (', '.join(words[:-1]), words[-1])))
-
-
-def switch_provider(source, options):
-    """Retarget a recognised clean() in the native source editor. Keep its input and prompt."""
-    if not model_info(source):
-        raise ValueError("Choose a recognized cleanup script.")
-    _, _, call = _template(source)
-    provider = options.get("provider")
-    if provider not in ("openai", "anthropic") or not _model_id(provider, options.get("model")):
-        raise ValueError("Choose a model for this provider.")
-    option = "tier" if provider == "openai" else "thinking"
-    if set(options) != {"model", "provider", "effort", option}:
-        raise ValueError("Check the model settings for this provider.")
-    validate_settings(options)
-    prompt = next(k.value for k in call.keywords if k.arg == "prompt")
-    expression = ast.get_source_segment(source, prompt)
-    if expression == "instructions(__file__)":
-        expression = "instructions(__file__, 'system-prompt.md')"
-    # Keep the adapter's wrapping, key lookup and response handling. Replace the
-    # provider-specific arguments as a group so an old setting cannot leak through.
-    lines = source.encode().splitlines(keepends=True)
-    start = sum(map(len, lines[:call.lineno-1])) + call.col_offset
-    end = sum(map(len, lines[:call.end_lineno-1])) + call.end_col_offset
-    indent = " " * (call.col_offset + len("clean("))
-    updated = (f"clean(text, prompt={expression},\n"
-               f"{indent}provider={provider!r}, model={options['model']!r},\n"
-               f"{indent}effort={options['effort']!r}, {option}={options[option]!r})")
-    raw = source.encode()
-    result = (raw[:start] + updated.encode() + raw[end:]).decode()
-    check_python("cleanup.py", result)
-    if model_info(result) != options:
-        raise ValueError("Could not confirm the new cleanup settings.")
-    return result
+    """Ask the endpoint itself, so the form and a dictation refuse the same settings in the same words."""
+    from ...post import calls
+    name = next(key for key, (provider, _) in _ENDPOINTS.items() if provider == details['provider'])
+    given = {key: value for key, value in details.items() if key in ('model', 'effort', 'tier', 'thinking') and value is not None}
+    for key in given.keys() & _OPTIONS.keys():
+        if given[key] not in _OPTIONS[key]:
+            raise ValueError(f'Choose a valid {key} for this provider')
+    calls.TEXT[name].check(**given)
 
 
 def configure(source, changes):
     """Edit only the selected literal arguments, preserving comments and line breaks."""
-    if not model_info(source):
+    from ...post import calls
+    found = _template(source)
+    if not found:
         raise ValueError('Open this custom script as Python to change its configuration')
-    details, args, call = _template(source)
-    if not isinstance(changes, dict) or set(changes) - (details.keys() - {'provider', 'overrides', 'ignored'}):
+    details, call, tree = found
+    if not isinstance(changes, dict) or set(changes) - (details.keys() - {'provider'}):
         raise ValueError('Choose a setting supported by this cleanup script')
-    # AST columns are UTF-8 byte offsets, including when comments contain Unicode.
-    lines = source.encode('utf-8').splitlines(keepends=True)
-    starts = [0]
-    for line in lines:
-        starts.append(starts[-1] + len(line))
-    edits = []
-    missing = []
+    written = {}
     for key, value in changes.items():
         valid = (_model_id(details['provider'], value) if key == 'model'
                  else isinstance(value, str) and value in _OPTIONS[key])
         if not valid:
             raise ValueError(f'Choose a valid {key} for this provider')
-        if key in args:
-            node = args[key]
-            edits.append((starts[node.lineno-1] + node.col_offset, starts[node.end_lineno-1] + node.end_col_offset,
-                          repr(value).encode()))
-        else:
-            missing.append(f'{key}={value!r}')
-    if missing:
-        last = call.keywords[-1].value
-        pos = starts[last.end_lineno-1] + last.end_col_offset
-        edits.append((pos, pos, (', ' + ', '.join(missing)).encode()))
-    data = b''.join(lines)
-    for begin, end, replacement in sorted(edits, reverse=True):
-        data = data[:begin] + replacement + data[end:]
-    result = data.decode('utf-8')
+        written[key] = value if key == 'model' else calls.SETTINGS[key](value)
+    result = calls.rewrite(source, tree, call, changes=written)
     check_python('cleanup.py', result)
     updated = model_info(result)
     if not updated:

@@ -56,28 +56,34 @@ class InspectionTests(TestCase):
             self.assertEqual(choices.describe(plan)['step_info'][0]['provider'], 'anthropic')
 
     def test_model_form_changes_only_marked_values_and_handles_utf8(self):
-        source = self.script.read_text().replace('import os', 'import os  # ✓ keep')
-        info = source_files.model_info(source)
-        self.assertEqual(info['overrides'], {'effort':'CLEANUP_EFFORT', 'thinking':'CLEANUP_THINKING'})
+        source = self.script.read_text().replace('# The prompt asks', '# ✓ keep. The prompt asks')
+        self.assertEqual(source_files.model_info(source), dict(provider='anthropic', model='claude-haiku-5-5',
+                                                               effort='low', thinking='disabled'))
         edited = source_files.configure(source, {'model':'claude-test', 'effort':'medium'})
-        self.assertIn("import os  # ✓ keep", edited)
-        self.assertNotIn("CLEANUP_EFFORT", edited)
-        self.assertIn("CLEANUP_THINKING", edited)
+        self.assertIn("# ✓ keep", edited)
+        self.assertIn('model="claude-test", effort=Effort.MEDIUM, thinking=Thinking.DISABLED', edited)
         self.assertEqual(source_files.model_info(edited), dict(provider='anthropic', model='claude-test',
-            effort='medium', thinking='disabled', overrides={'thinking':'CLEANUP_THINKING'}))
+            effort='medium', thinking='disabled'))
         for illegal in ({'model': 'not a model'}, {'effort':'arbitrary'}, {'provider':'openai'}, {'tier':'priority'}):
             with self.assertRaises(ValueError):
                 source_files.configure(source, illegal)
         source = (self.home.presets/'cleanup-luna'/'10-cleanup.py').read_text()
-        source = source.replace(", tier='priority'", '')
         edited = source_files.configure(source, {'tier':'default', 'effort':'high'})
         self.assertEqual(source_files.model_info(edited)['tier'], 'default')
+        # Settings may be written as the plain words as well.
+        words = source.replace('Effort.LOW', '"low"').replace('Tier.PRIORITY', '"priority"')
+        self.assertEqual(source_files.model_info(words), source_files.model_info(source))
 
     def test_source_is_not_classified_from_the_name_or_a_constant(self):
         known = self.script.read_text()
+        self.assertTrue(source_files.model_info(known))
         for source in ("MODEL='claude-haiku-5-5'", known.replace('-> str:', '-> call():'),
-                       known.replace('import os', 'import extra'), known + '\ndo_something()\n',
-                       known.replace("effort=", "effort='low', effort="),
+                       known.replace('from gruve.post import', 'import extra\nfrom gruve.post import'), known + '\ndo_something()\n',
+                       known.replace("effort=", "effort=Effort.LOW, effort="),
+                       known.replace("Effort.LOW", "os.getenv('CLEANUP_EFFORT', 'low')"),
+                       known.replace(", thinking=Thinking.DISABLED", ""),
+                       known.replace("said.strip()", "said.upper()"),
+                       known.replace("ANTHROPIC_MESSAGES", "CODEX_RESPONSES"),
                        known.replace('claude-haiku-5-5', 'not-a-public-model-slug')):
             self.assertIsNone(source_files.model_info(source))
             with self.assertRaises(ValueError):
@@ -90,19 +96,17 @@ class InspectionTests(TestCase):
             self.assertEqual(choices.timing(engine), 'After stop')
         self.assertEqual(choices.timing('parakeet-classic'), 'Unavailable')
 
-    def test_provider_switch_keeps_the_destination_and_prompt_when_an_option_is_ignored(self):
-        for folder, old, new, old_id, new_id, unused in (
-            ('cleanup-haiku', 'anthropic', 'openai', 'claude-haiku-5-5', 'gpt-6-luna', 'thinking'),
-            ('cleanup-luna', 'openai', 'anthropic', 'gpt-6-luna', 'claude-haiku-5-5', 'tier')):
+    def test_a_cleaner_switched_by_hand_keeps_its_prompt_and_shows_the_new_provider(self):
+        for folder, new, old_id, new_id, old_own, new_own in (
+            ('cleanup-haiku', 'openai', 'claude-haiku-5-5', 'gpt-6-luna', 'thinking=Thinking.DISABLED', 'tier=Tier.DEFAULT'),
+            ('cleanup-luna', 'anthropic', 'gpt-6-luna', 'claude-haiku-5-5', 'tier=Tier.PRIORITY', 'thinking=Thinking.ADAPTIVE')):
             path = self.home.presets/folder/'10-cleanup.py'
-            source = path.read_text().replace(f"provider='{old}'", f"provider='{new}'").replace(old_id, new_id)
-            path.write_text(source)
+            source = path.read_text().replace(old_id, new_id).replace(old_own, new_own)
+            source = source.replace('ANTHROPIC_MESSAGES', 'X').replace('OPENAI_RESPONSES', 'ANTHROPIC_MESSAGES').replace('X', 'OPENAI_RESPONSES')
+            path.write_text(source.replace('Thinking, endpoints', 'Thinking, Tier, endpoints').replace('Tier, endpoints', 'Thinking, Tier, endpoints'))
             doc = gallery.document(self.home, folder)
             info = doc['entries'][0]['model']
-            self.assertEqual(info["provider"], new)
-            self.assertEqual(info["ignored"], [unused])
-            self.assertNotIn(unused, info)
-            self.assertNotIn(unused, info.get("overrides", {}))
+            self.assertEqual((info["provider"], info["model"]), (new, new_id))
             self.assertEqual(choices.review(self.home, folder)['step_info'][0]['model'], new_id)
             prompt = path.with_name("system-prompt.md")
             with self.assertRaisesRegex(ValueError, "still needs"):
@@ -112,12 +116,12 @@ class InspectionTests(TestCase):
     def test_model_form_checks_the_combined_options_against_the_providers_list(self):
         listed(self)
         source = self.script.read_text()  # Haiku 5.5 at low effort with thinking disabled.
-        for changes, reason in (({'model':'claude-opus-5-6'}, 'Choose adaptive thinking for claude-opus-5-6'),
-                                ({'model':'claude-sonnet-5-5'}, 'Choose adaptive thinking'),
-                                ({'effort':'none'}, 'Choose low, medium, high, xhigh or max effort'),
-                                ({'effort':'minimal'}, 'Choose low'),
-                                ({'model':'claude-opus-4-6', 'effort':'xhigh'}, 'Choose low, medium, high or max effort'),
-                                ({'model':'claude-haiku-4-5'}, 'claude-haiku-4-5 does not accept an effort setting'),
+        for changes, reason in (({'model':'claude-opus-5-6'}, 'claude-opus-5-6 does not take thinking=Thinking.DISABLED. It takes Thinking.ADAPTIVE'),
+                                ({'model':'claude-sonnet-5-5'}, 'It takes Thinking.ADAPTIVE'),
+                                ({'effort':'none'}, 'It takes Effort.LOW, Effort.MEDIUM, Effort.HIGH, Effort.XHIGH or Effort.MAX'),
+                                ({'effort':'minimal'}, 'It takes Effort.LOW'),
+                                ({'model':'claude-opus-4-6', 'effort':'xhigh'}, 'It takes Effort.LOW, Effort.MEDIUM, Effort.HIGH or Effort.MAX'),
+                                ({'model':'claude-haiku-4-5'}, 'claude-haiku-4-5 takes no effort setting'),
                                 ({'thinking':'enabled'}, 'valid thinking')):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, reason):
                 source_files.configure(source, changes)
@@ -131,7 +135,7 @@ class InspectionTests(TestCase):
     def test_without_a_saved_list_no_model_is_judged(self):
         listed(self, {})
         source = self.script.read_text()
-        for changes in ({'model':'claude-opus-5-6'}, {'effort':'none'}, {'model':'claude-haiku-4-5'}):
+        for changes in ({'model':'claude-opus-5-6'}, {'effort':'max'}, {'model':'claude-haiku-4-5'}):
             edited = source_files.configure(source, changes)
             self.assertLessEqual(changes.items(), source_files.model_info(edited).items())
         with self.assertRaisesRegex(ValueError, 'valid effort'):
@@ -143,9 +147,9 @@ class InspectionTests(TestCase):
             row = gallery.document(self.home, 'cleanup-haiku')
             before = parse.call_count
             self.assertGreater(before, 0)
-            row['entries'][0]['model']['overrides'].clear()
+            row['entries'][0]['model'].clear()
             current = gallery.document(self.home, 'cleanup-haiku')
-            self.assertTrue(current['entries'][0]['model']['overrides'])
+            self.assertTrue(current['entries'][0]['model'])
             self.assertEqual(parse.call_count, before)
 
     def test_sorted_large_library_does_not_evict_every_adapter_on_each_visit(self):

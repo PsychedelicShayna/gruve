@@ -21,7 +21,7 @@ _URLS = {
     "openai": "https://api.openai.com/v1/models",
     "openrouter": "https://openrouter.ai/api/v1/models",
 }
-# The OpenRouter addresses that ask() and respond() can call.
+# The OpenRouter addresses that a text endpoint can call.
 _TEXT_ENDPOINTS = {"/api/v1/chat/completions", "/api/v1/responses"}
 _LIMIT = 8 * 1024 * 1024
 _PAGES = 10

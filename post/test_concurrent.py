@@ -1,7 +1,12 @@
 import asyncio
 import unittest
 
-from . import race
+from functools import partial
+
+from . import endpoints
+from .concurrent import fastest, race
+from .conversation import Conversation
+from .stand_in import StandIn
 
 
 class Races(unittest.IsolatedAsyncioTestCase):
@@ -37,3 +42,14 @@ class Races(unittest.IsolatedAsyncioTestCase):
             await race(asyncio.sleep(0))
         with self.assertRaises(TimeoutError):
             await race(asyncio.Event().wait(), timeout=.01)
+
+    async def test_fastest_gives_every_sender_the_same_conversation_and_returns_the_first_answer(self):
+        chat = Conversation(system="Fix it.").append_user("teh words")
+        luna = partial(endpoints.OPENAI_RESPONSES.send, model="gpt-6-luna")
+        haiku = partial(endpoints.ANTHROPIC_MESSAGES.send, model="claude-haiku-5-5")
+        with StandIn(lambda request: "from " + request.model, delay=lambda request: .3 if "openai" in request.url else .05) as provider:
+            reply = await fastest(luna, haiku, timeout=2)(chat)
+        self.assertEqual((reply.text, reply.endpoint), ("from claude-haiku-5-5", endpoints.ANTHROPIC_MESSAGES))
+        self.assertEqual([request.turns for request in provider.requests], [[("user", "teh words")]] * 2)
+        with self.assertRaisesRegex(ValueError, "at least one sender"):
+            fastest()

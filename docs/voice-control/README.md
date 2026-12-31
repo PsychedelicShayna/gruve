@@ -92,7 +92,7 @@ Do this while nothing records and no call is open. Run the blocks in one `bash` 
    ```
 
 5. **End the voice operator** on the Number One page of the menu.
-6. **Stop the recorder, keep a copy, switch and convert.** The first line waits for unfinished recordings. The last line of the output should be “Converted.” or “Every post-processor is already a folder.”
+6. **Stop the recorder, keep a copy, switch and convert.** The first line waits for unfinished recordings. The output lists each move, then each file whose code is rewritten or left as it is, with the reason. It should end with “Rewritten.” and the folder that keeps the earlier files, or with “No file uses the earlier names.”
 
    ```sh
    systemctl --user stop gruve.service

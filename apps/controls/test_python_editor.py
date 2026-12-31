@@ -132,13 +132,13 @@ class EditingTests(ScriptPageCase):
         self.wait(lambda: len(page.edited) == 2)
         self.assertEqual(page.badge.text(), '2 files edited')
         self.choose('cleanup-haiku', '10-cleanup.py')
-        self.assertIn("effort='high'", page.code.text())
+        self.assertIn("effort=Effort.HIGH", page.code.text())
         with patch.object(gallery, 'save', side_effect=gallery.save) as save:
             page.save_script.click()
             self.saved()
             save.assert_called_once()
         self.assertEqual((self.presets / 'cleanup-haiku' / 'system-prompt.md').read_text(), 'Be brief.\n')
-        self.assertIn("effort='high'", (self.presets / 'cleanup-haiku' / '10-cleanup.py').read_text())
+        self.assertIn("effort=Effort.HIGH", (self.presets / 'cleanup-haiku' / '10-cleanup.py').read_text())
         self.assertFalse(page.dirty)
 
     def test_mistakes_are_shown_where_they_are_and_nothing_is_written(self):
@@ -200,8 +200,8 @@ class EditingTests(ScriptPageCase):
         before = page.code.text()
         page.form.model.setEditText('claude-opus-5-6')
         page.form.model.lineEdit().editingFinished.emit()
-        self.wait(lambda: "model='claude-opus-5-6'" in page.code.text())
-        self.assertIn("thinking='adaptive'", page.code.text())
+        self.wait(lambda: 'model="claude-opus-5-6"' in page.code.text())
+        self.assertIn("thinking=Thinking.ADAPTIVE", page.code.text())
         self.assertIn('Adaptive', page.form.told.text())
         page.code.undo()
         self.wait(lambda: page.code.text() == before)
@@ -229,25 +229,30 @@ class EditingTests(ScriptPageCase):
 class CheckingTests(ScriptPageCase):
     checks = True
 
-    def test_pyright_knows_the_function_that_cleanup_scripts_call(self):
+    def test_pyright_knows_the_settings_of_each_endpoint(self):
         page = self.open('cleanup-haiku', dict(type='file', name='10-cleanup.py'))
         self.wait(lambda: page.code.checker.state == 'ready', 20)
         self.assertEqual(page.code.problems, [])
-        self.write(page.code.text().replace('prompt=', 'promppt='))
+        self.write(page.code.text().replace('effort=', 'efffort='))
         self.wait(lambda: page.code.problems, 20)
-        self.assertIn('promppt', ' '.join(problem[2] for problem in page.code.problems))
+        self.assertIn('efffort', ' '.join(problem[2] for problem in page.code.problems))
         self.assertEqual(page.code.services.language_server.libraries.keys(), {
-            'gruve/shape/filters/cleanup.py', 'gruve/post/__init__.py', 'gruve/post/diagram.py',
-            'gruve/post/value.py', 'gruve/post/models.py', 'gruve/post/runtime.py',
+            'gruve/post/__init__.py', 'gruve/post/diagram.py',
+            'gruve/post/transcript.py', 'gruve/post/runtime.py',
+            'gruve/post/conversation.py', 'gruve/post/endpoints.py', 'gruve/post/judges.py',
+            'gruve/post/prompts.py', 'gruve/post/signature.py',
             'gruve/shape/filters/prelude.py', 'gruve/post/concurrent.py'})
 
     def test_pyright_resolves_the_post_processor_imports_used_by_cleanup(self):
         page = self.open('cleanup-haiku', dict(type='file', name='10-cleanup.py'))
         self.wait(lambda: page.code.checker.state == 'ready', 20)
-        source = ('from gruve.post import Model, Value, ask, prompt, race\n'
+        source = ('from gruve.post import Conversation, Effort, Transcript, endpoints, judges, prompt, race\n'
                   'from gruve.shape.filters.prelude import unwrap_transcript\n'
-                  'def process(value: Value) -> Value:\n'
-                  '    return value.with_text(unwrap_transcript(value.text or ""))\n')
+                  'async def process(said: Transcript) -> Transcript:\n'
+                  '    chat = Conversation(system="Fix spelling.")\n'
+                  '    chat.append_user(said.text or "")\n'
+                  '    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW)\n'
+                  '    return said.with_text(unwrap_transcript(reply.text))\n')
         self.write(source + 'does_not_exist()\n')
         self.wait(lambda: any('does_not_exist' in p[2] for p in page.code.problems), 20)
         self.assertFalse([p[2] for p in page.code.problems if 'does_not_exist' not in p[2]])

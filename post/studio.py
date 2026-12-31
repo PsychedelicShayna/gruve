@@ -18,47 +18,43 @@ DEMOS = {
                      "The lighthouse archive. Who drew the harbor? Check the blue notebook. Was it built in winter?"),
     "inbox": ("Inbox", "Return the book tomorrow. The endpaper is hand drawn. Bring a pencil next week."),
 }
-NEW_FUNCTION = '''from gruve.post import Value
-
-
-def process(value: Value) -> Value:
-    """Change this function, then try it on a phrase."""
-    return value.map(str.strip)
+NEW_FUNCTION = '''def process(said: str) -> str:
+    \"\"\"Change this function, then try it on a phrase.\"\"\"
+    return said.strip()
 '''
-STARTER = '''from gruve.post import Value
-
-
-def process(value: Value) -> Value:
-    return value.map(lambda text: " ".join(text.split()))
+STARTER = '''def process(said: str) -> str:
+    return " ".join(said.split())
 '''
-NEW_SCORE = '''from gruve.post import DecisionModel, Value, score
+NEW_SCORE = '''from gruve.post import Transcript, endpoints, judges
 
 
-async def process(value: Value) -> Value:
-    model = DecisionModel("openai", "gpt-6-luna")
-    result = await score(model, value.text or "", question="Is the speaker asking a question?")
-    return value.with_data(question=result["question"])
+async def process(said: Transcript) -> Transcript:
+    \"\"\"Keep the words. Add the probability that they are a question, for a node further on.\"\"\"
+    question = await judges.ask(endpoints.OPENAI_DECISIONS, "Is the speaker asking a question?",
+                                said.text or "", model="gpt-6-luna")
+    return said.with_data(question=question)
 '''
-NEW_MODEL = '''from gruve.post import Model, Value, ask
+NEW_MODEL = '''from gruve.post import Conversation, Effort, Tier, endpoints
 
 
-async def process(value: Value) -> Value:
-    """Polish wording without changing meaning."""
-    model = Model("openai", "gpt-6-luna", effort="low", tier="priority")
-    text = await ask(model, value.text or "", instructions="Fix spelling. Return only the corrected text.")
-    return value.with_text(text)
+async def process(said: str) -> str:
+    \"\"\"One system prompt, one user turn, and the model's reply is what leaves this node.\"\"\"
+    chat = Conversation(system="Fix spelling. Return only the corrected text.")
+    chat.append_user(said)
+    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
+    return reply.text
 '''
 MODEL_PROMPT = "Fix spelling. Preserve meaning and voice. Return only the corrected text.\n"
-MODEL_WITH_PROMPT = '''from gruve.post import Model, Value, ask, prompt
+MODEL_WITH_PROMPT = '''from gruve.post import Conversation, Effort, Tier, endpoints, prompt
 
 
-async def process(value: Value) -> Value:
-    model = Model("openai", "gpt-6-luna", effort="low", tier="priority")
-    instructions = prompt("system-prompt.md")
-    text = await ask(model, value.text or "", instructions=instructions)
-    return value.with_text(text)
+async def process(said: str) -> str:
+    \"\"\"The instructions are in system-prompt.md. One user turn, and the reply is what leaves this node.\"\"\"
+    chat = Conversation(system=prompt("system-prompt.md"))
+    chat.append_user(said)
+    reply = await endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
+    return reply.text
 '''
-
 
 def initial():
     return syntax.create(syntax.read(syntax.create()).diagram.add(origin="said", kind="paste")[0])
@@ -78,7 +74,7 @@ def callable_source(text):
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
         return False
-    if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in ("process", "transform")
+    if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "process"
            for n in tree.body):
         return True
     try:
@@ -261,30 +257,35 @@ haiku = node("haiku.py", said)
         entry += 'deliver = paste(luna, haiku, original, when="race")\n'
     entry += "process = graph()\n" + syntax.FOOTER
 
-    def candidate(settings):
-        return f'''from gruve.post import Model, ask, prompt
+    def candidate(imports, call):
+        return f'''from gruve.post import Conversation, {imports}Transcript, endpoints, prompt
 
-async def process(v):
-    model = {settings}
-    text = await ask(model, v.text, instructions=prompt("clean.md"))
-    return v.with_text(text).with_data(editor=model.name)
+
+async def process(said: Transcript) -> Transcript:
+    \"\"\"One candidate of the race. The graph pastes whichever candidate answers first.\"\"\"
+    chat = Conversation(system=prompt("clean.md"))
+    chat.append_user(said.text or "")
+    reply = await {call}
+    return said.with_text(reply.text).with_data(editor=reply.model)
 '''
 
     sources = {
         ENTRY: entry,
-        "luna.py": candidate('Model("openai", "gpt-6-luna", tier="priority")'),
-        "haiku.py": candidate('Model("anthropic", "claude-haiku-5-5")'),
+        "luna.py": candidate("Tier, ", 'endpoints.OPENAI_RESPONSES.send(chat, model="gpt-6-luna", tier=Tier.PRIORITY)'),
+        "haiku.py": candidate("", 'endpoints.ANTHROPIC_MESSAGES.send(chat, model="claude-haiku-5-5")'),
         "clean.md": ("Clean up this dictated text. Fix punctuation and clear recognition errors. "
                      "Preserve the speaker’s meaning and tone. Return only the edited text.\n"),
     }
     if fallback is not None:
         sources["original.py"] = f'''import asyncio
 
+from gruve.post import Transcript
 
-async def process(value):
-    """Let the original words through if no model returns usable text in time."""
+
+async def process(said: Transcript) -> Transcript:
+    \"\"\"Let the original words through if no model returns usable text in time.\"\"\"
     await asyncio.sleep({fallback!r})
-    return value.with_data(editor="original")
+    return said.with_data(editor="original")
 '''
     return sources
 
@@ -316,7 +317,7 @@ def make_processor(home, name, *, use=None, folder=None, source=STARTER, race=Fa
     else:
         function = checked(root, use)
         if function.suffix != ".py" or not callable_source(source_files.read(function)):
-            raise ValueError("Choose a Python file with process(value) or transform(text).")
+            raise ValueError("Choose a Python file with a process function.")
     base = syntax.read(initial())
     diagram, key = insert(base.diagram, os.path.relpath(function, group), "said")
     changes[entry] = base.write(diagram)
@@ -359,9 +360,7 @@ def duplicate_processor(home, owner, name):
             for ref in sorted(references(text), key=lambda r: r.start, reverse=True):
                 asset = targets[Path(os.path.abspath(path.parent / ref.path))]
                 link = os.path.relpath(asset, target.parent)
-                # Make the filename in older instructions(__file__) calls explicit.
-                literal = f"{ref.callee}(__file__, {link!r})" if ref.kind == "local" else repr(link)
-                raw = raw[:ref.start] + literal.encode() + raw[ref.end:]
+                raw = raw[:ref.start] + repr(link).encode() + raw[ref.end:]
             text = raw.decode()
         copies[target] = text
     if targets[old] != entry:

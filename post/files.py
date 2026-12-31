@@ -11,7 +11,8 @@ import stat
 
 from ..shape.filters import source_files
 from ..shape.filters.stages import ENTRY, Program, is_graph
-from . import syntax
+from . import calls, signature, syntax
+from .transcript import NodeError
 
 
 @dataclass(frozen=True)
@@ -27,33 +28,13 @@ def bindings(tree):
     """Direct imports safe to offer as editable GRUVE calls, including aliases.
 
     Prefer missing a dynamic link to rewriting a different Python function that
-    happens to be called prompt, node, instructions or Model.
+    happens to be called prompt or node.
     """
-    exports = {
-        "gruve.post": ("node", "prompt", "Model", "DecisionModel", "graph", "ask", "respond", "score", "rank", "judge"),
+    return calls.bound(tree, {
+        "gruve.post": ("node", "prompt", "graph"),
         "gruve.post.diagram": ("node", "graph"),
-        "gruve.post.models": ("prompt", "Model", "DecisionModel", "ask", "respond", "score", "rank", "judge"),
-        "gruve.shape.filters.cleanup": ("instructions",),
-    }
-    imports = {a for stmt in tree.body if isinstance(stmt, ast.ImportFrom) and not stmt.level
-               for a in stmt.names if a.name in exports.get(stmt.module, ())}
-    names = {}
-    for item in imports:
-        key = item.asname or item.name
-        names[key] = item.name if key not in names else None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            names.pop(node.id, None)
-        elif isinstance(node, ast.arg):
-            names.pop(node.arg, None)
-        elif isinstance(node, ast.alias) and node not in imports:
-            if node.name == "*":
-                return {}
-            names.pop(node.asname or node.name.split(".")[0], None)
-        elif isinstance(node, (ast.ClassDef, ast.AsyncFunctionDef, ast.FunctionDef,
-                               ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-            names.pop(node.name, None)
-    return {key: value for key, value in names.items() if value}
+        "gruve.post.prompts": ("prompt",),
+    })
 
 
 def references(text):
@@ -72,14 +53,7 @@ def references(text):
             continue
         name = names.get(call.func.id)
         arg = call.args[0]
-        if name == "instructions" and isinstance(arg, ast.Name) and arg.id == "__file__":
-            if len(call.args) == 1 and not call.keywords:
-                name, arg, value = "local", call, "system-prompt.md"
-            elif len(call.args) == 2 and isinstance(call.args[1], ast.Constant):
-                name, arg, value = "prompt", call.args[1], call.args[1].value
-            else:
-                continue
-        elif name in ("node", "prompt") and isinstance(arg, ast.Constant):
+        if name in ("node", "prompt") and isinstance(arg, ast.Constant):
             value = arg.value
         else:
             continue
@@ -125,19 +99,11 @@ def describe_text(path, text):
     if graph:
         syntax.read(text).diagram.validate(runnable=True)
     functions = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    if not graph and not functions.intersection(("process", "transform")):
-        raise ValueError(f"{path.name} needs a process(value) function.")
-    models = set()
-    known = {"LUNA": "OpenAI", "LUNA_DECISIONS": "OpenAI", "HAIKU": "Anthropic", "JEV": "OpenRouter"}
-    for expr in ast.walk(tree):
-        if isinstance(expr, ast.Name) and expr.id in known:
-            models.add(known[expr.id])
-        if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
-                and names.get(expr.func.id) in ("Model", "DecisionModel")):
-            provider = next((k.value for k in expr.keywords if k.arg == "provider"), expr.args[0] if expr.args else None)
-            if isinstance(provider, ast.Constant) and type(provider.value) is str and provider.value in (
-                    "openai", "anthropic", "openrouter"):
-                models.add({"openai": "OpenAI", "anthropic": "Anthropic", "openrouter": "OpenRouter"}[provider.value])
+    if not graph and not "process" in functions:
+        raise NodeError(f"{path.name} needs a function: def process(said: Transcript) -> Transcript:")
+    if not graph and "process" in functions and (problem := signature.read(text).problem):
+        raise NodeError(f"{path.name}: {problem}")
+    models = calls.companies(tree)
     if info := source_files.model_info(text):
         models.add({"openai": "OpenAI", "anthropic": "Anthropic"}.get(info["provider"], info["provider"]))
     refs = [(ref.path, ref.kind == "node") for ref in references(text)]

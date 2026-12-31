@@ -1,11 +1,11 @@
-"""The All rule hands us the results of both branches in wire order."""
-from gruve.post import Value
+"""Two inputs, named by the parameters. The graph connects one wire to each, in this order."""
+from gruve.post import Transcript
 
 
-def process(value: Value) -> Value:
-    title, *questions = value.inputs
+def process(title: Transcript, questions: Transcript | None) -> Transcript:
     lines = ["# " + (title.text or "Untitled note")]
-    if questions:
+    asked = (questions.text or "").splitlines() if questions else []
+    if asked:
         lines.extend(["", "Open questions"])
-        lines.extend("- " + (item.text or "") for item in questions)
-    return value.with_text("\n".join(lines)).with_data(count=len(questions))
+        lines.extend("- " + line for line in asked)
+    return title.with_text("\n".join(lines)).with_data(count=len(asked))
