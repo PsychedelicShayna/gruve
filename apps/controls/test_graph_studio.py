@@ -19,7 +19,8 @@ from ...post import files as post_files
 from ...post import author, migrate, studio, syntax
 from ...post.diagram import Wire
 from ...service.pipeline import Home
-from . import graph_canvas, graph_menus, graph_new
+from ...shape.filters import chain
+from . import deep_links, graph_actions, graph_canvas, graph_menus, graph_new
 from .graph_authoring import Conversation, Scope
 from .graph_reference import ModelDialog, at_cursor, calls, definition
 from .graph_studio import Studio
@@ -162,7 +163,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.row(scripts).role, "folder")
         self.assertTrue(self.row(loose).loose)
         self.assertIsNotNone(p.sidebar.loose)
-        self.assertEqual(p.sidebar.tidy.text(), "Sort into folders…")
+        self.assertEqual(p.sidebar.tidy.text(), "Sort…" if p.small() else "Sort into folders…")
         # The tree is flat: every top-level folder is a top-level row. Loose files are one group at the end,
         # and under it there is room to right-click the library itself.
         top = [p.sidebar.tree.topLevelItem(i) for i in range(p.sidebar.tree.topLevelItemCount())]
@@ -769,6 +770,68 @@ class Workspace(unittest.TestCase):
             child.close()
             menu.close()
             self.settle()
+
+    def test_luna_in_front_of_a_graph_is_a_header_tag_and_survives_every_folder_action(self):
+        p = self.page
+        self.assertEqual(p.remark.text(), "")
+        step = dict(type="luna", mode="apply", repairs=False, context=False)
+        manifest = self.folder / ".chain.json"
+        manifest.write_text(json.dumps(dict(version=1, stages=[step, dict(type="file", name=self.entry)])))
+        self.assertTrue(chain.live_graph(self.folder))
+        p.refresh_from_disk()
+        self.settle()
+        self.assertEqual(p.remark.text(), "Luna live editing · apply")
+        self.assertTrue(p.remark.isVisible())
+        self.assertIn("OpenAI", p.remark.toolTip())
+        self.assertNotIn(manifest, p.sidebar.tree.items)  # A hidden file is not a file of the post-processor.
+        self.assertNotIn(manifest, p.tab_paths(p.doc))
+        p.open_path(self.folder / "edit.py")
+        self.type("def process(value):\n    return value.map(str.title)\n")
+        p.save()
+        self.settle()
+        self.assertFalse(p.unsaved, self.said())
+        self.assertTrue(chain.live_graph(self.folder))
+        with patch.object(graph_new.Clone, "exec", lambda dialog: 1):
+            p.clone(self.folder)
+        self.settle()
+        copy = self.files / "journal-copy"
+        self.assertEqual(p.doc.path, copy / self.entry, self.said())
+        self.assertTrue(chain.live_graph(copy))
+        self.assertEqual(p.remark.text(), "Luna live editing · apply")
+        with patch.object(graph_actions.QInputDialog, "getText", return_value=("diary", True)):
+            p.rename(copy)
+        self.settle()
+        renamed = self.files / "diary"
+        self.assertTrue(chain.live_graph(renamed), self.said())
+        self.assertEqual(p.doc.path, renamed / self.entry)
+        self.assertEqual(p.remark.text(), "Luna live editing · apply")
+        p.sidebar.tree.setCurrentItem(self.row(renamed))
+        p.tree_key("trash")
+        self.settle()
+        self.assertFalse(renamed.exists(), self.said())
+        self.assertTrue(chain.live_graph(self.folder))
+
+    def test_a_post_processor_written_while_studio_is_open_can_be_opened_beside_a_draft(self):
+        p = self.page
+        code = self.folder / "edit.py"
+        p.open_path(code)
+        draft = "def process(value):\n    return value.map(str.swapcase)\n"
+        self.type(draft)
+        studio.make_processor(self.home, "by-voice")
+        done = []
+        deep_links.show_profile(p, "by-voice", lambda: done.append(True))  # What the voice assistant's "open" does.
+        self.settle(60)
+        made = self.files / "by-voice"
+        self.assertEqual(done, [True], self.said())
+        self.assertEqual(self.row(made).role, "processor")
+        self.assertEqual(p.doc.path, made / self.entry)
+        self.assertEqual(p.docs[code].source, draft)
+        self.assertTrue(p.docs[code].dirty)
+        self.assertTrue(self.row(code).unsaved)
+        self.assertNotEqual(code.read_text(), draft)
+        p.open_path(code)
+        self.settle()
+        self.assertEqual(p.source.code.text(), draft)
 
     def test_trash_moves_a_whole_post_processor_and_opens_what_is_left(self):
         p = self.page

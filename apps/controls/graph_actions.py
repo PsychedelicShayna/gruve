@@ -175,6 +175,7 @@ class Actions:
     def refresh_from_disk(self):
         self.reload_unchanged()
         self.refresh()
+        self.status()
         self.shell.notify("Read the library from disk again. Drafts are still open.")
 
     def reveal(self, path):

@@ -23,6 +23,7 @@ from ...core import files
 from ...post import author, library, studio, syntax
 from ...post import files as post_files
 from ...post.files import checked, is_graph
+from ...shape.filters import chain
 from .graph_actions import Actions
 from .graph_canvas import Canvas, Stage
 from .graph_chat import Chat
@@ -132,7 +133,7 @@ class Studio(Actions, Owner):
         super().__init__(shell)
         self.home.ensure_presets()
         self.root = self.home.presets
-        self.docs, self.trail, self.items = {}, [], ()
+        self.docs, self.trail, self.items, self.lives = {}, [], (), {}
         self.doc = None
         self.busy = self.opening = False
         self.active = self.home.preset()
@@ -439,6 +440,7 @@ class Studio(Actions, Owner):
 
     def refresh(self):
         self.draft_key = None
+        self.lives = {}
         self.items = library.entries(self.root)
         self.active_path = self.root / self.active if self.active else None
         self.sidebar.fill(self.items, self.active_path, self.doc.path if self.doc else None)
@@ -715,8 +717,18 @@ class Studio(Actions, Owner):
         self.use_button.setFixedWidth(USE if wide >= 620 else 96 if wide >= 520 else 86)
         self.use_button.setText(self.use_title())
         self.show_tag()
-        self.remark.setVisible(bool(self.remark.text()) and wide >= 700)
+        self.remark.setVisible(bool(self.remark.text()) and wide >= (560 if "Luna" in self.remark.text() else 700))
         self.offer.setVisible(bool(self.offer.text()) and wide >= 560)
+
+    def live(self, folder):
+        """The Luna step saved in front of this folder's graph, read once per look at the library."""
+        if folder not in self.lives:
+            try:
+                before = chain.before_graph(folder, self.entry_of(folder))
+            except (OSError, ValueError, KeyError, TypeError):
+                before = ()
+            self.lives[folder] = before[0] if before else None
+        return self.lives[folder]
 
     def show_tag(self):
         d, count = self.doc, len(self.unsaved)
@@ -754,8 +766,13 @@ class Studio(Actions, Owner):
         self.icon.setText(GLYPHS["lock" if d.readonly else "graph" if whole else "folder" if folder else "file"])
         self.icon.setStyleSheet(f"background:transparent; color:{MUTED if d.readonly else VIOLET if whole else GOLD}")
         # A script folder has no graph to draw, and a loose file is not in a folder yet. Say which, once.
-        self.remark.setText("" if d.readonly or whole or not inside else
+        live = self.live(folder) if whole else None
+        self.remark.setText(f"Luna live editing · {live.mode}" if live else
+                            "" if d.readonly or whole or not inside else
                             "runs as a script, no graph" if folder else "loose file, not in a folder yet")
+        self.remark.setStyleSheet(f"background:transparent; color:{VIOLET if live else MUTED}")
+        self.remark.setToolTip(f"Luna runs before this graph on every dictation. {live.disclosure()}"
+                               if live else "")
         back = next((self.docs[p] for p in reversed(self.trail) if p in self.docs), None) if d.readonly else None
         loose = inside and not folder and not d.pending and d.python and self.callable
         self.offer.setText(f"{GLYPHS['back']}  Back to {self.label_of(back)}" if back else
