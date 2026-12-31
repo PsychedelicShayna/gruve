@@ -6,17 +6,17 @@ in it is the graph. Older top-level files stay in a "Loose files" group until th
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QMimeData, QSize, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QMimeData, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QDrag
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFrame, QHeaderView, QLineEdit, QSizePolicy, QStackedWidget, QTreeWidget, QTreeWidgetItem,
-    QWidget,
+    QAbstractItemView, QFrame, QLineEdit, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from ...post.files import is_graph
 from .graph_canvas import MIME
 from .graph_code import file_icon
-from .theme import GLYPHS, GOLD, MINT, MUTED, Button, Segmented, box, font, glyph_icon, label, rule
+from .theme import GLYPHS, GOLD, MINT, MUTED, VIOLET, Button, Segmented, box, font, glyph_icon, label
 
 STYLE = """
 QFrame#library {background:#19212d; border:1px solid #303e51; border-radius:10px;}
@@ -24,6 +24,7 @@ QTreeWidget {background:transparent; border:0; outline:none; padding:0; show-dec
 QTreeWidget::item {padding:5px 0; border:0;}
 QTreeWidget::item:selected {background:#213b39; color:#d6fbee;}
 QTreeWidget::item:hover:!selected {background:#212c3a;}
+QTreeWidget::branch {background:transparent; image:none; border-image:none;}
 QTreeWidget::branch:selected {background:#213b39;}
 QTreeWidget::branch:hover:!selected {background:#212c3a;}
 QFrame#library QLineEdit {padding:5px 10px;}
@@ -48,18 +49,55 @@ def rank(path, folder):
     return order, path.name.casefold()
 
 
+class Rows(QStyledItemDelegate):
+    """A row's state sits at its right edge: a gold dot for unsaved work, and what dictation uses.
+
+    Only a row that has a state gives up room for it, so every other name keeps the full width.
+    """
+
+    def paint(self, painter, option, index):
+        tree = self.parent()
+        item = tree.itemFromIndex(index)
+        used, unsaved = getattr(item, "used", False), getattr(item, "unsaved", False)
+        view = QStyleOptionViewItem(option)
+        self.initStyleOption(view, index)
+        style = view.widget.style()
+        style.drawPrimitive(QStyle.PE_PanelItemViewItem, view, painter, view.widget)
+        small = font(11, 500)
+        words = GLYPHS["check"] if tree.brief else "in use"
+        painter.save()
+        painter.setFont(small)
+        wide = (painter.fontMetrics().horizontalAdvance(words) + 10 if used else 0) + (15 if unsaved else 0)
+        painter.restore()
+        if wide:
+            view.rect = view.rect.adjusted(0, 0, -wide - 2, 0)
+        style.drawControl(QStyle.CE_ItemViewItem, view, painter, view.widget)
+        painter.save()
+        painter.setFont(small)
+        area = QRect(option.rect)
+        if used:
+            painter.setPen(QColor(MINT))
+            painter.drawText(area.adjusted(0, 0, -8, 0), Qt.AlignRight | Qt.AlignVCenter, words)
+            area.setRight(area.right() - painter.fontMetrics().horizontalAdvance(words) - 10)
+        if unsaved:
+            painter.setFont(font(8))
+            painter.setPen(QColor(GOLD))
+            painter.drawText(area.adjusted(0, 0, -8, 0), Qt.AlignRight | Qt.AlignVCenter, GLYPHS["dot"])
+        if item is tree.marked:  # The row that a context menu is about. It is not selected and nothing opened.
+            painter.setPen(QColor("#4b9682"))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(QRect(0, option.rect.top(), tree.viewport().width() - 1, option.rect.height() - 1))
+        painter.restore()
+
+
 class Tree(QTreeWidget):
     moved = Signal(object, object)
     extending = False
 
     def __init__(self, title):
         super().__init__()
-        self.setColumnCount(2)
+        self.setColumnCount(1)
         self.setHeaderHidden(True)
-        self.header().setStretchLastSection(False)
-        self.header().setMinimumSectionSize(8)
-        self.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.setAccessibleName(title)
         self.setIndentation(16)
         self.setIconSize(QSize(16, 16))
@@ -70,7 +108,21 @@ class Tree(QTreeWidget):
         self.setTextElideMode(Qt.ElideMiddle)
         self.setMinimumWidth(80)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.setItemDelegate(Rows(self))
         self.items, self.root = {}, None
+        self.marked, self.brief = None, False
+
+    def drawBranches(self, painter, rect, index):
+        """One caret for every row that unfolds, in the same place whether or not the row is selected."""
+        super().drawBranches(painter, rect, index)
+        item = self.itemFromIndex(index)
+        if item is not None and item.childCount():
+            painter.save()
+            painter.setFont(font(11))
+            painter.setPen(QColor(MUTED))
+            painter.drawText(QRect(rect.right() - 15, rect.top(), 16, rect.height()), Qt.AlignCenter,
+                             GLYPHS["down" if item.isExpanded() else "right"])
+            painter.restore()
 
     def selection(self):
         return tuple(item for item in self.selectedItems() if getattr(item, "path", None))
@@ -139,21 +191,6 @@ class Sidebar(QFrame):
         self.tabs.setFixedHeight(CONTROL)
         self.tabs.chosen.connect(self.tab)
         layout.addWidget(self.tabs)
-        self.create = Button(GLYPHS["add"] + "  Post-processor", lambda: self.action.emit("new", None), "primary",
-                             name="New post-processor")
-        self.create.setToolTip("Create a folder with its graph and first function   Ctrl+Shift+N")
-        self.node = Button(GLYPHS["add"] + "  Node", lambda: self.action.emit("node", self.node),
-                           name="Add a node to the open post-processor")
-        for button in (self.create, self.node):
-            button.setFont(font(13, 600))
-            button.setFixedHeight(CONTROL)
-        row = box(gap=8)
-        row.addWidget(self.create, 3)
-        row.addWidget(self.node, 2)
-        for button in (self.create, self.node):  # In the narrow column neither label may be cut.
-            button.setStyleSheet("padding-left:6px; padding-right:6px")
-            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 22)
-        layout.addLayout(row)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         folder = QWidget()
@@ -161,6 +198,21 @@ class Sidebar(QFrame):
         for widget in self.pages.values():
             self.stack.addWidget(widget)
         column = box(folder, vertical=True, gap=8)
+        # Creating belongs to Files. Chat creates by conversation, and Docs creates nothing.
+        self.create = Button(GLYPHS["add"] + "  Post-processor", lambda: self.action.emit("new", None),
+                             name="New post-processor")
+        self.create.setToolTip("Create a folder with its graph and first function   Ctrl+Shift+N")
+        self.node = Button(GLYPHS["add"] + "  Node", lambda: self.action.emit("node", self.node),
+                           name="Add a node to the open post-processor")
+        row = box(gap=8)
+        row.addWidget(self.create, 3)
+        row.addWidget(self.node, 2)
+        for button in (self.create, self.node):  # In the narrow column neither label may be cut.
+            button.setFont(font(13, 600))
+            button.setFixedHeight(CONTROL)
+            button.setStyleSheet("padding-left:6px; padding-right:6px")
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 22)
+        column.addLayout(row)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find file…   Ctrl K")
         self.search.setAccessibleName("Find a post-processor or file")
@@ -181,13 +233,13 @@ class Sidebar(QFrame):
         tree.customContextMenuRequested.connect(self.context_menu)
         tree.moved.connect(lambda old, new: self.action.emit("move", (old, new)))
         column.addWidget(tree, 1)
-        column.addWidget(rule())
-        self.summary = label("", 12, MUTED)
-        self.summary.setMinimumWidth(1)
-        self.summary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.tidy = None  # Sits on the Loose files caption, beside the files it would move.
-        column.addWidget(self.summary)
+        self.nothing = label("No post-processors yet.\nCreate one above, or describe it in Chat.", 12, MUTED, wrap=True)
+        self.nothing.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.nothing.setContentsMargins(4, 2, 4, 0)
+        column.addWidget(self.nothing, 1)
+        self.tidy = None  # Sits on the Loose files row, beside the files it would move.
         self.loose = None
+        self.loose_open = True
         self.opened = set()
         self.tab("files")
 
@@ -204,23 +256,23 @@ class Sidebar(QFrame):
         self.search.setFocus()
         self.search.selectAll()
 
-    def add(self, parent, path, role, entry, *, badge="", tint=""):
+    def add(self, parent, path, role, entry, *, used=False, unsaved=False, current=False):
         item = QTreeWidgetItem(parent, [path.name])
         item.path, item.role, item.entry = path, role, entry
-        item.setToolTip(0, str(path.relative_to(self.root.parent)))
-        if role in ("processor", "folder"):
+        item.used, item.unsaved = used, unsaved
+        item.badge = "in use" if used else ""
+        item.setToolTip(0, str(path.relative_to(self.root.parent)) + ("   ·   in use for dictation" if used else "")
+                        + ("   ·   unsaved" if unsaved else ""))
+        if role == "processor":
+            item.setIcon(0, glyph_icon("graph", VIOLET, 16))
+        elif role == "folder":
             item.setIcon(0, glyph_icon("folder", GOLD, 16))
-            if role == "processor":
-                item.setFont(0, font(13, 600))
         elif entry is not None and entry.kind in ("Link", "Protected"):
             item.setIcon(0, glyph_icon("link" if entry.kind == "Link" else "lock", MUTED, 16))
         else:
             item.setIcon(0, file_icon(path))
-        if badge:
-            item.setText(1, badge + " ")
-            item.setFont(1, font(11, 500))
-            item.setForeground(1, QColor(tint))
-            item.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+        if current:  # Bold means one thing: this is the post-processor that is open.
+            item.setFont(0, font(13, 700))
         self.tree.items[path] = item
         return item
 
@@ -230,6 +282,10 @@ class Sidebar(QFrame):
         prev = self.path()
         self.opened |= {path for path, item in tree.items.items() if item.isExpanded()}
         self.opened -= {path for path, item in tree.items.items() if item.childCount() and not item.isExpanded()}
+        if self.loose is not None:
+            self.loose_open = self.loose.isExpanded()
+        tree.marked = None
+        tree.brief = self.page.small()
         tree.clear()
         tree.items = {}
         known = {e.path: e for e in entries}
@@ -244,6 +300,8 @@ class Sidebar(QFrame):
         folders = {p for p, e in paths.items() if (e.folder if e else p not in drafts)}
         processors = {p.parent for p in paths if is_graph(p)}
         unsaved = {part for path in drafts for part in (path, *path.parents)}
+        opened = next((part for part in (current, *current.parents) if part.parent == root), None) \
+            if current and current.is_relative_to(root) and current != root else None
         children = {}
         for path in paths:
             children.setdefault(path.parent, []).append(path)
@@ -253,33 +311,25 @@ class Sidebar(QFrame):
                 directory = path in folders
                 if folder == root and not directory:
                     continue
-                badge, tint = "", GOLD
-                if path == active:
-                    badge, tint = "in use", MINT
-                if path in unsaved:
-                    badge = GLYPHS["dot"] + ("  " + badge if badge else "")
-                    tint = GOLD
                 item = self.add(parent, path, role_of(path, directory, path in processors), paths[path],
-                                badge=badge, tint=tint)
+                                used=path == active, unsaved=path in unsaved, current=directory and path == opened)
                 if directory:
                     grow(item, path)
                     item.setExpanded(path in self.opened or bool(current and current.is_relative_to(path)))
-                    if item.isExpanded():
-                        item.setIcon(0, glyph_icon("open", GOLD, 16))
 
         grow(tree.invisibleRootItem(), root)
         loose = sorted((p for p in children.get(root, ()) if p not in folders), key=lambda p: rank(p, False))
-        self.loose = None
+        self.loose = self.tidy = None
         if loose:
-            self.loose = caption = QTreeWidgetItem(tree, [""])
-            caption.path = caption.entry = None
-            caption.role = "caption"
-            caption.setFlags(Qt.NoItemFlags)
-            caption.setFirstColumnSpanned(True)
-            title = label(f"LOOSE FILES  ·  {len(loose)}", 11, MUTED, 600)
-            title.setFont(font(11, 600, 1.3))
+            # Files from before every post-processor had a folder. With none left, the group is gone.
+            self.loose = group = QTreeWidgetItem(tree, [""])
+            group.path = group.entry = None
+            group.role = "group"
+            group.setFlags(Qt.ItemIsEnabled)
+            title = label(f"Loose files ({len(loose)})", 12, MUTED, 600)
             title.setToolTip("Top-level files from before every post-processor had its own folder")
-            self.tidy = Button("Tidy up…", lambda: self.action.emit("tidy", None), "link", name="Tidy up loose files")
+            self.tidy = Button("Sort…" if tree.brief else "Sort into folders…", lambda: self.action.emit("tidy", None), "link",
+                               name="Sort loose files into folders")
             self.tidy.setFont(font(12, 500))
             self.tidy.setFixedHeight(22)
             self.tidy.setStyleSheet("padding:0 2px")
@@ -288,24 +338,22 @@ class Sidebar(QFrame):
             strip = QWidget()
             strip.setStyleSheet("background:transparent")
             row = box(gap=6)
-            row.setContentsMargins(0, 2, 4, 0)
-            row.addWidget(title, 1)
-            row.addWidget(self.tidy)
+            row.setContentsMargins(2, 0, 4, 0)
+            row.addWidget(title, 1, Qt.AlignVCenter)
+            row.addWidget(self.tidy, 0, Qt.AlignVCenter)
             strip.setLayout(row)
-            tree.setItemWidget(caption, 0, strip)
+            tree.setItemWidget(group, 0, strip)
             for path in loose:
-                badge = "in use" if path == active else ""
-                if path in unsaved:
-                    badge = GLYPHS["dot"] + ("  " + badge if badge else "")
-                self.add(tree.invisibleRootItem(), path, role_of(path), paths[path], badge=badge,
-                         tint=GOLD if path in unsaved else MINT).loose = True
-        count = len([p for p in processors if p.parent == root])
-        words = [f"{count} post-processor{'s' if count != 1 else ''}"]
-        if loose:
-            words.append(f"{len(loose)} loose file{'s' if len(loose) != 1 else ''}")
-        self.summary.setText(" · ".join(words))
-        if not loose:
-            self.tidy = None
+                self.add(group, path, role_of(path), paths[path], used=path == active,
+                         unsaved=path in unsaved).loose = True
+            group.setExpanded(self.loose_open or bool(current and current in loose))
+        # Room under the last row, so the menu of the library itself always has somewhere to open.
+        space = QTreeWidgetItem(tree, [""])
+        space.path = space.entry = None
+        space.role = "space"
+        space.setFlags(Qt.NoItemFlags)
+        self.nothing.setVisible(not paths)
+        tree.setVisible(bool(paths))
         self.filter(self.search.text())
         self.reveal(prev if prev in tree.items else current)
 
@@ -342,12 +390,16 @@ class Sidebar(QFrame):
             if query and path in visible and item.childCount():
                 item.setExpanded(True)
         if self.loose is not None:
-            self.loose.setHidden(not any(getattr(self.tree.topLevelItem(i), "loose", False)
-                                         and not self.tree.topLevelItem(i).isHidden()
-                                         for i in range(self.tree.topLevelItemCount())))
+            group = self.loose
+            group.setHidden(all(group.child(i).isHidden() for i in range(group.childCount())))
+            if query and not group.isHidden():
+                group.setExpanded(True)
 
     def clicked(self, item, column):
-        if item is not self.loose:
+        if item is self.loose:
+            item.setExpanded(not item.isExpanded())
+            self.loose_open = item.isExpanded()
+        elif getattr(item, "path", None):
             self.activated(item, browse=True)
 
     def activated(self, item, *, browse=False):
@@ -357,22 +409,28 @@ class Sidebar(QFrame):
             # One click opens a folder and unfolds it. A second one on the open folder folds it.
             was = self.page.doc is not None and self.page.folder_of(self.page.doc.path) == item.path
             item.setExpanded(not item.isExpanded() if was or item.role == "folder" else True)
-            item.setIcon(0, glyph_icon("open" if item.isExpanded() else "folder", GOLD, 16))
             if not was:
                 self.action.emit("open", item.path)
         else:
             self.action.emit("browse" if browse else "open", item.path)
 
     def context_menu(self, point):
+        """A menu is about the row under the pointer. That row is outlined, not selected, and nothing opens."""
         tree = self.tree
         hit = tree.itemAt(point)
-        if hit is self.loose:
+        where = tree.viewport().mapToGlobal(point)
+        if hit is not None and hit.role == "space":
             hit = None
-        if hit is None:
-            tree.clearSelection()
-        elif not hit.isSelected():
-            tree.setCurrentItem(hit, 0, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
-        self.action.emit("menu", (tree.selection() if hit is not None else (), tree.viewport().mapToGlobal(point)))
+        if hit is self.loose:
+            self.action.emit("menu", ("loose", where))
+            return
+        rows = () if hit is None else tree.selection() if hit.isSelected() else (hit,)
+        self.mark(hit if hit is not None and not hit.isSelected() else None)
+        self.action.emit("menu", (rows, where))
+
+    def mark(self, item=None):
+        self.tree.marked = item
+        self.tree.viewport().update()
 
     def keyboard_menu(self):
         item = self.tree.currentItem()

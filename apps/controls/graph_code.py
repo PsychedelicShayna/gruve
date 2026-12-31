@@ -2,8 +2,8 @@
 import re
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QMenu, QTabBar
+from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import QDialog, QFrame, QLabel, QMenu, QTabBar, QTextBrowser
 
 from ..editor import CodeEditor
 from ...post.files import references
@@ -13,11 +13,13 @@ from .script_editor import services
 from ...post.files import is_graph
 from .theme import FACE, GLYPHS, GOLD, MINT, MUTED, SKY, VIOLET, Button, box, font, glyph_icon
 
-DIRTY = "  ●"
 LINK = """
-QPushButton { background:transparent; border:0; border-radius:4px; padding:0 5px; color:#b8caff; }
-QPushButton:hover { background:#273342; color:#edf4ff; }
-QPushButton:focus { background:#273342; }
+QPushButton { background:#222d3b; border:1px solid #33425a; border-radius:5px; padding:0 8px; color:#c9d6ff; }
+QPushButton:hover { background:#2b394b; color:#edf4ff; }
+QPushButton:focus { border-color:#b8caff; }
+"""
+PAGE = """
+QTextBrowser { background:#111822; border:0; border-radius:0; padding:14px 22px; color:#dfe6f1; }
 """
 
 
@@ -47,7 +49,7 @@ class Source(QFrame):
         self.tabs = QTabBar()
         self.tabs.setAccessibleName("Files of this post-processor")
         self.tabs.setFont(font(13))
-        self.tabs.setElideMode(Qt.ElideMiddle)
+        self.tabs.setElideMode(Qt.ElideNone)  # A name is shown whole. Tabs that do not fit scroll instead.
         self.tabs.setExpanding(False)
         self.tabs.setUsesScrollButtons(True)
         self.tabs.setDrawBase(False)
@@ -75,18 +77,31 @@ class Source(QFrame):
         self.locked = Button("READ-ONLY", name="This file cannot be edited")
         self.locked.setEnabled(False)
         self.locked.setStyleSheet("QPushButton, QPushButton:disabled {background:transparent; border:0; color:#ffda80;}")
-        self.vim = QCheckBox("Vim")
-        self.vim.setAccessibleName("Vim keys")
+        # The words say the state, so it does not depend on telling two colours apart.
+        self.vim = Button("", self.toggle_vim, name="Vim keys")
+        self.vim.setCheckable(True)
         self.vim.setToolTip("Switch Vim keys on or off for this window")
-        self.vim.setStyleSheet("QCheckBox {background:transparent; color:#abb9ca; spacing:7px;}"
-                               "QCheckBox::indicator {width:12px; height:12px; border-radius:3px;}")
+        self.vim.setStyleSheet(LINK + "QPushButton:checked { color:#93eacc; background:#1e3b3b; border-color:#3d7a6c; }")
         self.vim.setChecked(code.wants_vim)
-        self.vim.clicked.connect(self.toggle_vim)
+        self.vim.setText("Vim on" if code.wants_vim else "Vim off")
         strip = code.strip.layout()
         # The strip is: mode, message, pending keys, problems, position. Ours go at the right end.
         for widget in (self.locked, self.model, self.vim):
             widget.setFocusPolicy(Qt.TabFocus)
             strip.addWidget(widget)
+        for widget in (self.model, self.vim):
+            widget.setFixedHeight(24)
+        code.strip.setMinimumHeight(30)
+        # A guide is read, not edited, so it is shown as a page and not as its Markdown source.
+        self.reader = QTextBrowser()
+        self.reader.setAccessibleName("Guide")
+        self.reader.setOpenExternalLinks(False)
+        self.reader.setFont(font(14))
+        self.reader.setStyleSheet(PAGE)
+        self.reader.document().setDefaultStyleSheet(
+            "h1 {font-size:20px; color:#edeff6;} h2 {font-size:16px; color:#edeff6;} h3 {font-size:14px; color:#edeff6;}"
+            "code, pre {color:#b8caff;} a {color:#82e6c1;}")
+        self.reader.hide()
         self.insert = bind_insert(page, code, lambda: self.doc and (self.doc.path, self.doc.stamp))
         code.font_size_changed.connect(self.size_chips)
         self.size_chips()
@@ -97,6 +112,7 @@ class Source(QFrame):
         rule.setStyleSheet("background:#303e51;")
         column.addWidget(rule)
         column.addWidget(code, 1)
+        column.addWidget(self.reader, 1)
         self.timer = QTimer(self, interval=160, singleShot=True)
         self.timer.timeout.connect(self.index)
         code.changed.connect(self.edited)
@@ -117,18 +133,29 @@ class Source(QFrame):
                 tabs.removeTab(tabs.count() - 1)
             for i, path in enumerate(paths):
                 doc = self.page.docs.get(path)
-                title = path.name + (DIRTY if doc and (doc.dirty or doc.pending) else "")
                 if i == tabs.count():
-                    tabs.addTab(title)
+                    tabs.addTab(path.name)
+                    # Every tab keeps room for the unsaved dot, so an edit never moves the tabs beside it.
+                    dot = QLabel()
+                    dot.setFixedSize(12, 12)
+                    dot.setAlignment(Qt.AlignCenter)
+                    dot.setFont(font(8))
+                    dot.setStyleSheet(f"background:transparent; color:{GOLD}")
+                    tabs.setTabButton(i, QTabBar.RightSide, dot)
                 else:
-                    tabs.setTabText(i, title)
+                    tabs.setTabText(i, path.name)
+                changed = bool(doc and (doc.dirty or doc.pending) and not doc.readonly)
+                tabs.tabButton(i, QTabBar.RightSide).setText(GLYPHS["dot"] if changed else "")
                 tabs.setTabIcon(i, file_icon(path, readonly=bool(doc and doc.readonly)))
-                tabs.setTabTextColor(i, QColor(GOLD) if title != path.name else QColor())
                 tabs.setTabData(i, path)
-                tabs.setTabToolTip(i, str(path))
+                tabs.setTabToolTip(i, str(path) + ("   ·   unsaved" if changed else ""))
             tabs.setCurrentIndex(paths.index(selected))
         finally:
             self.opening = False
+
+    def unsaved(self, index):
+        """Whether a tab shows the unsaved dot."""
+        return bool(self.tabs.tabButton(index, QTabBar.RightSide).text())
 
     def size_chips(self, *_):
         size = self.code.strip.place.font()
@@ -137,6 +164,7 @@ class Source(QFrame):
 
     def toggle_vim(self, *_):
         on = self.vim.isChecked()
+        self.vim.setText("Vim on" if on else "Vim off")
         self.code.services.wants_vim = on
         self.code.set_vim(on)
         self.code.setFocus()
@@ -157,6 +185,17 @@ class Source(QFrame):
                 match = re.search(r"^(?:async )?def (?:process|transform)\s*\(", document.source, re.M)
                 if match and document.source.count("\n", 0, match.start()) > 6:
                     cursor = document.cursor = (document.source.count("\n", 0, match.start()), 0)
+            page = document.readonly and document.path.suffix == ".md"
+            self.reader.setVisible(page)
+            self.code.setVisible(not page)
+            if page:
+                self.reader.setMarkdown(document.source)
+                # Qt sets code in the system's fixed face. Everything in Studio is in one face.
+                everything = QTextCursor(self.reader.document())
+                everything.select(QTextCursor.Document)
+                face = QTextCharFormat()
+                face.setFontFamilies([FACE])
+                everything.mergeCharFormat(face)
             self.code.open(document.source, lang, document.path.name, read_only=document.readonly, wrap=True)
             if document.dirty:
                 self.code.mark_saved(document.original)
@@ -188,16 +227,31 @@ class Source(QFrame):
         self.calls = ref.calls(text)
         self.paths = references(text)
         self.model.setVisible(bool(self.calls) and not self.doc.readonly)
+        self.name_model()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.doc is not None and hasattr(self, "calls"):
+            self.name_model()
+
+    def name_model(self):
+        """The model as a button that says what it changes. A narrow pane drops the provider, then the effort."""
         if len(self.calls) == 1:
             call = self.calls[0]
             options = call.options
-            parts = [f"{options['provider']} / {options['model']}"]
-            parts += [options[key] for key in ("effort", "tier") if options.get(key)]
-            self.model.setText("  ·  ".join(parts) + "  " + GLYPHS["right"])
+            extra = [options[key] for key in ("effort", "tier") if options.get(key)]
+            wide = self.width()
+            words = options["model"]
+            if wide >= 560 and extra:
+                words += ", " + extra[0]
+            if wide >= 700:
+                words = f"{options['provider']} · {words}"
+            self.model.setText(f"Model: {words}…")
             role = "decision model" if call.operation == "score" else "model"
-            self.model.setToolTip(f"Change the {role} on line {call.line}")
+            self.model.setToolTip(f"Change the {role} on line {call.line}   ·   "
+                                  + " · ".join([options["provider"], options["model"], *extra]))
         else:
-            self.model.setText(f"{len(self.calls)} model calls  " + GLYPHS["right"])
+            self.model.setText(f"{len(self.calls)} model calls…")
             self.model.setToolTip("Choose a model call to change.")
 
     def reveal(self, document, cursor):

@@ -16,7 +16,9 @@ from .theme import GLYPHS, GOLD, INK, MINT, MUTED, RED, SKY, VIOLET, font, label
 
 GRID = "#273343"
 SURFACE = "#111822"
-FLOOR = .68  # Below this the labels on a node can no longer be read.
+LEGIBLE = 11  # A node's title is never drawn smaller than this on screen, however far the graph is zoomed out.
+BRIEF = .62   # Below this scale a node shows its title alone. Two lines would no longer fit in it.
+MARGIN = 24   # Free pixels around a fitted graph.
 W, H = 218, 54
 DX, DY = 290, 96
 MIME = "application/x-gruve-function"
@@ -37,9 +39,11 @@ def curve(start, end):
     return path
 
 
-def ink(p, rect, text, size, color, weight=400, align=Qt.AlignLeft):
+def ink(p, rect, text, size, color, weight=400, align=Qt.AlignLeft, least=0):
+    """Draw one line. `least` is the smallest size on screen, kept by drawing larger in a small view."""
     p.setPen(QColor(color))
-    size = round(size * min(1.25, max(1, 1 / p.worldTransform().m11())))
+    scale = p.worldTransform().m11()
+    size = round(max(size * min(1.25, max(1, 1 / scale)), least / scale))
     p.setFont(font(size, weight))
     p.drawText(rect, align | Qt.AlignVCenter,
                p.fontMetrics().elidedText(text, Qt.ElideRight, int(rect.width())))
@@ -70,8 +74,8 @@ class Block(QGraphicsItem):
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.OpenHandCursor)
         self.setZValue(2)
-        self.label = {"paste": "Paste in order", "source": "Transcript"}.get(box.kind, box.name)
-        self.sub = {"paste": "Original window", "source": "Spoken words"}.get(box.kind, Path(box.path).name)
+        self.label = {"paste": "Paste", "source": "Transcript"}.get(box.kind, box.name)
+        self.sub = {"paste": "Into the original window", "source": "Spoken words"}.get(box.kind, Path(box.path).name)
         help_text = f"{box.name} · {box.path or self.sub}"
         if box.kind == "node":
             help_text += "\nDouble-click to open the file"
@@ -104,7 +108,7 @@ class Block(QGraphicsItem):
         if self.box.kind == "source":
             return self.sub, MUTED
         if self.box.kind == "paste":
-            return ("Returned" if self.box.when == "each" else rule) + " · original window", MUTED
+            return "Into the original window", MUTED
         return f"{rule} · {self.sub}", MUTED
 
     def paint(self, p, *_):
@@ -122,13 +126,20 @@ class Block(QGraphicsItem):
         p.setBrush(QColor("#1f2c3a" if hot else "#1c2532"))
         p.setPen(pen(MINT if hot else "#607389" if self.isUnderMouse() else "#34455a", 1.5 if hot else 1))
         p.drawRoundedRect(rect, 7, 7)
-        glyph(p, "nested" if self.shade == VIOLET else self.box.kind, 11, 9, self.shade)
-        exported = self.box.name in self.view.diagram.outputs and self.box.kind != "paste"
-        ink(p, QRectF(35, 7, W - (82 if exported else 46), 22), self.label, 13, INK, 600)
-        if exported:
-            ink(p, QRectF(W-46, 7, 35, 22), "OUT", 10, MINT, 600, align=Qt.AlignRight)
-        text, shade = self.status()
-        ink(p, QRectF(13, 29, W-26, 18), text, 11, shade)
+        glyph(p, "nested" if self.shade == VIOLET else self.box.kind, 11,
+              (self.height - 18) / 2 if p.worldTransform().m11() < BRIEF else 9, self.shade)
+        exported = self.box.name in self.view.diagram.outputs
+        brief = p.worldTransform().m11() < BRIEF
+        top, tall = (0, self.height) if brief else (7, 22)
+        if not brief:
+            ink(p, QRectF(35, 7, W - (112 if exported else 46), 22), self.label, 13, INK, 600)
+        else:
+            ink(p, QRectF(35, 0, W - 46, self.height), self.label, 13, INK, 600, least=LEGIBLE)
+        if exported and not brief:
+            ink(p, QRectF(W-80, top, 69, tall), "RETURNED", 10, MINT, 600, align=Qt.AlignRight)
+        if not brief:
+            text, shade = self.status()
+            ink(p, QRectF(13, 29, W-26, 18), text, 11, shade)
         if self.box.kind != "source":
             for i in range(max(1, len(self.box.wires))):
                 p.setPen(pen(self.shade, 1.6))
@@ -203,14 +214,14 @@ class Canvas(QGraphicsView):
         self.setMinimumSize(160, 96)
         self.setRenderHint(QPainter.Antialiasing)
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
-        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        self.setResizeAnchor(QGraphicsView.NoAnchor)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.diagram = None
         self.blocks, self.receipts, self.paths = {}, {}, []
         self.links = defaultdict(list)
         self.snap = self.lead = self.pan = self.drag = None
-        self.auto_fit = True
+        self.still = False  # Set while a panel opens over the canvas. Nothing may move then.
         self.moving = self.loading = False
         self.scene().selectionChanged.connect(self.selection)
 
@@ -276,9 +287,8 @@ class Canvas(QGraphicsView):
                     break
         self.selection()
         if fit:
-            self.auto_fit = True
-            self.fit(readable=True)
-            QTimer.singleShot(0, self, self.fit_if_needed)
+            self.fit()
+            QTimer.singleShot(0, self, self.fit)
 
     def positions(self):
         return {key: (round(block.x()), round(block.y())) for key, block in self.blocks.items()}
@@ -297,31 +307,23 @@ class Canvas(QGraphicsView):
         return positions
 
     def resizeEvent(self, event):
+        """A pane that changes size shows the whole graph again. A panel that opens over it moves nothing."""
         super().resizeEvent(event)
-        self.fit_if_needed()
+        if not self.still and not (self.drag or self.lead or self.pan is not None):
+            self.fit()
 
-    def fit_if_needed(self):
-        if self.auto_fit and not (self.drag or self.lead or self.pan is not None):
-            self.fit(readable=True)
-
-    def fit(self, readable=False):
-        """Show the whole graph. When the pane resizes, stop shrinking at a size that can still be
-        read and show the start of the graph instead. Zoom to fit always shows all of it."""
-        self.auto_fit = True
+    def fit(self):
+        """Show the whole graph with a margin, never larger than life."""
         if not self.blocks or self.viewport().width() < 40:
             return
-        bounds = self.scene().itemsBoundingRect().adjusted(-36,-28,36,28)
-        scaling = min(1.0, self.viewport().width()/bounds.width(), self.viewport().height()/bounds.height())
-        floor = FLOOR if readable else scaling
-        self.setTransform(QTransform.fromScale(max(scaling, floor), max(scaling, floor)))
-        if scaling >= floor:
-            self.centerOn(bounds.center())
-        else:
-            self.centerOn(bounds.left() + self.viewport().width() / floor / 2, bounds.center().y())
+        bounds = self.scene().itemsBoundingRect()
+        wide, high = self.viewport().width() - 2 * MARGIN, self.viewport().height() - 2 * MARGIN + 14
+        scaling = max(.1, min(1.0, wide / bounds.width(), high / bounds.height()))
+        self.setTransform(QTransform.fromScale(scaling, scaling))
+        self.centerOn(bounds.center())
 
     def zoom(self, factor):
         if (factor > 1 or self.transform().m11() * factor >= .1) and self.transform().m11() * factor <= 2.5:
-            self.auto_fit = False
             self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
             self.scale(factor, factor)
             self.setTransformationAnchor(QGraphicsView.AnchorViewCenter)
@@ -434,8 +436,6 @@ class Canvas(QGraphicsView):
             return
         if self.pan is not None:
             delta, self.pan = pos-self.pan, pos
-            if not delta.isNull():
-                self.auto_fit = False
             for bar, step in ((self.horizontalScrollBar(), delta.x()), (self.verticalScrollBar(), delta.y())):
                 bar.setValue(bar.value()-step)
             return
@@ -446,7 +446,6 @@ class Canvas(QGraphicsView):
         delta = point - start
         if not self.moving and delta.manhattanLength() < QApplication.startDragDistance():
             return
-        self.auto_fit = False
         self.viewport().setCursor(Qt.ClosedHandCursor)
         block.setPos(origin + delta / scale)
 

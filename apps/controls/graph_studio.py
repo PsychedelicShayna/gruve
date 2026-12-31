@@ -15,10 +15,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import QFrame, QSizePolicy, QSplitter, QSplitterHandle, QStackedWidget, QWidget
+from PySide6.QtWidgets import (
+    QApplication, QFrame, QSplitter, QSplitterHandle, QStackedWidget, QWidget,
+)
 
 from ...core import files
-from ...post import library, studio, syntax
+from ...post import author, library, studio, syntax
 from ...post import files as post_files
 from ...post.files import checked, is_graph
 from .graph_actions import Actions
@@ -31,14 +33,27 @@ from .graph_new import Create
 from .graph_reference import Reference
 from .graph_run import Bench
 from .launcher_apply import Owner
-from .theme import GLYPHS, GOLD, MINT, MUTED, Button, Segmented, box, font, label, line, note
+from .theme import GLYPHS, GOLD, INK, MINT, MUTED, VIOLET, Button, Elided, Segmented, box, font, label, line
 
 MODES = (("graph", "Graph"), ("both", "Both"), ("code", "Code"))
 SHARE = (42, 58)  # Graph and code, in percent of their common height.
-CHAT = .52        # The chat column's part of the window when Chat opens.
-KEYS = ("Enter Open code", "Del Remove", "Ctrl D Duplicate", "Ctrl S Save", "Ctrl ↵ Run test",
-        "Ctrl Z Undo", "Ctrl K Find file", "Alt 1 2 3 Sidebar", "Ctrl 1 2 3 View")
+CHAT = .5         # The chat column's part of the window when Chat opens.
+CHAT_LEAST = 360  # Narrower than this, the composer can no longer show its controls whole.
 GAP = "     "
+# The footer names the keys of whatever has the focus, so it never promises a key that does something else.
+KEYS = {
+    "canvas": ("Enter  Open code", "Del  Remove from graph", "Ctrl+D  Duplicate", "F  Zoom to fit",
+               "Ctrl+Enter  Run test"),
+    "editor": ("Ctrl+S  Save", "Ctrl+Enter  Run test", "F12  Definition", "Ctrl+1 2 3  View"),
+    "tree": ("Enter  Open", "F2  Rename", "Ctrl+D  Duplicate", "Del  Move to Trash", "Ctrl+K  Find"),
+    "chat": ("Enter  Send", "Shift+Enter  New line", "Esc  Stop a request"),
+    "test": ("Enter  Run test", "Ctrl+S  Save", "Esc  Back"),
+    "new": ("Enter  Create and open", "Esc  Cancel"),
+    "review": ("Enter  Use as draft", "Esc  Back to chat"),
+    "request": ("Enter  Send", "Esc  Back to chat"),
+    "other": ("Ctrl+K  Find file", "Alt+1 2 3  Files, Docs, Chat", "Ctrl+S  Save", "Ctrl+Shift+N  New"),
+}
+USE = 159         # The last header slot keeps this width whatever it says, so nothing beside it moves.
 STYLE = """
 QDialog, QInputDialog, QMessageBox {background:#171e29; color:#edeff6;}
 QFrame#work {background:#19212d; border:1px solid #303e51; border-radius:10px;}
@@ -111,7 +126,7 @@ class Studio(Actions, Owner):
     title = "Studio / Post-processors"
     width_hint = 1570
     height_hint = 986
-    hint = GAP.join(KEYS)
+    hint = GAP.join(KEYS["other"])
 
     def __init__(self, shell, name=None, *, new=False):
         super().__init__(shell)
@@ -153,21 +168,34 @@ class Studio(Actions, Owner):
         outer.addWidget(frame, 1)
         empty = box(frame, vertical=True, gap=12, margin=24)
         self.blank_name = label("", 18, weight=700, wrap=True)
-        self.blank_info = note("")
+        self.blank_name.setAlignment(Qt.AlignCenter)
+        self.blank_info = label("", 13, MUTED, wrap=True)
+        self.blank_info.setAlignment(Qt.AlignCenter)
+        self.reopen = Button("", lambda: self.open_processor(self.active), "primary")
+        self.fresh = Button("New post-processor…", self.new_processor)
         self.steps = Button("Edit recording steps", lambda: self.edit_named(self.blank_name.text()))
-        empty.addStretch()
+        for button in (self.reopen, self.fresh, self.steps):
+            button.setFont(font(13, 600))
+            button.setFixedHeight(30)
+        empty.addStretch(2)
         empty.addWidget(self.blank_name)
         empty.addWidget(self.blank_info)
-        empty.addLayout(line(self.steps, None))
-        empty.addStretch()
+        empty.addSpacing(4)
+        empty.addLayout(line(None, self.reopen, self.fresh, self.steps, None))
+        empty.addStretch(3)
         self.book.addWidget(self.blank)
         content = box(desk, vertical=True, gap=7)
 
-        # One header row: what is open, then the view, Save and Use, always in that order.
-        self.icon = label(GLYPHS["open"], 15, GOLD)
-        self.heading = label("", 16, weight=700)
-        self.heading.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.heading.setMinimumWidth(40)
+        # One header row: what is open, then the view, Save and Use, always in that order and place.
+        self.icon = label(GLYPHS["graph"], 15, VIOLET)
+        self.heading = Elided("", 16, INK, 700)  # The name is the last thing in the header to lose letters.
+        self.heading.least = 40
+        self.remark = Elided("", 12, MUTED, mode=Qt.ElideRight)  # Why this folder has no graph, said quietly.
+        self.remark.least = 0
+        self.offer = Button("", None, "link")  # The one step that fits what is open: back, or into a folder.
+        self.offer.clicked.connect(lambda: self.offered())
+        self.offer.setFont(font(12, 500))
+        self.offer.setFixedHeight(26)
         self.tag = label("", 12, GOLD, 500)
         self.view = Segmented(MODES, "View")
         self.view.setFixedSize(204, 30)
@@ -175,11 +203,22 @@ class Studio(Actions, Owner):
         self.save_button = Button("Saved", self.save, "saved", name="Save")
         self.save_button.setFixedSize(84, 30)
         self.use_button = Button("Use for dictation", self.apply, "primary", name="Use for dictation")
-        self.use_button.setFixedHeight(30)
+        self.use_button.setFixedSize(USE, 30)
         self.apply_button = self.use_button  # The name that the launcher's tests know this button by.
         for button in (self.save_button, self.use_button):
             button.setFont(font(13, 600))
-        header = line(self.icon, (self.heading, 1), self.tag, self.view, self.save_button, self.use_button, gap=10)
+        for widget in (self.view, self.save_button, self.use_button):  # An empty slot is kept, not closed up.
+            policy = widget.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            widget.setSizePolicy(policy)
+        self.name_row = QWidget()
+        words = box(self.name_row, gap=10)
+        words.addWidget(self.heading)
+        words.addWidget(self.remark)
+        words.addWidget(self.offer)
+        words.addStretch(1)
+        header = line(self.icon, (self.name_row, 1), self.tag, self.view, self.save_button, self.use_button,
+                      gap=10)
         header.setContentsMargins(4, 0, 0, 0)
         self.top = holder = Bar()
         holder.resized.connect(self.fit_header)
@@ -208,6 +247,7 @@ class Studio(Actions, Owner):
         self.vertical.addWidget(self.source)
         self.bench = Bench(self)
         stack.addWidget(self.bench)
+        self.pile = stack
 
         self.reference = Reference()
         self.chat = Chat(self)
@@ -254,6 +294,7 @@ class Studio(Actions, Owner):
             shortcut = QShortcut(QKeySequence(key), scope)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(callback)
+        QApplication.instance().focusChanged.connect(self.focus_moved)
         self.refresh()
         if new or not (name or self.active):
             self.create_processor()
@@ -281,15 +322,19 @@ class Studio(Actions, Owner):
         return self.shell.width() < 1200 or self.shell.height() < 860
 
     def tab_changed(self, key):
-        """Each left tab keeps its own split positions. Chat starts with about half of the window."""
+        """Each left tab keeps its own split positions. Chat starts with half of the window."""
         previous = getattr(self, "tab_key", None)
         if previous and self.side.width() > 100:
             self.layouts[previous] = self.side.sizes(), self.vertical.sizes()
         self.tab_key = key
+        if key != "chat" and self.reviewing():
+            self.chat.back()
+        self.left.setMinimumWidth(CHAT_LEAST if key == "chat" else NARROW)
         self.arrange_columns()
         if key == "chat":
             self.chat.set_target()
             self.chat.input.setFocus()
+        self.show_keys()
 
     def arrange_columns(self, reset=False):
         total = sum(self.side.sizes()) or self.side.width()
@@ -304,10 +349,31 @@ class Studio(Actions, Owner):
             if sum(saved[1]) and not reset:
                 self.vertical.setSizes(saved[1])
             return
-        # Half of a small window, a little more of a large one. Never three panes side by side.
-        left = round(total * (.5 if self.small() else CHAT)) if key == "chat" else NARROW if self.small() else WIDTH
+        # Chat takes half at any size. Never three panes side by side.
+        left = max(CHAT_LEAST, round(total * CHAT)) if key == "chat" else NARROW if self.small() else WIDTH
         self.side.setSizes([left, total - left])
-        QTimer.singleShot(0, self, self.canvas.fit_if_needed)
+
+    def drawer(self, panel, shown):
+        """Open or close the result drawer. Its height comes from the code pane alone.
+
+        The graph keeps its size, so no node moves away from the pointer that started the test. With
+        the code hidden the drawer covers the lower part of the canvas, which stays as it was drawn.
+        """
+        rows = self.vertical.sizes()
+        self.canvas.still = True
+        try:
+            panel.setVisible(shown)
+            # Lay the stack out now, while the canvas is held still, and not at the next turn of the event loop.
+            self.bench.layout().activate()
+            self.bench.updateGeometry()
+            self.pile.invalidate()
+            self.pile.activate()
+            if self.page.isVisible() and self.source.isVisible() and sum(rows) > 100:
+                total = sum(self.vertical.sizes())
+                top = min(rows[0], max(total - self.source.minimumHeight(), 96))
+                self.vertical.setSizes([top, total - top])
+        finally:
+            self.canvas.still = False
 
     def arrange_rows(self, reset=False):
         total = sum(self.vertical.sizes())
@@ -322,11 +388,37 @@ class Studio(Actions, Owner):
     def arrange_panes(self):
         small = self.small()
         self.bench.narrow(small)
-        self.use_button.setText(self.use_title())
-        self.hint = GAP.join(KEYS[:5] if small else KEYS)
+        if self.sidebar.tree.brief != small:
+            self.sidebar.tree.brief = small
+            self.sidebar.tree.viewport().update()
+        self.fit_header()
+        self.show_keys()
+
+    def focus_moved(self, *_):
+        try:
+            if not self.departed and self.shell.current is self:
+                self.show_keys()
+        except RuntimeError:  # The window closed while the focus was on its way out.
+            pass
+
+    def keys_for(self):
+        """Which keys to name: those of the sheet that is open, else those of the part that has the focus."""
+        if self.creating():
+            return "new"
+        if self.reviewing():
+            return "request" if self.chat.reader.outgoing else "review"
+        focus = QApplication.focusWidget()
+        for part, name in ((self.chat, "chat"), (self.bench, "test"), (self.source, "editor"),
+                           (self.canvas, "canvas"), (self.sidebar.tree, "tree")):
+            if focus is not None and (focus is part or part.isAncestorOf(focus)):
+                return name
+        return "other"
+
+    def show_keys(self):
+        keys = KEYS[self.keys_for()]
+        self.hint = GAP.join(keys[:4] if self.small() else keys)
         if self.shell.current is self and not self.shell.expire.isActive():
             self.shell._hint()
-        self.elide()
 
     def shown(self):
         super().shown()
@@ -336,9 +428,6 @@ class Studio(Actions, Owner):
         self.arrange_panes()
         self.arrange_columns()
         self.arrange_rows()
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
 
     def event(self, event):
         # Another program may have written a post-processor while this window was in the back.
@@ -445,16 +534,27 @@ class Studio(Actions, Owner):
         except (OSError, ValueError, RecursionError) as error:
             self.show_blank(name or "No post-processor is open", str(error), steps=bool(name))
 
-    def show_blank(self, title, detail, *, steps=False):
-        self.blank_name.setText(title)
-        self.blank_info.setText(detail)
-        self.steps.setVisible(steps)
-        if self.doc is None:
-            self.book.setCurrentWidget(self.blank)
-            self.sidebar.node.setEnabled(False)
-            self.initial = self.sidebar.create
-        else:
+    def show_blank(self, title="No post-processor is open", detail="", *, steps=False):
+        """Nothing is open: say so in the middle of the pane, with the two ways on from here."""
+        if self.doc is not None:
             self.shell.warn(f"{title} · {detail}")
+            return
+        usable = bool(self.active) and os.path.lexists(self.root / self.active) and title != self.active
+        self.blank_name.setText(title)
+        self.blank_info.setText(detail or ("Choose one on the left, or start a new one." if self.items
+                                           else "Create your first post-processor, or describe it in Chat."))
+        self.reopen.setText(f"Open {self.active}")
+        self.reopen.setVisible(usable)
+        self.fresh.setObjectName("" if usable else "primary")
+        self.fresh.style().unpolish(self.fresh)
+        self.fresh.style().polish(self.fresh)
+        self.steps.setVisible(steps)
+        self.book.setCurrentWidget(self.blank)
+        self.sidebar.node.setEnabled(False)
+        self.sidebar.create.setEnabled(True)
+        self.sidebar.reveal(None)  # Nothing is open, so no row may look as if it were.
+        self.initial = self.reopen if usable else self.fresh
+        self.show_keys()
 
     def visit(self, doc, *, remember=True):
         if doc.path in self.docs:
@@ -524,7 +624,9 @@ class Studio(Actions, Owner):
                       and e.kind not in ("Folder", "Link", "Protected")}
             beside |= {p for p, d in self.docs.items() if p.parent == folder and d.pending}
             paths += sorted(beside - set(paths), key=lambda p: rank(p, False))
-        return paths
+        # The same order as in the tree: the graph, its functions, its prompts. Files from elsewhere come last.
+        here = [p for p in paths[1:] if p.parent == folder]
+        return [paths[0], *sorted(here, key=lambda p: rank(p, False)), *(p for p in paths[1:] if p.parent != folder)]
 
     def selected_file(self):
         """The file of the selected function node, or None."""
@@ -602,16 +704,38 @@ class Studio(Actions, Owner):
         active = self.doc is not None and bool(self.use_name()) and self.use_name() == self.active
         if active:
             return GLYPHS["dot"] + "  In use"
-        return "Use" if self.small() or self.top.width() < 620 else "Use for dictation"
+        return "Use for dictation" if self.top.width() >= 620 else "Use"
 
     def fit_header(self):
-        """Beside a wide chat the header is short. The three slots narrow and the name keeps what is left."""
+        """A short header gives up words in a fixed order: the unsaved count, the view names' room,
+        the words of the last button, and only then letters of the name."""
         wide = self.top.width()
-        self.view.setFixedWidth(204 if wide >= 560 else 168)
-        self.save_button.setFixedWidth(84 if wide >= 560 else 62)
-        self.tag.setVisible(bool(self.tag.text()) and wide >= 520)
+        self.view.setFixedWidth(204 if wide >= 620 else 168 if wide >= 520 else 144)
+        self.save_button.setFixedWidth(84 if wide >= 620 else 62 if wide >= 520 else 54)
+        self.use_button.setFixedWidth(USE if wide >= 620 else 96 if wide >= 520 else 86)
         self.use_button.setText(self.use_title())
-        QTimer.singleShot(0, self, self.elide)
+        self.show_tag()
+        self.remark.setVisible(bool(self.remark.text()) and wide >= 700)
+        self.offer.setVisible(bool(self.offer.text()) and wide >= 560)
+
+    def show_tag(self):
+        d, count = self.doc, len(self.unsaved)
+        wide = self.top.width() >= 620
+        text = "Read-only" if d and d.readonly else "" if not count else \
+            f"{GLYPHS['dot']}  {count} unsaved" if wide else f"{GLYPHS['dot']} {count}"
+        self.tag.setText(text)
+        self.tag.setToolTip(f"{count} unsaved file{'s' if count != 1 else ''}" if count else "")
+        self.tag.setStyleSheet(f"background:transparent; color:{MUTED if d and d.readonly else GOLD}")
+        self.tag.setVisible(bool(text))
+
+    def offered(self):
+        d = self.doc
+        if d is None:
+            return
+        if d.readonly:
+            self.previous()
+        else:
+            self.clone(d.path)
 
     def status(self):
         d = self.doc
@@ -620,10 +744,22 @@ class Studio(Actions, Owner):
         name = self.use_name()
         active = bool(name) and name == self.active
         changed = [other for other in self.docs.values() if other.dirty or other.pending]
-        folder = self.folder_of(d.path) if d.path.is_relative_to(self.root) else None
-        self.full_title = folder.name if folder else d.path.name
+        inside = d.path.is_relative_to(self.root)
+        folder = self.folder_of(d.path) if inside else None
+        guide = d.path == author.GUIDE
+        self.full_title = folder.name if folder else "Authoring guide" if guide else d.path.name
+        self.heading.setText(self.full_title)
         self.heading.setToolTip(str(d.path))
-        self.icon.setText(GLYPHS["lock" if d.readonly else "open" if folder else "file"])
+        whole = bool(folder and self.entry_of(folder))
+        self.icon.setText(GLYPHS["lock" if d.readonly else "graph" if whole else "folder" if folder else "file"])
+        self.icon.setStyleSheet(f"background:transparent; color:{MUTED if d.readonly else VIOLET if whole else GOLD}")
+        # A script folder has no graph to draw, and a loose file is not in a folder yet. Say which, once.
+        self.remark.setText("" if d.readonly or whole or not inside else
+                            "runs as a script, no graph" if folder else "loose file, not in a folder yet")
+        back = next((self.docs[p] for p in reversed(self.trail) if p in self.docs), None) if d.readonly else None
+        loose = inside and not folder and not d.pending and d.python and self.callable
+        self.offer.setText(f"{GLYPHS['back']}  Back to {self.label_of(back)}" if back else
+                           "Clone into a post-processor…" if loose else "")
         # Links to the first modified file are stable while typing inside it.
         # Recompute on a change of entry, reload, or change of the modified set.
         key = (id(d), tuple(self.source_paths), *(id(item) for item in changed))
@@ -632,9 +768,6 @@ class Studio(Actions, Owner):
             self.draft_key = key
         count = len(self.unsaved)
         self.related_draft = bool(count)
-        self.tag.setText("read only" if d.readonly else f"{GLYPHS['dot']}  {count} unsaved" if count else "")
-        self.tag.setStyleSheet(f"background:transparent; color:{MUTED if d.readonly else GOLD}")
-        self.tag.setVisible(bool(self.tag.text()) and self.top.width() >= 520)
         self.save_button.setText("Save" if count else "Saved")
         self.save_button.setObjectName("primary" if count else "saved")
         self.save_button.style().unpolish(self.save_button)
@@ -644,7 +777,6 @@ class Studio(Actions, Owner):
         self.save_button.setToolTip("Save every changed file of this post-processor   Ctrl+S")
         # One primary action at a time: Save while there are edits, Use once they are written.
         self.use_button.setVisible(bool(name))
-        self.use_button.setText(self.use_title())
         self.use_button.setObjectName("inuse" if active else "" if count else "primary")
         self.use_button.style().unpolish(self.use_button)
         self.use_button.style().polish(self.use_button)
@@ -658,18 +790,19 @@ class Studio(Actions, Owner):
                                                               d.path.is_relative_to(studio.EXAMPLES))
         self.bench.setVisible(python)
         self.bench.go.setEnabled(python and not self.drawing_error and not self.busy)
-        self.bench.scope.setEnabled(d.graph)
-        self.sidebar.node.setEnabled(d.graph and not d.readonly and not self.drawing_error)
+        self.bench.whole(d.graph)
+        making = self.creating()
+        self.sidebar.create.setEnabled(not making)
+        self.sidebar.node.setEnabled(d.graph and not d.readonly and not self.drawing_error and not making)
         self.sidebar.node.setToolTip(f"Add a node to {self.full_title}" if self.sidebar.node.isEnabled()
                                      else "Open a post-processor with a graph to add a node")
         if self.sidebar.current() == "chat":
             self.chat.set_target()
-        self.elide()
+        self.fit_header()
 
-    def elide(self):
-        if hasattr(self, "full_title"):
-            widget = self.heading
-            widget.setText(widget.fontMetrics().elidedText(self.full_title, Qt.ElideMiddle, max(widget.width(), 1)))
+    def label_of(self, doc):
+        folder = self.folder_of(doc.path) if doc.path.is_relative_to(self.root) else None
+        return folder.name if folder else doc.path.name
 
     def layout_mode(self, mode):
         d = self.doc
@@ -895,6 +1028,10 @@ class Studio(Actions, Owner):
         return not dirty or self.confirm("Discard unsaved edits?", "\n".join(dirty))
 
     def dispose(self):
+        try:
+            QApplication.instance().focusChanged.disconnect(self.focus_moved)
+        except (RuntimeError, TypeError):
+            pass
         self.follow.stop()
         self.redraw.stop()
         self.settle.stop()

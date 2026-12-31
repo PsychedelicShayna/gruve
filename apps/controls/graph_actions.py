@@ -14,7 +14,7 @@ from ...post.files import checked, describe, is_graph
 from . import graph_menus as menus
 from . import graph_reference
 from .graph_canvas import DY
-from .graph_new import Tidy
+from .graph_new import Clone, Tidy
 from .theme import GOLD
 
 KINDS = {
@@ -44,7 +44,15 @@ class Actions:
     def sidebar_action(self, action, data):
         if action == "menu":
             rows, where = data
-            self.safe(lambda: self.popup(menus.tree(self, rows), where))
+            menu = None
+            try:
+                menu = self.popup(menus.tree(self, rows), where)
+            except (OSError, ValueError) as error:
+                self.shell.warn(str(error))
+            if menu is None:
+                self.sidebar.mark(None)
+            else:  # The outlined row belongs to the open menu, and goes with it.
+                menu.aboutToHide.connect(lambda: self.sidebar.mark(None))
         elif action == "new":
             self.new_processor()
         elif action == "node":
@@ -81,11 +89,14 @@ class Actions:
             self.flush(lambda: self.trash(rows))
         elif len(rows) > 1 or not row.entry:
             return
+        elif row.role == "graph":
+            self.shell.notify(f"{row.path.name} is the graph of {row.path.parent.name}. "
+                              "Rename, clone or remove the folder instead.", GOLD)
         elif kind == "rename":
             self.flush(lambda: self.rename(row.path))
         elif row.role == "processor":
             self.clone(row.path)
-        elif row.role not in ("folder", "graph"):
+        elif row.role != "folder":
             self.flush(lambda: self.duplicate_file(row.path))
 
     def node_key(self, kind):
@@ -102,9 +113,9 @@ class Actions:
         key = self.canvas.selected_key()
         if key is None:
             centre = self.canvas.mapToScene(self.canvas.viewport().rect().center())
-            groups = menus.node_list(self, where="free", point=centre)
+            groups = menus.node_list(self, where="free", point=centre, heading=True)
         else:
-            groups = menus.node_list(self, where="after", origin=key)
+            groups = menus.node_list(self, where="after", origin=key, heading=True)
         button = self.sidebar.node
         self.popup(groups, button.mapToGlobal(button.rect().bottomLeft()))
 
@@ -201,6 +212,9 @@ class Actions:
         rows = [row for row in rows if row.entry]
         if not rows:
             return
+        if graph := next((row for row in rows if row.role == "graph"), None):
+            raise ValueError(f"{graph.path.name} is the graph of {graph.path.parent.name}. "
+                             "Move the folder to Trash instead.")
         if any(doc.dirty for doc in self.docs.values()):
             raise ValueError("Save open drafts before moving anything to Trash.")
         parents = {row.path for row in rows}
@@ -250,6 +264,8 @@ class Actions:
         entry = self.sidebar.tree.items[path].entry
         if entry is None:
             raise ValueError("Save this draft before renaming it.")
+        if is_graph(path):
+            raise ValueError(f"{path.name} keeps its name. It is what makes {path.parent.name} a post-processor.")
         name, ok = QInputDialog.getText(self, "Rename", "New name", text=path.name)
         if not ok or name == path.name:
             return
@@ -330,18 +346,50 @@ class Actions:
         else:
             self.flush(self.create_processor)
 
-    def create_processor(self, *, use=None, clone=None):
-        if use and (item := self.docs.get(use)) and item.dirty:
-            raise ValueError(f"Save {use.name} before making a post-processor from it.")
+    def create_processor(self):
         self.book.setCurrentWidget(self.creator)
-        self.creator.begin(use=use, clone=clone)
+        self.creator.begin()
         self.initial = self.creator.name
+        for button in (self.sidebar.create, self.sidebar.node):  # Their sheet is open. Neither applies now.
+            button.setEnabled(False)
+        self.show_keys()
 
-    def clone(self, folder):
-        self.flush(lambda: self.create_processor(clone=folder))
+    def created(self, path, name):
+        """A new folder is on disk. Show it, and say that dictation does not use it yet."""
+        self.sidebar.search.clear()
+        self.sidebar.tab("files")
+        self.refresh()
+        self.open_path(path)
+        self.session.saved.emit()
+        self.shell.notify(f"Created presets/{name}/. Nothing uses it for dictation yet.", delay=5000)
 
-    def make_from(self, path):
-        self.flush(lambda: self.create_processor(use=path))
+    def clone(self, origin):
+        """Copy a post-processor, or a loose script, into a folder of its own under a new name."""
+        def ask():
+            if any(d.dirty and (p == origin or p.is_relative_to(origin)) for p, d in self.docs.items()):
+                raise ValueError(f"Save {origin.name} before cloning it. A clone copies the saved files.")
+            dialog = Clone(self, origin)
+            try:
+                name = dialog.run()
+            finally:
+                dialog.deleteLater()
+            if name is None:
+                return
+            home, owner = self.home, str(origin.relative_to(self.root))
+            self.run(lambda: studio.duplicate_processor(home, owner, name),
+                     lambda made: self.safe(lambda: self.created(self.root / made, name)),
+                     change="Clone post-processor", finish_on_close=True)
+        self.flush(ask)
+
+    def describe_in_chat(self):
+        """Leave the New sheet for a conversation that drafts the folder instead."""
+        if self.creating() and self.doc:
+            self.book.setCurrentWidget(self.desk)
+            self.layout_mode(self.mode)
+        elif self.creating():
+            self.show_blank()
+        self.sidebar.tab("chat")
+        self.chat.limit("new")
 
     def cancel_create(self):
         if self.doc:
@@ -349,7 +397,7 @@ class Actions:
             self.layout_mode(self.mode)
             self.initial.setFocus()
         elif self.items:
-            self.show_blank("No post-processor is open", "Choose one on the left, or create one.")
+            self.show_blank()
         else:
             self.shell.back()
 
@@ -485,48 +533,38 @@ class Actions:
             raise ValueError(f"Save the changes in {name} first. Dictation uses the saved files.")
         self.apply_named(name)
 
-    def revert(self, path):
-        d = self.docs.get(path)
-        if d is None or not d.dirty:
+    def discard_changes(self, path):
+        """Drop the unsaved edits of one file, or of every file in a folder. Saved files stay as they are."""
+        inside = [p for p, d in self.docs.items() if (d.dirty or d.pending) and not d.readonly
+                  and (p == path or p.is_relative_to(path))]
+        if not inside:
             return
-        if d.pending:
-            raise ValueError("This file exists only as a draft. Discard the draft instead.")
-        if not self.confirm(f"Revert {path.name} to saved?", "Your unsaved changes to this file are lost."):
+        title = path.name if inside == [path] else f"{len(inside)} file{'s' if len(inside) != 1 else ''} in {path.name}"
+        never = all(self.docs[p].pending for p in inside)
+        if not self.confirm(f"Discard unsaved changes to {title}?",
+                            "It was never saved. Nothing on disk changes." if never
+                            else "The saved files stay as they are. The edits cannot be brought back."):
             return
         shown = self.source.doc.path if self.source.doc else None
         current = self.doc
-        self.docs.pop(path)
+        for item in inside:
+            self.docs.pop(item)
+        self.trail = [p for p in self.trail if p not in inside]
         self.bench.reset()
         self.draft_key = None
-        if current is d:
+        if current is not None and current.path in inside:
             self.doc = None
-            self.open_path(path)
-        elif current is not None:
-            self.render()
-        if shown and shown in self.source_paths and current is not d:
-            self.display_selection(shown)
-        self.refresh()
-
-    def discard_draft(self, path):
-        folder = self.folder_of(path)
-        fresh = folder is not None and not folder.exists()
-        gone = [p for p, d in self.docs.items() if d.pending and (p == path or fresh and self.folder_of(p) == folder)]
-        title = (folder.name + "/") if fresh else path.name
-        if not gone or not self.confirm(f"Discard the draft {title}?", "It was never saved. Nothing on disk changes."):
+            self.refresh()
+            if current.path.exists():
+                self.open_path(current.path)
+            else:
+                self.open_processor(self.active)
             return
-        lost = self.doc is not None and self.doc.path in gone
-        for item in gone:
-            self.docs.pop(item)
-        self.trail = [p for p in self.trail if p not in gone]
-        self.draft_key = None
-        if lost:
-            self.doc = None
-            self.refresh()
-            self.open_processor(self.active)
-        else:
-            self.refresh()
-            if self.doc:
-                self.render()
+        self.refresh()
+        if current is not None:
+            self.render()
+            if shown and shown in self.source_paths:
+                self.display_selection(shown)
 
     def source_action(self, operation, data):
         if self.opening:
@@ -535,7 +573,7 @@ class Actions:
             self.sync_editor(self.source.code.text())
         elif operation == "close":
             if data:
-                self.flush(lambda: self.revert(self.source.doc.path))
+                self.flush(lambda: self.discard_changes(self.source.doc.path))
             elif self.trail:
                 self.previous()
             else:
@@ -644,8 +682,7 @@ class Actions:
             if op == "uses":
                 self.show_uses(path)
             elif op == "trial":
-                # The bar then says what was tested, and Run test repeats it.
-                self.bench.scope.setCurrentIndex(self.bench.scope.findData("node"))
+                # A one-off. What Run test means stays where the person set it.
                 self.try_doc(self.buffer(path))
             elif self.buffer(path).graph:
                 self.visit(self.buffer(path))
@@ -658,7 +695,7 @@ class Actions:
         if op == "add":
             origin, point = data
             where = self.canvas.viewport().mapToGlobal(self.canvas.mapFromScene(point))
-            self.popup(menus.node_list(self, where="branch", origin=origin, point=point), where)
+            self.popup(menus.node_list(self, where="branch", origin=origin, point=point, heading=True), where)
         elif op == "drop":
             self.attach(Path(data[0]), where="free", point=data[1])
         elif op == "connect":

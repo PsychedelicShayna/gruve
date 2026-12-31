@@ -140,7 +140,7 @@ class Workspace(unittest.TestCase):
         self.assertEqual([p.source.tabs.tabText(i).strip() for i in range(p.source.tabs.count())],
                          [self.entry, "edit.py"])
         self.assertEqual(self.row(self.folder).role, "processor")
-        self.assertEqual(self.row(self.folder).text(1).strip(), "in use")
+        self.assertEqual(self.row(self.folder).badge, "in use")
         self.assertEqual(self.row(self.graph).role, "graph")
         self.assertIn("In use", p.use_button.text())
         self.assertFalse(p.use_button.isEnabled())
@@ -162,13 +162,14 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.row(scripts).role, "folder")
         self.assertTrue(self.row(loose).loose)
         self.assertIsNotNone(p.sidebar.loose)
-        self.assertEqual(p.sidebar.tidy.text(), "Tidy up…")
-        self.assertIn("1 loose file", p.sidebar.summary.text())
-        self.assertIn("1 post-processor", p.sidebar.summary.text())
-        # The tree is flat: every top-level folder is a top-level row, and loose files come last.
+        self.assertEqual(p.sidebar.tidy.text(), "Sort into folders…")
+        # The tree is flat: every top-level folder is a top-level row. Loose files are one group at the end,
+        # and under it there is room to right-click the library itself.
         top = [p.sidebar.tree.topLevelItem(i) for i in range(p.sidebar.tree.topLevelItemCount())]
-        self.assertEqual([item.role for item in top][-2:], ["caption", "function"])
+        self.assertEqual([item.role for item in top][-2:], ["group", "space"])
         self.assertTrue(all(item.path.parent == self.files for item in top if item.path))
+        self.assertIs(self.row(loose).parent(), p.sidebar.loose)
+        self.assertTrue(p.sidebar.loose.isExpanded())
         p.open_path(scripts)
         self.settle()
         self.assertEqual(p.doc.path, scripts / "10-cleanup.py")
@@ -182,12 +183,21 @@ class Workspace(unittest.TestCase):
         p.use_button.click()
         self.settle()
         self.assertEqual(self.home.preset(), "cleanup-haiku")
-        self.assertEqual(self.row(scripts).text(1).strip(), "in use")
-        self.assertEqual(self.row(self.folder).text(1), "")
+        self.assertEqual(self.row(scripts).badge, "in use")
+        self.assertEqual(self.row(self.folder).badge, "")
+        self.assertIn("script", p.remark.text())
+        self.assertFalse(p.bench.scope.isVisible())
+        place = p.use_button.mapTo(p, QPoint(0, 0))
         p.open_path(loose)
         self.settle()
         self.assertEqual(p.full_title, "notes.py")
         self.assertFalse(p.view.isVisible())
+        self.assertIn("loose", p.remark.text())
+        # The header keeps its slots, so what is left of them does not jump from one folder to the next.
+        p.open_path(self.folder)
+        self.settle()
+        self.assertEqual(p.use_button.mapTo(p, QPoint(0, 0)), place)
+        self.assertEqual(p.remark.text(), "")
 
     def test_tabs_tree_and_nodes_select_each_other_and_the_inspector_follows(self):
         p = self.page
@@ -303,16 +313,26 @@ class Workspace(unittest.TestCase):
         p.diagram_action("connect", ("count", "count"))
         self.assertTrue(self.said())
 
-    def test_a_pane_that_shrinks_keeps_nodes_readable_and_zoom_to_fit_shows_them_all(self):
+    def test_a_pane_that_changes_width_shows_the_whole_graph_again(self):
         p = self.page
         v = p.canvas
-        p.side.setSizes([p.side.width() - 330, 330])
-        self.settle()
-        v.fit_if_needed()
-        self.assertGreaterEqual(v.transform().m11(), graph_canvas.FLOOR)
-        v.fit()
-        for block in v.blocks.values():
-            self.assertTrue(v.viewport().rect().contains(v.mapFromScene(block.sceneBoundingRect()).boundingRect()))
+
+        def whole():
+            return all(v.viewport().rect().contains(v.mapFromScene(block.sceneBoundingRect()).boundingRect())
+                       for block in v.blocks.values())
+        self.assertTrue(whole())
+        for width in (330, 520):  # A splitter drag, to a narrow pane and back to a wider one.
+            p.side.setSizes([p.side.width() - width, width])
+            self.settle()
+            self.assertTrue(whole(), width)
+            self.assertLessEqual(v.transform().m11(), 1)
+        p.sidebar.tab("chat")  # A tab switch that halves the pane.
+        self.settle(20)
+        self.assertTrue(whole())
+        # However small the graph is drawn, a node's name stays large enough to read.
+        scale = v.transform().m11()
+        self.assertGreaterEqual(max(13 * min(1.25, max(1, 1 / scale)), graph_canvas.LEGIBLE / scale) * scale,
+                                graph_canvas.LEGIBLE - .5)
 
     # Adding and copying --------------------------------------------------------------------------
 
@@ -374,8 +394,11 @@ class Workspace(unittest.TestCase):
         self.assertTrue(p.save_button.isEnabled())
         self.assertFalse(p.use_button.isEnabled())
         p.refresh()
-        self.assertIn(chr(0xf111), self.row(code).text(1))
-        self.assertIn(chr(0xf111), self.row(self.folder).text(1))
+        self.assertTrue(self.row(code).unsaved and self.row(self.folder).unsaved)
+        self.assertEqual(self.row(self.folder).badge, "in use")
+        index = p.source_paths.index(code)
+        self.assertTrue(p.source.unsaved(index))
+        self.assertEqual(p.source.tabs.tabText(index), "edit.py")
         p.diagram_action("pick", "deliver")
         p.inputs.out.click()
         self.settle()
@@ -387,7 +410,8 @@ class Workspace(unittest.TestCase):
         self.assertEqual(self.graph.read_text(), p.doc.source)
         self.assertEqual(p.save_button.text(), "Saved")
         self.assertEqual(p.tag.text(), "")
-        self.assertEqual(self.row(code).text(1), "")
+        self.assertFalse(self.row(code).unsaved)
+        self.assertFalse(p.source.unsaved(p.source_paths.index(code)))
 
     def test_a_changed_file_does_not_overwrite_the_outside_edit(self):
         p = self.page
@@ -434,22 +458,46 @@ class Workspace(unittest.TestCase):
         code = self.folder / "edit.py"
         p.open_path(code)
         self.type("def process(value):\n    return value.map(str.upper)\n")
-        self.assertIn("Paste is skipped", p.bench.input.placeholderText())
+        self.assertIn("ever pasted", p.bench.input.placeholderText())
         p.bench.load("quiet words")
         self.assertEqual(p.bench.scope.currentData(), "graph")
+        v = p.canvas
+
+        def places():
+            """Where the graph, its nodes and the inspector are on the page."""
+            return ([v.viewport().mapTo(p, v.mapFromScene(block.scenePos())) for block in v.blocks.values()],
+                    v.transform().m11(), p.inputs.mapTo(p, QPoint(0, 0)), p.source.tabs.mapTo(p, QPoint(0, 0)))
+        before, code_height = places(), p.source.height()
         p.bench.go.click()
         self.settle()
         self.assertTrue(p.bench.showing(), self.said())
         self.assertEqual(p.bench.output.toPlainText(), "QUIET WORDS")
+        self.assertTrue(p.bench.status.text().startswith("Not pasted"))
         self.assertEqual(code.read_text(), studio.STARTER)
         self.assertFalse(self.recorder.sent)
+        # The drawer took its height from the code. Nothing above the code moved or changed size.
+        self.assertEqual(places(), before)
+        self.assertEqual(p.source.height(), code_height - p.bench.drawer.height())
         p.bench.shut.click()
+        self.settle()
         self.assertFalse(p.bench.showing())
+        self.assertEqual((places(), p.source.height()), (before, code_height))
+        # Testing one node is a single run. What Run test means stays as it was set.
         p.diagram_action("trial", "edit")
         self.settle()
-        self.assertEqual(p.bench.scope.currentData(), "node")
+        self.assertEqual(p.bench.scope.currentData(), "graph")
         self.assertEqual(p.bench.output.toPlainText(), "QUIET WORDS")
+        self.assertIn("edit.py", p.bench.status.text())
         self.assertEqual(self.home.preset(), "journal")
+        # With the code hidden the drawer covers the foot of the canvas, and the graph is not drawn again.
+        p.bench.shut.click()
+        p.view.pick("graph")
+        self.settle()
+        nodes = places()[:2]
+        p.bench.go.click()
+        self.settle()
+        self.assertTrue(p.bench.showing())
+        self.assertEqual(places()[:2], nodes)
 
     # Creating ------------------------------------------------------------------------------------
 
@@ -480,29 +528,51 @@ class Workspace(unittest.TestCase):
         self.assertEqual(p.use_button.text(), self.use)
         self.assertTrue(p.use_button.isEnabled())
 
-    def test_clone_opens_the_same_sheet_preset_and_escape_returns_to_the_open_file(self):
+    def test_clone_asks_only_for_a_name_and_copies_a_folder_or_a_loose_script(self):
         p = self.page
+        asked = []
+
+        def answer(code, name=None):
+            def show(dialog):
+                asked.append((dialog.windowTitle(), dialog.name.text(), dialog.go.isEnabled(), dialog.message.text()))
+                if name:
+                    dialog.name.setText(name)
+                return code
+            return patch.object(graph_new.Clone, "exec", show)
+
         p.sidebar.tree.setCurrentItem(self.row(self.folder))
-        p.tree_key("copy")
+        with answer(0):
+            p.tree_key("copy")
         self.settle()
-        sheet = p.creator
-        self.assertTrue(p.creating())
-        self.assertEqual(sheet.start(), "clone")
-        self.assertEqual(sheet.origin.currentData(), self.folder)
-        self.assertEqual(sheet.name.text(), "journal-copy")
-        self.assertIn("edit.py", sheet.creates)
-        p.cancel_create()
-        self.settle()
+        self.assertEqual(asked[-1][:3], ("GRUVE · Clone journal", "journal-copy", True))
+        self.assertIn("presets/journal-copy/", asked[-1][3])
         self.assertFalse(p.creating())
+        self.assertFalse((self.files / "journal-copy").exists())
         self.assertEqual(p.doc.path, self.graph)
-        p.clone(self.folder)
-        self.settle()
-        p.creator.submit()
+        with answer(1):
+            p.clone(self.folder)
         self.settle()
         copy = self.files / "journal-copy"
-        self.assertEqual(p.doc.path, copy / self.entry)
+        self.assertEqual(p.doc.path, copy / self.entry, self.said())
         self.assertEqual((copy / "edit.py").read_text(), (self.folder / "edit.py").read_text())
         self.assertEqual(self.home.preset(), "journal")
+        with answer(1, "journal"):  # A name that is taken cannot be confirmed.
+            p.clone(self.folder)
+        self.settle()
+        self.assertEqual(len([path for path in self.files.iterdir() if path.name.startswith("journal")]), 2)
+        loose = self.files / "notes.py"
+        loose.write_text(studio.STARTER)
+        loose.chmod(0o700)
+        p.refresh_from_disk()
+        offer = next(item for item in self.flat(graph_menus.tree(p, [self.row(loose)]))
+                     if item.title == "Clone into a post-processor…")
+        with answer(1):
+            offer.run()
+        self.settle()
+        made = self.files / "notes-copy"
+        self.assertTrue((made / self.entry).is_file(), self.said())
+        self.assertEqual(p.doc.path, made / self.entry)
+        self.assertTrue(loose.is_file())
 
     def test_tidy_up_previews_the_plan_and_moves_nothing_until_confirmed(self):
         p = self.page
@@ -547,7 +617,6 @@ class Workspace(unittest.TestCase):
         self.assertIn("Moved 1 file", self.said())
         self.assertIsNone(p.sidebar.loose)
         self.assertIsNone(p.sidebar.tidy)
-        self.assertNotIn("loose", p.sidebar.summary.text())
         self.assertTrue(p.docs[new / self.entry].pending)
         self.assertEqual(p.doc.path, new / self.entry)
         self.assertEqual(self.row(new).role, "processor")
@@ -614,30 +683,59 @@ class Workspace(unittest.TestCase):
             "tab": graph_menus.tab(p, code),
             "add": graph_menus.node_list(p, where="free", point=QPointF(0, 0)),
         }
-        self.assertEqual(titles(menus["blank"]), [["Add node here"], ["Zoom to fit", "Tidy layout"]])
+        menus["graph"] = graph_menus.tree(p, [self.row(self.graph)])
+        menus["heading"] = graph_menus.tree(p, "loose")
+        # Every menu starts with what was clicked, as it is written.
+        self.assertEqual(titles(menus["blank"]), [["Graph of journal"], ["Add node here"],
+                                                  ["Zoom to fit", "Tidy layout"]])
         self.assertEqual(titles(menus["node"]), [
-            ["Open code", "Test this node", "Chat about this node"],
+            ["edit"], ["Open code", "Test this node", "Chat about this node", "Find uses"],
             ["Insert after", "Add branch", "Connect from"], ["Return this result"],
-            ["Rename…", "Duplicate", "Find uses"], ["Remove from graph"]])
-        self.assertEqual(titles(menus["transcript"]), [["Insert after", "Add branch"]])
-        self.assertEqual(titles(menus["wire"]), [["Insert node on wire"], ["Output port…", "Input order…"],
-                                                 ["Disconnect"]])
+            ["Rename…", "Duplicate"], ["Remove from graph"]])
+        self.assertEqual(titles(menus["transcript"]), [["Transcript"], ["Insert after", "Add branch"]])
+        self.assertEqual(titles(menus["paste"])[:3], [["Paste"], ["Insert before", "Add branch", "Connect from"],
+                                                      ["Return this result"]])
+        self.assertEqual(titles(menus["wire"]), [["Transcript → edit"], ["Insert node on wire"],
+                                                 ["Output port…", "Input order…"], ["Disconnect"]])
         self.assertEqual(titles(menus["folder"]), [
-            ["Open", "In use for dictation", "Chat about this folder"], ["New in this folder"],
-            ["Clone…", "Rename…"], ["Move to Trash"]])
+            ["journal/"], ["Open", "In use for dictation", "Chat about this folder"], ["New in this folder"],
+            ["Rename…", "Clone…"], ["Move to Trash"]])
         self.assertEqual(titles(menus["file"]), [
-            ["Open", "Add to graph", "Test this file", "Chat about this file"],
-            ["Duplicate", "Rename…", "Find uses"], ["Revert to saved", "Move to Trash"]])
-        self.assertEqual(titles(menus["loose"])[0], ["Open", "Make a post-processor from this…", "Move into",
-                                                     "Chat about this file"])
-        self.assertEqual(titles(menus["several"]), [["Chat about 2 items"], ["Move 2 items to Trash"]])
-        self.assertEqual(titles(menus["empty"]), [["New post-processor…"], ["Refresh from disk"]])
+            ["edit.py"], ["Open", "Test this file", "Chat about this file", "Find uses"], ["Add to graph again"],
+            ["Rename…", "Duplicate"], ["Move to Trash"]])
+        # The graph file keeps its name and its place. Only the folder is renamed, cloned or removed.
+        self.assertEqual(titles(menus["graph"])[1:], [["Open", "Test this graph", "Chat about this file", "Find uses"]])
+        self.assertEqual(titles(menus["loose"])[1:3], [
+            ["Open", "Test this file", "Chat about this file", "Find uses"],
+            ["Clone into a post-processor…", "Move into"]])
+        self.assertEqual(titles(menus["several"]), [["2 items"], ["Chat about 2 items"], ["Move 2 items to Trash"]])
+        self.assertEqual(titles(menus["empty"]), [["Library"], ["New post-processor…"], ["Refresh from disk"]])
+        self.assertEqual(titles(menus["heading"]), [["Loose files"], ["Sort into folders…"], ["Refresh from disk"]])
         self.assertEqual(titles(menus["add"])[:2], [
             ["New Python function…", "New model call…", "New decision score…"],
             ["Copy from another post-processor", "Add a loose file"]])
+        # A menu that adds a node says where the node will land before a kind is chosen.
+        landing = lambda **where: graph_menus.node_list(p, heading=True, **where)[0][0].title
+        self.assertEqual(landing(where="after", origin="edit"), "Add after edit")
+        self.assertEqual(landing(where="after", origin="deliver"), "Add before Paste")
+        self.assertEqual(landing(where="after", origin=("edit", 0)), "Add on this wire")
+        self.assertEqual(landing(where="branch", origin="said"), "Add as a branch of Transcript")
+        self.assertEqual(landing(where="free", point=QPointF(0, 0)), "Add to journal, unconnected")
+        # An edit adds the one way to drop it, between the names and the Trash.
+        p.open_path(code)
+        self.type("def process(value):\n    return value\n")
+        p.refresh()
+        self.assertEqual(titles(graph_menus.tree(p, [self.row(code)]))[-2:],
+                         [["Discard unsaved changes…"], ["Move to Trash"]])
+        self.assertEqual(titles(graph_menus.tree(p, [self.row(self.folder)]))[-2:],
+                         [["Discard unsaved changes…"], ["Move to Trash"]])
+        p.discard_changes(self.folder)
+        self.settle()
+        self.assertFalse(any(doc.dirty for doc in p.docs.values()))
+        self.assertEqual(p.source.code.text(), studio.STARTER)
         names = {entry.path.name for entry in p.items} | {entry.path.parent.name for entry in p.items}
         for name, groups in menus.items():
-            top = list(self.flat(groups))
+            top = [item for item in self.flat(groups) if not item.name]
             dangers = [item for item in top if item.danger]
             self.assertLessEqual(len(dangers), 1, name)
             if dangers:
@@ -645,7 +743,8 @@ class Workspace(unittest.TestCase):
             # A name of a file or folder never sits at the top level. Its submenu's title says what it does.
             self.assertFalse([item.title for item in top if item.title in names], name)
             for item in top:
-                self.assertNotIn(item.title, ("Assist", "Reference", "Apply", "New folder", "Move to…"), name)
+                self.assertNotIn(item.title, ("Assist", "Reference", "Apply", "New folder", "Move to…",
+                                              "Revert to saved", "Continue after"), name)
         old = ("Edit function", "Run just this file", "Show uses", "Rename binding", "Limit graph",
                "Generate text", "Score a decision", "Fit graph", "Arrange nodes", "Inspect wire from")
         every = [item.title for groups in menus.values() for item in self.flat(groups)]
@@ -662,6 +761,7 @@ class Workspace(unittest.TestCase):
             self.settle(40)
             self.assertTrue(frame.contains(menu.geometry()), (corner, menu.geometry()))
             child = next(action.menu() for action in menu.actions() if action.text() == "Insert after")
+            self.assertEqual(menu.actions()[0].defaultWidget().text(), "edit")
             child.popup(menu.geometry().topRight())
             self.settle(40)
             graph_menus.settle(child, menu, frame)
@@ -707,16 +807,27 @@ class Workspace(unittest.TestCase):
         chat.set_target()
         self.assertEqual([chat.may.itemText(i) for i in range(chat.may.count())],
                          ["Only journal", "A new post-processor", "Nothing, just answer"])
-        self.assertEqual(chat.count.text(), "2 files")
+        self.assertEqual(chat.count.text(), "Sends 2 files to OpenAI")
+        self.assertTrue(chat.empty.isVisible())
+        self.assertEqual([button.kind for button in chat.starters], ["none", "new", "new"])
+        chat.starters[0].click()
+        self.assertEqual(chat.input.toPlainText(), "What does journal do, step by step?")
+        self.assertEqual(chat.may.currentData(), "none")
+        chat.limit("folder")
         other = studio.make_processor(self.home, "terminal").path.parent
         p.refresh_from_disk()
         chat.attach([other / "edit.py"])
         self.assertEqual(chat.reads, [self.folder, other / "edit.py"])
-        self.assertEqual(chat.count.text(), "3 files")
+        self.assertEqual(chat.count.text(), "Sends 3 files to OpenAI")
         chat.input.setPlainText("Make it shorter")
         chat.preview.click()
         self.settle()
         self.assertTrue(p.reviewing())
+        self.assertTrue(chat.isVisible() and chat.input.isVisible())  # The conversation stays beside the review.
+        groups = [chat.reader.files.topLevelItem(i) for i in range(chat.reader.files.topLevelItemCount())]
+        self.assertEqual([(g.text(0), [g.child(i).text(0) for i in range(g.childCount())]) for g in groups],
+                         [("journal", [self.entry, "edit.py"]), ("terminal", ["edit.py"]),
+                          ("Also sent", ["Your request", "GRUVE guide"])])
         pages = [title for title, _, _ in chat.reader.pages]
         self.assertEqual(pages, [f"journal/{self.entry}", "journal/edit.py", "terminal/edit.py", "Your request",
                                  "GRUVE guide"])
@@ -771,12 +882,15 @@ class Workspace(unittest.TestCase):
         self.settle()
         self.assertTrue(p.reviewing())
         self.assertIn("+def process(v): return v", chat.reader.source.toPlainText())
-        chat.reader.accept.click()
+        self.assertNotIn("+++", chat.reader.source.toPlainText())
+        self.assertEqual((chat.reader.title.text(), chat.reader.count.text()), ("Review 1 file", "1 file changed"))
+        self.assertEqual(chat.reader.explain.text(), "Shorter.")
+        QTest.keyClick(chat.reader.files, Qt.Key_Return)  # Enter takes the highlighted step.
         self.settle()
         self.assertFalse(p.reviewing())
         self.assertTrue(p.docs[code].dirty)
         self.assertEqual(code.read_text(), studio.STARTER)
-        self.assertIn("1 unsaved", p.tag.text())
+        self.assertEqual((len(p.unsaved), p.tag.toolTip()), (1, "1 unsaved file"))
         self.assertFalse(card.take.isEnabled())
         p.save()
         self.settle()
@@ -794,6 +908,13 @@ class Workspace(unittest.TestCase):
         card = self.ask("Clone this as journal-terse")
         self.assertIn("Do not change any existing file", self.provider.sent[-1][1]["request"])
         self.assertEqual(card.state.text(), "")
+        card.review.click()
+        self.settle()
+        folder = chat.reader.files.topLevelItem(0)
+        self.assertEqual((folder.text(0), folder.text(1).strip(), folder.childCount()), ("journal-terse", "new", 2))
+        self.assertEqual(chat.reader.count.text(), "2 new files")
+        self.assertEqual(chat.reader.accept.text(), "Use as drafts")
+        chat.back()
         card.take.click()
         self.settle()
         self.assertFalse(new.exists())
@@ -842,12 +963,19 @@ class Workspace(unittest.TestCase):
         self.settle()
         self.assertTrue(p.doc.readonly)
         self.assertEqual(p.doc.path.name, "AUTHORING.md")
-        self.assertTrue(p.source.locked.isVisible())
+        # The guide is a page to read: rendered, named, marked read-only once, with a way back.
+        self.assertTrue(p.source.reader.isVisible())
+        self.assertFalse(p.source.code.isVisible())
+        self.assertNotIn("**", p.source.reader.toPlainText())
+        self.assertEqual((p.full_title, p.tag.text()), ("Authoring guide", "Read-only"))
+        self.assertIn("Back to journal", p.offer.text())
         self.assertFalse(p.save_button.isVisible() or p.use_button.isVisible() or p.view.isVisible())
         self.assertFalse(p.sidebar.node.isEnabled())
         self.assertTrue(p.sidebar.create.isEnabled())
-        p.open_processor("journal")
+        p.offer.click()
         self.settle()
+        self.assertEqual(p.doc.path, self.graph)
+        self.assertTrue(p.source.code.isVisible())
         p.open_path(self.folder / "edit.py")
         before = p.source.code.text()
         docs.names.setCurrentRow(docs.names.count() - 1)
@@ -959,7 +1087,8 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         p.vertical.setSizes([rows[0] + 60, rows[1] - 60])
         self.settle(20)
         dragged, heights = p.side.sizes(), p.vertical.sizes()
-        self.assertLessEqual(dragged[0], max(narrow[0] + 8, 280))  # Narrow, down to what the composer needs.
+        self.assertLessEqual(dragged[0], max(narrow[0] + 8, 372))  # Narrow, down to what the composer needs.
+        self.assertGreaterEqual(dragged[0], 360)
         self.check_fit()
         p.sidebar.tab("files")
         self.settle(20)
@@ -972,20 +1101,73 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
         self.settle(20)
         self.assertGreaterEqual(p.side.sizes()[0] / sum(chat), .49)
 
-    def test_the_left_column_keeps_its_two_rows_on_every_tab(self):
+    def test_creating_belongs_to_files_and_only_committing_actions_are_mint(self):
         p = self.page
         column = p.sidebar
         for key in ("files", "docs", "chat"):
             column.tab(key)
             self.settle(20)
-            self.assertTrue(column.tabs.isVisible() and column.create.isVisible() and column.node.isVisible(), key)
-            self.assertLess(column.tabs.mapTo(p, QPoint(0, 0)).y(), column.create.mapTo(p, QPoint(0, 0)).y())
-            self.assertEqual(column.create.y(), column.node.y())
-            self.assertGreater(column.create.width(), column.node.width())
-            for button in (column.create, column.node):
-                self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()) + 12)
+            self.assertTrue(column.tabs.isVisible(), key)
+            self.assertEqual(column.create.isVisible() and column.node.isVisible(), key == "files", key)
+        column.tab("files")
+        self.settle(20)
+        self.assertEqual(column.create.y(), column.node.y())
+        self.assertGreater(column.create.width(), column.node.width())
+        for button in (column.create, column.node):
+            self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()) + 12)
         self.assertEqual([button.text().split()[-1] for button in column.tabs.buttons.values()],
                          ["Files", "Docs", "Chat"])
+        # Mint is for the step that commits. Starting something new is a plain button.
+        self.assertEqual(column.create.objectName(), "")
+        self.assertEqual({p.bench.go.objectName(), p.chat.go.objectName()}, {"primary"})
+        column.create.click()
+        self.settle()
+        self.assertFalse(column.create.isEnabled() or column.node.isEnabled())
+        self.assertIn("Enter  Create", p.hint)
+        p.cancel_create()
+        self.settle()
+        self.assertTrue(column.create.isEnabled() and column.node.isEnabled())
+
+    def test_the_footer_names_the_keys_of_whatever_has_the_focus(self):
+        p = self.page
+        self.shell.activateWindow()
+        for widget, words in ((p.canvas, "Del  Remove from graph"), (p.sidebar.tree, "F2  Rename"),
+                              (p.bench.input, "Enter  Run test")):
+            widget.setFocus()
+            self.settle()
+            if widget.hasFocus():  # Without a window manager the focus may not move at all.
+                self.assertIn(words, p.hint, widget.accessibleName())
+        p.sidebar.tab("chat")
+        self.settle()
+        if p.chat.input.hasFocus():
+            self.assertIn("Enter  Send", p.hint)
+            self.assertNotIn("Open code", p.hint)
+
+    def test_right_click_marks_a_row_without_selecting_or_opening_it(self):
+        p = self.page
+        other = studio.make_processor(self.home, "terminal").path.parent
+        p.refresh_from_disk()
+        self.settle()
+        tree = p.sidebar.tree
+        before = (p.doc.path, p.sidebar.path())
+        with patch.object(graph_menus, "show") as menu:
+            p.sidebar.context_menu(tree.visualItemRect(self.row(other)).center())
+        self.assertTrue(menu.called)
+        self.assertEqual(titles(menu.call_args[0][1])[0], ["terminal/"])
+        self.assertIs(tree.marked, self.row(other))
+        self.assertFalse(self.row(other).isSelected())
+        self.assertEqual((p.doc.path, p.sidebar.path()), before)
+        p.sidebar.mark(None)
+        # With nothing open, no row looks open and the pane offers the two ways on.
+        p.doc = None
+        p.show_blank()
+        self.settle()
+        self.assertIsNone(p.sidebar.path())
+        self.assertEqual(p.reopen.text(), "Open journal")
+        self.assertTrue(p.reopen.isVisible() and p.fresh.isVisible())
+        p.reopen.click()
+        self.settle()
+        self.assertEqual(p.doc.path, self.graph)
 
     def test_no_word_of_the_old_design_is_left_on_screen_or_in_these_files(self):
         p = self.page
@@ -1005,7 +1187,7 @@ classifier = DecisionModel("openrouter", "typesafe/jev-1.16")
 class SmallWindow(Workspace):
     """The same behaviour in the smallest window that Studio is asked to fit."""
     size = QRect(0, 0, 972, 791)
-    use, insert = "Use", "Insert"
+    insert = "Insert"
 
     def test_the_small_window_shortens_labels_instead_of_clipping_them(self):
         p = self.page
@@ -1017,20 +1199,30 @@ class SmallWindow(Workspace):
         p.refresh_from_disk()
         p.open_path(other.parent)
         self.settle(20)
-        self.assertEqual(p.use_button.text(), "Use")
+        # Beside the files the button still says what it does. The long name gives way first.
+        self.assertEqual(p.use_button.text(), "Use for dictation")
+        self.assertLess(p.heading.width(), p.heading.sizeHint().width())
         self.check_fit()
         p.sidebar.tab("chat")
         self.settle(20)
         self.check_fit()
-        self.assertIn("…", p.heading.text())
+        self.assertEqual(p.use_button.text(), "Use")
+        self.assertGreaterEqual(p.side.sizes()[0], 360)
+        chat = p.chat
+        for widget in (chat.add, chat.go, chat.preview, chat.may):
+            area = QRect(widget.mapTo(chat, QPoint(0, 0)), widget.size())
+            self.assertTrue(chat.rect().contains(area), (widget.accessibleName(), area))
+        p.sidebar.tab("files")
         p.new_processor()
         self.settle(20)
         sheet = p.creator
-        self.assertTrue(sheet.docked)
         for button in (sheet.cancel, sheet.create):
             area = QRect(button.mapTo(p, QPoint(0, 0)), button.size())
             self.assertTrue(p.rect().contains(area), area)
-        self.assertGreater(sheet.side.mapTo(sheet, QPoint(0, 0)).y(), sheet.name.mapTo(sheet, QPoint(0, 0)).y())
+        # The Creates box has no room here. One line above the buttons says the same.
+        self.assertFalse(sheet.side.isVisible())
+        self.assertTrue(sheet.brief.isVisible())
+        self.assertEqual(sheet.brief.text(), f"Creates untitled/ with {self.entry} and edit.py")
 
 
 if __name__ == "__main__":

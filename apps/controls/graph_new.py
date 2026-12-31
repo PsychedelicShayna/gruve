@@ -1,19 +1,19 @@
-"""The New post-processor sheet, and the preview before loose files are tidied into folders.
+"""The New post-processor sheet, the Clone dialog, and the preview before loose files move into folders.
 
-Both name the real folders and files before anything is written.
+Each names the real folders and files before anything is written.
 """
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QDoubleSpinBox, QFrame, QLineEdit, QListWidget, QListWidgetItem,
-    QBoxLayout, QRadioButton, QScrollArea, QSizePolicy, QWidget,
+    QRadioButton, QScrollArea, QSizePolicy, QWidget,
 )
 
 from ...post import migrate, studio
 from ...post import files as post_files
 from .graph_code import file_icon
 from .theme import (
-    GOLD, MUTED, RED, STYLE, Button, Choice, box, caption, font, glyph_icon, label, line, rule,
+    MUTED, RED, STYLE, VIOLET, Button, Elided, box, caption, font, glyph_icon, label, line, rule,
 )
 
 # Key: title, source for the first function, what it does, and the files beside the graph.
@@ -30,6 +30,12 @@ STARTS = {
 }
 NAMES = {"blank": "untitled", "tidy": "tidy-words", "model": "rewrite-text", "score": "decision-score",
          "race": "first-clean-reply"}
+# A dialog is a window of its own, and its plain buttons would otherwise lose their fill.
+DIALOG = STYLE + """
+QPushButton#plain {background:#283444; border:1px solid #3a485b;}
+QPushButton#plain:hover {background:#324359;}
+QPushButton#plain:focus {border:1px solid #b8caff;}
+"""
 SHEET = """
 QFrame#sheet {background:#19212d; border:1px solid #303e51; border-radius:10px;}
 QFrame#option {background:transparent; border:1px solid transparent; border-radius:7px;}
@@ -50,7 +56,7 @@ class Option(QFrame):
         self.key = key
         self.setObjectName("option")
         self.setCursor(Qt.PointingHandCursor)
-        column = box(self, vertical=True, gap=1, margin=(11, 7, 11, 8))
+        self.rows = column = box(self, vertical=True, gap=1, margin=(11, 7, 11, 8))
         self.radio = QRadioButton(title)
         self.radio.setFont(font(13, 500))
         self.radio.setAccessibleDescription(detail)
@@ -67,6 +73,7 @@ class Option(QFrame):
 
     def compact(self, small):
         self.small = small
+        self.rows.setContentsMargins(11, 4 if small else 7, 11, 5 if small else 8)
         self.detail.setVisible(not small or self.radio.isChecked())
 
     def mark(self, chosen):
@@ -84,7 +91,6 @@ class Create(QWidget):
     def __init__(self, page):
         super().__init__()
         self.page = page
-        self.use = None
         self.proposed = ""
         self.setStyleSheet(SHEET)
         outer = box(self, vertical=True, gap=7)
@@ -135,7 +141,6 @@ class Create(QWidget):
         choices = [(key, title, detail) for key, (title, _, detail, _) in STARTS.items()]
         choices += [("example:" + key, f"Example · {title}", "A finished graph with several functions to read and change.")
                     for key, (title, _) in studio.DEMOS.items()]
-        choices.append(("clone", "Clone of an existing post-processor", "Copies every file in the folder."))
         for key, title, detail in choices:
             option = self.options[key] = Option(key, title, detail, self.group)
             rows.addWidget(option)
@@ -165,11 +170,6 @@ class Create(QWidget):
         self.delay.setKeyboardTracking(False)
         box(self.timeout).addLayout(line(self.fallback, self.delay, None))
         self.options["race"].extra.addWidget(self.timeout)
-        self.origin = Choice("Post-processor to clone")
-        self.origin.setFont(font(13))
-        self.origin.setFixedHeight(30)
-        self.origin.currentIndexChanged.connect(self.change_start)
-        self.options["clone"].extra.addWidget(self.origin)
 
         self.side = QWidget()
         right = box(self.side, vertical=True, gap=7)
@@ -189,25 +189,21 @@ class Create(QWidget):
         for button in (self.create, self.cancel):
             button.setFont(font(13, 600))
             button.setFixedHeight(30)
-        hint = label("Or describe it in Chat and let the model draft the folder.", 12, MUTED)
-        hint.setMinimumWidth(1)
-        hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.hint = hint
-        self.whole = whole
-        self.foot = QWidget()
-        box(self.foot).addLayout(line((hint, 1), None, self.cancel, self.create))
-        self.line = rule()
-        whole.insertWidget(whole.count() - 1, self.line)
-        whole.insertWidget(whole.count() - 1, self.foot)
-        # In a small window the form scrolls, and the two buttons stay in view under it.
-        self.dock = QWidget()
-        self.bottom = box(self.dock, vertical=True, gap=0)
-        self.bottom.addWidget(rule())
-        self.inner = box(margin=(16, 9, 16, 10))
-        self.bottom.addLayout(self.inner)
-        sheet.layout().addWidget(self.dock)
-        self.docked = False
-        self.dock.hide()
+        # A short window has no room for the Creates box, so one line above the buttons says the same.
+        self.brief = Elided("", 12, MUTED, mode=Qt.ElideRight)
+        self.hint = Button("Or describe it in Chat", page.describe_in_chat, "link",
+                           name="Describe it in Chat instead")
+        self.hint.setFont(font(12, 500))
+        self.hint.setToolTip("Open Chat and let a model draft the folder. You review it before anything is saved.")
+        # The two buttons never move: they are docked under the form, which scrolls if it must.
+        dock = QWidget()
+        bottom = box(dock, vertical=True, gap=0)
+        bottom.addWidget(rule())
+        foot = line(self.hint, (self.brief, 1), None, self.cancel, self.create, gap=10)
+        foot.setContentsMargins(16, 9, 16, 10)
+        bottom.addLayout(foot)
+        sheet.layout().addWidget(dock)
+        self.docked = True
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -216,20 +212,11 @@ class Create(QWidget):
     def arrange(self):
         """Two columns, or one in a small window, where only the chosen start keeps its description."""
         small = self.page.small()
-        self.columns.setDirection(QBoxLayout.TopToBottom if small else QBoxLayout.LeftToRight)
-        self.side.setMinimumWidth(0 if small else 282)
-        self.side.setMaximumWidth(16777215 if small else 282)
-        self.middle.setContentsMargins(*((16, 14, 16, 14) if small else (24, 26, 24, 24)))
+        self.side.setVisible(not small)
+        self.side.setFixedWidth(282)
+        self.middle.setContentsMargins(*((16, 12, 16, 10) if small else (24, 26, 24, 24)))
         self.hint.setVisible(not small)
-        if small != self.docked:
-            self.docked = small
-            if small:
-                self.inner.addWidget(self.foot)
-            else:
-                self.whole.insertWidget(self.whole.count() - 1, self.foot)
-            self.line.setVisible(not small)
-            self.dock.setVisible(small)
-        self.note.setVisible(not small)
+        self.brief.setVisible(small)
         for option in self.options.values():
             option.compact(small)
 
@@ -237,17 +224,9 @@ class Create(QWidget):
         chosen = self.group.checkedButton()
         return next((key for key, option in self.options.items() if option.radio is chosen), "blank")
 
-    def begin(self, *, use=None, clone=None):
-        """A blank sheet, one that wraps a loose function, or one preset to clone a folder."""
-        self.use = use
-        folders = [(str(path.relative_to(self.page.root)), path) for path in self.page.processors()]
-        self.origin.fill(folders, clone)
-        self.options["clone"].setVisible(bool(folders))
-        self.heading.setText(f"New post-processor from {use.name}" if use else "New post-processor")
-        self.kind.setVisible(not use)
-        self.list.setVisible(not use)
+    def begin(self):
         self.fallback.setChecked(False)
-        self.options["clone" if clone else "blank"].radio.setChecked(True)
+        self.options["blank"].radio.setChecked(True)
         self.suggest_name()
         self.preview()
         self.name.setFocus()
@@ -260,31 +239,19 @@ class Create(QWidget):
 
     def suggest_name(self):
         start = self.start()
-        if self.use:
-            base = self.use.stem
-        elif start == "clone":
-            base = (self.origin.currentData().name + "-copy") if self.origin.currentData() else "copy"
-        elif start.startswith("example:"):
-            base = start.partition(":")[2]
-        else:
-            base = NAMES[start]
+        base = start.partition(":")[2] if start.startswith("example:") else NAMES[start]
         self.proposed = studio.unique(self.page.root, base, "").name
         self.name.setText(self.proposed)
 
     def contents(self):
         """The files beside the graph, as (name, role) pairs."""
         start = self.start()
-        if self.use:
-            return []
-        if start == "clone":
-            folder = self.origin.currentData()
-            return [(e.path.name, "copy") for e in self.page.items
-                    if folder and e.path.parent == folder and e.path.name != post_files.ENTRY and not e.folder]
         if start.startswith("example:"):
             try:
                 folder = studio.EXAMPLES / start.partition(":")[2]
-                return sorted((p.name, "node" if p.suffix == ".py" else "prompt") for p in folder.iterdir()
-                              if p.is_file() and not p.name.startswith(".") and p.name != post_files.ENTRY)
+                return sorted(((p.name, "node" if p.suffix == ".py" else "prompt") for p in folder.iterdir()
+                               if p.is_file() and not p.name.startswith(".") and p.name != post_files.ENTRY),
+                              key=lambda pair: (pair[1] != "node", pair[0]))
             except OSError:
                 return [("the example’s functions", "node")]
         names = list(STARTS[start][3])
@@ -296,8 +263,7 @@ class Create(QWidget):
         page = self.page
         name = self.name.text().strip()
         start = self.start()
-        self.timeout.setVisible(start == "race" and not self.use)
-        self.origin.setVisible(start == "clone" and not self.use)
+        self.timeout.setVisible(start == "race")
         self.delay.setEnabled(self.fallback.isChecked())
         while self.files.count():
             row = self.files.takeAt(0)
@@ -306,23 +272,20 @@ class Create(QWidget):
                     widget.deleteLater()
         rows = [(None, f"presets/{name or '…'}/", "folder"), (page.root / post_files.ENTRY, post_files.ENTRY, "graph")]
         rows += [(page.root / item, item, role) for item, role in self.contents()]
-        if self.use:
-            rows.append((self.use, "../" + self.use.name, "linked, stays where it is"))
         for path, title, role in rows:
             picture = label("")
-            picture.setPixmap((file_icon(path) if path else glyph_icon("open", GOLD, 16)).pixmap(16, 16))
-            text = label(title, 13, weight=600 if path is None else 400)
-            text.setMinimumWidth(1)
-            text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            picture.setPixmap((file_icon(path) if path else glyph_icon("graph", VIOLET, 16)).pixmap(16, 16))
+            text = Elided(title, 13, weight=600 if path is None else 400)
             text.setToolTip(title)
             row = line(picture, (text, 1), label("" if path is None else role, 12, MUTED), gap=9)
             row.setContentsMargins(0 if path is None else 18, 0, 0, 0)
             self.files.addLayout(row)
         self.creates = [title for _, title, _ in rows]
+        inside = self.creates[1:]
+        self.brief.setText(f"Creates {name or '…'}/ with " + (", ".join(inside[:-1]) + " and " + inside[-1]
+                                                             if len(inside) > 1 else inside[0]))
         try:
             studio.project_folder(page.root, page.root, name)
-            if start == "clone" and not self.use and not self.origin.currentData():
-                raise ValueError("Choose the post-processor to clone.")
         except (ValueError, OSError) as error:
             self.explain(str(error) if name else "Type a name for the folder.", RED if name else MUTED)
             self.create.setEnabled(False)
@@ -340,31 +303,76 @@ class Create(QWidget):
         page, home = self.page, self.page.home
         name, start = self.name.text().strip(), self.start()
         fallback = self.delay.value() if self.fallback.isChecked() else None
-        origin = self.origin.currentData()
 
         def make():
-            if self.use:
-                return studio.make_processor(home, name, use=self.use).path
-            if start == "clone":
-                created = studio.duplicate_processor(home, str(origin.relative_to(page.root)), name)
-                return page.root / created
             if start.startswith("example:"):
                 return studio.example_copy(home, name, start.partition(":")[2])
             return studio.make_processor(home, name, source=STARTS[start][1], race=start == "race",
                                          fallback=fallback if start == "race" else None).path
 
         def done(path):
-            page.sidebar.search.clear()
-            page.sidebar.tab("files")
-            page.refresh()
-            page.open_path(path)
+            page.created(path, name)
             if start.startswith("example:") and not page.bench.text():
                 page.bench.load(studio.DEMOS[start.partition(":")[2]][1])
-            page.session.saved.emit()
-            page.shell.notify(f"Created presets/{name}/. Nothing uses it for dictation yet.", delay=5000)
 
         page.run(make, lambda path: page.safe(lambda: done(path)), failed=lambda error: self.explain(error, RED),
                  change="New post-processor", finish_on_close=True)
+
+
+class Clone(QDialog):
+    """One question: what the copy is called. The copy gets its own files, so the original is untouched."""
+
+    def __init__(self, page, origin):
+        super().__init__(page)
+        self.page, self.origin = page, origin
+        self.setWindowTitle(f"GRUVE · Clone {origin.name}")
+        self.setObjectName("shell")
+        self.setStyleSheet(DIALOG)
+        self.setFixedWidth(440)
+        body = box(self, vertical=True, gap=10, margin=20)
+        title = Elided(f"Clone {origin.name}", 16, weight=700)
+        title.setToolTip(origin.name)
+        body.addWidget(title)
+        self.name = QLineEdit(studio.unique(page.root, (origin.stem if origin.is_file() else origin.name) + "-copy",
+                                            "").name)
+        self.name.setAccessibleName("Name of the copy")
+        self.name.setMaxLength(150)
+        self.name.setFont(font(13))
+        self.name.setFixedHeight(30)
+        self.name.textChanged.connect(self.check)
+        body.addWidget(self.name)
+        self.message = label("", 12, MUTED, wrap=True)
+        self.message.setMinimumHeight(34)
+        self.message.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        body.addWidget(self.message)
+        self.go = Button("Clone and open   ↵", self.accept, "primary", name="Clone and open")
+        self.go.setDefault(True)
+        self.stop = Button("Cancel   Esc", self.reject, "plain", name="Cancel")
+        for button in (self.go, self.stop):
+            button.setFont(font(13, 600))
+            button.setFixedHeight(30)
+        body.addLayout(line(None, self.stop, self.go))
+        self.name.returnPressed.connect(lambda: self.go.isEnabled() and self.accept())
+        self.check()
+        self.name.selectAll()
+
+    def check(self, *_):
+        name = self.name.text().strip()
+        try:
+            studio.project_folder(self.page.root, self.page.root, name)
+        except (ValueError, OSError) as error:
+            self.message.setText(str(error) if name else "Type a name for the copy.")
+            self.message.setStyleSheet(f"background:transparent; color:{RED if name else MUTED}")
+            self.go.setEnabled(False)
+        else:
+            self.message.setText(f"Creates presets/{name}/ with a copy of everything that {self.origin.name} uses. "
+                                 "Nothing uses it for dictation until you choose it.")
+            self.message.setStyleSheet(f"background:transparent; color:{MUTED}")
+            self.go.setEnabled(True)
+
+    def run(self):
+        """The chosen name, or None."""
+        return self.name.text().strip() if self.exec() == QDialog.Accepted and self.go.isEnabled() else None
 
 
 class Tidy(QDialog):
@@ -373,12 +381,12 @@ class Tidy(QDialog):
     def __init__(self, page, layouts):
         super().__init__(page)
         self.page, self.layouts, self.plan, self.conflicts, self.ready = page, layouts, [], [], False
-        self.setWindowTitle("GRUVE · Tidy up loose files")
+        self.setWindowTitle("GRUVE · Sort loose files into folders")
         self.setObjectName("shell")
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(DIALOG)
         self.setMinimumSize(720, 440)
         body = box(self, vertical=True, gap=12, margin=20)
-        body.addWidget(label("Tidy up loose files", 16, weight=700))
+        body.addWidget(label("Sort loose files into folders", 16, weight=700))
         self.about = label("", 13, MUTED, wrap=True)
         body.addWidget(self.about)
         self.steps = QListWidget()
@@ -390,7 +398,7 @@ class Tidy(QDialog):
         self.warning = label("", 13, RED, wrap=True)
         body.addWidget(self.warning)
         self.apply = Button("Move files", self.accept, "primary")
-        self.close_button = Button("Cancel", self.reject)
+        self.close_button = Button("Cancel   Esc", self.reject, "plain", name="Cancel")
         for button in (self.apply, self.close_button):
             button.setFont(font(13, 600))
             button.setFixedHeight(30)
@@ -426,7 +434,7 @@ class Tidy(QDialog):
         if self.conflicts:
             many = len(self.conflicts)
             self.warning.setText(f"{many} file{'s' if many != 1 else ''} cannot move yet, shown in red. "
-                                 "Fix or rename them in your file manager, then open Tidy up again.")
+                                 "Rename or move them in your file manager, then sort again.")
             self.warning.show()
         # A saved file with unsaved edits would be moved or relinked underneath its own draft.
         edited = sorted(d.path.name for d in self.page.docs.values() if d.dirty and not d.pending)

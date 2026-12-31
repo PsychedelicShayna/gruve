@@ -19,7 +19,8 @@ RULES = (
     ("First usable text", "race", "Skip blanks and failed candidate functions. Keep the first nonblank text."),
     ("Join all", "all", "Wait for every input to settle. Run once with .inputs in wire order."),
 )
-HINTS = "Right-click to add a node  ·  drag from a dot to connect  ·  scroll zooms  ·  middle-drag pans"
+HINT = "Right-click to add a node."
+MORE = "Right-click to add a node. Drag from a dot to connect. Scroll zooms, and a drag on the background pans."
 
 
 class Inputs(QFrame):
@@ -92,19 +93,19 @@ class Inputs(QFrame):
             title = f"{w.code()}  →  {b.name}"
             self.port.setText("Port · " + w.port[:12] if w.port else "Port…")
         elif b:
-            title = {"source": "Transcript", "paste": "Paste in order"}.get(b.kind, b.name)
+            title = {"source": "Transcript", "paste": "Paste"}.get(b.kind, b.name)
             mark = GLYPHS[{"source": "input", "paste": "paste"}.get(b.kind, "function")]
             tint = {"source": MINT, "paste": GOLD}.get(b.kind, VIOLET if self.nested(b) else SKY)
             detail = "Input. No settings." if b.kind == "source" else ""
         else:
-            title, detail = "", "Nothing selected.  " + HINTS
+            title, detail = "", "Nothing selected.  " + HINT
         self.mark.setText(mark)
         self.mark.setStyleSheet(f"background:transparent; color:{tint}")
         self.mark.setVisible(bool(mark))
         self.title.setText(title)
         self.title.setVisible(bool(title))
         self.detail.setText(detail)
-        self.detail.setToolTip(detail)
+        self.detail.setToolTip(detail if b else MORE)
         self.open.setVisible(function and bool(self.nested(b)))
         self.timed, self.function = bool(b and b.kind != "source"), function
         self.port.setVisible(bool(b and edge))

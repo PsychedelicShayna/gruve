@@ -6,20 +6,23 @@ Save writes those.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QLayout, QListWidget, QListWidgetItem, QPlainTextEdit, QScrollArea, QSizePolicy, QWidget,
+    QBoxLayout, QCheckBox, QFrame, QHeaderView, QLayout, QPlainTextEdit, QScrollArea, QTreeWidget,
+    QTreeWidgetItem, QWidget,
 )
 
 from ...post import author, models
+from ...post.files import is_graph
 from . import graph_menus as menus
 from .graph_authoring import Conversation, Scope
 from .graph_code import file_icon
-from .graph_files import EDITABLE
+from .graph_files import EDITABLE, rank
 from .session import Trial
 from .theme import (
-    GLYPHS, GOLD, MINT, MUTED, RED, SKY, Button, Choice, Elided, box, caption, font, glyph_icon, label, line, note, rule,
+    GLYPHS, GOLD, MINT, MUTED, RED, SKY, VIOLET, Button, Choice, Elided, box, caption, font, glyph_icon, label, line,
+    rule,
 )
 
 WRITERS = {"OpenAI · Luna": models.LUNA, "Anthropic · Haiku": models.HAIKU}
@@ -30,8 +33,11 @@ QFrame#mine {background:#243049; border:1px solid #344668; border-radius:8px;}
 QFrame#reply {background:#1b2430; border:1px solid #2c394b; border-radius:8px;}
 QFrame#card {background:#151c27; border:1px solid #2c394b; border-radius:7px;}
 QFrame#chip {background:#1d2634; border:1px solid #38465b; border-radius:5px;}
-QFrame#chip QPushButton {background:transparent; border:0; padding:0 2px; color:#8f9db1;}
-QFrame#chip QPushButton:hover {color:#edeff6;}
+QFrame#chip QPushButton {background:transparent; border:0; border-radius:4px; padding:0; color:#8f9db1;}
+QFrame#chip QPushButton:hover {color:#edeff6; background:#2a3647;}
+QPushButton#starter {background:#151c27; border:1px solid #2c394b; border-radius:7px; padding:7px 11px;
+    color:#d5deeb; text-align:left;}
+QPushButton#starter:hover {background:#1c2734; border-color:#3f5068;}
 QPushButton#add {background:transparent; border:1px dashed #4a5a72; border-radius:5px; color:#b8caff; padding:2px 8px;}
 QPushButton#add:hover {background:#1f2a37;}
 QScrollArea, QWidget#talk {background:transparent; border:0;}
@@ -123,63 +129,121 @@ class Highlight(QSyntaxHighlighter):
 
 
 class Review(QWidget):
-    """Read a request before it leaves, or a reply's changes file by file before any is used."""
+    """Read a request before it leaves, or a reply's changes file by file before any is used.
+
+    It takes the right side only. The conversation that led here stays in view on the left.
+    """
 
     def __init__(self, chat):
         super().__init__()
         self.chat = chat
         self.card = self.sending = None
         self.pages, self.outgoing = [], False
-        outer = box(self, vertical=True, gap=10)
+        outer = box(self, vertical=True, gap=7)
         self.title = label("", 16, weight=700)
-        self.badge = label("", 13, SKY)
-        outer.addLayout(line(self.title, None, self.badge))
-        self.explain = note("")
-        outer.addWidget(self.explain)
-        self.index = QFrame()
-        self.index.setObjectName("outline")
-        self.index.setStyleSheet("""
+        self.badge = Elided("", 12, MUTED, mode=Qt.ElideRight)
+        self.badge.least = 0
+        self.back = Button("Back", chat.back, "link", name="Back to chat")
+        self.back.setToolTip("Back to the chat   Esc")
+        self.reject = Button("Discard", lambda: chat.discard(self.card))
+        self.accept = Button("Use as draft", lambda: chat.use(self.card), "primary")
+        self.send = Button("Send request", lambda: chat.dispatch(*self.sending), "primary")
+        for button in (self.back, self.reject, self.accept, self.send):
+            button.setFont(font(13, 600))
+            button.setFixedHeight(30)
+        head = line(self.title, (self.badge, 1), self.back, self.reject, self.accept, self.send, gap=10)
+        head.setContentsMargins(4, 0, 0, 0)
+        top = QWidget()
+        top.setLayout(head)
+        top.setFixedHeight(38)
+        outer.addWidget(top)
+        frame = QFrame()
+        frame.setObjectName("outline")
+        frame.setStyleSheet("""
             QFrame#outline {background:#19212d; border:1px solid #303e51; border-radius:10px;}
-            QListWidget {background:transparent; border:0; outline:0;}
-            QListWidget::item {padding:7px 5px; border-radius:5px;}
-            QListWidget::item:selected {background:#213b39; color:#d6fbee;}
-            QListWidget::item:hover {background:#212c3a;}
+            QTreeWidget {background:transparent; border:0; outline:0; padding:0;}
+            QTreeWidget::item {padding:5px 0; border:0;}
+            QTreeWidget::item:selected {background:#213b39; color:#d6fbee;}
+            QTreeWidget::item:hover:!selected {background:#212c3a;}
+            QTreeWidget::branch {background:transparent; image:none; border-image:none;}
+            QTreeWidget::branch:selected {background:#213b39;}
+            QTreeWidget::branch:hover:!selected {background:#212c3a;}
         """)
-        aside = box(self.index, vertical=True, gap=8, margin=10)
-        self.count = label("", 13, MINT, 600)
+        outer.addWidget(frame, 1)
+        whole = box(frame, vertical=True, gap=0, margin=1)
+        self.explain = label("", 13, wrap=True)
+        self.explain.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.explain.setContentsMargins(13, 11, 13, 11)
+        whole.addWidget(self.explain)
+        whole.addWidget(rule())
+        columns = box(gap=0)
+        whole.addLayout(columns, 1)
+        aside = box(vertical=True, gap=6, margin=(8, 9, 8, 8))
+        self.count = label("", 12, MUTED, 600)
+        self.count.setContentsMargins(5, 0, 0, 0)
         aside.addWidget(self.count)
-        aside.addWidget(rule())
-        self.files = QListWidget()
+        self.files = QTreeWidget()
         self.files.setAccessibleName("Review files")
+        self.files.setColumnCount(2)
+        self.files.setHeaderHidden(True)
+        self.files.header().setStretchLastSection(False)
+        self.files.header().setMinimumSectionSize(8)
+        self.files.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.files.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.files.setRootIsDecorated(False)
+        self.files.setIndentation(18)
+        self.files.setIconSize(QSize(16, 16))
         self.files.setFont(font(13))
-        self.files.setMinimumWidth(100)
+        self.files.setUniformRowHeights(True)
         self.files.setTextElideMode(Qt.ElideMiddle)
         self.files.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.files.currentRowChanged.connect(self.show_file)
+        self.files.setFixedWidth(232)
+        self.files.currentItemChanged.connect(self.show_file)
         aside.addWidget(self.files, 1)
-        self.index.setMinimumWidth(240)
-        chat.page.left.addWidget(self.index)
-        self.location = label("", 13, SKY, 500)
-        self.location.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        columns.addLayout(aside)
+        split = QFrame()
+        split.setFixedWidth(1)
+        split.setStyleSheet("background:#303e51")
+        columns.addWidget(split)
+        right = box(vertical=True, gap=0)
+        columns.addLayout(right, 1)
+        self.location = Elided("", 12, SKY, 500)
+        self.location.least = 0
         self.full = QCheckBox("Whole file")
-        self.full.setFont(font(13))
+        self.full.setFont(font(12))
         self.full.toggled.connect(self.show_file)
-        outer.addLayout(line((self.location, 1), self.full))
+        bar = line((self.location, 1), self.full)
+        bar.setContentsMargins(12, 0, 12, 0)
+        strip = QWidget()
+        strip.setLayout(bar)
+        strip.setFixedHeight(33)
+        right.addWidget(strip)
+        right.addWidget(rule())
         self.source = QPlainTextEdit()
         self.source.setReadOnly(True)
         self.source.setMinimumSize(110, 90)
         self.source.setAccessibleName("File preview")
         self.source.setFont(font(13))
-        self.source.setStyleSheet("QPlainTextEdit {background:#111822;}")
+        self.source.setStyleSheet("QPlainTextEdit {background:#111822; border:0; border-radius:0; padding:8px 10px;}")
         self.diff = Highlight(None)
-        outer.addWidget(self.source, 1)
-        self.warning = note("", GOLD)
+        right.addWidget(self.source, 1)
+        self.warning = label("", 12, GOLD, wrap=True)
+        self.warning.setContentsMargins(4, 0, 0, 0)
         outer.addWidget(self.warning)
-        self.back = Button("Back to chat", chat.back)
-        self.reject = Button("Discard", lambda: chat.discard(self.card), "danger")
-        self.accept = Button("Use as draft", lambda: chat.use(self.card), "primary")
-        self.send = Button("Send request", lambda: chat.dispatch(*self.sending), "primary")
-        outer.addLayout(line(self.back, self.reject, None, self.accept, self.send))
+        for widget in (self.files, self.source):
+            widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.confirm()
+            return True
+        return super().eventFilter(watched, event)
+
+    def confirm(self):
+        """Enter takes the step that the highlighted button names."""
+        button = self.send if self.outgoing else self.accept
+        if button.isVisible() and button.isEnabled():
+            button.click()
 
     def show_request(self, draft, writer):
         self.outgoing, self.card = True, None
@@ -204,18 +268,21 @@ class Review(QWidget):
     def show_changes(self, card):
         self.outgoing, self.card = False, card
         draft, context = card.proposal, card.context
-        size = len(draft.changes)
-        self.count.setText("1 file changed" if size == 1 else f"{size} files changed")
+        fresh = {p for p in draft.changes if p not in context.files}
+        size, new = len(draft.changes), len(fresh)
+        files = lambda n: "1 file" if n == 1 else f"{n} files"
+        self.count.setText(f"{new} new file{'s' if new != 1 else ''}" if new == size else
+                           files(size) + " changed" if not new else f"{files(size - new)} changed, {new} new")
         pages = [(context.name(p), text, p) for p, text in draft.changes.items()]
-        pages.append(("Full reply", draft.summary, None))
-        self.explain.setText(draft.summary[:240] + ("…" if len(draft.summary) > 240 else ""))
-        self.warning.setText(card.problem or "Check the Python before running it. Using this draft changes the "
-                             "editor only. Save writes the files.")
-        self.fill("Review changes", card.writer, pages, {p for p in draft.changes if p not in context.files})
+        self.explain.setText(draft.summary or "No explanation came with this reply.")
+        self.warning.setText(card.problem or "Using this changes your drafts only. Read the Python before you run it. "
+                             "Save writes the files.")
+        self.accept.setText("Use as draft" if size == 1 else "Use as drafts")
+        self.fill(f"Review {files(size)}", card.writer, pages, fresh)
         self.accept.setEnabled(not card.problem)
 
     def fill(self, title, writer, pages, created):
-        chat = self.chat
+        chat, root = self.chat, self.chat.page.root
         self.pages = pages
         self.full.setChecked(False)
         self.title.setText(title)
@@ -225,24 +292,63 @@ class Review(QWidget):
         self.reject.setVisible(not self.outgoing)
         self.accept.setVisible(changes)
         self.full.setVisible(changes)
-        self.files.clear()
-        for name, _, path in pages:
-            mark = "" if self.outgoing or not path else "+  " if path in created else "~  "
-            row = QListWidgetItem(file_icon(path) if path else glyph_icon("prompt", MUTED, 16),
-                                  mark + (path.name if path else name), self.files)
-            row.setToolTip(name)
-            if not path:
-                row.setForeground(QColor(MUTED))
-            elif path in created:
-                row.setForeground(QColor(MINT))
-        self.files.setCurrentRow(0)
-        chat.page.left.setCurrentWidget(self.index)
+        tree = self.files
+        tree.blockSignals(True)
+        tree.clear()
+        groups, first = {}, None
+        for index, (name, _, path) in enumerate(pages):
+            parent = tree.invisibleRootItem()
+            folder = path.parent if path is not None and path.parent != root else None
+            if path is None and "" not in groups:  # What goes along with the files of a request.
+                groups[""] = self.heading("Also sent", glyph_icon("chat", MUTED, 16))
+            if path is None:
+                parent = groups[""]
+            elif folder is not None:
+                if folder not in groups:
+                    whole = chat.page.entry_of(folder) is not None or any(
+                        is_graph(p) for _, _, p in pages if p is not None and p.parent == folder)
+                    groups[folder] = self.heading(str(folder.relative_to(root)),
+                                                  glyph_icon("graph" if whole else "folder", VIOLET if whole else GOLD, 16),
+                                                  "new" if not self.outgoing and not folder.exists() else "")
+                parent = groups[folder]
+            row = QTreeWidgetItem(parent, [path.name if path else name])
+            row.page = index
+            row.setIcon(0, file_icon(path) if path else glyph_icon("prompt", MUTED, 16))
+            row.setToolTip(0, name)
+            if path in created:
+                self.tag(row, "new")
+            first = first or row
+        tree.expandAll()
+        tree.blockSignals(False)
+        tree.setCurrentItem(first)
+        self.show_file()
         chat.page.book.setCurrentWidget(self)
-        self.files.setFocus()
+        chat.page.show_keys()
+        tree.setFocus()
+
+    def heading(self, title, icon, tag=""):
+        """A folder that the files under it belong to. It groups them and cannot be chosen itself."""
+        row = QTreeWidgetItem(self.files, [title])
+        row.page = None
+        row.setIcon(0, icon)
+        row.setFont(0, font(13, 600))
+        row.setFlags(Qt.ItemIsEnabled)
+        row.setToolTip(0, title)
+        if tag:
+            self.tag(row, tag)
+        return row
+
+    @staticmethod
+    def tag(row, words):
+        row.setText(1, words + " ")
+        row.setFont(1, font(11, 500))
+        row.setForeground(1, QColor(MINT))
+        row.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
 
     def show_file(self, *_):
-        index = self.files.currentRow()
-        if index < 0 or index >= len(self.pages):
+        item = self.files.currentItem()
+        index = getattr(item, "page", None)
+        if index is None or index >= len(self.pages):
             return
         title, source, path = self.pages[index]
         self.location.setText(title)
@@ -250,7 +356,11 @@ class Review(QWidget):
         show_diff = not self.outgoing and path is not None and not self.full.isChecked()
         self.full.setEnabled(path is not None)
         self.diff.setDocument(self.source.document() if show_diff else None)
-        self.source.setPlainText(self.card.proposal.diff(path) if show_diff else source)
+        if show_diff:
+            # The two header lines of a diff only repeat the name that is shown above it.
+            lines = self.card.proposal.diff(path).splitlines(True)
+            source = "".join(lines[2:] if len(lines) > 1 and lines[0].startswith("---") else lines)
+        self.source.setPlainText(source)
 
     def clear(self):
         self.pages, self.card, self.sending = [], None, None
@@ -351,10 +461,22 @@ class Chat(QWidget):
         talk = QWidget()
         talk.setObjectName("talk")
         self.talk = box(talk, vertical=True, gap=9, margin=(0, 0, 6, 0))
-        self.empty = label("Ask for a change to the open post-processor, a clone of it with a twist, a brand new "
-                           "one, or an explanation.\n\nThe model reads only what “Reads” lists below, and may "
-                           "touch only what “May change” allows. Nothing is written until you save.",
-                           12, MUTED, wrap=True)
+        # An empty chat shows what it is for: three requests that explain, clone and create.
+        self.empty = QWidget()
+        intro = box(self.empty, vertical=True, gap=8)
+        intro.addWidget(label("Ask about any of your post-processors", 14, weight=600, wrap=True))
+        intro.addWidget(label("A model can explain one, change it, clone it with a twist or write a new one. It reads "
+                              "only what “Reads” lists and may touch only what “May change” allows. You review "
+                              "every file before it becomes a draft, and nothing is written until you save.",
+                              12, MUTED, wrap=True))
+        intro.addSpacing(2)
+        self.starters = []
+        for _ in range(3):
+            button = Button("", None, "starter")
+            button.setFont(font(13))
+            button.clicked.connect(lambda _=False, button=button: self.start(button))
+            self.starters.append(button)
+            intro.addWidget(button)
         self.talk.addWidget(self.empty)
         self.talk.addStretch(1)
         self.scroll.setWidget(talk)
@@ -368,17 +490,20 @@ class Chat(QWidget):
         self.chips.setLayout(self.flow)
         self.add = Button("+ Add files…", self.add_menu, "add", name="Add files to read")
         self.add.setFont(font(12, 500))
+        self.add.setFixedHeight(26)
         first = caption("Reads")
         first.setFixedWidth(80)
         second = caption("May change")
         second.setFixedWidth(80)
-        grid.addLayout(line(first, (self.chips, 1), gap=8))
+        self.pairs = [line(first, (self.chips, 1), gap=8)]
+        grid.addLayout(self.pairs[0])
         self.may = Choice("What the reply may change")
         self.may.setFont(font(13))
         self.may.setFixedHeight(30)
         self.limited = False  # Whether a person chose the limit. Until then it follows what is open.
         self.may.activated.connect(lambda _: setattr(self, "limited", True))
-        grid.addLayout(line(second, (self.may, 1), gap=8))
+        self.pairs.append(line(second, (self.may, 1), gap=8))
+        grid.addLayout(self.pairs[1])
         column.addWidget(scope)
 
         composer = QFrame()
@@ -386,15 +511,17 @@ class Chat(QWidget):
         inside = box(composer, vertical=True, gap=4, margin=(9, 7, 7, 7))
         self.input = Request()
         self.input.setAccessibleName("Ask for a change")
-        self.input.setPlaceholderText("Ask for a change, a clone, a new post-processor, or an explanation…")
+        self.input.setPlaceholderText("Ask for a change…")
         self.input.setFont(font(13))
         self.input.setFixedHeight(68)
         self.input.textChanged.connect(self.changed)
         self.input.sent.connect(self.send)
         self.input.stopped.connect(self.stop)
         inside.addWidget(self.input)
-        self.count = label("", 12, MUTED)
-        self.preview = Button("Preview request", lambda: self.send(preview=True), "link")
+        self.count = Elided("", 12, MUTED, mode=Qt.ElideRight)  # Exactly what Send would send, and to whom.
+        self.count.least = 0
+        self.preview = Button("Preview", lambda: self.send(preview=True), "link", name="Preview request")
+        self.preview.setToolTip("Read exactly what would be sent, before sending it")
         self.preview.setFont(font(12, 500))
         self.go = Button("Send   ↵", self.send, "primary", name="Send")
         self.cancel = Button("Stop   Esc", self.stop, "danger", name="Stop")
@@ -402,13 +529,34 @@ class Chat(QWidget):
             button.setFont(font(13, 600))
             button.setFixedHeight(30)
         self.cancel.hide()
-        inside.addLayout(line(self.count, self.preview, None, self.cancel, self.go, gap=6))
+        inside.addLayout(line((self.count, 1), self.preview, self.cancel, self.go, gap=6))
+        self.writer.currentIndexChanged.connect(lambda _: self.draw_chips())
         column.addWidget(composer)
         self.waiting = label("", 12, SKY, wrap=True)
         self.reader = Review(self)
         page.book.addWidget(self.reader)
         self.set_target()
         self.changed()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # In a narrow column a label stands above its field and no longer takes room beside it.
+        for pair in self.pairs:
+            pair.setDirection(QBoxLayout.TopToBottom if self.width() < 400 else QBoxLayout.LeftToRight)
+        # The narrowest column keeps the count of what is sent. The preview is also on a reply's card.
+        self.preview.setVisible(self.width() >= 400)
+
+    def start(self, button):
+        """A starter fills in the request and the limit that fits it. Sending stays the person's step."""
+        self.input.setPlainText(button.text())
+        self.limit(button.kind)
+        self.input.setFocus()
+        self.input.moveCursor(self.input.textCursor().MoveOperation.End)
+
+    def limit(self, kind):
+        if self.may.findData(kind) >= 0:
+            self.limited = True
+            self.may.setCurrentIndex(self.may.findData(kind))
 
     # Scope ---------------------------------------------------------------------------------------
 
@@ -438,6 +586,14 @@ class Chat(QWidget):
         rows += [("A new post-processor", "new"), ("Nothing, just answer", "none")]
         chosen = self.may.currentData() if self.limited else None
         self.may.fill(rows, chosen if chosen in [key for _, key in rows] else rows[0][1])
+        name = target.name if target else ""
+        for button, (words, kind) in zip(self.starters, (
+                (f"What does {name} do, step by step?" if name else "What can a post-processor do?", "none"),
+                (f"Make a copy of {name} that writes for a terminal." if name
+                 else "Make one that fixes spelling and nothing else.", "new"),
+                ("Make one that turns a dictation into a commit message.", "new"))):
+            button.setText(words)
+            button.kind = kind
         self.draw_chips()
 
     def attach(self, paths, *, node=False):
@@ -446,9 +602,8 @@ class Chat(QWidget):
             if path not in self.reads and not any(path.is_relative_to(p) for p in self.reads if p != path):
                 self.reads = [p for p in self.reads if not p.is_relative_to(path)] + [path]
         self.set_target()
-        if node and self.may.findData("node") >= 0:
-            self.limited = True
-            self.may.setCurrentIndex(self.may.findData("node"))
+        if node:
+            self.limit("node")
 
     def detach(self, path):
         self.touched = True
@@ -461,6 +616,7 @@ class Chat(QWidget):
             item = self.flow.takeAt(0)
             if item.widget() is not self.add:
                 item.widget().deleteLater()
+        self.flow.addWidget(self.add)  # First, so that no number of chips can push it out of sight.
         target, files = self.default(), 0
         for path in self.reads:
             folder = path.is_dir() or (path not in page.docs and not path.suffix)
@@ -473,40 +629,53 @@ class Chat(QWidget):
                 files += 1
             chip = QFrame()
             chip.setObjectName("chip")
-            row = box(chip, gap=5, margin=(7, 2, 3, 2))
+            chip.setFixedHeight(26)
+            row = box(chip, gap=5, margin=(7, 0, 1, 0))
             picture = label("")
-            picture.setPixmap((glyph_icon("open", GOLD, 14) if folder else file_icon(path)).pixmap(14, 14))
+            whole = folder and page.entry_of(path) is not None
+            picture.setPixmap((glyph_icon("graph" if whole else "folder", VIOLET if whole else GOLD, 14) if folder
+                               else file_icon(path)).pixmap(14, 14))
             name = str(path.relative_to(page.root)) + ("/" if folder else "")
-            text = label(name, 12)
+            text = Elided(name, 12)
+            text.least = 44
             row.addWidget(picture)
-            row.addWidget(text)
+            row.addWidget(text, 1)
             tag = "draft" if draft else "open" if path == target else ""
-            if tag:
-                row.addWidget(label(tag, 12, GOLD))
+            if tag:  # Gold is for unsaved work. That something is open is only a remark.
+                row.addWidget(label(tag, 11, GOLD if draft else MUTED))
             close = Button(GLYPHS["close"], lambda path=path: self.detach(path), name=f"Stop reading {name}")
             close.setFont(font(11))
+            close.setFixedSize(24, 24)
+            close.setToolTip(f"Stop reading {name}")
             row.addWidget(close)
             chip.setToolTip(name + ("  ·  unsaved edits are sent as they are in the editor" if draft else ""))
             self.flow.addWidget(chip)
-        self.flow.addWidget(self.add)
         self.chips.updateGeometry()
         self.files = files
-        self.count.setText("No files" if not files else "1 file" if files == 1 else f"{files} files")
+        provider = self.writer.currentText().split(" · ")[0]
+        self.count.setText(f"Sends {'no files' if not files else '1 file' if files == 1 else f'{files} files'} "
+                           f"to {provider}")
+        self.preview.setVisible(self.width() >= 400 or self.width() < 100)
+        self.count.setToolTip("Every file under “Reads”, your request and the GRUVE guide go to "
+                              f"{WRITERS[self.writer.currentText()].name}. Nothing else does.")
 
     def add_menu(self):
+        """Folder by folder: the whole folder first, then its files. What is read already has a tick."""
         page = self.page
         groups, loose = {}, []
-        for entry in page.items:
+        tick = lambda path: GLYPHS["check"] if path in self.reads or path.parent in self.reads else ""
+        for entry in sorted(page.items, key=lambda e: (e.path.parent, rank(e.path, e.folder))):
             path = entry.path
             if entry.folder or path.suffix not in EDITABLE or entry.kind in ("Link", "Protected"):
                 continue
-            item = menus.Item(path.name, lambda path=path: self.attach([path]), icon=file_icon(path))
+            item = menus.Item(path.name, lambda path=path: self.attach([path]), tick(path), icon=file_icon(path))
             if path.parent == page.root:
                 loose.append(item)
             else:
                 groups.setdefault(path.parent, []).append(item)
         folders = [menus.Item(str(folder.relative_to(page.root)), sub=[
-            [menus.Item("The whole folder", lambda folder=folder: self.attach([folder]))], files])
+            [menus.Item("Whole folder", lambda folder=folder: self.attach([folder]),
+                        GLYPHS["check"] if folder in self.reads else "")], files])
             for folder, files in groups.items()]
         page.popup([[menus.Item("Add to what the model reads", header=True), *folders],
                     [menus.Item("Loose files", sub=[loose])] if loose else []],
@@ -652,9 +821,10 @@ class Chat(QWidget):
     def back(self):
         page = self.page
         self.reader.clear()
-        page.left.setCurrentWidget(page.sidebar)
         page.show_book()
-        self.input.setFocus()
+        page.show_keys()
+        if page.sidebar.current() == "chat":
+            self.input.setFocus()
 
     def discard(self, card):
         if self.page.book.currentWidget() is self.reader:

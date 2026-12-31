@@ -12,7 +12,7 @@ from ...post.studio import DEMOS
 from .results import stamp
 from .session import Trial
 from .graph_menus import Item
-from .theme import GLYPHS, Button, Choice, Elided, GOLD, MINT, MUTED, RED, SKY, box, caption, font, line
+from .theme import GLYPHS, Button, Choice, Elided, GOLD, MINT, MUTED, RED, SKY, box, caption, font, label, line
 
 CONTROL = 30  # Every control in the bar has this height.
 
@@ -68,7 +68,7 @@ class Bench(QFrame):
             widget.setFont(font(13, 500))
             widget.setFixedHeight(CONTROL)
         top = box(self.drawer, vertical=True, gap=6, margin=(11, 7, 11, 8))
-        top.addLayout(line(caption("Result"), self.picker, (self.status, 1), self.details, self.copy, self.shut,
+        top.addLayout(line(caption("Show"), self.picker, (self.status, 1), self.details, self.copy, self.shut,
                            gap=8))
         top.addWidget(self.output, 1)
         self.drawer.setFixedHeight(150)
@@ -83,7 +83,6 @@ class Bench(QFrame):
         self.scope.fill([("Whole graph", "graph"), ("Selected node", "node")])
         self.input = QLineEdit()
         self.input.setAccessibleName("Test input")
-        self.input.setPlaceholderText("Type a phrase to test. Paste is skipped, model calls are real.")
         self.input.setFont(font(13))
         self.input.setFixedHeight(CONTROL)
         self.input.textEdited.connect(self.typed)
@@ -99,7 +98,9 @@ class Bench(QFrame):
             widget.setFixedHeight(CONTROL)
         row = box(bar, gap=8, margin=(11, 0, 9, 0))
         self.caption = caption("Test")
-        for widget in (self.caption, self.scope):
+        self.only = label("This file", 13, MUTED)  # Without a graph there is nothing to choose between.
+        self.only.hide()
+        for widget in (self.caption, self.scope, self.only):
             row.addWidget(widget)
         row.addWidget(self.input, 1)
         for widget in (self.history, self.cancel, self.go):
@@ -115,6 +116,15 @@ class Bench(QFrame):
 
     def typed(self, *_):
         self.full, self.from_history = "", False
+
+    def whole(self, graph):
+        """A graph can be tested whole or one node at a time. A single file is only ever itself."""
+        self.scope.setVisible(graph)
+        self.only.setVisible(not graph)
+
+    def reveal(self, shown):
+        if shown != self.showing():
+            self.page.drawer(self.drawer, shown)
 
     def narrow(self, small):
         """A small window keeps the words and loses labels and a little of the drawer."""
@@ -135,10 +145,13 @@ class Bench(QFrame):
         self.history.setText(GLYPHS["history"] if small or tight else GLYPHS["history"] + "  History")
         self.history.setToolTip("History: load an earlier take")
         self.go.setText(GLYPHS["play"] + ("  Run" if tight else "  Run test"))
+        # The promise that a test never pastes is the part of the hint that must not be cut off.
+        self.input.setPlaceholderText("Test phrase (never pasted)" if small or tight else
+                                      "Test phrase. Never pasted. Model calls are real.")
         self.drawer.setFixedHeight(118 if small else 150)
 
     def close_drawer(self):
-        self.drawer.hide()
+        self.reveal(False)
         self.results.emit([])
 
     def showing(self):
@@ -154,7 +167,7 @@ class Bench(QFrame):
         self.reply = None
         self.port = ""
         self.output.clear()
-        self.drawer.hide()
+        self.reveal(False)
         self.details.setChecked(False)
         self.details.setEnabled(False)
         self.copy.setEnabled(False)
@@ -215,14 +228,15 @@ class Bench(QFrame):
             self.picker.fill([("Result", None), *((name, name) for name in names)])
             self.picker.setEnabled(bool(names))
             self.details.setEnabled(True)
-            self.drawer.show()
+            self.reveal(True)
             self.results.emit(events)
             self.display()
             count = len(reply["values"])
-            effect = ("Paste held for test" if reply["delivery"] is not None else
-                      "No values returned" if not count else "No paste requested")
-            self.say(f"{path.name}  ·  {effect}  ·  {count} result{'s' if count != 1 else ''}  ·  "
-                     f"{monotonic()-self.began:.2f} s", MINT)
+            # What matters most comes first, because the end of the line is what a narrow pane cuts.
+            effect = ("dictation would paste this" if reply["delivery"] is not None else
+                      "nothing returned" if not count else "the graph asks for no paste")
+            self.say(f"Not pasted  ·  {monotonic()-self.began:.2f} s  ·  {path.name}  ·  "
+                     f"{count} result{'s' if count != 1 else ''}  ·  {effect}", MINT)
 
         def finish():
             self.task = None
@@ -233,7 +247,7 @@ class Bench(QFrame):
             self.input.setReadOnly(False)
 
         def failed(error):
-            self.drawer.show()
+            self.reveal(True)
             self.output.setPlaceholderText("The test did not finish.")
             self.say(error, RED)
             self.page.shell.warn(error)

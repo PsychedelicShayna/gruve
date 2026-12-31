@@ -24,7 +24,7 @@ GLYPHS = {
     "prompt": "\uf0f6", "file": "\uf016", "action": "\uf120", "link": "\uf0c1", "lock": "\uf023",
     "input": "\uf130", "paste": "\uf0ea", "right": "\uf0da", "down": "\uf0d7", "add": "\uf067",
     "search": "\uf002", "play": "\uf04b", "close": "\uf00d", "chat": "\uf086", "book": "\uf02d",
-    "history": "\uf1da", "dot": "\uf111", "enter": "\U000f0311",
+    "history": "\uf1da", "dot": "\uf111", "enter": "\U000f0311", "check": "\uf00c", "back": "\uf053",
 }
 
 STYLE = """
