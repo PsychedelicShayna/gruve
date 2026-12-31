@@ -230,8 +230,9 @@ class Graph:
         box = self.names[name]
         values, dynamic = dict(box.values), dict(box.dynamic)
         if value is INPUT:
+            values.pop(key, None)  # The code has one place for a property, so a graph remembers one thing.
             dynamic.setdefault(key, None)
-            return self.with_box(replace(box, dynamic=dynamic))
+            return self.with_box(replace(box, values=values, dynamic=dynamic))
         dynamic.pop(key, None)
         values.pop(key, None)
         if value is not MISSING:
@@ -414,6 +415,11 @@ def accepts(graph: Graph, link: Link, target: str, key: str, specs) -> tuple[typ
         return types.Fit.NO, str(error)
     if problem := typing.problems.get((target, key)):
         return types.Fit.NO, problem
+    # What a node passes along can change with this wire, and then a wire further on may not fit any more.
+    before = resolve(graph, specs).problems
+    for (box, socket), problem in typing.problems.items():
+        if (box, socket) not in before:
+            return types.Fit.NO, f"With this wire, {box} no longer works. {problem}"
     return (types.Fit.MAYBE, "") if (target, key) in typing.maybe else (types.Fit.YES, "")
 
 
