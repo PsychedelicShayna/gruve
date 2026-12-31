@@ -890,6 +890,7 @@ class VisualEditor(QWidget):
         for key, value in presets.load(spec, title).items():
             graph = graph.set(name, key, MISSING if value is None else value)
         self.alter(graph)
+        self.canvas.setFocus()  # The node is what was worked on, so Delete and the other keys mean the node.
         self.say(f"{title} applied.")
 
     def forget_preset(self, name, title):

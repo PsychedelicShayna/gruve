@@ -167,6 +167,7 @@ class Window(unittest.TestCase):
         self.assertEqual(e.graph.names[two].values["model"], "claude-haiku-5-5")
         self.assertEqual(e.graph.names[two].values["reasoning"], Effort.HIGH)
         self.assertEqual(e.graph.names[two].dynamic, {"max_tokens": None})
+        self.assertTrue(e.canvas.hasFocus() or not e.isActiveWindow())  # So that Delete means the node.
         self.assertNotIn("Careful", store.source(e.doc))  # The code has the values and never a preset.
         e.forget_preset(two, "Careful")
         self.assertEqual(presets.names("endpoint"), [])
