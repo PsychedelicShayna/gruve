@@ -1,17 +1,20 @@
-"""An explicitly requested test. Values and timings belong to this open draft only."""
+"""The Test strip under the editor. Values and timings belong to this open draft only."""
 from __future__ import annotations
 
 import json
 from time import monotonic
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QFrame, QMenu, QPlainTextEdit, QSizePolicy, QSplitter, QWidget
+from PySide6.QtWidgets import QFrame, QLineEdit, QPlainTextEdit, QSizePolicy
 
 from ...post import worker
 from ...post.studio import DEMOS
 from .results import stamp
 from .session import Trial
-from .theme import Button, Choice, GOLD, MINT, MUTED, RED, SKY, box, caption, font, label, line
+from .graph_menus import Item
+from .theme import GLYPHS, Button, Choice, Elided, GOLD, MINT, MUTED, RED, SKY, box, caption, font, line
+
+CONTROL = 30  # Every control in the bar has this height.
 
 SAMPLE = DEMOS["reading-card"][1]
 
@@ -21,6 +24,7 @@ async def evaluate(root, path, text, draft, linked):
 
 
 class Bench(QFrame):
+    """The test bar is always in reach. Its result opens as a drawer above it, after a run."""
     results = Signal(object)
     execute = Signal()
 
@@ -29,61 +33,119 @@ class Bench(QFrame):
         self.page = page
         self.setObjectName("bench")
         self.setStyleSheet("""
-            QFrame#bench {background:#19212d; border:1px solid #303e51; border-radius:10px;}
-            QFrame#bench QPlainTextEdit {background:#111822; padding:6px;}
-            QFrame#bench QPushButton {padding:4px 8px;}
+            QFrame#bench {background:#19212d; border:0;}
+            QFrame#drawer, QFrame#bar {background:#19212d; border:0; border-top:1px solid #303e51;}
+            QFrame#bench QPlainTextEdit {background:#111822; padding:5px 7px;}
+            QFrame#bench QLineEdit {padding:5px 10px;}
+            QFrame#bench QPushButton {padding:4px 11px;}
             QFrame#bench QComboBox {padding:4px 9px;}
         """)
         self.task = self.reply = None
         self.version = 0
+        self.full = ""  # A take from History can have several lines. The field shows one.
         self.timer = QTimer(self, interval=200)
         self.timer.timeout.connect(self.elapsed)
-        self.history = Button("History ▾", self.choose, "link", name="Load a take from history")
         self.from_history = False
-        self.input = QPlainTextEdit()
-        self.input.setAccessibleName("Test input")
-        self.input.setPlaceholderText("Type a phrase here or choose a take from History…")
-        self.input.setFont(font(15))
-        self.input.setMinimumSize(105, 58)
-        self.input.textChanged.connect(self.reset)
+
+        self.drawer = QFrame()
+        self.drawer.setObjectName("drawer")
         self.output = QPlainTextEdit()
         self.output.setAccessibleName("Test output")
         self.output.setReadOnly(True)
-        self.output.setFont(font(15))
-        self.output.setMinimumSize(105, 58)
-        self.output.setPlaceholderText("Run the file to see what it returns.")
+        self.output.setFont(font(13))
         self.picker = Choice("Inspect test values")
+        self.picker.setFont(font(13))
+        self.picker.setFixedSize(190, CONTROL)
         self.picker.currentIndexChanged.connect(self.display)
-        self.details = Button("{ }", self.display, name="Show fields and input names")
+        self.details = Button("Fields", self.display, name="Show fields and input names")
         self.details.setToolTip("Inspect fields, named outputs and input bindings")
         self.details.setCheckable(True)
         self.copy = Button("Copy", self.copy_result, name="Copy test output")
-        self.go = Button("▶  Run test", self.execute.emit, "primary", name="Run test")
-        self.go.setMinimumSize(106, 38)
-        self.go.setToolTip("Test this draft   Ctrl+Enter")
+        self.shut = Button(GLYPHS["close"], self.close_drawer, "link", name="Close result")
+        self.shut.setToolTip("Close the result   Esc")
+        self.status = Elided("", 12, MUTED, mode=Qt.ElideRight)
+        for widget in (self.details, self.copy, self.shut):
+            widget.setFont(font(13, 500))
+            widget.setFixedHeight(CONTROL)
+        top = box(self.drawer, vertical=True, gap=6, margin=(11, 7, 11, 8))
+        top.addLayout(line(caption("Result"), self.picker, (self.status, 1), self.details, self.copy, self.shut,
+                           gap=8))
+        top.addWidget(self.output, 1)
+        self.drawer.setFixedHeight(150)
+        self.drawer.hide()
+
+        bar = QFrame()
+        bar.setObjectName("bar")
+        bar.setFixedHeight(48)
+        self.scope = Choice("What to test")
+        self.scope.setFont(font(13))
+        self.scope.setFixedSize(168, CONTROL)
+        self.scope.fill([("Whole graph", "graph"), ("Selected node", "node")])
+        self.input = QLineEdit()
+        self.input.setAccessibleName("Test input")
+        self.input.setPlaceholderText("Type a phrase to test. Paste is skipped, model calls are real.")
+        self.input.setFont(font(13))
+        self.input.setFixedHeight(CONTROL)
+        self.input.textEdited.connect(self.typed)
+        self.input.textChanged.connect(self.reset)
+        self.input.returnPressed.connect(self.execute.emit)
+        self.history = Button(GLYPHS["history"] + "  History", self.choose, name="Load a take from history")
+        self.go = Button(GLYPHS["play"] + "  Run test", self.execute.emit, "primary", name="Run test")
+        self.go.setToolTip("Test this draft   Ctrl+Enter or F5")
         self.cancel = Button("Stop", self.stop, "danger", name="Stop test")
         self.cancel.hide()
-        self.status = label("", 13, MUTED)
-        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.status.setMinimumWidth(30)
-        self.split = QSplitter(Qt.Horizontal)
-        self.split.setHandleWidth(10)
-        self.split.setChildrenCollapsible(False)
-        for header, edit in ((line(caption("Input"), self.history, None, self.cancel, self.go, gap=4), self.input),
-                             (line((self.picker, 1), self.details, self.copy, gap=4), self.output)):
-            pane = QWidget()
-            layout = box(pane, vertical=True, gap=5)
-            layout.addLayout(header)
-            layout.addWidget(edit, 1)
-            self.split.addWidget(pane)
-        self.split.setSizes([295, 360])
-        content = box(self, vertical=True, gap=6, margin=(10, 7, 10, 8))
-        content.addWidget(self.split, 1)
-        content.addWidget(self.status)
+        for widget in (self.history, self.go, self.cancel):
+            widget.setFont(font(13, 500))
+            widget.setFixedHeight(CONTROL)
+        row = box(bar, gap=8, margin=(11, 0, 9, 0))
+        self.caption = caption("Test")
+        for widget in (self.caption, self.scope):
+            row.addWidget(widget)
+        row.addWidget(self.input, 1)
+        for widget in (self.history, self.cancel, self.go):
+            row.addWidget(widget)
+        content = box(self, vertical=True, gap=0)
+        content.addWidget(self.drawer)
+        content.addWidget(bar)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.reset()
 
+    def text(self):
+        return self.full or self.input.text()
+
+    def typed(self, *_):
+        self.full, self.from_history = "", False
+
+    def narrow(self, small):
+        """A small window keeps the words and loses labels and a little of the drawer."""
+        self.small = small
+        self.adapt()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.adapt()
+
+    def adapt(self):
+        """Beside a wide chat the bar is short. The phrase keeps its room, the labels give theirs up."""
+        small = getattr(self, "small", False)
+        tight = self.width() < 560
+        self.caption.setVisible(not tight)
+        self.scope.setFixedWidth(146 if tight else 168)
+        self.scope.setFont(font(12 if tight else 13))
+        self.history.setText(GLYPHS["history"] if small or tight else GLYPHS["history"] + "  History")
+        self.history.setToolTip("History: load an earlier take")
+        self.go.setText(GLYPHS["play"] + ("  Run" if tight else "  Run test"))
+        self.drawer.setFixedHeight(118 if small else 150)
+
+    def close_drawer(self):
+        self.drawer.hide()
+        self.results.emit([])
+
+    def showing(self):
+        return not self.drawer.isHidden()
+
     def say(self, text, color=MUTED):
-        self.status.setStyleSheet(f"color:{color}")
+        self.status.paint(color)
         self.status.setText(text)
         self.status.setToolTip(text)
 
@@ -92,7 +154,7 @@ class Bench(QFrame):
         self.reply = None
         self.port = ""
         self.output.clear()
-        self.output.setPlaceholderText("Run the file to see what it returns.")
+        self.drawer.hide()
         self.details.setChecked(False)
         self.details.setEnabled(False)
         self.copy.setEnabled(False)
@@ -101,41 +163,37 @@ class Bench(QFrame):
         if self.task:
             self.stop()
         else:
-            self.say("Tests skip GRUVE paste. Trusted Python can still contact providers or act on this computer.")
+            self.say("")
         self.results.emit([])
 
     def choose(self):
         def show(rows):
-            menu = QMenu(self)
-            menu.addAction("Use example phrase").triggered.connect(lambda: self.load(SAMPLE))
-            menu.addAction("Clear input").triggered.connect(lambda: self.load(""))
-            if rows:
-                menu.addSeparator()
-            for row in rows:
-                heading = f"{stamp(row['started'])}   ·   {row.get('preset') or 'Unprocessed'}   ·   {row['status']}"
-                child = menu.addMenu(heading)
-                for name, key in (("Original words", "raw"), ("Saved result", "text")):
-                    child.addAction(name).triggered.connect(
-                        lambda _, item=row, field=key: self.load(item[field], history=True))
-            menu.setAttribute(Qt.WA_DeleteOnClose)
-            menu.popup(self.history.mapToGlobal(self.history.rect().bottomLeft()))
+            takes = [Item(f"{stamp(row['started'])}   ·   {row.get('preset') or 'Unprocessed'}   ·   {row['status']}",
+                          sub=[[Item(name, lambda item=row, field=key: self.load(item[field], history=True))
+                                for name, key in (("Original words", "raw"), ("Saved result", "text"))]])
+                     for row in rows]
+            self.page.popup([[Item("Use example phrase", lambda: self.load(SAMPLE)),
+                              Item("Clear input", lambda: self.load(""))],
+                             [Item("Load a recent take", header=True), *takes] if takes else []],
+                            self.history.mapToGlobal(self.history.rect().topLeft()), above=True)
         self.page.run(self.page.session.history.recent, show)
 
     def load(self, text, *, history=False):
-        self.from_history = history
-        self.input.setPlainText(text)
+        self.input.setText(" ".join(text.split()) if "\n" in text else text)
+        self.full, self.from_history = (text if "\n" in text else ""), history
         if history:
-            self.say("Copied from History. Run sends this text through the open file.", GOLD)
+            self.page.shell.notify("Copied from History. Run test sends this text through the open file.", GOLD)
 
     def elapsed(self):
         self.say(f"Running {self.name}  ·  {monotonic()-self.began:.1f} s", SKY)
+        self.page.shell.notify(self.status.text(), SKY, 1500)
 
     def run(self, root, path, draft, linked=None):
         if self.task:
             return
         self.reset()
         version = self.version
-        text = self.input.toPlainText()
+        text = self.text()
         self.name = path.name
         self.go.hide()
         self.cancel.show()
@@ -149,7 +207,7 @@ class Bench(QFrame):
 
         def done(reply):
             if task.cancelled.is_set() or reply is None or self.version != version:
-                self.say("Test stopped. No result stored.", GOLD)
+                self.page.shell.notify("Test stopped. No result stored.", GOLD)
                 return
             self.reply = reply
             events = reply["events"]
@@ -157,6 +215,7 @@ class Bench(QFrame):
             self.picker.fill([("Result", None), *((name, name) for name in names)])
             self.picker.setEnabled(bool(names))
             self.details.setEnabled(True)
+            self.drawer.show()
             self.results.emit(events)
             self.display()
             count = len(reply["values"])
@@ -173,14 +232,20 @@ class Bench(QFrame):
             self.history.setEnabled(True)
             self.input.setReadOnly(False)
 
+        def failed(error):
+            self.drawer.show()
+            self.output.setPlaceholderText("The test did not finish.")
+            self.say(error, RED)
+            self.page.shell.warn(error)
+
         self.page.run(lambda: task.run(evaluate, root, path, text, draft, linked), done,
-                      failed=lambda error: self.say(error, RED), finally_=finish, finish_on_close=True)
+                      failed=failed, finally_=finish, finish_on_close=True)
 
     def stop(self):
         if self.task:
             self.task.cancel()
             self.cancel.setEnabled(False)
-            self.say("Stopping…", GOLD)
+            self.page.shell.notify("Stopping…", GOLD)
 
     def inspect(self, name, port=""):
         if self.reply:
