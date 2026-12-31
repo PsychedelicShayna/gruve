@@ -93,6 +93,9 @@ class Files(unittest.IsolatedAsyncioTestCase):
             save(self.home, self.graph, self.draft, stamp)
         with self.assertRaises(FileExistsError):
             save(self.home, self.graph, self.draft, None)
+        with self.assertRaisesRegex(ValueError, "only executable"):
+            save(self.home, self.folder/ENTRY, self.draft.replace("../Notes/", ""), None)
+        self.assertFalse(os.path.lexists(self.folder/ENTRY))
         for fresh, text in ((self.root/"fresh"/ENTRY, "def broken(:"), (self.root/ENTRY, self.draft),
                             (self.root/"missing"/"plain.py", self.draft)):
             with self.subTest(fresh=fresh), self.assertRaises(ValueError):

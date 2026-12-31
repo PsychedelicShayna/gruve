@@ -38,6 +38,8 @@ def new_path(home, name) -> Path:
         raise FileExistsError(f'Filter {name!r} already exists')
     if os.path.lexists(path.with_name(f'.{name}.chain.json')):
         raise FileExistsError(f'Filter {name!r} already has a chain definition')
+    if name == ENTRY:
+        raise ValueError(f'{ENTRY} is the graph inside a post-processor. Choose another name')
     return path
 
 

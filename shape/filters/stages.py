@@ -48,6 +48,8 @@ def legacy_stages(target: Path) -> tuple[Path, ...]:
         stages = tuple(p for p in files if executable(p))
         if any(p.suffix == '.action' and not executable(p) for p in files):
             raise ValueError('action stage must be executable')
+    elif is_graph(target):
+        raise ValueError(f'Keep {ENTRY} in a folder of its own and select that folder')
     elif executable(target):
         stages = (target,)
     else:

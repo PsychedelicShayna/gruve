@@ -130,6 +130,13 @@ def save_many(home, changes, *, entry=None):
                     raise ValueError(f"{file.name} changed while saving. Reload it first.")
                 library.rename(pending, file, exchange=expected is not None)
                 published.append((file, pending, expected is not None))
+            for file, (_, expected) in staged.items():
+                if expected is None and is_graph(file):
+                    # A folder of scripts cannot also become a graph by gaining this file.
+                    from ..shape.filters.stages import post_entry
+                    post_entry(file.parent)
+                    if chain.has_manifest(file.parent):
+                        raise ValueError(f"Keep {ENTRY} separate from a step list.")
             stamps = {file: identity(file) for file in staged}
             created.clear()
             return stamps
