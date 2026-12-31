@@ -7,21 +7,24 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QPointF, QRectF, Signal, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen, QTransform
-from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView
+from PySide6.QtWidgets import (
+    QApplication, QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QVBoxLayout, QWidget,
+)
 
-from .theme import GOLD, INK, MINT, MUTED, SKY, font, pen
+from ...post.files import is_graph
+from .theme import GLYPHS, GOLD, INK, MINT, MUTED, RED, SKY, VIOLET, font, label, pen
 
-VIOLET = "#c5abff"
 GRID = "#273343"
 SURFACE = "#111822"
-W, H = 178, 86
-DX, DY = 224, 120
+FLOOR = .74  # Below this the labels on a node can no longer be read.
+W, H = 218, 54
+DX, DY = 290, 96
 MIME = "application/x-gruve-function"
 COLORS = {"source": MINT, "node": SKY, "paste": GOLD}
 
 
 def color(box):
-    return VIOLET if box.path.endswith(".post.py") else COLORS[box.kind]
+    return VIOLET if box.path and is_graph(box.path) else COLORS[box.kind]
 
 
 def curve(start, end):
@@ -34,10 +37,10 @@ def curve(start, end):
     return path
 
 
-def ink(p, rect, text, size, color, weight=400, face="Fira Sans", align=Qt.AlignLeft):
+def ink(p, rect, text, size, color, weight=400, align=Qt.AlignLeft):
     p.setPen(QColor(color))
     size = round(size * min(1.25, max(1, 1 / p.worldTransform().m11())))
-    p.setFont(font(size, weight, face=face))
+    p.setFont(font(size, weight))
     p.drawText(rect, align | Qt.AlignVCenter,
                p.fontMetrics().elidedText(text, Qt.ElideRight, int(rect.width())))
 
@@ -53,33 +56,8 @@ def preview(text):
 
 
 def glyph(p, kind, x, y, paint):
-    p.save()
-    p.translate(x, y)
-    p.setPen(pen(paint, 1.65))
-    p.setBrush(Qt.NoBrush)
-    if kind == "source":
-        for i, h in enumerate((3, 8, 5, 11, 5, 7, 3)):
-            p.drawLine(QPointF(2+i*3, 11-h*.8), QPointF(2+i*3, 11+h*.8))
-    elif kind == "paste":
-        p.drawRoundedRect(QRectF(4, 4, 14, 16), 3, 3)
-        p.setBrush(QColor(SURFACE))
-        p.drawRoundedRect(QRectF(8, 2, 6, 5), 1, 1)
-        p.drawLine(8, 11, 14, 11)
-        p.drawLine(8, 15, 12, 15)
-    elif kind == "nested":
-        for y2 in (5, 17):
-            p.drawPath(curve_icon(QPointF(5, 11), QPointF(17, y2)))
-            p.drawEllipse(QPointF(18, y2), 2.3, 2.3)
-        p.drawEllipse(QPointF(4, 11), 2.3, 2.3)
-    else:
-        ink(p, QRectF(0, 0, 22, 22), "ƒ", 21, paint, 600, align=Qt.AlignCenter)
-    p.restore()
-
-
-def curve_icon(a, b):
-    path = QPainterPath(a)
-    path.cubicTo(QPointF(12, a.y()), QPointF(10, b.y()), b)
-    return path
+    name = {"source": "input", "paste": "paste", "nested": "graph"}.get(kind, "function")
+    ink(p, QRectF(x, y, 18, 18), GLYPHS[name], 14, paint, align=Qt.AlignCenter)
 
 
 class Block(QGraphicsItem):
@@ -87,7 +65,7 @@ class Block(QGraphicsItem):
         super().__init__()
         self.box, self.view = box, view
         self.shade = color(box)
-        self.height = max(H, 24 + 16 * len(box.wires))
+        self.height = max(H, 22 + 16 * len(box.wires))
         self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemSendsGeometryChanges)
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.OpenHandCursor)
@@ -115,60 +93,50 @@ class Block(QGraphicsItem):
             self.view.moved(self.box.name)
         return super().itemChange(change, value)
 
+    def status(self):
+        """The second line: what the last test left here, or when this node runs."""
+        if stat := self.view.receipts.get(self.box.name):
+            return stat
+        if self.box.name not in self.view.live:
+            return "Unused", MUTED
+        rule = {"first": "First arrival", "serial": "One at a time", "all": "Join all inputs",
+                "race": "First usable text", "each": "Each arrival"}[self.box.when]
+        if self.box.kind == "source":
+            return self.sub, MUTED
+        if self.box.kind == "paste":
+            return ("Returned" if self.box.when == "each" else rule) + " · original window", MUTED
+        return f"{rule} · {self.sub}", MUTED
+
     def paint(self, p, *_):
         p.setRenderHint(QPainter.Antialiasing)
         hot = self.isSelected() or self.view.snap == self.box.name
         rect = QRectF(0, 0, W, self.height)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(3, 10, 17, 105))
-        p.drawRoundedRect(rect.translated(0, 4), 13, 13)
+        p.setBrush(QColor(3, 10, 17, 90))
+        p.drawRoundedRect(rect.translated(0, 3), 8, 8)
         if hot:
-            glow = QColor(self.shade)
-            glow.setAlpha(34)
+            glow = QColor(MINT)
+            glow.setAlpha(30)
             p.setBrush(glow)
-            p.drawRoundedRect(rect.adjusted(-4,-4,4,4), 15, 15)
-        p.setBrush(QColor("#213140" if hot else "#1b2635"))
-        p.setPen(pen(self.shade if hot else "#607389" if self.isUnderMouse() else "#36495e", 1.5 if hot else 1))
-        p.drawRoundedRect(rect, 12, 12)
-        tint = QColor(self.shade)
-        tint.setAlpha(26)
-        p.setBrush(tint)
-        p.setPen(Qt.NoPen)
-        p.drawRoundedRect(QRectF(12, 12, 29, 29), 8, 8)
-        glyph(p, "nested" if self.box.path.endswith(".post.py") else self.box.kind, 15, 15, self.shade)
-        compact = p.worldTransform().m11() < .65
-        if compact:
-            # At overview scale leave the path in the inspector and the tooltip.
-            title = "Paste" if self.box.kind == "paste" else self.label
-            ink(p, QRectF(47, 5, W-53, 42), title, 20, INK, 500)
-        else:
-            ink(p, QRectF(47, 6, W-53, 24), self.label, 15, INK, 500)
-            ink(p, QRectF(47, 28, W-54, 20), self.sub, 12, MUTED)
-        stat = self.view.receipts.get(self.box.name)
-        if stat:
-            text, shade = stat
-        elif self.box.name not in self.view.live:
-            text, shade = "Unused", MUTED
-        elif self.box.kind == "node" or self.box.when != "each":
-            text, shade = {"first": "First arrival", "serial": "One at a time",
-                           "all": "Join all inputs", "race": "First usable text", "each": "Each arrival"}[self.box.when], self.shade
-        else:
-            text, shade = ("Input", MINT) if self.box.kind == "source" else ("On dictation", GOLD)
-        p.setPen(pen("#334255", 1))
-        p.drawLine(13, self.height-33, W-13, self.height-33)
+            p.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 10, 10)
+        p.setBrush(QColor("#1f2c3a" if hot else "#1c2532"))
+        p.setPen(pen(MINT if hot else "#607389" if self.isUnderMouse() else "#34455a", 1.5 if hot else 1))
+        p.drawRoundedRect(rect, 7, 7)
+        glyph(p, "nested" if self.shade == VIOLET else self.box.kind, 11, 9, self.shade)
         exported = self.box.name in self.view.diagram.outputs and self.box.kind != "paste"
-        ink(p, QRectF(12, self.height-30, W-65 if exported else W-24, 25), text,
-            17 if compact else 13, shade, 500)
+        ink(p, QRectF(35, 7, W - (82 if exported else 46), 22), self.label, 13, INK, 600)
         if exported:
-            ink(p, QRectF(W-52, self.height-30, 39, 25), "OUT", 10, MINT, 600, align=Qt.AlignRight)
+            ink(p, QRectF(W-46, 7, 35, 22), "OUT", 10, MINT, 600, align=Qt.AlignRight)
+        text, shade = self.status()
+        ink(p, QRectF(13, 29, W-26, 18), text, 11, shade)
         if self.box.kind != "source":
             for i in range(max(1, len(self.box.wires))):
-                p.setPen(pen(self.shade, 1.8))
+                p.setPen(pen(self.shade, 1.6))
                 p.setBrush(QColor(SURFACE))
-                p.drawEllipse(self.input(i), 5, 5)
+                p.drawEllipse(self.input(i), 4, 4)
         p.setBrush(QColor(self.shade))
         p.setPen(pen(SURFACE, 2))
-        p.drawEllipse(self.output(), 6.5, 6.5)
+        p.drawEllipse(self.output(), 5, 5)
 
 
 class Cable(QGraphicsPathItem):
@@ -231,7 +199,8 @@ class Canvas(QGraphicsView):
         self.setScene(QGraphicsScene(self))
         self.setAccessibleName("Post-processor graph")
         self.editable = True
-        self.setStyleSheet(f"background:{SURFACE};border:1px solid #303e51;border-radius:10px")
+        self.setStyleSheet(f"background:{SURFACE}; border:0;")
+        self.setMinimumSize(160, 96)
         self.setRenderHint(QPainter.Antialiasing)
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
@@ -266,10 +235,10 @@ class Canvas(QGraphicsView):
             if level:
                 named = any(w.port for n in group for w in diagram.names[n].wires)
                 x += DX + (72 if named else 0)
-            y = -sum(max(DY, 70+16*len(diagram.names[n].wires)) for n in group)/2
+            y = -sum(max(DY, 62+16*len(diagram.names[n].wires)) for n in group)/2
             for name in group:
                 result[name] = (x, y)
-                y += max(DY, 70+16*len(diagram.names[name].wires))
+                y += max(DY, 62+16*len(diagram.names[name].wires))
         return result
 
     def show_diagram(self, diagram, positions=None, focus=None, *, fit=True):
@@ -308,7 +277,7 @@ class Canvas(QGraphicsView):
         self.selection()
         if fit:
             self.auto_fit = True
-            self.fit()
+            self.fit(readable=True)
             QTimer.singleShot(0, self, self.fit_if_needed)
 
     def positions(self):
@@ -333,16 +302,22 @@ class Canvas(QGraphicsView):
 
     def fit_if_needed(self):
         if self.auto_fit and not (self.drag or self.lead or self.pan is not None):
-            self.fit()
+            self.fit(readable=True)
 
-    def fit(self):
+    def fit(self, readable=False):
+        """Show the whole graph. When the pane resizes, stop shrinking at a size that can still be
+        read and show the start of the graph instead. Zoom to fit always shows all of it."""
         self.auto_fit = True
         if not self.blocks or self.viewport().width() < 40:
             return
-        bounds = self.scene().itemsBoundingRect().adjusted(-18,-8,18,8)
-        scaling = min(1.15, self.viewport().width()/bounds.width(), self.viewport().height()/bounds.height())
-        self.setTransform(QTransform.fromScale(scaling, scaling))
-        self.centerOn(bounds.center())
+        bounds = self.scene().itemsBoundingRect().adjusted(-36,-28,36,28)
+        scaling = min(1.0, self.viewport().width()/bounds.width(), self.viewport().height()/bounds.height())
+        floor = FLOOR if readable else scaling
+        self.setTransform(QTransform.fromScale(max(scaling, floor), max(scaling, floor)))
+        if scaling >= floor:
+            self.centerOn(bounds.center())
+        else:
+            self.centerOn(bounds.left() + self.viewport().width() / floor / 2, bounds.center().y())
 
     def zoom(self, factor):
         if (factor > 1 or self.transform().m11() * factor >= .1) and self.transform().m11() * factor <= 2.5:
@@ -548,3 +523,29 @@ class Canvas(QGraphicsView):
             point = self.mapToScene(event.position().toPoint())
             self.action.emit("drop", (bytes(event.mimeData().data(MIME)).decode(), point))
             event.acceptProposedAction()
+
+
+class Stage(QWidget):
+    """The canvas, or the reason there is no picture, in the place where the picture was."""
+
+    def __init__(self, canvas):
+        super().__init__()
+        self.canvas = canvas
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(canvas)
+        self.paused = label("", 13, RED, wrap=True)
+        self.paused.setAlignment(Qt.AlignCenter)
+        self.paused.setParent(self)
+        self.paused.setStyleSheet(f"background:{SURFACE}; color:{RED}; padding:24px;")
+        self.paused.hide()
+        self.setMinimumSize(canvas.minimumSize())
+
+    def pause(self, reason):
+        self.paused.setText(reason and f"Graph paused\n\n{reason}")
+        self.paused.setVisible(bool(reason))
+        self.paused.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.paused.setGeometry(self.rect())
