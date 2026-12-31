@@ -40,6 +40,10 @@ class Host:
     calls: int = 0
     began: float = field(default_factory=monotonic)
 
+    def unsaid(self, place):
+        """Take back what was to be pasted from inside a node that failed or was stopped. Another one may stand in for it."""
+        self.pastes[:] = [item for item in self.pastes if item.place[:len(place)] != place]
+
     def tell(self, name, state, **more):
         if self.observe:
             self.observe(dict(name=name, state=state, ms=round((monotonic() - self.began) * 1000), **more))
@@ -150,6 +154,7 @@ async def execute(flow, given: dict, prefix="") -> dict:
             run.tell(name, "done", duration=round((monotonic() - began) * 1000))
             futures[box.name].set_result({out.key: result.get(out.key) for out in outs})
         except asyncio.CancelledError:
+            run.unsaid((*here_at, order[box.name]))
             futures[box.name].cancel()
             run.tell(name, "stopped")
             raise
@@ -159,6 +164,7 @@ async def execute(flow, given: dict, prefix="") -> dict:
             run.tell(name, "stopped")
             raise
         except Exception as error:
+            run.unsaid((*here_at, order[box.name]))
             if not isinstance(error, NodeProblem) or not getattr(error, "placed", False):
                 error = placed(error, label)
             run.tell(name, "error", reason=str(error))

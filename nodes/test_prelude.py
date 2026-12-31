@@ -346,6 +346,22 @@ class Graphs(InFolder):
                            limited=p.fallback(p.time_limit(slowly(text), seconds=.05), text))
         self.assertEqual(self.run_graph(flow, "a "), {"fallback": "a", "fastest": "a", "limited": "a "})
 
+    def test_a_node_that_was_stopped_or_failed_pastes_nothing(self):
+        for end in (lambda text: p.wait(text, seconds=5), lambda text: p.python(text, code="a / 0")):
+            @node
+            def attempt(text: str) -> {"answer": str}:
+                p.paste(text)
+                return outputs(answer=end(text))
+
+            @node
+            def process(transcript: str) -> None:
+                p.paste(transcript)
+                p.paste(p.fallback(p.time_limit(attempt(transcript), seconds=.05), transcript))
+
+            asyncio.run(start(process, {"transcript": "ABC"}))
+            self.assertEqual([item.text for item in self.host.pastes], ["ABC", "ABC"])  # Its own, and what stood in.
+            self.host.pastes.clear()
+
     def test_the_failure_is_told_when_nothing_worked(self):
         for choose in (p.fallback, p.fastest):
             @node
