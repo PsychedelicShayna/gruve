@@ -312,6 +312,11 @@ class OpenRouterCompletionsSettings(Settings, total=False):
     max_tokens: int
 
 
+class XaiCompletionsSettings(Settings, total=False):
+    """XAI_COMPLETIONS."""
+    max_tokens: int
+
+
 class DecisionSettings(TypedDict, total=False):
     """What a decision endpoint takes."""
     model: Required[str]
@@ -1081,6 +1086,35 @@ class OpenRouterCompletions(CompletionsEndpoint):
         return await self._request(conversation, settings).send()
 
 
+class XaiCompletions(CompletionsEndpoint):
+    """xAI's API with the Chat Completions protocol, for Grok. Your xAI account pays.
+
+    GRUVE's own xAI sign-in is not used here: the token comes from a program, by default
+    `npi token xai-oauth`. Pass another TokenCommand as signin= when a different tool owns it.
+
+    max_tokens: `max_completion_tokens`.
+    cache=True: a `prompt_cache_key`.
+    Turn.cache: not available. The mark is left out and one line says so.
+    It takes no effort, thinking or tier. Pick a reasoning or a non-reasoning model by its name.
+    """
+    Settings = XaiCompletionsSettings
+    example = "grok-4.20-0309-non-reasoning"
+    _fields = {"max_tokens": "max_completion_tokens"}
+
+    def __init__(self, name="XAI_COMPLETIONS", url="https://api.x.ai/v1/chat/completions", signin=None, *,
+                 headers=None):
+        super().__init__(name, url, signin or TokenCommand(("npi", "token", "xai-oauth"), "the xAI sign-in that npi keeps",
+                                                           cache=True), headers=headers)
+
+    def request(self, conversation: Conversation, **settings: Unpack[XaiCompletionsSettings]) -> Request:
+        """Check the settings and build the Request without sending it. Print it to see it."""
+        return self._request(conversation, settings)
+
+    async def send(self, conversation: Conversation, **settings: Unpack[XaiCompletionsSettings]) -> Reply:
+        """Send the conversation and return the model's Reply. The conversation is not changed."""
+        return await self._request(conversation, settings).send()
+
+
 class OpenRouterResponses(ResponsesEndpoint):
     """OpenRouter with the Responses protocol, paid by your OpenRouter API key.
 
@@ -1218,6 +1252,9 @@ OPENROUTER_COMPLETIONS = OpenRouterCompletions()
 OPENROUTER_RESPONSES = OpenRouterResponses()
 """openrouter.ai/api/v1/responses. Responses protocol. Your OpenRouter API key."""
 
+XAI_COMPLETIONS = XaiCompletions()
+"""api.x.ai/v1/chat/completions. Chat Completions protocol. Your xAI account, through npi."""
+
 OPENAI_DECISIONS = OpenAIDecisions()
 """api.openai.com/v1/decisions. Decisions protocol. For `judges`, never for a conversation."""
 
@@ -1225,7 +1262,7 @@ OPENROUTER_DECISIONS = OpenRouterDecisions()
 """openrouter.ai/api/v1/decisions. Decisions protocol. For `judges`, never for a conversation."""
 
 TEXT = (ANTHROPIC_MESSAGES, OPENAI_RESPONSES, OPENAI_COMPLETIONS, CODEX_RESPONSES, OPENROUTER_COMPLETIONS,
-        OPENROUTER_RESPONSES)
+        OPENROUTER_RESPONSES, XAI_COMPLETIONS)
 """Every text endpoint above, for a list or a loop."""
 
 DECISIONS = (OPENAI_DECISIONS, OPENROUTER_DECISIONS)

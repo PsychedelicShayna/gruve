@@ -11,7 +11,8 @@
 What is here, by what you want to do:
 
   Say where a request goes     endpoints.ANTHROPIC_MESSAGES, OPENAI_RESPONSES, OPENAI_COMPLETIONS,
-                               CODEX_RESPONSES, OPENROUTER_COMPLETIONS, OPENROUTER_RESPONSES
+                               CODEX_RESPONSES, OPENROUTER_COMPLETIONS, OPENROUTER_RESPONSES,
+                               XAI_COMPLETIONS
                                MessagesEndpoint, ResponsesEndpoint, CompletionsEndpoint for a server of your own
   Say what is sent             Conversation, Turn, Role
   See it before it goes        Request, from endpoint.request(chat, model=...)

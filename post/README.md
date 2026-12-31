@@ -83,13 +83,15 @@ CODEX_RESPONSES: POST https://chatgpt.com/backend-api/codex/responses · Respons
 | `endpoints.CODEX_RESPONSES` | `https://chatgpt.com/backend-api/codex/responses` | Responses | the ChatGPT subscription (npi token openai-codex) |
 | `endpoints.OPENROUTER_COMPLETIONS` | `https://openrouter.ai/api/v1/chat/completions` | Chat Completions | the saved openrouter key |
 | `endpoints.OPENROUTER_RESPONSES` | `https://openrouter.ai/api/v1/responses` | Responses | the saved openrouter key |
+| `endpoints.XAI_COMPLETIONS` | `https://api.x.ai/v1/chat/completions` | Chat Completions | the xAI sign-in that npi keeps |
 | `endpoints.OPENAI_DECISIONS` | `https://api.openai.com/v1/decisions` | Decisions | the saved openai key |
 | `endpoints.OPENROUTER_DECISIONS` | `https://openrouter.ai/api/v1/decisions` | Decisions | the saved openrouter key |
 <!-- /endpoints -->
 
-The first six answer with text: use `send`. The last two answer with a probability: use them with `judges`. They are different classes, so one cannot be passed where the other is expected.
+The first seven answer with text: use `send`. The last two answer with a probability: use them with `judges`. They are different classes, so one cannot be passed where the other is expected.
 
 Keys are saved with `gruve keys set openai` (or `anthropic`, `openrouter`). Never write a key in a file.
+`CODEX_RESPONSES` and `XAI_COMPLETIONS` have no key. They run `npi token ...` for a token, so `npi` must be signed in.
 
 One call sends a conversation. It is the same on every text endpoint:
 
@@ -120,6 +122,7 @@ Each endpoint adds its own. Its `send` lists exactly these, so the editor comple
 | `CODEX_RESPONSES` | `NONE` `MINIMAL` `LOW` `MEDIUM` `HIGH` `XHIGH` | none | `PRIORITY` `ULTRAFAST` | none | `max_tokens` |
 | `OPENROUTER_COMPLETIONS` | all seven | none | none | none | `max_tokens` |
 | `OPENROUTER_RESPONSES` | all seven | none | none | none | `max_tokens` |
+| `XAI_COMPLETIONS` | none | none | none | none | `max_tokens` |
 
 - The values are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY`, `Speed.FAST`. Type `Effort.` and the editor lists them.
 - `max_tokens=` is the longest answer allowed, a whole number.
@@ -668,7 +671,7 @@ Call the class of the protocol your server speaks, with a name and the address.
 from gruve.post import Anonymous, CompletionsEndpoint, Key, ResponsesEndpoint, TokenCommand
 
 LOCAL = CompletionsEndpoint("LOCAL", "http://localhost:8080/v1/chat/completions")
-XAI = CompletionsEndpoint("XAI", "https://api.x.ai/v1/chat/completions", TokenCommand(("npi", "token", "xai-oauth")))
+GROQ = CompletionsEndpoint("GROQ_COMPLETIONS", "https://api.groq.com/openai/v1/chat/completions", TokenCommand(("pass", "show", "groq")))
 ```
 
 - `MessagesEndpoint`, `ResponsesEndpoint` and `CompletionsEndpoint` are the three protocols. `print(LOCAL)` shows what you built.

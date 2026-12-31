@@ -37,7 +37,10 @@ class Where(unittest.TestCase):
             ("api.openai.com/v1/chat/completions", Protocol.CHAT_COMPLETIONS),
             ("chatgpt.com/backend-api/codex/responses", Protocol.RESPONSES),
             ("openrouter.ai/api/v1/chat/completions", Protocol.CHAT_COMPLETIONS),
-            ("openrouter.ai/api/v1/responses", Protocol.RESPONSES)])
+            ("openrouter.ai/api/v1/responses", Protocol.RESPONSES),
+            ("api.x.ai/v1/chat/completions", Protocol.CHAT_COMPLETIONS)])
+        self.assertEqual(str(endpoints.XAI_COMPLETIONS), "XAI_COMPLETIONS: POST https://api.x.ai/v1/chat/completions · "
+                                                         "Chat Completions protocol · paid by the xAI sign-in that npi keeps")
         self.assertTrue(all(e.protocol is Protocol.DECISIONS for e in endpoints.DECISIONS))
 
 
@@ -196,6 +199,8 @@ class Checks(unittest.TestCase):
                          "Effort.XHIGH or Effort.MAX. To send it anyway, write the provider's own field in body={...}.")
         self.assertIn("OPENROUTER_COMPLETIONS does not take tier=. Leave it out. It takes model, effort, max_tokens, cache,",
                       self.refused(OPENROUTER_COMPLETIONS, model="openai/gpt-6-luna", tier=Tier.PRIORITY))
+        self.assertIn("XAI_COMPLETIONS does not take effort=. Leave it out. It takes model, max_tokens, cache,",
+                      self.refused(endpoints.XAI_COMPLETIONS, model="grok-4.20-0309-non-reasoning", effort=Effort.LOW))
         self.assertIn("ANTHROPIC_MESSAGES does not take previous=.", self.refused(ANTHROPIC_MESSAGES, model="claude-haiku-5-5", previous="x"))
         self.assertEqual(self.refused(OPENAI_RESPONSES, model="gpt-6-luna", previous="resp_1"),
                          "OPENAI_RESPONSES: previous= continues a stored conversation, so pass store=True with it, "
@@ -237,7 +242,8 @@ class Sending(unittest.IsolatedAsyncioTestCase):
         listed(self, {})
 
     async def test_the_same_call_reaches_every_endpoint_and_reads_the_same_reply(self):
-        models = ["claude-haiku-5-5", "gpt-6-luna", "gpt-6-luna", "gpt-6-luna", "openai/gpt-6-luna", "openai/gpt-6-luna"]
+        models = ["claude-haiku-5-5", "gpt-6-luna", "gpt-6-luna", "gpt-6-luna", "openai/gpt-6-luna", "openai/gpt-6-luna",
+                  "grok-4.20-0309-non-reasoning"]
         with StandIn(answer=lambda request: request.text.upper(), usage=(100, 7, 60)) as provider:
             for endpoint, model in zip(endpoints.TEXT, models):
                 talk = chat()
