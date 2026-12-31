@@ -7,15 +7,16 @@ GRUVE turns her speech into text, edits it and pastes it into the focused window
 - Delivery is how the finished text gets into the window.
 "Current" or "this one" means what is active. Call gruve status first, unless you already know it from this turn. Changes count from the next recording.
 Saving and activating are separate. A new or copied profile is not active until you call use. Say which one is active when you are done. If a tool refuses, say why. Ask only when the choice is hers to make.
-To change what a profile does, duplicate it, edit the files of the copy that show lists, call show again and look for a problem, and only then use it. Never edit the files of the active one: that changes her next dictation. The code runs with her permissions, so tell her what you changed.
+To make or change a profile, describe it in words with gruve_profile draft. A model writes the files, so do not write or edit them yourself. A new profile is saved at once and is not active. A change to an existing one waits as a draft and changes nothing until you call save. Tell her what the draft would do before you save it, unless she already told you to save. Saving a change to the active one changes her next dictation. The code runs with her permissions and GRUVE only checks its form, so say what it does and which companies it contacts.
 Examples:
 - "Switch from AssemblyAI to Soniox, and from segmented to streaming": gruve set, changes {"provider":"soniox","mode":"Streaming"}.
 - "Switch to the journal graph": gruve_profile use, name "journal".
 - "Turn on Luna live editing for the graph I'm using": gruve_profile live_editing, mode "apply", allow_luna true.
 - "Turn on Luna editing and disable the post-processor", or "Luna edits live and it pastes directly": gruve_profile live_editing, name "none", mode "apply", allow_luna true. This gives the profile "Luna direct". Then gruve_profile use, name "Luna direct", allow_luna true.
 - "Paste exactly what I say": gruve_profile use, name "none".
-- "Duplicate the current profile and use Haiku in it": gruve_profile duplicate, new_name "…", set provider anthropic and model claude-haiku-5-5 in the files of the copy, show it. Then use it if she wants to dictate with it now.
-- "The first model that replies gets pasted": gruve_profile create, name "…", race true. Then use it if she wants to dictate with it now.`;
+- "Duplicate the current profile and make it use Haiku": gruve_profile draft, based_on "current", new_name "…", request "Use Haiku (claude-haiku-5-5) instead of the present model. Change nothing else." Then use it if she wants to dictate with it now.
+- "Make a new one like that, except that it writes bullet points": the same, with her words as the request. Leave based_on out for one from nothing.
+- "Make it so the first one that replies is the one that gets pasted", about the profile in use: gruve_profile draft, request "Ask … and … at the same time and paste the first usable reply." Tell her the changes, then save with the draft id. For a new race of Luna and Haiku: gruve_profile create, name "…", race true.`;
 
 // A fresh conversation starts another session. Keep the host tools if they are
 // already registered. GRUVE checks the actual tool list before the first prompt.
@@ -221,12 +222,16 @@ function operatorTools(pi) {
     });
     pi.registerTool({
         name:"gruve_profile", label:"GRUVE post-processors", loadMode:"essential",
-        description:"List, inspect, switch, create and duplicate post-processors and set their Luna live editing. They are the profiles that edit dictated text before it is pasted. list names them all. show gives the files, models and companies contacted of one, where unknown means it runs a program of its own. use makes one active, and use with name none pastes the words as heard. duplicate copies one to new_name. create makes a new one called name that only tidies spaces, or with race true one that asks Luna and Haiku and pastes the first usable reply. live_editing sets Luna, which edits her words while she speaks and before the rest of the profile: mode apply, preview or off, with repairs and context as options. On the active one it counts from the next recording. With name none it makes or reuses Luna direct, which pastes what Luna returns with no cleaner. open shows one in Studio on her screen. Without name, show, duplicate, live_editing and open mean the active one. Creating and duplicating never change what is active: call use separately when she wants to switch.",
+        description:"List, inspect, switch, create, duplicate and change post-processors and set their Luna live editing. They are the profiles that edit dictated text before it is pasted. list names them all. show gives the files, models and companies contacted of one, where unknown means it runs a program of its own. use makes one active, and use with name none pastes the words as heard. duplicate copies one to new_name. create makes a new one called name that only tidies spaces, or with race true one that asks Luna and Haiku and pastes the first usable reply. live_editing sets Luna, which edits her words while she speaks and before the rest of the profile: mode apply, preview or off, with repairs and context as options. On the active one it counts from the next recording. With name none it makes or reuses Luna direct, which pastes what Luna returns with no cleaner. draft has a model write what request describes, in up to 100 seconds, and sends the request and the files of that profile to OpenAI (or Anthropic with writer haiku). With new_name it saves a new profile, based on based_on if given. Without new_name it changes the profile called name, but only as a draft: the reply has the diff and a draft id, and save with that id writes it. To correct a draft, call draft again with the complete request. Nothing it writes is run or tested, only checked for form. open shows one in Studio on her screen. Without name, show, duplicate, live_editing, draft and open mean the active one. Only use changes which one is active: call it separately when she wants to switch.",
         parameters:z.object({
-            action:z.enum(["list","show","use","duplicate","create","live_editing","open"]),
+            action:z.enum(["list","show","use","duplicate","create","live_editing","draft","save","open"]),
             name:z.string().max(250).optional(),
-            new_name:z.string().max(250).optional().describe("For duplicate: the name of the copy."),
+            new_name:z.string().max(250).optional().describe("For duplicate and draft: the name of the copy or the new one."),
             race:z.boolean().optional(),
+            request:z.string().max(7000).optional().describe("For draft: what it should do or what to change, in plain words and complete. The model that writes it sees nothing else of your conversation."),
+            based_on:z.string().max(250).optional().describe("For draft with new_name: the profile to start from, or current."),
+            writer:z.enum(["luna","haiku"]).optional().describe("For draft: the model that writes the files, not the one the profile uses. Luna unless she asks."),
+            draft:z.string().max(8).optional().describe("For save: the id from the reply to draft."),
             current:z.boolean().optional().describe("For use: also apply it to the recording in progress."),
             mode:z.enum(["off","preview","apply"]).optional().describe("For live_editing. Leave it out to change only an option."),
             repairs:z.boolean().optional().describe("For live_editing: also correct likely misspellings that she did not mention. Off unless she asks."),

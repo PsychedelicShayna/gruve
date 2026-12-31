@@ -120,6 +120,11 @@ test("both GRUVE tools send plain JSON to the control command, and each new orde
         assert.deepEqual(await sent(), { action: "profile_duplicate", new_name: "Race $(id)" });
         await tools.gruve_profile.execute("live", { action: "live_editing", mode: "apply", allow_luna: true });
         assert.deepEqual(await sent(), { action: "profile_live_editing", mode: "apply", allow_luna: true });
+        const request = "Use Haiku; $(id)\nand 'nothing' else.";
+        await tools.gruve_profile.execute("draft", { action: "draft", based_on: "current", new_name: "Fast", request });
+        assert.deepEqual(await sent(), { action: "profile_draft", based_on: "current", new_name: "Fast", request });
+        await tools.gruve_profile.execute("save", { action: "save", draft: "0badcafe" });
+        assert.deepEqual(await sent(), { action: "profile_save", draft: "0badcafe" });
         await assert.rejects(tools.gruve_profile.execute("three", { action: "use", name: "fail" }), /refused/);
     } finally {
         process.env.HOME = before;
