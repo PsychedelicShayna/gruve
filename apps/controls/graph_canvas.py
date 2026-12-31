@@ -16,7 +16,7 @@ from .theme import GLYPHS, GOLD, INK, MINT, MUTED, RED, SKY, VIOLET, font, label
 
 GRID = "#273343"
 SURFACE = "#111822"
-FLOOR = .74  # Below this the labels on a node can no longer be read.
+FLOOR = .68  # Below this the labels on a node can no longer be read.
 W, H = 218, 54
 DX, DY = 290, 96
 MIME = "application/x-gruve-function"

@@ -19,7 +19,7 @@ from ...post import files as post_files
 from ...post import studio, syntax
 from ...post.diagram import Wire
 from ...service.pipeline import Home
-from . import graph_authoring, graph_menus, graph_new
+from . import graph_authoring, graph_canvas, graph_menus, graph_new
 from .graph_authoring import Conversation, Scope
 from .graph_reference import ModelDialog, at_cursor, calls, definition
 from .graph_studio import Studio
@@ -367,7 +367,7 @@ class Workspace(unittest.TestCase):
         p.side.setSizes([p.side.width() - 330, 330])
         self.settle()
         v.fit_if_needed()
-        self.assertGreaterEqual(v.transform().m11(), .74)
+        self.assertGreaterEqual(v.transform().m11(), graph_canvas.FLOOR)
         v.fit()
         for block in v.blocks.values():
             self.assertTrue(v.viewport().rect().contains(v.mapFromScene(block.sceneBoundingRect()).boundingRect()))
