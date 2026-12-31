@@ -87,10 +87,11 @@ def main():
     try:
         if args.command == 'post':
             import asyncio
-            from ..post.files import program
+            from ..post.files import is_graph, program
             from ..post.worker import execute, output
             entry = args.file.resolve(strict=True)
-            plan = program(entry.parent, entry)
+            # A graph may use files next to its folder, but nothing further away.
+            plan = program(entry.parent.parent if is_graph(entry) else entry.parent, entry)
             reply = asyncio.run(execute(plan, sys.stdin.read(), trace=args.trace))
             if args.trace:
                 print(json.dumps(reply, ensure_ascii=False, indent=2))

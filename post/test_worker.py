@@ -41,6 +41,19 @@ def process(v):
         self.assertFalse((self.root/"visits.txt").exists())
         self.assertEqual((folder/"visits.txt").read_text(), "2")
 
+    def test_the_command_runs_a_graph_that_uses_a_file_beside_its_folder(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from ..service.__main__ import main
+        entry = self.root/"private"/"main.graph.py"
+        entry.parent.mkdir()
+        entry.write_text(HEADER + "said = source()\nstep = node('../format.py', said)\nprocess = graph(step)\n" + FOOTER)
+        for file in (entry, self.entry, self.child):
+            with self.subTest(file=file), patch("sys.argv", ["gruve", "post", str(file)]), \
+                    patch("sys.stdin", StringIO("six")), redirect_stdout(StringIO()) as shown:
+                self.assertEqual(main(), 0)
+            self.assertEqual(shown.getvalue(), "notes · six")
+
     async def test_shared_prompt_changes_invalidate_a_review(self):
         plan = program(self.root, self.entry)
         result = await execute(plan, "two")

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import traceback
 
 from ..core.files import prompt_drafts
@@ -49,10 +51,11 @@ async def launch(root, file, text, *, revision="", draft=None, linked=None, trac
     payload = dict(text=text, revision=revision, trace=trace, draft=draft, early=on_output is not None,
                    linked={str(path): source for path, source in (linked or {}).items()})
     folder = checked(root, file, exists=draft is None).parent
-    if draft is not None and not folder.is_dir():
-        folder = folder.parent  # A new post-processor has no folder until its first save.
-    raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
-                    json.dumps(payload, ensure_ascii=False), 90, cwd=folder, private=True, on_output=on_output)
+    # A post-processor that was never saved has no folder yet. Its files must not
+    # land in the library before that, so give the trial an empty one.
+    with (nullcontext(folder) if folder.is_dir() else tempfile.TemporaryDirectory(prefix="gruve-trial-")) as cwd:
+        raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
+                        json.dumps(payload, ensure_ascii=False), 90, cwd=cwd, private=True, on_output=on_output)
     reply = json.loads(raw)
     if reply.get("error"):
         raise ValueError(reply["error"])
