@@ -562,12 +562,22 @@ impl Conversations {
     /// An assistant's NeoPi has noted the session it goes on with. Returns whether another
     /// conversation is open because of it.
     pub(crate) fn arrived(&mut self, who: Who) -> bool {
+        self.take_note(who, true)
+    }
+
+    /// The same for a NeoPi that has only started. It goes on where it was, which says nothing
+    /// about a change that still waits for it. Only a session that nobody knows is taken in.
+    pub(crate) fn started(&mut self, who: Who) {
+        self.take_note(who, false);
+    }
+
+    fn take_note(&mut self, who: Who, has_changed: bool) -> bool {
         let Some(name) = self.noted(who) else {
             return false;
         };
         let owner = self.owner(who, &name);
         let open = self.index.open.filter(|id| self.record(*id).is_some());
-        if owner.is_some() && owner == open {
+        if owner.is_some() && (owner == open || !has_changed) {
             return false;
         }
         let mut moved = false;
@@ -769,6 +779,19 @@ mod tests {
         assert_eq!(all.open(), Some(old));
         assert_eq!(all.wanted(), Wanted::Nothing);
         assert_eq!(all.index.conversations.len(), 1);
+    }
+
+    #[test]
+    fn a_neopi_that_only_starts_does_not_undo_a_change_that_waits_for_it() {
+        let folder = profile();
+        let one = folder.path().join("session");
+        fs::write(one.join(THIRD), order("What is the weather?")).unwrap();
+        let mut all = Conversations::read(folder.path());
+        let other = all.find("weather").unwrap();
+        all.begin(Some(other));
+        // NeoPi starts with the session it had, and is told to change only after that.
+        all.started(Who::NumberOne);
+        assert_eq!(all.open(), Some(other));
     }
 
     #[test]

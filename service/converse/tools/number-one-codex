@@ -32,6 +32,11 @@ HELP = """Number One • Codex trial
   operator  Start with NeoPi tasks, IRC and session controls.
   basic     Use only the original trial's voice tools, Bash and Read.
   fresh     Start a new conversation without restarting the microphone.
+  conversations
+            List every conversation with both session IDs and the command
+            that opens each session in a terminal. Add --json for a script.
+            conversations open NUMBER-OR-TITLE goes back to an older one.
+            conversations rename NUMBER-OR-TITLE NEW TITLE names one.
   dictate   Listen only for the dictation phrase. No assistant or NeoPi.
   live      Start, stop, mute or unmute a separate GPT Live call. Use live --help.
   hush      Hang up Live, or silence Number One and listen for your next words.
@@ -321,7 +326,8 @@ def main(args):
         if not 1 <= seconds <= 86400:
             raise RuntimeError("Choose between 1 and 86400 seconds.")
         return run_trial(True, check_seconds=seconds)
-    if args[0] not in {"off", "stop", "hush", "fresh", "live", "dictate", "say", "talk", "status", "events", "kept"}:
+    if args[0] not in {"off", "stop", "hush", "fresh", "conversations", "live", "dictate", "say", "talk", "status",
+                       "events", "kept"}:
         raise RuntimeError(HELP)
     os.execv(PROGRAM, [*CONTROL, *args])
 

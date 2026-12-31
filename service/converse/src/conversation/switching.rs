@@ -191,9 +191,10 @@ impl Conversation {
                 }
             }
             // Its NeoPi has noted the session file by now.
-            Event::NewSessionDone { ok: true } | Event::AgentUp => {
+            Event::NewSessionDone { ok: true } => {
                 all.arrived(Who::NumberOne);
             }
+            Event::AgentUp => all.started(Who::NumberOne),
             // "Stop" also stops what was going to happen.
             Event::User {
                 command: Command::Stop,
