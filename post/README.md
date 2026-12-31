@@ -123,6 +123,15 @@ When a request fails, `send` raises one of these. All are `endpoints.PostError`.
 | `Incomplete` | the answer stopped early or has no text |
 | `Unreachable` | no connection, a timeout or an unreadable answer |
 
+Catch `PostError` to try somewhere else:
+
+```python
+try:
+    reply = await endpoints.CODEX.send(chat, model="gpt-6-luna")
+except endpoints.PostError:
+    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna")
+```
+
 ## A conversation
 
 ```python
@@ -296,6 +305,27 @@ async def process(said: Transcript) -> Transcript:
 - An endpoint that fails loses. The race fails only when all of them fail or five seconds pass.
 - A request that was already sent may still be billed.
 - OpenRouter writes the model's name with the company in front.
+
+**When nobody answers.** `race` raises `TimeoutError` when the time is up and an `ExceptionGroup` when every attempt failed. Catch them to paste the words as they were said:
+
+<!-- file: fastest-or-original/clean.py -->
+```python
+from gruve.post import Conversation, Transcript, endpoints, prompt, race
+
+
+async def process(said: Transcript) -> Transcript:
+    chat = Conversation(system=prompt("system-prompt.md"))
+    chat.append_user(said.text or "")
+    try:
+        first = await race(
+            endpoints.OPENAI.send(chat, model="gpt-6-luna"),
+            endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5"),
+            timeout=1,
+        )
+    except (TimeoutError, ExceptionGroup):
+        return said                               # nobody in time, or everybody failed: keep the words
+    return said.with_text(first.text)
+```
 
 **The same race as one step.** `fastest` takes senders and returns a function of the conversation. A sender is `send` with its settings already given:
 

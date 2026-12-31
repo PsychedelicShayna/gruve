@@ -45,7 +45,7 @@ class Examples(unittest.IsolatedAsyncioTestCase):
             return await engine.evaluate(folder / "main.graph.py", Transcript(words))
 
     def test_every_marked_block_is_python_with_a_readable_signature_or_a_drawable_graph(self):
-        self.assertEqual(len(FILES), 16)
+        self.assertEqual(len(FILES), 17)
         for name, source in FILES.items():
             with self.subTest(name=name):
                 if name.endswith("main.graph.py"):
@@ -138,7 +138,8 @@ class Examples(unittest.IsolatedAsyncioTestCase):
 
     async def check_race(self, folder):
         def delay(request):
-            return {"chatgpt.com": .2, "api.openai.com": 0, "openrouter.ai": .2}[request.url.split("/")[2]]
+            # The winner also waits a little, so that every request has started before the race ends.
+            return {"chatgpt.com": .3, "api.openai.com": .05, "openrouter.ai": .3}[request.url.split("/")[2]]
         with StandIn(lambda request: "from " + request.url.split("/")[2], delay=delay) as provider:
             result = await self.run_folder(folder)
         self.assertEqual(result.delivery, "from api.openai.com")
@@ -154,6 +155,15 @@ class Examples(unittest.IsolatedAsyncioTestCase):
         os.chdir(self.root)
         with StandIn(lambda request: (500, "down") if "api.openai.com" in request.url else "slow but there", delay=.01):
             self.assertEqual((await self.run_folder(self.root / "fastest")).delivery, "slow but there")
+
+    async def test_4_when_nobody_answers_the_words_are_kept(self):
+        folder = self.folder("fastest-or-original")
+        with StandIn("Cleaned.", delay=.02):
+            self.assertEqual((await self.run_folder(folder)).delivery, "Cleaned.")
+        with StandIn("late", delay=3):
+            self.assertEqual((await self.run_folder(folder)).delivery, "teh words")
+        with StandIn(lambda request: (500, "down")):
+            self.assertEqual((await self.run_folder(folder)).delivery, "teh words")
 
     async def test_4_the_same_race_as_one_step(self):
         result = await self.check_race(self.folder("fastest-step"))

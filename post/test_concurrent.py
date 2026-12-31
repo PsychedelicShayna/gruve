@@ -47,7 +47,7 @@ class Races(unittest.IsolatedAsyncioTestCase):
         chat = Conversation(system="Fix it.").append_user("teh words")
         luna = partial(endpoints.OPENAI.send, model="gpt-6-luna")
         haiku = partial(endpoints.ANTHROPIC.send, model="claude-haiku-5-5")
-        with StandIn(lambda request: "from " + request.model, delay=lambda request: .05 if "openai" in request.url else 0) as provider:
+        with StandIn(lambda request: "from " + request.model, delay=lambda request: .3 if "openai" in request.url else .05) as provider:
             reply = await fastest(luna, haiku, timeout=2)(chat)
         self.assertEqual((reply.text, reply.endpoint), ("from claude-haiku-5-5", endpoints.ANTHROPIC))
         self.assertEqual([request.turns for request in provider.requests], [[("user", "teh words")]] * 2)
