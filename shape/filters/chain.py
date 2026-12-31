@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .source_files import identity, python_script
-from .stages import Luna, Transform, legacy_stages, post_entry
+from .stages import Luna, Program, Transform, is_graph, legacy_stages, post_entry
 from ...core.files import executable, save as save_file
 from ...deliver.input_methods import DEFAULT_INPUT
 
@@ -168,7 +168,7 @@ def _files(path):
         if any((Path(directory) / name).is_symlink() for name in dirs + files):
             raise ValueError(f'Filter {path.name!r} contains symlinks')
     return {p.name: p for p in sorted(path.iterdir())
-            if not p.name.startswith('.') and not p.name.endswith(".post.py") and executable(p)}
+            if not p.name.startswith('.') and not is_graph(p) and executable(p)}
 
 
 def _walk_error(error):
@@ -337,7 +337,7 @@ def load(home, name):
     stages, files = resolver.sources[path]
     presets = []
     for candidate, resolved in _available(home, name, resolver):
-        if resolved and resolved[0].suffix == ".post.py":
+        if resolved and isinstance(resolved[0], Program):
             continue
         if resolved and isinstance(resolved[0], Luna):
             continue

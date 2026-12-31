@@ -490,6 +490,25 @@ class TimelineOwnerTests(LauncherCase):
         self.assertEqual(self.recorder.take.plan.preset, "cleanup-luna")
         self.assertEqual(self.home.preset(), name)
 
+    def test_edit_opens_studio_for_a_graph_that_cannot_run(self):
+        from ...post.studio import make_processor
+        make_processor(self.home, "Journal").path.write_text("said = source(")
+        page = self.chooser("Journal")
+        self.assertIn("main.graph.py", page.rows["Journal"]["error"])
+        with patch.object(self.shell, "open") as opened:
+            page.editor()
+        (screen, name), _ = opened.call_args
+        self.assertEqual((screen.__name__, name), ("Studio", "Journal"))
+
+    def test_a_grouped_graph_is_listed_by_its_folder_and_described_once(self):
+        from ...post import studio
+        (self.home.presets/"Letters").mkdir()
+        name = studio.make_processor(self.home, "Formal", folder=self.home.presets/"Letters").owner
+        self.assertEqual(name, "Letters/Formal")
+        page = self.chooser(name)
+        self.assertEqual(page.picker.entry().name, name)
+        self.assertEqual(page.picker.entry().steps, "Python graph")
+
     def test_apply_named_lands_at_once_when_nothing_needs_a_decision(self):
         page = self.chooser()
         page.edit_named("cleanup-haiku")

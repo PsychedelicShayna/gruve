@@ -67,10 +67,11 @@ class Calls(unittest.IsolatedAsyncioTestCase):
 
     def write(self, name, text):
         path = self.root / name
+        path.parent.mkdir(exist_ok=True)
         path.write_text(text + "\n")
         return path
 
-    def graph(self, body, name="test.post.py"):
+    def graph(self, body, name="main.graph.py"):
         return self.write(name, HEADER + "said = source()\n" + body + "\n" + FOOTER)
 
     async def run_graph(self, body):
@@ -114,11 +115,11 @@ process = graph()""")
 
     async def test_race_never_swallows_shared_and_nested_failures(self):
         self.write("bad.py", "async def process(v): raise TimeoutError()")
-        self.graph("send = paste(said)\nbad = node('bad.py', send)\nprocess = graph()", "broken.post.py")
+        self.graph("send = paste(said)\nbad = node('../bad.py', send)\nprocess = graph()", "broken/main.graph.py")
         for kind in ("alone", "shared", "nested", "blank"):
             with self.subTest(kind=kind), self.assertRaises(ExceptionGroup):
                 self.engine = Runtime(self.root)
-                path = "broken.post.py" if kind == "nested" else "bad.py"
+                path = "broken/main.graph.py" if kind == "nested" else "bad.py"
                 source = f"bad = node('{path}', said)\nslow = node('wait.py', said)\n"
                 if kind == "blank":
                     self.write("bad.py", "def process(v): return v.with_text('  ')")
@@ -173,10 +174,10 @@ process = graph(left, right, hidden)""")
 
     async def test_nested_graph_reused_in_one_interpreter_with_distinct_values(self):
         self.write("detail.py", "import os\ndef process(v): return v.with_data(pid=os.getpid()).map(str.upper)")
-        self.graph("accent = node('detail.py', said)\nprocess = graph(accent)", "nested.post.py")
+        self.graph("accent = node('../detail.py', said)\nprocess = graph(accent)", "nested/main.graph.py")
         result = await self.run_graph("""slow = node('wait.py', said)
-a = node('nested.post.py', said)
-b = node('nested.post.py', slow)
+a = node('nested/main.graph.py', said)
+b = node('nested/main.graph.py', slow)
 deliver = paste(a)
 process = graph(deliver, b)""")
         import os
@@ -194,7 +195,8 @@ process = graph(deliver, b)""")
         out = subprocess.run([sys.executable, "-BP", path], input="test", text=True, capture_output=True, timeout=5)
         self.assertEqual((out.returncode, out.stdout), (0, "test\n"), out.stderr)
 
-    async def test_cycle_across_files_and_directory_escape_fail(self):
-        for other in ("test.post.py", "../outside.py"):
+    async def test_cycle_across_files_directory_escape_and_a_graph_under_another_name_fail(self):
+        self.graph("accent = node('identity.py', said)\nprocess = graph(accent)", "inner.py")
+        for other in ("main.graph.py", "../outside.py", "inner.py"):
             with self.assertRaises(ExceptionGroup):
                 await self.engine.evaluate(self.graph(f"out = node('{other}', said)\nprocess = graph(out)"), Value("x"))

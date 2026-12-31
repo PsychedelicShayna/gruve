@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
 from . import chain, inspection, library, source_files
-from .stages import Luna, post_entry
+from .stages import Luna, Program, post_entry
 from ...core import files
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
@@ -146,7 +146,8 @@ class _Index:
                 self.callers.setdefault(child, []).append(caller)
         direct = library.active_path(home) if home.active_preset.is_symlink() else None
         owner = self.active
-        if direct and direct.is_relative_to(root := home.presets.resolve()) and direct != root:
+        if (self.active not in self.rows and direct
+                and direct.is_relative_to(root := home.presets.resolve()) and direct != root):
             owner = direct.relative_to(root).parts[0]
         self.selection = (self.active, chain._identity(home.active_preset)) if direct else self.active
         current = _reachable(owner, self.graph)
@@ -248,7 +249,7 @@ class Library(_Index):
                                                 for n, p in local.items()],
                    presets=[_link(n, self.resolver.compiled[self.paths[n]][0], r['kind'] == 'python')
                             for n, r in self.rows.items() if n != name and not r['error'] and r['editing'] == 'off'
-                            and not any(s.suffix == ".post.py" for s in self.resolver.compiled[self.paths[n]][0])])
+                            and not any(isinstance(s, Program) for s in self.resolver.compiled[self.paths[n]][0])])
         return {**row, **doc, 'entries': row['files'], 'stamp': row['revision'],
                 'references': {k: r['revision'] for k, r in self.rows.items() if k != name}}
 

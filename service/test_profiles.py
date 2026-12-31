@@ -234,7 +234,7 @@ class Profiles(unittest.TestCase):
         """Its files are gone, but a new one of that name would be active without a call to use."""
         for name, make in (("Ghost", dict(action="create", name="Ghost")),
                            ("Ghost", dict(action="duplicate", name="cleanup-haiku", new_name="Ghost")),
-                           ("Ghost/later.post.py", dict(action="create", name="Ghost")),
+                           ("Ghost/later", dict(action="create", name="Ghost")),
                            ("Luna direct", dict(action="live_editing", name="none", mode="apply", allow_luna=True))):
             self.home.active_preset.unlink(missing_ok=True)
             self.home.active_preset.symlink_to(f"presets/{name}")

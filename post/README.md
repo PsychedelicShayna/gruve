@@ -8,16 +8,16 @@ The [authoring guide](AUTHORING.md) has a complete entry, editable functions and
 
 1. In **Studio**, choose **+ New post-processor** or press Ctrl+Shift+N. Name it `Journal`, pick **Tidy spaces** and choose **Create and edit**. The two filenames in the preview are the files GRUVE writes. Nothing gets selected for dictation yet.
 2. In **Split**, select the middle node. Its **edit.py** tab contains the function. Replace its return line with `return value.with_text("Entry · " + value.text.title())`. Enter `violet notebook` as the test input. Press Ctrl+Enter and copy the result, `Entry · Violet Notebook`.
-3. Open the **main.post.py** tab to see the wiring. Right-click the wire into **Paste in order** and choose **Insert on wire** to add another function. A new file is created immediately. The wiring and subsequent code edits stay in the draft until saved.
+3. Open the **main.graph.py** tab to see the wiring. Right-click the wire into **Paste in order** and choose **Insert on wire** to add another function. A new file is created immediately. The wiring and subsequent code edits stay in the draft until saved.
 4. Press Ctrl+S to save the entry and its edited dependencies. **Apply** selects the saved entry for dictation. If an active post-processor already uses a file you edited, saving affects its future runs too. The menu shows the current and next selections separately when they differ.
 
-The new folder holds `main.post.py` for the wiring, `edit.py` for the function and, for the OpenAI rewrite, `system-prompt.md` for the instructions. Python runs in the entry's folder, so relative paths such as `Path("state.json")` keep state beside the graph. Select the folder name for dictation. Expand it in **Files** to see the actual files.
+The new folder is the post-processor. It holds `main.graph.py` for the wiring, `edit.py` for the function and, for the OpenAI rewrite, `system-prompt.md` for the instructions. Python runs in the entry's folder, so relative paths such as `Path("state.json")` keep state beside the graph. Select the folder name for dictation. Expand it in **Files** to see the actual files.
 
 To change an existing cleanup, open **Post-processor**, select the original and choose **Duplicate…**. Name the copy. Click the model button beside the selected function, choose your provider, model and settings, then **Update draft**. Open the prompt tab to edit the instructions. Run a test, save and apply when ready. The copy includes Python and text files linked by literal GRUVE calls. Arbitrary paths computed by Python and custom state files need your own handling. A single file's **Duplicate…** command in the tree copies just that file.
 
 **First usable reply** creates a graph, two functions (`luna.py` and `haiku.py`) and a shared `clean.md`. Run sends text to OpenAI and Anthropic. The first nonblank reply wins. A failed provider can lose to a working one. To also use your original words after a delay, check the option and set the number of seconds. This adds an ordinary editable `original.py` branch. Its timer begins inside the worker. A request that was already sent may still be billed.
 
-If you change post-processors while recording, **Apply now** switches this take and later ones while the affected steps can still change. **Start with next recording** leaves this take alone. If a step that would change has already started, GRUVE says why the current take must keep it and offers **Apply to next recording**. The picker shows both names. Type `post.py` in its search box to find Python entries.
+If you change post-processors while recording, **Apply now** switches this take and later ones while the affected steps can still change. **Start with next recording** leaves this take alone. If a step that would change has already started, GRUVE says why the current take must keep it and offers **Apply to next recording**. The picker shows both names.
 
 **Run test** uses the open entry and the edited Python and prompt files linked through GRUVE. A script that opens files itself reads the disk. For a same-name Markdown file opened directly with `Path(__file__).with_suffix(".md")`, Studio asks you to save the prompt before running. To test just one function, right-click its node and choose **Run just this file**. The test status names the file that ran.
 
@@ -100,9 +100,11 @@ Use **Assist** while editing to request a change from OpenAI Luna or Anthropic H
 
 ## Files, prompts and models
 
-**Files** shows the real presets folder. Double-click a folder to expand it. An executable `.post.py` can live inside a folder or at the top level. Use Shift for a range or Ctrl for individual files. Drag the selection to another folder, or right-click and use **Move to…**. Studio updates the active selection and literal GRUVE node and prompt links together. Check any custom paths after a move. New functions and prompts are support files. **+ File** creates them individually. A single click on a linked file keeps the graph open. Use **Open file** in its context menu or press Enter to work on it separately. Select a node for its code, a wire for the corresponding assignment or **Enter graph** for a nested graph. Drag the divider to resize either pane.
+**Files** shows the real presets folder. Double-click a folder to expand it. A folder that holds an executable `main.graph.py` is a post-processor, named after the folder. Every graph has that file name, so rename the folder to rename the post-processor. A post-processor inside another folder is selected by its path, such as `Notes/Journal`. A node calls another graph by pointing at that folder’s file, for example `node("line/main.graph.py", said)`. Use Shift for a range or Ctrl for individual files. Drag the selection to another folder, or right-click and use **Move to…**. Studio updates the active selection and literal GRUVE node and prompt links together. Check any custom paths after a move. New functions and prompts are support files. **+ File** creates them individually. A single click on a linked file keeps the graph open. Use **Open file** in its context menu or press Enter to work on it separately. Select a node for its code, a wire for the corresponding assignment or **Enter graph** for a nested graph. Drag the divider to resize either pane.
 
-Older selections can refer to a folder. For a single executable, Studio shows the exact file and the path taken by dictation. **Make graph** creates a new entry linked to the existing function. **Edit recording steps** opens the sequence for an older selection. Empty folders and folders of support files stay out of the picker.
+Graphs that an earlier version saved under other file names no longer run as graphs. `gruve migrate-graphs` lists where each one would go and names anything it will not decide for you. It also proposes a folder for every file that lies loose at the top of the library: an executable script gets a folder of its own name together with files of the same stem, a file with one user goes beside it, and the rest go to `unsorted/`. `gruve migrate-graphs --apply` converts everything, with the links between files, the active selection and saved canvas layouts, or changes nothing.
+
+A selection can also be a folder of scripts or a single executable. For a single executable, Studio shows the exact file and the path taken by dictation. **Make graph** creates a new post-processor linked to the existing function. **Edit recording steps** opens the sequence of a script folder. Empty folders and folders of support files stay out of the picker.
 
 **Move to Trash** hands one file or empty folder to your desktop. Restore it in the file manager. The editor protects active selections and recognized links. It cannot infer every use by arbitrary Python.
 
@@ -144,8 +146,8 @@ async def process(value):
 
 `score` asks named predicate questions together. `judge(model, text, questions)` accepts a dictionary plus optional headers and body fields. `rank` returns all independent scores ordered from highest to lowest. Its rubric can also be a function of the candidate. The scores need not sum to one. Keep them, compare them across turns or choose a port in Python. Use `JEV` to score through OpenRouter instead. To request a single distribution over mutually exclusive choices or ordered rubric levels, use `request(LUNA_DECISIONS, payload)` with the [Decisions API question format](https://developers.openai.com/api/docs/guides/decisions).
 
-Try a top-level file from the repository root or with the installed command. The trace includes the test text and intermediate values.
+Try a graph from the repository root or with the installed command. The trace includes the test text and intermediate values.
 
 ```sh
-printf '%s' 'Return the book tomorrow. I liked it.' | gruve post post/examples/inbox.post.py --trace
+printf '%s' 'Return the book tomorrow. I liked it.' | gruve post post/examples/inbox/main.graph.py --trace
 ```

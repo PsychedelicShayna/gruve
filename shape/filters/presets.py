@@ -1,6 +1,8 @@
 """The filters on disk and which of them is active.
 
-<root>/presets/<name>  a filter, see stages.py
+<root>/presets/<name>  a filter, see stages.py. A folder inside another one is
+                       a filter too when it holds main.graph.py; its name is
+                       its path below presets.
 <root>/active-preset   symlink to a filter folder or to one executable.
                        Absent: the raw transcript is used.
 """
@@ -9,7 +11,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .stages import Luna, check_alias, preset_stages
+from .stages import ENTRY, Luna, check_alias, preset_stages
 from ...core import files
 from ...core.files import executable
 
@@ -45,12 +47,7 @@ class Presets:
             try:
                 if name == active or not path.is_dir() or chain.has_manifest(path):
                     return True
-                for child in path.iterdir():
-                    if child.name.startswith('.') or (child.name.endswith(".post.py") and child.name != "main.post.py"):
-                        continue
-                    if executable(child):
-                        return True
-                return False
+                return any(not child.name.startswith('.') and executable(child) for child in path.iterdir())
             except OSError:
                 # Keep the normal explanation for a folder that cannot be read.
                 return True
@@ -59,31 +56,35 @@ class Presets:
         return sorted(names, key=str.casefold)
 
     def nested_processors(self):
-        """An executable entry is a choice. Its folder and helpers are ordinary files."""
+        """A folder below the top level is a choice only when it holds an executable graph.
+
+        A graph kept inside another post-processor is one of its parts. It is not
+        a choice of its own unless someone has already selected it.
+        """
+        names = []
         for base, dirs, filenames in os.walk(self.presets, followlinks=False):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
             folder = Path(base)
-            if folder == self.presets:
+            if folder == self.presets or ENTRY not in filenames:
                 continue
-            for filename in filenames:
-                if not filename.endswith(".post.py") or filename.startswith("."):
-                    continue
-                if folder.parent == self.presets and filename == "main.post.py":
-                    continue  # The existing folder selection already names this entry.
-                path = folder / filename
-                if not path.is_symlink() and executable(path):
-                    yield str(path.relative_to(self.presets))
+            dirs.clear()
+            path = folder / ENTRY
+            if folder.parent != self.presets and not path.is_symlink() and executable(path):
+                names.append(str(folder.relative_to(self.presets)))
+        active = self.preset()
+        if active and "/" in active and not os.path.isabs(active) and active not in names:
+            names.append(active)
+        return names
 
     def preset(self):
         """Display name of the active preset, or None for raw."""
         if not os.path.lexists(self.active_preset):
             return None
         target = Path(os.path.realpath(self.active_preset))
-        if target.name.endswith(".post.py") and target.is_relative_to(self.presets.resolve()):
-            if target.name == "main.post.py" and target.parent.parent == self.presets.resolve():
-                return target.parent.name
-            return str(target.relative_to(self.presets.resolve()))
-        return target.name if target.parent == self.presets.resolve() or not self.active_preset.is_symlink() else str(target)
+        presets = self.presets.resolve()
+        if target.is_relative_to(presets) and target != presets and (target / ENTRY).is_file():
+            return str(target.relative_to(presets))
+        return target.name if target.parent == presets or not self.active_preset.is_symlink() else str(target)
 
     def stages(self):
         if not os.path.lexists(self.active_preset):

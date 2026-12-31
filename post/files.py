@@ -10,15 +10,8 @@ from pathlib import Path
 import stat
 
 from ..shape.filters import source_files
+from ..shape.filters.stages import ENTRY, Program, is_graph
 from . import syntax
-
-
-ENTRY = "main.graph.py"
-
-
-def is_graph(path):
-    """A post-processor is a folder. This file inside it is the graph that runs."""
-    return Path(path).name == ENTRY
 
 
 @dataclass(frozen=True)
@@ -153,20 +146,6 @@ def describe_text(path, text):
     return tuple(refs), tuple(sorted(models)), graph
 
 
-@dataclass(frozen=True)
-class Program:
-    file: Path
-    root: Path
-    revision: str
-    providers: tuple
-    graph: bool
-    suffix = ".post.py"
-
-    @property
-    def name(self):
-        return self.file.name
-
-
 def _inspect(root, entry, drafts):
     """Walk the same literal links for a test of staged edits and a recording."""
     files, expanded, providers = {}, set(), set()
@@ -186,6 +165,9 @@ def _inspect(root, entry, drafts):
         expanded.add(path)
         dependencies, names, graph = (describe_text(path, drafts[path]) if path in drafts else describe(path, stamp))
         providers.update(names)
+        if graph and ancestors and not is_graph(path):
+            raise ValueError(f"{path.name} is a graph. A node can call another graph only as "
+                             f"its folder’s {ENTRY}.")
         for child, code in dependencies:
             visit(path.parent / child, (*ancestors, path), code)
         return graph

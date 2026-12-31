@@ -27,6 +27,9 @@ def main():
     enter.add_argument('provider')
     migrate = sub.add_parser('migrate', help='Show the move into GRUVE folders. Add --apply when idle.')
     migrate.add_argument('--apply', action='store_true')
+    graphs = sub.add_parser('migrate-graphs', help='Show how earlier graphs and loose files move into folders, graphs as '
+                                                   '<folder>/main.graph.py. Add --apply to convert them.')
+    graphs.add_argument('--apply', action='store_true')
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
     post = sub.add_parser('post', help='Run a Python post-processor on stdin without pasting')
     post.add_argument('file', type=Path)
@@ -85,10 +88,11 @@ def main():
     try:
         if args.command == 'post':
             import asyncio
-            from ..post.files import program
+            from ..post.files import is_graph, program
             from ..post.worker import execute, output
             entry = args.file.resolve(strict=True)
-            plan = program(entry.parent, entry)
+            # A graph may use files next to its folder, but nothing further away.
+            plan = program(entry.parent.parent if is_graph(entry) else entry.parent, entry)
             reply = asyncio.run(execute(plan, sys.stdin.read(), trace=args.trace))
             if args.trace:
                 print(json.dumps(reply, ensure_ascii=False, indent=2))
@@ -100,6 +104,20 @@ def main():
             for line in migrate(apply=args.apply, runtime=args.runtime):
                 print(line)
             return 0
+        if args.command == 'migrate-graphs':
+            from ..post import migrate as graphs
+            home = Home((args.config or config_path()).parent)
+            moves = graphs.plan(home)
+            for move in moves:
+                print(move.describe(home.presets))
+            if not moves:
+                print('Every post-processor is already a folder.')
+            elif args.apply:
+                graphs.apply(home, moves, layouts=state_folder() / 'studio-layouts')
+                print('Converted.')
+            else:
+                print('Nothing was changed. Add --apply to convert.')
+            return int(any(move.conflict for move in moves))
         # An ambiguous profile must never disable the stop key. Socket
         # commands, including shutdown, need no persistent folders.
         args.runtime = args.runtime or runtime_folder(DICTATION)

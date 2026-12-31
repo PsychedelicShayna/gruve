@@ -260,11 +260,12 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         part = self.home.presets / "sentence.py"
         part.write_text("def process(v): return v.map(str.title)")
         for name, ending in [("notes", "sentence"), ("letter", "deliver")]:
-            path = self.home.presets / f"{name}.post.py"
-            path.write_text(HEADER + "said = source()\nsentence = node('sentence.py', said)\n"
+            path = self.home.presets / name / "main.graph.py"
+            path.parent.mkdir()
+            path.write_text(HEADER + "said = source()\nsentence = node('../sentence.py', said)\n"
                             f"deliver = paste(sentence)\nprocess = graph({ending})\n" + FOOTER)
             path.chmod(0o700)
-        self.home.select_preset("notes.post.py")
+        self.home.select_preset("notes")
         self.ready("history", "before")
         await self.record("history")
         await self.delivered()
@@ -273,12 +274,12 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(row["delivery"])
         self.assertFalse(self.file.exists())
         take = await self.begin("before")
-        receipt = await self.change("letter.post.py", take["recording_plan"])
+        receipt = await self.change("letter", take["recording_plan"])
         self.assertEqual(receipt["applied"], "current")
         await self.call("toggle")
         await self.delivered()
         self.assertEqual(self.file.read_text(), "capture Before\n")
-        plan = reprocess.inspect(self.home, "letter.post.py")
+        plan = reprocess.inspect(self.home, "letter")
         self.assertEqual((await reprocess.process(self.home, plan, "new words"))[0], "New Words")
         self.assertEqual(self.file.read_text(), "capture Before\n")
         self.assertTrue(gallery.catalog(self.home))
@@ -286,7 +287,8 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_observer_can_finish_after_two_ordered_deliveries(self):
         from ..post.syntax import HEADER, FOOTER
-        root = self.home.presets
+        root = self.home.presets / "observer"
+        root.mkdir()
         (root/"observe.py").write_text("""from gruve.post import defer
 from pathlib import Path
 import asyncio
@@ -302,11 +304,11 @@ async def process(v):
         defer(review(v))
     return v
 """)
-        entry = root/"observer.post.py"
+        entry = root/"main.graph.py"
         entry.write_text(HEADER + "said = source()\nsend = paste(said)\nwatch = node('observe.py', send)\n"
                          "process = graph()\n" + FOOTER)
         entry.chmod(0o700)
-        self.home.select_preset(entry.name)
+        self.home.select_preset("observer")
         self.ready("one", "two")
         try:
             await self.record("one")
@@ -325,11 +327,12 @@ async def process(v):
         from ..post.syntax import HEADER, FOOTER
         part = self.home.presets / "my.py"
         part.write_text("def process(v): return v")
-        path = self.home.presets / "check.post.py"
-        path.write_text(HEADER + "said = source()\nbody = node('my.py', said)\n"
+        path = self.home.presets / "check" / "main.graph.py"
+        path.parent.mkdir()
+        path.write_text(HEADER + "said = source()\nbody = node('../my.py', said)\n"
                         "out = paste(body)\nprocess = graph(out)\n" + FOOTER)
         path.chmod(0o700)
-        self.home.select_preset(path.name)
+        self.home.select_preset("check")
         await self.begin("old")
         part.write_text("def process(v): raise ValueError(v.text)")
         self.ready("old", "later")

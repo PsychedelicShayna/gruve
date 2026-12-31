@@ -10,7 +10,7 @@ import re
 from ..shape.filters import chain, source_files, stages
 from . import library, syntax
 from .diagram import Diagram, Wire
-from .files import checked, identity, references, source_bundle
+from .files import ENTRY, checked, identity, is_graph, references, source_bundle
 
 EXAMPLES = Path(__file__).parent.resolve() / "examples"
 DEMOS = {
@@ -126,7 +126,8 @@ class Document:
 
     @property
     def name(self):
-        return self.owner or self.path.name
+        """What the user calls this. Every graph has the same filename, so its folder names it."""
+        return self.owner or (self.path.parent.name if is_graph(self.path) else self.path.name)
 
     @property
     def python(self):
@@ -168,7 +169,7 @@ def open_file(root, path, *, readonly=False):
 
 
 def direct_file(root, name):
-    """An older selection can name a directory. Never give that directory a fictitious source."""
+    """The one file a selection runs: a folder’s graph, or the only script of a script preset."""
     file = checked(root, root / name)
     if entry := stages.post_entry(file):
         return checked(root, entry)
@@ -180,7 +181,8 @@ def direct_file(root, name):
 
 def from_processor(root, name):
     if not name:
-        return Document(unique(root, "untitled", ".post.py"), initial(), None)
+        # Nothing exists on disk until the first save, which creates the folder with its graph.
+        return Document(unique(root, "untitled", "") / ENTRY, initial(), None)
     file = direct_file(root, name)
     doc = open_file(root, file)
     doc.owner = name
@@ -189,9 +191,11 @@ def from_processor(root, name):
 
 def owner_of(root, path):
     """Only show Apply for a file that is itself the complete runnable selection."""
-    if (path.name.endswith(".post.py") and os.access(path, os.X_OK)
-            and not (path.name == "main.post.py" and path.parent.parent == root)):
-        return str(checked(root, path).relative_to(root))
+    if is_graph(path):
+        try:
+            return str(checked(root, path).parent.relative_to(root)) if stages.post_entry(path.parent) else ""
+        except (OSError, ValueError):
+            return ""
     name = path.relative_to(root).parts[0]
     try:
         if path.parent == root and not os.access(path, os.X_OK):
@@ -267,7 +271,7 @@ async def process(v):
 '''
 
     sources = {
-        "main.post.py": entry,
+        ENTRY: entry,
         "luna.py": candidate('Model("openai", "gpt-6-luna", tier="priority")'),
         "haiku.py": candidate('Model("anthropic", "claude-haiku-5-5")'),
         "clean.md": ("Clean up this dictated text. Fix punctuation and clear recognition errors. "
@@ -286,18 +290,15 @@ async def process(value):
 
 
 def project_folder(root, parent, name):
-    stem = name.removesuffix(".post.py").removesuffix(".py")
-    if not stem or stem.endswith(".post") or len(stem.encode()) > 242:
-        raise ValueError("Choose a name without the .post ending.")
-    library.destination(root, parent, stem + ".post.py")
-    return library.destination(root, parent, stem)
+    """Where a new post-processor of this name would live. The folder must not exist yet."""
+    return library.destination(root, parent, name)
 
 
 def make_processor(home, name, *, use=None, folder=None, source=STARTER, race=False, fallback=None):
     """Keep each new entry, its function and optional instructions together."""
     root = home.presets
     group = project_folder(root, folder or root, name)
-    entry = group / "main.post.py"
+    entry = group / ENTRY
     if race:
         library.publish(home, group, entry, {group / key: text for key, text in race_files(fallback).items()})
         doc = from_processor(root, owner_of(root, entry))
@@ -333,7 +334,7 @@ def duplicate_processor(home, owner, name):
     if old.suffix != ".py":
         raise ValueError("Choose a Python post-processor with one entry file.")
     group = project_folder(root, root, name)
-    entry = group / "main.post.py"
+    entry = group / ENTRY
     sources, stamps = source_bundle(root, old)
     live = library.live_editing(root / owner)
     if live:
@@ -341,7 +342,7 @@ def duplicate_processor(home, owner, name):
         stamps = {**stamps, manifest: identity(manifest)}
     targets = {}
     for path in sources:
-        if path == old and old.name.endswith(".post.py"):
+        if path == old and is_graph(old):
             target = entry
         elif path.is_relative_to(old.parent):
             target = group / path.relative_to(old.parent)
@@ -427,15 +428,18 @@ def example_copy(home, name, example="reading-card"):
     root = home.presets
     if example not in DEMOS:
         raise ValueError("Choose a built-in example.")
-    original = syntax.read((EXAMPLES / (example + ".post.py")).read_text())
-    diagram = original.diagram
     folder = project_folder(root, root, name)
-    main = folder / "main.post.py"
-    contents = {folder / p.name: p.read_text() for p in (EXAMPLES / example).iterdir()
-                if p.is_file() and not p.name.startswith(".")}
-    for b in diagram.boxes:
-        if b.path:
-            diagram = diagram.change(replace(b, path=Path(b.path).name))
-    contents[main] = original.write(diagram)
+    main = folder / ENTRY
+    source = EXAMPLES / example
+    contents = {folder / p.relative_to(source): p.read_text() for p in sorted(source.rglob("*"))
+                if p.is_file() and not any(part.startswith(".") or part == "__pycache__"
+                                           for part in p.relative_to(source).parts)}
     library.publish(home, folder, main, contents)
     return main
+
+
+def example_entry(example):
+    """The read-only graph of a supplied example."""
+    if example not in DEMOS:
+        raise ValueError("Choose a built-in example.")
+    return EXAMPLES / example / ENTRY

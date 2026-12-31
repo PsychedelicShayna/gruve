@@ -1,6 +1,6 @@
 # Write a GRUVE post-processor
 
-Studio opens ordinary files. **New post-processor** creates a folder with a selectable `main.post.py` entry and an editable function in `edit.py`. Existing executable `name.post.py` entries can live anywhere in the library. Select a node to edit its function. Use the prompt tab to edit linked instructions. In **Test panel**, enter a phrase and click **Run test**. Pick a node to inspect the values it received and returned. Tests hold GRUVE paste requests. Your Python still runs with your permissions and provider calls can cost money. Save writes files. Apply selects the saved entry for dictation.
+Studio opens ordinary files. **New post-processor** creates a folder. The folder is the post-processor and its name is what you select. Its graph is always the file `main.graph.py`, next to an editable function in `edit.py`. Select a node to edit its function. Use the prompt tab to edit linked instructions. In **Test panel**, enter a phrase and click **Run test**. Pick a node to inspect the values it received and returned. Tests hold GRUVE paste requests. Your Python still runs with your permissions and provider calls can cost money. Save writes files. Apply selects the saved entry for dictation.
 
 ## One editable function
 
@@ -21,7 +21,7 @@ def process(v: Value) -> Value:
 
 ## Wiring
 
-A drawable entry has this exact import and main guard. Use one binding per line and literal file paths relative to the graph. Put your logic in the function files. An entry can call the same file twice or call a graph as a node.
+A drawable entry has this exact import and main guard. Use one binding per line and literal file paths relative to the graph. Put your logic in the function files. An entry can call the same file twice. It can call another graph as a node only through that folder’s file, for example `node("line/main.graph.py", said)`.
 
 ```python
 #!/usr/bin/env python3
