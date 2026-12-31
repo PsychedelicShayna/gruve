@@ -9,6 +9,7 @@ from unittest.mock import patch
 from ..service import reprocess
 from ..service.pipeline import Home
 from ..shape.filters import chain, library as disk, stages
+from ..shape.filters import source_files
 from . import migrate
 from .files import ENTRY
 from .syntax import FOOTER, HEADER
@@ -407,6 +408,93 @@ if __name__ == '__main__':
 '''
 
 
+# The cleaner that earlier versions supplied for xAI, as it was.
+PROGRAM = r'''#!/usr/bin/env python3
+"""Dictation cleanup through a language model. stdin: transcript. stdout: cleaned text.
+
+Clone this preset directory and edit the settings below. The system prompt is
+system-prompt.md beside this file; it is not executable, so the pipeline runner
+skips it. Standard library only: no virtual environment or SDK required.
+A nonzero exit or empty output makes GRUVE deliver the raw transcript.
+"""
+import json
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+# ---- settings -------------------------------------------------------------
+# 'responses': OpenAI Responses API, streamed (the Codex/ChatGPT endpoint).
+# 'chat':      OpenAI-compatible /v1/chat/completions (xAI, OpenRouter, local).
+API = 'chat'
+URL = 'https://api.x.ai/v1/chat/completions'
+MODEL = 'grok-4.20-0309-non-reasoning'
+REASONING_EFFORT = None  # Responses API only; None omits it.
+# Prints a bearer token. npi owns the OAuth refresh, so ask it every time.
+TOKEN_COMMAND = ['npi', 'token', 'xai-oauth']
+TIMEOUT = 60
+# ---------------------------------------------------------------------------
+
+PROMPT = (Path(__file__).resolve().parent / 'system-prompt.md').read_text()
+
+
+def token():
+    return subprocess.run(TOKEN_COMMAND, capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+
+
+def post(body, stream):
+    request = urllib.request.Request(URL, json.dumps(body).encode(), {
+        'Authorization': f'Bearer {token()}',
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream' if stream else 'application/json',
+    })
+    return urllib.request.urlopen(request, timeout=TIMEOUT)
+
+
+def responses(transcript):
+    body = {'model': MODEL, 'instructions': PROMPT, 'stream': True, 'store': False,
+            'input': [{'role': 'user', 'content': [{'type': 'input_text', 'text': transcript}]}]}
+    if REASONING_EFFORT:
+        body['reasoning'] = {'effort': REASONING_EFFORT}
+    text = []
+    with post(body, stream=True) as response:
+        for line in response:
+            if not line.startswith(b'data:'):
+                continue
+            try:
+                event = json.loads(line[5:])
+            except ValueError:
+                continue
+            if event.get('type') == 'response.output_text.delta':
+                text.append(event['delta'])
+            elif event.get('type') in ('response.failed', 'error'):
+                raise RuntimeError(json.dumps(event)[:500])
+    return ''.join(text)
+
+
+def chat(transcript):
+    body = {'model': MODEL, 'messages': [{'role': 'system', 'content': PROMPT}, {'role': 'user', 'content': transcript}]}
+    with post(body, stream=False) as response:
+        return json.load(response)['choices'][0]['message']['content']
+
+
+def main():
+    raw = sys.stdin.read().strip()
+    if not raw:
+        return 1
+    cleaned = (responses if API == 'responses' else chat)(f'<transcript>\n{raw}\n</transcript>').strip()
+    cleaned = cleaned.removeprefix('<transcript>').removesuffix('</transcript>').strip()
+    if not cleaned:
+        return 1
+    sys.stdout.write(cleaned)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
+'''
+
+
 class Code(unittest.IsolatedAsyncioTestCase):
     """Earlier nodes and clean() scripts become the new style. Anything else is left alone with a reason."""
 
@@ -486,6 +574,70 @@ class Code(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(migrate.convert_node("from gruve.post import Transcript\ndef process(v: Transcript) -> Transcript: return v\n"))
         self.assertIsNone(migrate.convert_node("from another import Model, ask\nModel('openai', 'x')\n"))
 
+    def test_a_copy_of_the_earlier_token_program_becomes_a_cleaner_on_its_endpoint(self):
+        text, notes = migrate.convert_program(PROGRAM, "10-cleanup.py")
+        self.assertEqual(notes, [])
+        self.assertIn('from gruve.post import Conversation, endpoints, prompt, run\n', text)
+        self.assertIn('    chat = Conversation(system=prompt("system-prompt.md"))\n', text)
+        self.assertIn('    reply = await endpoints.XAI_COMPLETIONS.send(chat, model="grok-4.20-0309-non-reasoning")\n', text)
+        self.assertNotIn("subprocess", text)
+        self.assertIsNone(migrate.convert_program(text, "10-cleanup.py"))
+        # Her Codex copy: another model, a tier the supplied one did not have yet, the prompt in the file, a shorter wait.
+        codex = (PROGRAM.replace("API = 'chat'", "API = 'responses'").replace("https://api.x.ai/v1/chat/completions", "https://chatgpt.com/backend-api/codex/responses")
+                 .replace("MODEL = 'grok-4.20-0309-non-reasoning'", "MODEL = 'gpt-6.2-sol'\nSERVICE_TIER = 'ultrafast'  # None omits it.")
+                 .replace("REASONING_EFFORT = None", "REASONING_EFFORT = 'low'").replace("'xai-oauth'", "'openai-codex'").replace("TIMEOUT = 60", "TIMEOUT = 30")
+                 .replace("PROMPT = (Path(__file__).resolve().parent / 'system-prompt.md').read_text()", 'PROMPT = """Clean it.\nKeep "quotes".\n"""')
+                 .replace("        body['reasoning'] = {'effort': REASONING_EFFORT}\n",
+                          "        body['reasoning'] = {'effort': REASONING_EFFORT}\n    if SERVICE_TIER:\n        body['service_tier'] = SERVICE_TIER\n"))
+        folder = self.write("Codex/system-prompt.md", "Another text.").parent
+        text, notes = migrate.convert_program(codex, "10-cleanup.py", folder)
+        self.assertIn('reply = await endpoints.CODEX_RESPONSES.send(chat, model="gpt-6.2-sol", effort=Effort.LOW, tier=Tier.ULTRAFAST, timeout=30)', text)
+        self.assertIn('\nPROMPT = """Clean it.\nKeep "quotes".\n"""\n\n\nasync def process', text)
+        self.assertIn("    chat = Conversation(system=PROMPT)\n", text)
+        self.assertEqual(notes, ["the prompt is written in the file. system-prompt.md beside it has another text and is not read"])
+        compile(text, "10-cleanup.py", "exec")
+        (folder / "system-prompt.md").write_text('Clean it.\nKeep "quotes".\n')
+        text, notes = migrate.convert_program(codex, "10-cleanup.py", folder)
+        self.assertIn('Conversation(system=prompt("system-prompt.md"))', text)
+        self.assertIn("is the same text as system-prompt.md", notes[0])
+        # Another address and token command: the file builds its own endpoint.
+        text, notes = migrate.convert_program(PROGRAM.replace("api.x.ai", "example.org").replace("'npi', 'token', 'xai-oauth'", "'pass', 'show', 'x'"), "c.py")
+        self.assertIn('\nCLEANER = CompletionsEndpoint("CLEANER", "https://example.org/v1/chat/completions", TokenCommand((\'pass\', \'show\', \'x\')))\n', text)
+        self.assertIn("reply = await CLEANER.send(chat, model=", text)
+        compile(text, "c.py", "exec")
+        self.assertIn("builds its own CompletionsEndpoint", notes[0])
+
+    def test_a_program_that_only_started_as_the_supplied_one_is_left_with_what_is_its_own(self):
+        own = PROGRAM.replace("def main():", "def unfence(text):\n    return text.strip('`')\n\n\ndef main():").replace(
+            "    if not cleaned:\n", "    cleaned = unfence(cleaned)\n    if not cleaned:\n")
+        with self.assertRaisesRegex(migrate.Unrecognised, r"steps of its own since: unfence\(\), main\(\)\. It keeps running as a script"):
+            migrate.convert_program(own, "10-terminal.py")
+        with self.assertRaisesRegex(migrate.Unrecognised, "'enormous' is not a setting CODEX_RESPONSES takes"):
+            migrate.convert_program(PROGRAM.replace("API = 'chat'", "API = 'responses'").replace("'xai-oauth'", "'openai-codex'")
+                                    .replace("https://api.x.ai/v1/chat/completions", "https://chatgpt.com/backend-api/codex/responses")
+                                    .replace("REASONING_EFFORT = None", "REASONING_EFFORT = 'enormous'"), "c.py")
+        self.assertIsNone(migrate.convert_program("#!/usr/bin/env python3\nimport sys\nsys.stdout.write(sys.stdin.read())\n", "x.py"))
+
+    def test_a_file_with_only_transform_gets_a_process_function(self):
+        text, _ = migrate.convert_function("import re\n\n\ndef transform(text):  # ✓ keep\n    return re.sub('a', 'b', text)\n\n\n"
+                                           "if __name__ == '__main__':\n    print(transform('x'))\n")
+        self.assertEqual(text, "import re\n\n\ndef process(text: str) -> str:  # ✓ keep\n    return re.sub('a', 'b', text)\n\n\n"
+                               "if __name__ == '__main__':\n    print(process('x'))\n")
+        self.assertEqual(migrate.convert_function("def transform(text: str) -> str:\n    return text\n")[0], "def process(text: str) -> str:\n    return text\n")
+        self.assertIsNone(migrate.convert_function(text))
+        with self.assertRaisesRegex(migrate.Unrecognised, "not a plain function of the text"):
+            migrate.convert_function("def transform(text, more):\n    return text\n")
+        # A script that runs by itself and that no graph calls keeps its name. The older step editor reads it by that name.
+        script = self.write("Steps/10-tidy.py", "#!/usr/bin/env python3\nimport sys\ndef transform(text):\n    return text\nsys.stdout.write(transform(sys.stdin.read()))\n", 0o700)
+        self.assertEqual([change.describe() for change in migrate.review(self.home)],
+                         ["Steps/10-tidy.py · left as it is: it is a program of its own, without a process function. It keeps running as a script"])
+        self.write("Uses/main.graph.py", graph("tidy = node('../Steps/10-tidy.py', said)", "deliver = paste(tidy)"), 0o700)
+        change, = migrate.review(self.home)
+        self.assertEqual(change.describe(), "Steps/10-tidy.py · rewritten: transform is now called process")
+        migrate.rewrite(self.home, [change])
+        self.assertEqual(script.stat().st_mode & 0o777, 0o700)
+        self.assertIn("sys.stdout.write(process(sys.stdin.read()))", script.read_text())
+
     def library(self):
         self.write("Opus/main.graph.py", graph("clean = node('clean.py', said)", "deliver = paste(clean)"), 0o700)
         self.write("Opus/clean.py", OPUS)
@@ -496,6 +648,9 @@ class Code(unittest.IsolatedAsyncioTestCase):
         self.write("10-copy/10-copy.py", COPY, 0o700)
         self.write("10-copy/10-copy.md", "Copy it.")
         self.write("Codex/10-cleanup.py", "#!/usr/bin/env python3\nimport sys\nsys.stdout.write(sys.stdin.read().upper())\n", 0o755)
+        self.write("Xai/10-cleanup.py", PROGRAM, 0o755)
+        self.write("Xai/system-prompt.md", "Clean it.")
+        self.write("Xai/shout.py", "def transform(text):\n    return text.upper()\n")
         self.write("New/main.graph.py", graph("deliver = paste(said)"), 0o700)
         self.write("New/edit.py", "from gruve.post import Transcript\ndef process(v: Transcript) -> Transcript: return v\n")
         self.write("Listed/10-cleanup.py", CLEAN, 0o700)
@@ -516,13 +671,16 @@ class Code(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before, self.tree())
         self.assertEqual([change.describe().split("\n")[0] for change in changes], [
             "10-copy/10-copy.py · becomes a node, with main.graph.py beside it to run it",
-            "Codex/10-cleanup.py · left as it is: it is a program of its own, without a process function or a clean() call. "
+            "Codex/10-cleanup.py · left as it is: it is a program of its own, without a process function. "
             "It keeps running as a script",
             "Haiku/cleanup-haiku.py · becomes a node, with main.graph.py beside it to run it",
             "Haiku/spare.py · left as it is: it routes with .to(...), which is gone. Return a dataclass with one field for "
             "each output",
-            "Listed/10-cleanup.py · left as it is: its folder has a step list. Remove the list or convert it by hand",
-            "Opus/clean.py · rewritten with endpoints and a Conversation"])
+            "Listed/10-cleanup.py · rewritten with endpoints and a Conversation. It stays a step that runs as a script",
+            "Opus/clean.py · rewritten with endpoints and a Conversation",
+            "Xai/10-cleanup.py · becomes a node, with main.graph.py beside it to run it",
+            "Xai/shout.py · rewritten: transform is now called process"])
+        self.assertIn("note: its folder has a step list, and it stays one step of that list", changes[4].describe())
         self.assertIn("note: effort no longer follows the environment variable CLEANUP_EFFORT.", changes[2].describe())
         (self.root / "Opus/system-prompt.md").write_text("Clean it well.")  # A prompt is no part of the review.
         (self.root / "Opus/clean.py").write_text(OPUS + "# edited meanwhile\n")
@@ -533,14 +691,19 @@ class Code(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kept.parent, self.root / ".before-conversion")
         self.assertEqual((kept / "Haiku/cleanup-haiku.py").read_text(), CLEAN)
         self.assertEqual({name for name in after if not name.startswith(".")} - set(before),
-                         {"10-copy/main.graph.py", "Haiku/main.graph.py"})
+                         {"10-copy/main.graph.py", "Haiku/main.graph.py", "Xai/main.graph.py"})
         # A folder has one executable, its graph. The earlier script is the node it calls.
         self.assertEqual((after["Haiku/main.graph.py"][0], after["Haiku/cleanup-haiku.py"][0]), (0o700, 0o600))
-        for name in ("Codex/10-cleanup.py", "Haiku/spare.py", "Listed/10-cleanup.py", "New/edit.py", ".trash/old/clean.py"):
+        for name in ("Codex/10-cleanup.py", "Haiku/spare.py", "New/edit.py", ".trash/old/clean.py"):
             self.assertEqual(after[name], before[name])
+        # A cleaner in a step list is still the executable step it was, now on the endpoints.
+        self.assertEqual(after["Listed/10-cleanup.py"][0], 0o700)
+        self.assertIn(b"endpoints.ANTHROPIC_MESSAGES.send(chat", after["Listed/10-cleanup.py"][1])
+        self.assertTrue(source_files.model_info(after["Listed/10-cleanup.py"][1].decode()))
+        self.assertEqual(after["Xai/shout.py"][1], b"def process(text: str) -> str:\n    return text.upper()\n")
         self.assertEqual(self.home.preset(), "Haiku")  # The selection is the folder, and that has not moved.
         self.assertEqual([c.describe().split(" · ")[0] for c in migrate.review(self.home)],
-                         ["Codex/10-cleanup.py", "Haiku/spare.py", "Listed/10-cleanup.py"])
+                         ["Codex/10-cleanup.py", "Haiku/spare.py"])
         # The converted folders run, and send what the earlier code sent.
         for name, url, model, system, settings in (
                 ("Haiku", "https://api.anthropic.com/v1/messages", "claude-haiku-5-5", "Clean it.",
@@ -548,7 +711,8 @@ class Code(unittest.IsolatedAsyncioTestCase):
                 ("10-copy", "https://api.openai.com/v1/responses", "gpt-6-luna", "Copy it.",
                  dict(reasoning={"effort": "low"}, service_tier="priority")),
                 ("Opus", "https://api.anthropic.com/v1/messages", "claude-opus-5-5", "Clean it well.",
-                 dict(output_config={"effort": "low"}))):
+                 dict(output_config={"effort": "low"})),
+                ("Xai", "https://api.x.ai/v1/chat/completions", "grok-4.20-0309-non-reasoning", "Clean it.", {})):
             with self.subTest(name=name), StandIn("<transcript>Tidy words.</transcript>") as provider:
                 from .runtime import Runtime
                 from . import Transcript
@@ -567,7 +731,7 @@ class Code(unittest.IsolatedAsyncioTestCase):
 
         def failing(path, text):
             count.append(path)
-            if len(count) == 4:
+            if len(count) == 6:
                 raise OSError("disk full")
             real(path, text)
         with patch.object(migrate.disk_files, "save", failing), self.assertRaises(OSError):

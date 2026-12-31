@@ -20,9 +20,10 @@ links at the top level are left alone. A graph keeps a step list that only
 puts Luna live editing before it. With any other list it is a conflict.
 
 The second half of this file converts the code inside those folders. Earlier
-nodes used Value, Model, ask, respond, score, judge and rank, and earlier
-scripts called clean(). review() says for each Python file what it would
-become or why it is left alone. rewrite() does exactly the reviewed changes
+nodes used Value, Model, ask, respond, score, judge and rank, or only had a
+transform(text) function. Earlier cleaners called clean(), or were copies of
+the supplied program that ran a command for a token and posted by hand.
+review() says for each Python file what it would become or why it is left alone. rewrite() does exactly the reviewed changes
 and keeps the files as they were under .before-conversion/ in the library.
 """
 from __future__ import annotations
@@ -646,19 +647,32 @@ def _old_cleaner(source):
     return details, args, call
 
 
-_SCRIPT = '''from gruve.post import {names}
-from gruve.shape.filters.prelude import unwrap_transcript
+_SCRIPT = '''#!/usr/bin/python3 -PS
+{head}from gruve.post import {names}
+{definitions}
+
+async def process(said: str) -> str:
+    chat = Conversation(system={system})
+    chat.append_user(f"<transcript>\\n{{said.strip()}}\\n</transcript>")
+    reply = await {endpoint}.send(chat, {arguments})
+    # The prompt asks for the text alone. Some answers still have the tags around it.
+    return reply.text.strip().removeprefix("<transcript>").removesuffix("</transcript>").strip()
 
 
-async def process(said: Transcript) -> Transcript | None:
-    words = (said.text or "").strip()
-    if not words:
-        return None
-    chat = Conversation(system=prompt({file}))
-    chat.append_user(f"<transcript>\\n{{words}}\\n</transcript>")
-    reply = await endpoints.{endpoint}.send(chat, {arguments})
-    return said.with_text(unwrap_transcript(reply.text))
+if __name__ == "__main__":
+    run(process)
 '''
+
+
+def _cleaner(text, *, endpoint, model, settings, system, names=(), definitions="", extra=(), doc=None):
+    """A cleaner in the shape of the supplied ones. `settings` holds Effort, Tier and Thinking members."""
+    names = sorted({"Conversation", "run", *names, *(type(v).__name__ for v in settings.values())}, key=_import_order)
+    arguments = ", ".join([f"model={calls._written(model)}", *(f"{k}={type(v).__name__}.{v.name}" for k, v in settings.items()),
+                           *extra])
+    doc = doc or ast.get_docstring(ast.parse(text))
+    head = f'\"\"\"{doc}\"\"\"\n' if doc and '"' not in doc and "\\" not in doc else ""
+    return _SCRIPT.format(head=head, names=", ".join(names), definitions=definitions and f"\n{definitions}\n", system=system,
+                          endpoint=endpoint, arguments=arguments)
 
 
 def convert_script(text, name):
@@ -682,12 +696,219 @@ def convert_script(text, name):
     notes = list(dropped)
     for key, variable in (details.get("overrides") or {}).items():
         notes.append(f"{key} no longer follows the environment variable {variable}. It is written in the call")
-    names = sorted({"Conversation", "Transcript", "endpoints", "prompt", *(type(v).__name__ for v in settings.values())},
-                   key=_import_order)
-    arguments = ", ".join([f"model={calls._written(model)}", *(f"{k}={type(v).__name__}.{v.name}" for k, v in settings.items())])
-    doc = ast.get_docstring(ast.parse(text))
-    head = f'"""{doc}"""\n' if doc and '"' not in doc and "\\" not in doc else ""
-    return head + _SCRIPT.format(names=", ".join(names), file=calls._written(file), endpoint=endpoint, arguments=arguments), notes
+    return _cleaner(text, endpoint=f"endpoints.{endpoint}", model=model, settings=settings, system=f"prompt({calls._written(file)})",
+                    names=("endpoints", "prompt")), notes
+
+
+# The cleaner that earlier versions supplied for Codex and xAI: a program of its own that ran a
+# command for a token and posted by hand. Its settings are constants at the top. These are its
+# functions, to tell a copy from a program that only started as one.
+_PROGRAM = '''
+def token():
+    return subprocess.run(TOKEN_COMMAND, capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+
+
+def post(body, stream):
+    request = urllib.request.Request(URL, json.dumps(body).encode(), {
+        'Authorization': f'Bearer {token()}',
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream' if stream else 'application/json',
+    })
+    return urllib.request.urlopen(request, timeout=TIMEOUT)
+
+
+def responses(transcript):
+    body = {'model': MODEL, 'instructions': PROMPT, 'stream': True, 'store': False,
+            'input': [{'role': 'user', 'content': [{'type': 'input_text', 'text': transcript}]}]}
+    if REASONING_EFFORT:
+        body['reasoning'] = {'effort': REASONING_EFFORT}
+    if SERVICE_TIER:
+        body['service_tier'] = SERVICE_TIER
+    text = []
+    with post(body, stream=True) as response:
+        for line in response:
+            if not line.startswith(b'data:'):
+                continue
+            try:
+                event = json.loads(line[5:])
+            except ValueError:
+                continue
+            if event.get('type') == 'response.output_text.delta':
+                text.append(event['delta'])
+            elif event.get('type') in ('response.failed', 'error'):
+                raise RuntimeError(json.dumps(event)[:500])
+    return ''.join(text)
+
+
+def chat(transcript):
+    body = {'model': MODEL, 'messages': [{'role': 'system', 'content': PROMPT}, {'role': 'user', 'content': transcript}]}
+    with post(body, stream=False) as response:
+        return json.load(response)['choices'][0]['message']['content']
+
+
+def main():
+    raw = sys.stdin.read().strip()
+    if not raw:
+        return 1
+    cleaned = (responses if API == 'responses' else chat)(f'<transcript>\\n{raw}\\n</transcript>').strip()
+    cleaned = cleaned.removeprefix('<transcript>').removesuffix('</transcript>').strip()
+    if not cleaned:
+        return 1
+    sys.stdout.write(cleaned)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
+'''
+_CONSTANTS = ("API", "URL", "MODEL", "REASONING_EFFORT", "SERVICE_TIER", "TOKEN_COMMAND", "TIMEOUT", "PROMPT")
+_READ_PROMPT = "(Path(__file__).resolve().parent / 'system-prompt.md').read_text()"
+_KNOWN = {("responses", "https://chatgpt.com/backend-api/codex/responses", ("npi", "token", "openai-codex")): "CODEX_RESPONSES",
+          ("chat", "https://api.x.ai/v1/chat/completions", ("npi", "token", "xai-oauth")): "XAI_COMPLETIONS"}
+
+
+def _without_tier(tree):
+    """The supplied program before it knew a service tier: the same statements without those two lines."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            node.body = [stmt for stmt in node.body if not (isinstance(stmt, ast.If) and ast.unparse(stmt.test) == "SERVICE_TIER")]
+    return tree
+
+
+def convert_program(text, name, folder=None):
+    """A copy of the earlier Codex or xAI cleaner as a node: (the node's text, notes). None when it is not one.
+
+    It is a copy when every function is the supplied one, statement for statement. Only the
+    constants at the top, the comments and the docstring may differ. Raises Unrecognised with
+    what is its own when the file has those constants but other steps.
+    """
+    if not isinstance(text, str) or "TOKEN_COMMAND" not in text or "urllib.request" not in text or "gruve" in text:
+        return None
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    constants, rest = {}, []
+    for stmt in tree.body[int(ast.get_docstring(tree) is not None):]:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            continue
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                and stmt.targets[0].id in _CONSTANTS):
+            constants[stmt.targets[0].id] = stmt.value
+        else:
+            rest.append(stmt)
+    if not {"URL", "MODEL", "TOKEN_COMMAND", "PROMPT"} <= constants.keys():
+        return None
+    # From here on it is one of these programs, or was one. Say what is different instead of staying silent.
+    supplied = ast.parse(_PROGRAM)
+    wanted = {ast.unparse(supplied), ast.unparse(_without_tier(ast.parse(_PROGRAM)))}
+    if ast.unparse(ast.Module(rest, [])) not in wanted:
+        known = {stmt.name: {ast.unparse(stmt), ast.unparse(_without_tier(ast.Module([stmt], [])))}
+                 for stmt in supplied.body if isinstance(stmt, ast.FunctionDef)}
+        mine = {stmt.name: ast.unparse(stmt) for stmt in rest if isinstance(stmt, ast.FunctionDef)}
+        own = [f"{key}()" for key, value in mine.items() if value not in known.get(key, ())]
+        raise Unrecognised("it started as the supplied cleaner and has steps of its own since"
+                           + (f": {', '.join(own)}" if own else "") + ". It keeps running as a script. To move it by hand, "
+                           "send with an endpoint and keep those steps as plain functions")
+    try:
+        values = {key: ast.literal_eval(value) for key, value in constants.items() if key != "PROMPT"}
+    except ValueError:
+        raise Unrecognised("a setting at its top is computed, so it cannot be read") from None
+    api, url, model, command = values.get("API", "chat"), values["URL"], values["MODEL"], values["TOKEN_COMMAND"]
+    if (api not in ("responses", "chat") or not all(isinstance(item, str) and item for item in (url, model))
+            or not isinstance(command, (list, tuple)) or not command or not all(isinstance(item, str) for item in command)):
+        raise Unrecognised("a setting at its top has a value this converter does not know")
+    notes, names, definitions = [], [], ""
+    constant = _KNOWN.get((api, url, tuple(command)))
+    if constant:
+        endpoint, target = f"endpoints.{constant}", calls.TEXT[constant]
+        names.append("endpoints")
+    else:
+        kind = "ResponsesEndpoint" if api == "responses" else "CompletionsEndpoint"
+        from . import endpoints as blocks
+        endpoint, target = "CLEANER", getattr(blocks, kind)("CLEANER", url)
+        names += [kind, "TokenCommand"]
+        definitions = f"\nCLEANER = {kind}(\"CLEANER\", {calls._written(url)}, TokenCommand({tuple(command)!r}))"
+        notes.append(f"its address is none of GRUVE's, so the file builds its own {kind}")
+    settings = {}
+    # The earlier program sent effort and tier only with the Responses protocol.
+    for key, value in (("effort", values.get("REASONING_EFFORT")), ("tier", values.get("SERVICE_TIER"))):
+        if not value or api != "responses":
+            continue
+        try:
+            member = calls.SETTINGS[key](value)
+        except ValueError:
+            member = None
+        if member is None or member not in target.takes(key):
+            raise Unrecognised(f"{key} {value!r} is not a setting {target.name} takes")
+        settings[key] = member
+    extra = []
+    if values.get("TIMEOUT", 60) != 60:
+        extra.append(f"timeout={values['TIMEOUT']!r}")
+    prompt = constants["PROMPT"]
+    beside = (folder / "system-prompt.md") if folder else None
+    if ast.unparse(prompt) == _READ_PROMPT:
+        system = 'prompt("system-prompt.md")'
+        names.append("prompt")
+    elif isinstance(prompt, ast.Constant) and isinstance(prompt.value, str):
+        try:
+            same = beside is not None and beside.read_text(encoding="utf-8").strip() == prompt.value.strip()
+        except (OSError, UnicodeError):
+            same = False
+        if same:
+            system = 'prompt("system-prompt.md")'
+            names.append("prompt")
+            notes.append("the prompt was written in the file and is the same text as system-prompt.md, which is now read")
+        else:
+            system = "PROMPT"
+            definitions = f"\nPROMPT = {ast.get_source_segment(text, prompt)}\n" + definitions.lstrip("\n") * bool(definitions)
+            definitions = "\n" + definitions.strip("\n")
+            if beside is not None and os.path.lexists(beside):
+                notes.append("the prompt is written in the file. system-prompt.md beside it has another text and is not read")
+    else:
+        raise Unrecognised("its prompt is computed, so it cannot be read")
+    where = "the prompt in this file" if system == "PROMPT" else "system-prompt.md beside this file"
+    return _cleaner(text, endpoint=endpoint, model=model, settings=settings, system=system, names=names,
+                    definitions=definitions, extra=extra,
+                    doc=f"{model} on {target.name}. Edit {where} to change the instructions."), notes
+
+
+def convert_function(text):
+    """A file that only has transform(text) as a node: (the new text, notes). None when it is not one.
+
+    The function is renamed to process wherever the file names it, and gets `str` as the type
+    it takes and returns when it names none.
+    """
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    functions = {stmt.name: stmt for stmt in tree.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    if "process" in functions or "transform" not in functions:
+        return None
+    function = functions["transform"]
+    arguments = function.args
+    if (isinstance(function, ast.AsyncFunctionDef) or len(arguments.posonlyargs + arguments.args) != 1 or arguments.vararg
+            or arguments.kwarg or arguments.kwonlyargs or function.decorator_list):
+        raise Unrecognised("its transform function is not a plain function of the text")
+    offsets, raw = calls._offsets(text), text.encode()
+    edits = []
+    line = offsets[function.lineno - 1]
+    at = raw.index(b"transform", line + function.col_offset)
+    edits.append((at, at + len(b"transform"), "process"))
+    said = (arguments.posonlyargs + arguments.args)[0]
+    if said.annotation is None:
+        end = calls.span(text, said, offsets)[1]
+        edits.append((end, end, ": str"))
+    if function.returns is None:
+        close = raw.rindex(b")", line, calls.span(text, function.body[0], offsets)[0])
+        edits.append((close + 1, close + 1, " -> str"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "transform":
+            edits.append((*calls.span(text, node, offsets), "process"))
+    for start, end, new in sorted(edits, reverse=True):
+        raw = raw[:start] + new.encode() + raw[end:]
+    return raw.decode(), []
 
 
 @dataclass(frozen=True)
@@ -700,15 +921,18 @@ class Change:
     notes: tuple = ()
     graph: str | None = None    # The graph written beside an earlier script, which becomes its node.
     stamp: tuple | None = None
+    script: bool = False        # It stays an executable step, because its folder runs it as one.
 
     def describe(self, root=None):
         name = self.path.relative_to(root or self.root)
         if self.text is None:
             return f"{name} · left as it is: {self.why}"
         line = (f"{name} · becomes a node, with {ENTRY} beside it to run it" if self.graph
-                else f"{name} · rewritten with endpoints and a Conversation" if "endpoints" in self.text
+                else f"{name} · rewritten: transform is now called process" if self.notes == ("transform",)
+                else f"{name} · rewritten with endpoints and a Conversation. It stays a step that runs as a script" if self.script
+                else f"{name} · rewritten with endpoints and a Conversation" if "Conversation" in self.text
                 else f"{name} · rewritten: Value is now called Transcript")
-        return line + "".join(f"\n    note: {note}" for note in self.notes)
+        return line + "".join(f"\n    note: {note}" for note in self.notes if note != "transform")
 
     __str__ = describe
 
@@ -724,10 +948,23 @@ def _script_graph(name):
 
 def _is_node(text):
     try:
-        return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in ("process", "transform")
-                   for n in ast.parse(text).body)
+        return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "process" for n in ast.parse(text).body)
     except (SyntaxError, ValueError, RecursionError):
         return False
+
+
+def _called(root):
+    """Every file that some file in the library names in node("...")."""
+    from .files import references
+    found = set()
+    for base, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
+        for name in names:
+            if name.endswith(".py"):
+                with suppress(OSError, ValueError, UnicodeError):
+                    text = (Path(base) / name).read_text(encoding="utf-8")
+                    found.update(Path(os.path.abspath(Path(base) / ref.path)) for ref in references(text) if ref.kind == "node")
+    return found
 
 
 def review(home):
@@ -739,7 +976,7 @@ def review(home):
     if not root.is_dir():
         return []
     disk.check_root(home)
-    changes = []
+    changes, called = [], _called(root)
     for base, dirs, names in os.walk(root, followlinks=False):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__")
         folder = Path(base)
@@ -753,24 +990,29 @@ def review(home):
                 changes.append(Change(root, path, why=f"it cannot be read ({error})"))
                 continue
             try:
-                if (made := convert_script(text, name)) is not None:
+                made = convert_script(text, name) or convert_program(text, name, folder)
+                if made is not None:
+                    # A cleaner alone in its folder becomes a graph folder. Anywhere else it stays the step it was.
                     if folder == root:
-                        why = "it lies loose in the library. The folder step comes first"
-                    elif os.path.lexists(folder / ENTRY):
-                        why = f"its folder already has a {ENTRY}"
-                    elif chain.has_manifest(folder):
-                        why = "its folder has a step list. Remove the list or convert it by hand"
-                    elif others := [p for p in _programs(folder) if p != name]:
-                        why = f"its folder also holds the program {others[0]}"
+                        changes.append(Change(root, path, why="it lies loose in the library. The folder step comes first"))
+                        continue
+                    others = [p for p in _programs(folder) if p != name]
+                    stays = (f"its folder already has a {ENTRY}" if os.path.lexists(folder / ENTRY)
+                             else "its folder has a step list, and it stays one step of that list" if chain.has_manifest(folder)
+                             else f"its folder also runs the program {others[0]}" if others else "")
+                    if stays and executable(path):
+                        changes.append(Change(root, path, made[0], notes=(*made[1], stays), stamp=stamp, script=True))
+                    elif stays:
+                        changes.append(Change(root, path, made[0], notes=tuple(made[1]), stamp=stamp))
                     else:
                         changes.append(Change(root, path, made[0], notes=tuple(made[1]), graph=_script_graph(name), stamp=stamp))
-                        continue
-                    changes.append(Change(root, path, why=why))
                 elif (made := convert_node(text)) is not None:
                     changes.append(Change(root, path, made[0], notes=tuple(made[1]), stamp=stamp))
+                elif (path in called or not executable(path)) and (made := convert_function(text)) is not None:
+                    changes.append(Change(root, path, made[0], notes=("transform",), stamp=stamp, script=executable(path)))
                 elif executable(path) and not _is_node(text):
-                    changes.append(Change(root, path, why="it is a program of its own, without a process function or a "
-                                                          "clean() call. It keeps running as a script"))
+                    changes.append(Change(root, path, why="it is a program of its own, without a process function. "
+                                                          "It keeps running as a script"))
             except Unrecognised as reason:
                 changes.append(Change(root, path, why=str(reason)))
     return changes
@@ -795,6 +1037,8 @@ def rewrite(home, changes):
                 copy.chmod(0o600)
                 done.append(change)
                 disk_files.save(change.path, change.text)
+                if change.script:
+                    change.path.chmod(0o700)
                 if change.graph is not None:
                     # A folder has one executable, its graph. The earlier script is now the node it calls.
                     entry = change.path.with_name(ENTRY)
@@ -806,7 +1050,7 @@ def rewrite(home, changes):
                 with suppress(OSError):
                     copy = kept / change.path.relative_to(home.presets)
                     disk_files.save(change.path, copy.read_text(encoding="utf-8"))
-                    if change.graph is not None:
+                    if change.graph is not None or change.script:
                         change.path.chmod(0o700)
                         change.path.with_name(ENTRY).unlink(missing_ok=True)
             raise

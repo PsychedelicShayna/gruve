@@ -28,7 +28,7 @@ def main():
     migrate = sub.add_parser('migrate', help='Show the move into GRUVE folders. Add --apply when idle.')
     migrate.add_argument('--apply', action='store_true')
     graphs = sub.add_parser('migrate-graphs', help='Show how earlier graphs and loose files move into folders, graphs as '
-                                                   '<folder>/main.graph.py, and how earlier nodes and clean() scripts are '
+                                                   '<folder>/main.graph.py, and how earlier nodes and cleaners are '
                                                    'rewritten. Add --apply to convert them.')
     graphs.add_argument('--apply', action='store_true')
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
@@ -117,7 +117,7 @@ def main():
             elif args.apply and not blocked:
                 graphs.apply(home, moves, layouts=state_folder() / 'studio-layouts')
                 print('Moved.')
-            # Then the code inside the folders: earlier nodes and clean() scripts, file by file.
+            # Then the code inside the folders: earlier nodes and cleaners, file by file.
             changes = graphs.review(home)
             for change in changes:
                 print(change.describe(home.presets))
