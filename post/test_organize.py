@@ -9,6 +9,7 @@ from unittest.mock import patch
 from ..service import choices, reprocess
 from ..service.pipeline import Home
 from ..shape.filters import gallery, library as disk
+from .stand_in import StandIn
 from . import library, studio, worker
 from .files import ENTRY, identity
 
@@ -209,13 +210,12 @@ class Projects(unittest.IsolatedAsyncioTestCase):
         from .runtime import Runtime
         doc = studio.make_processor(self.home, "Voices", race=True, fallback=.05)
         for early, expected in [("edited", "edited"), ("   ", "original"), (None, "original")]:
-            async def fake(model, *args, **kwargs):
-                if model.provider == "anthropic":
-                    await asyncio.Event().wait()
-                if early is None:
-                    raise TimeoutError
-                return early
-            with patch("gruve.post.ask", fake):
+            def answer(request, early=early):
+                return (503, "busy") if early is None else early
+
+            def delay(request):
+                return 30 if "anthropic" in request.url else 0
+            with StandIn(answer, delay=delay):
                 async with asyncio.timeout(2):
                     result = await Runtime(self.root).evaluate(doc.path, Transcript("original"))
                 self.assertEqual(result.delivery, expected)

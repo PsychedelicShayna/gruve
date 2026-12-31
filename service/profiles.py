@@ -10,13 +10,12 @@ import os
 from pathlib import Path
 import re
 
-from ..post import files, models, studio
+from ..post import calls, files, studio
 from ..shape.filters import chain, gallery, library, source_files, stages
 from . import settings
 
 COMPANIES = dict(openai="OpenAI", anthropic="Anthropic", openrouter="OpenRouter")
 DIRECT = "Luna direct"
-KNOWN = {key: value for key, value in vars(models).items() if isinstance(value, (models.Model, models.DecisionModel))}
 
 # What code can use and still contact nobody but the models that it names.
 LOCAL = {"gruve", *"""__future__ abc ast asyncio base64 bisect calendar collections contextlib copy csv dataclasses
@@ -102,17 +101,7 @@ def model_names(text):
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
         return set()
-    names, found = files.bindings(tree), set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in KNOWN:
-            found.add(f"{KNOWN[node.id].provider} {KNOWN[node.id].name}")
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-              and names.get(node.func.id) in ("Model", "DecisionModel")):
-            given = dict(zip(("provider", "name"), node.args)) | {item.arg: item.value for item in node.keywords}
-            values = [getattr(given.get(key), "value", None) for key in ("provider", "name")]
-            if all(isinstance(value, str) for value in values):
-                found.add(" ".join(values))
-    return found
+    return calls.models(tree)
 
 
 def reaches_out(text):

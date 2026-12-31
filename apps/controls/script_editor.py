@@ -10,7 +10,7 @@ LIBRARIES = {f'gruve/shape/filters/{name}.py': Path(cleanup.__file__).with_name(
 _POST = Path(cleanup.__file__).resolve().parents[2] / 'post'
 LIBRARIES.update({f'gruve/post/{file}.py': _POST / f'{file}.py'
                   for file in ('__init__', 'transcript', 'conversation', 'endpoints', 'judges', 'prompts', 'signature',
-                               'diagram', 'runtime', 'models', 'concurrent')})
+                               'diagram', 'runtime', 'concurrent')})
 
 
 def services(window):

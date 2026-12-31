@@ -267,9 +267,11 @@ class Profiles(unittest.TestCase):
         menu.assert_called_once_with(self.runtime, "studio", "Journal")
 
     def test_models_are_read_from_source_without_running_it(self):
-        source = "from gruve.post import DecisionModel, LUNA, Model\nraise SystemExit\n"
-        self.assertEqual(profiles.model_names(source + 'Model("openai", name="a")\nDecisionModel(choose(), "b")\nLUNA\n'),
-                         {"openai a", "openai gpt-6-luna"})
+        source = ("from gruve.post import endpoints, judges\nraise SystemExit\n"
+                  'endpoints.OPENAI.send(chat, model="a")\nendpoints.CODEX.send(chat, model=choose())\n'
+                  'judges.ask(endpoints.OPENROUTER_DECISIONS, "q?", text, model="typesafe/jev-1.16")\n')
+        self.assertEqual(profiles.model_names(source), {"openai a", "openrouter typesafe/jev-1.16"})
+        self.assertEqual(profiles.model_names(studio.NEW_MODEL), {"openai gpt-6-luna"})
         self.assertEqual(profiles.model_names(studio.STARTER), set())
 
 

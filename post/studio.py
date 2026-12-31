@@ -21,44 +21,46 @@ DEMOS = {
 NEW_FUNCTION = '''from gruve.post import Transcript
 
 
-def process(value: Transcript) -> Transcript:
-    """Change this function, then try it on a phrase."""
-    return value.map(str.strip)
+def process(said: Transcript) -> Transcript:
+    \"\"\"Change this function, then try it on a phrase.\"\"\"
+    return said.map(str.strip)
 '''
 STARTER = '''from gruve.post import Transcript
 
 
-def process(value: Transcript) -> Transcript:
-    return value.map(lambda text: " ".join(text.split()))
+def process(said: Transcript) -> Transcript:
+    return said.map(lambda text: " ".join(text.split()))
 '''
-NEW_SCORE = '''from gruve.post import DecisionModel, Transcript, score
+NEW_SCORE = '''from gruve.post import Transcript, endpoints, judges
 
 
-async def process(value: Transcript) -> Transcript:
-    model = DecisionModel("openai", "gpt-6-luna")
-    result = await score(model, value.text or "", question="Is the speaker asking a question?")
-    return value.with_data(question=result["question"])
+async def process(said: Transcript) -> Transcript:
+    \"\"\"Keep the words. Add the probability that they are a question.\"\"\"
+    question = await judges.ask(endpoints.OPENAI_DECISIONS, "Is the speaker asking a question?",
+                                said.text or "", model="gpt-6-luna")
+    return said.with_data(question=question)
 '''
-NEW_MODEL = '''from gruve.post import Model, Transcript, ask
+NEW_MODEL = '''from gruve.post import Conversation, Effort, Tier, Transcript, endpoints
 
 
-async def process(value: Transcript) -> Transcript:
-    """Polish wording without changing meaning."""
-    model = Model("openai", "gpt-6-luna", effort="low", tier="priority")
-    text = await ask(model, value.text or "", instructions="Fix spelling. Return only the corrected text.")
-    return value.with_text(text)
+async def process(said: Transcript) -> Transcript:
+    \"\"\"One system prompt, one user turn, and the model's reply becomes the text.\"\"\"
+    chat = Conversation(system="Fix spelling. Return only the corrected text.")
+    chat.append_user(said.text or "")
+    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
+    return said.with_text(reply.text)
 '''
 MODEL_PROMPT = "Fix spelling. Preserve meaning and voice. Return only the corrected text.\n"
-MODEL_WITH_PROMPT = '''from gruve.post import Model, Transcript, ask, prompt
+MODEL_WITH_PROMPT = '''from gruve.post import Conversation, Effort, Tier, Transcript, endpoints, prompt
 
 
-async def process(value: Transcript) -> Transcript:
-    model = Model("openai", "gpt-6-luna", effort="low", tier="priority")
-    instructions = prompt("system-prompt.md")
-    text = await ask(model, value.text or "", instructions=instructions)
-    return value.with_text(text)
+async def process(said: Transcript) -> Transcript:
+    \"\"\"The instructions are in system-prompt.md. One user turn, and the reply becomes the text.\"\"\"
+    chat = Conversation(system=prompt("system-prompt.md"))
+    chat.append_user(said.text or "")
+    reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW, tier=Tier.PRIORITY)
+    return said.with_text(reply.text)
 '''
-
 
 def initial():
     return syntax.create(syntax.read(syntax.create()).diagram.add(origin="said", kind="paste")[0])
@@ -261,30 +263,35 @@ haiku = node("haiku.py", said)
         entry += 'deliver = paste(luna, haiku, original, when="race")\n'
     entry += "process = graph()\n" + syntax.FOOTER
 
-    def candidate(settings):
-        return f'''from gruve.post import Model, ask, prompt
+    def candidate(imports, call):
+        return f'''from gruve.post import Conversation, {imports}Transcript, endpoints, prompt
 
-async def process(v) -> Transcript:
-    model = {settings}
-    text = await ask(model, v.text, instructions=prompt("clean.md"))
-    return v.with_text(text).with_data(editor=model.name)
+
+async def process(said: Transcript) -> Transcript:
+    \"\"\"One candidate of the race. The graph pastes whichever candidate answers first.\"\"\"
+    chat = Conversation(system=prompt("clean.md"))
+    chat.append_user(said.text or "")
+    reply = await {call}
+    return said.with_text(reply.text).with_data(editor=reply.model)
 '''
 
     sources = {
         ENTRY: entry,
-        "luna.py": candidate('Model("openai", "gpt-6-luna", tier="priority")'),
-        "haiku.py": candidate('Model("anthropic", "claude-haiku-5-5")'),
+        "luna.py": candidate("Tier, ", 'endpoints.OPENAI.send(chat, model="gpt-6-luna", tier=Tier.PRIORITY)'),
+        "haiku.py": candidate("", 'endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5")'),
         "clean.md": ("Clean up this dictated text. Fix punctuation and clear recognition errors. "
                      "Preserve the speaker’s meaning and tone. Return only the edited text.\n"),
     }
     if fallback is not None:
         sources["original.py"] = f'''import asyncio
 
+from gruve.post import Transcript
 
-async def process(value) -> Transcript:
-    """Let the original words through if no model returns usable text in time."""
+
+async def process(said: Transcript) -> Transcript:
+    \"\"\"Let the original words through if no model returns usable text in time.\"\"\"
     await asyncio.sleep({fallback!r})
-    return value.with_data(editor="original")
+    return said.with_data(editor="original")
 '''
     return sources
 
@@ -316,7 +323,7 @@ def make_processor(home, name, *, use=None, folder=None, source=STARTER, race=Fa
     else:
         function = checked(root, use)
         if function.suffix != ".py" or not callable_source(source_files.read(function)):
-            raise ValueError("Choose a Python file with process(value) or transform(text).")
+            raise ValueError("Choose a Python file with a process function or transform(text).")
     base = syntax.read(initial())
     diagram, key = insert(base.diagram, os.path.relpath(function, group), "said")
     changes[entry] = base.write(diagram)

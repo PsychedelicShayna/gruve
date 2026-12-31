@@ -503,7 +503,7 @@ class Actions:
             if item.graph:
                 syntax.read(item.source).diagram.validate(runnable=True)
             elif not studio.callable_source(item.source):
-                raise ValueError(f"{post_files.ENTRY} needs a graph or a process(value) function.")
+                raise ValueError(f"{post_files.ENTRY} needs a graph or a process function.")
         home = self.home
         names = ", ".join(d.name if is_graph(d.path) else d.path.name for d in changed)
         self.lock()
@@ -816,7 +816,7 @@ class Actions:
                 raise ValueError("A graph cannot call itself.")
             content = self.buffer(file).source if create is None else create
             if file.suffix != ".py" or not studio.callable_source(content):
-                raise ValueError("Choose a graph or a file with process(value) or transform(text).")
+                raise ValueError("Choose a graph or a file with a process function or transform(text).")
             if create is not None:
                 made[file] = create
             elif file.parent != d.path.parent and not file.is_relative_to(d.path.parent):

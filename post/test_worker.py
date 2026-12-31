@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from . import HAIKU, JEV, LUNA, ask, score
+from . import Conversation, Tier, endpoints, judges
+from .stand_in import StandIn
 from .files import program
 from .syntax import HEADER, FOOTER
 from .worker import execute, launch, output
@@ -155,39 +156,27 @@ async def process(v) -> Transcript:
 
 
 class Explaining(unittest.TestCase):
-    def test_a_refusal_is_explained_and_any_other_message_stays_private(self):
-        from .models import Refused
+    def test_the_library_says_what_to_change_and_any_other_message_stays_private(self):
+        from .endpoints import Refused, Unsupported
+        from .transcript import NodeError
         from .worker import explain
         root = Path(__file__).parent
 
         def raised(error):
             try:
                 raise error
-            except ValueError as caught:
+            except Exception as caught:
                 return explain(caught, root)
-        self.assertRegex(raised(Refused(400, "Use adaptive thinking.")),
-                         r"^test_worker\.py · line \d+ · the provider refused \(HTTP 400\): Use adaptive thinking\.$")
+        self.assertRegex(raised(Refused("Anthropic API", 400, "Use adaptive thinking.")),
+                         r"^test_worker\.py · line \d+ · Anthropic API refused the request \(HTTP 400\)\. "
+                         r"It said: Use adaptive thinking\.$")
+        self.assertRegex(raised(Unsupported("Codex subscription does not take tier=FLEX. It takes PRIORITY or ULTRAFAST.")),
+                         r"^test_worker\.py · line \d+ · Codex subscription does not take tier=FLEX\.")
+        self.assertEqual(raised(NodeError("edit.py: process needs a return type.")), "edit.py: process needs a return type.")
         self.assertRegex(raised(ValueError("the transcript")), r"^test_worker\.py · line \d+ · ValueError$")
 
 
-class Models(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.enterContext(patch("gruve.core.signin.keys.load_key", return_value="stub"))
-        self.enterContext(patch("gruve.shape.filters.cleanup.load_key", return_value="stub"))
-        self.client = self.enterContext(patch("gruve.post.models._request"))
-
-    async def test_score_keeps_the_distribution_and_sets_no_threshold(self):
-        for model, reply, path in [
-            (LUNA, [{"name": "topic", "type": "predicate", "probability": .33}], "/v1/decisions"),
-            (JEV, {"topic": {"type": "noul", "noul": .33}}, "/api/v1/decisions"),
-        ]:
-            self.client.return_value = json.dumps({"answers": reply}).encode()
-            self.assertEqual(await score(model, "value", topic="New topic?"), {"topic": .33})
-            self.assertEqual(self.client.call_args.args[1], path)
-        self.client.return_value = b'{"answers":{"topic":{"type":"noul","noul":true}}}'
-        with self.assertRaises(ValueError):
-            await score(JEV, "x", topic="question")
-
+class Requests(unittest.IsolatedAsyncioTestCase):
     async def test_decision_starter_keeps_text_and_attaches_a_probability(self):
         from . import studio, Transcript
         from .runtime import Runtime
@@ -195,23 +184,38 @@ class Models(unittest.IsolatedAsyncioTestCase):
         home = Home(Path(self.enterContext(tempfile.TemporaryDirectory())))
         home.ensure()
         entry = studio.make_processor(home, "Tag questions", source=studio.NEW_SCORE)
-        self.client.return_value = b'{"answers":[{"name":"question","type":"predicate","probability":0.37}]}'
-        result = await Runtime(home.presets).evaluate(entry.path, Transcript("Tomorrow morning"))
+        with StandIn(score=.37) as provider:
+            result = await Runtime(home.presets).evaluate(entry.path, Transcript("Tomorrow morning"))
         self.assertEqual(result.delivery, "Tomorrow morning")
         self.assertEqual(result.values[0].data["question"], .37)
-        self.assertEqual(self.client.call_args.args[1], "/v1/decisions")
-        self.assertEqual(self.client.call_args.args[3]["model"], LUNA.name)
+        request, = provider.requests
+        self.assertEqual((request.url, request.model), ("https://api.openai.com/v1/decisions", "gpt-6-luna"))
 
-    async def test_instructions_are_arbitrary_and_haiku_is_called_directly(self):
-        self.client.return_value = b'{"stop_reason":"end_turn","content":[{"type":"text","text":"new"}]}'
-        self.assertEqual(await ask(HAIKU, "original", instructions="Make a title."), "new")
-        host, path, _, data = self.client.call_args.args
-        self.assertEqual((host, path), ("api.anthropic.com", "/v1/messages"))
-        self.assertEqual(data["system"], "Make a title.")
-        self.assertEqual(data["messages"][0]["content"], "original")
+    async def test_model_starters_send_one_system_prompt_and_one_user_turn(self):
+        from . import studio, Transcript
+        from .runtime import Runtime
+        from ..service.pipeline import Home
+        home = Home(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        home.ensure()
+        for name, source in (("One", studio.NEW_MODEL), ("Two", studio.MODEL_WITH_PROMPT)):
+            entry = studio.make_processor(home, name, source=source)
+            if source is studio.MODEL_WITH_PROMPT:
+                (entry.path.parent / "system-prompt.md").write_text(studio.MODEL_PROMPT)
+            with StandIn("Fixed.") as provider:
+                result = await Runtime(home.presets).evaluate(entry.path, Transcript("teh words"))
+            self.assertEqual(result.delivery, "Fixed.")
+            request, = provider.requests
+            self.assertEqual(request.url, "https://api.openai.com/v1/responses")
+            self.assertTrue(request.system.startswith("Fix spelling."))
+            self.assertEqual(request.turns, [("user", "teh words")])
+            self.assertEqual((request.body["service_tier"], request.body["reasoning"]), ("priority", {"effort": "low"}))
 
-    async def test_openai_only_accepts_a_completed_stream(self):
-        self.client.return_value = b'data: {"type":"response.output_text.delta","delta":"x"}\n\n'
-        with self.assertRaises(RuntimeError):
-            await ask(LUNA, "test", instructions="annotate")
-        self.assertEqual(self.client.call_args.args[3]["service_tier"], "priority")
+    async def test_a_refusal_reaches_the_node_as_refused_with_the_providers_sentence(self):
+        chat = Conversation(system="Make a title.")
+        chat.append_user("original")
+        with StandIn(lambda request: (400, "Use adaptive thinking.")):
+            with self.assertRaisesRegex(endpoints.Refused, r"HTTP 400\)\. It said: Use adaptive thinking\."):
+                await endpoints.ANTHROPIC.send(chat, model="claude-haiku-5-5")
+        with StandIn(score=.2):
+            self.assertEqual(await judges.ask(endpoints.OPENROUTER_DECISIONS, "New topic?", "x", model="typesafe/jev-1.16"), .2)
+        self.assertIs(Tier("priority"), Tier.PRIORITY)

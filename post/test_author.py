@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from . import author, models, studio, syntax, worker
+from . import author, studio, syntax, worker
 from ..service.pipeline import Home
 
 FUNCTION = 'def process(v) -> Transcript: return v.with_text(" ".join((v.text or "").split()))\n'
@@ -93,8 +93,8 @@ class Authoring(unittest.TestCase):
         reply = self.generation | {
             "Mail/sign.py": 'from gruve.post import prompt\ndef process(v) -> Transcript: return v.with_text(v.text + prompt("close.md"))\n',
             "Mail/close.md": " · Bye"}
-        with patch.object(models, "ask", return_value=answer(reply)) as call:
-            draft = asyncio.run(author.generate(models.LUNA, context, payload))
+        with patch.object(author, "ask", return_value=answer(reply)) as call:
+            draft = asyncio.run(author.generate(author.LUNA, context, payload))
         self.assertIn("main.graph.py", call.await_args.kwargs["instructions"])
         self.assertIn("def process", call.await_args.kwargs["instructions"])
         self.assertEqual(draft.created, ())
@@ -198,8 +198,8 @@ class Authoring(unittest.TestCase):
         self.home.select_preset("Book")
         context = author.collect(self.root, [self.mail], {})
         payload = context.payload("Make a diary like my mail one")
-        with patch.object(models, "ask", return_value=answer(self.diary, "Created Diary.")):
-            proposal = asyncio.run(author.generate(models.LUNA, context, payload))
+        with patch.object(author, "ask", return_value=answer(self.diary, "Created Diary.")):
+            proposal = asyncio.run(author.generate(author.LUNA, context, payload))
         staged = {}
         proposal.stage(staged)
         self.assertEqual(author.save(self.home, staged.values()), proposal.created)
@@ -207,10 +207,10 @@ class Authoring(unittest.TestCase):
         self.assertEqual(self.home.preset(), "Book")
         self.assertEqual(studio.owner_of(self.root, self.root/"Diary"/"main.graph.py"), "Diary")
         self.assertEqual(self.run_saved(self.root/"Diary", "rain"), "Today · rain")
-        with patch.object(models, "ask", return_value=answer(self.diary)):
+        with patch.object(author, "ask", return_value=answer(self.diary)):
             again = author.collect(self.root, [], {})
             with self.assertRaisesRegex(ValueError, "Diary exists but is not attached"):
-                asyncio.run(author.generate(models.LUNA, again, again.payload("Make a diary")))
+                asyncio.run(author.generate(author.LUNA, again, again.payload("Make a diary")))
 
     def test_a_failed_save_leaves_no_folder_and_keeps_the_drafts(self):
         opened = {}

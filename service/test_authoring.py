@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from . import authoring, choices, native, profiles, settings
 from .pipeline import Home
-from ..post import author, models, studio, syntax
+from ..post import author, studio, syntax
 from ..post.files import ENTRY
 from ..shape.filters import chain
 
@@ -28,9 +28,12 @@ def graph(*nodes, when=None):
     return syntax.HEADER + "\n".join(lines) + f"\ndeliver = paste({end})\nprocess = graph()\n" + syntax.FOOTER
 
 
-def asks(model):
-    return (f"from gruve.post import {model}, ask, prompt\n\n\nasync def process(v) -> Transcript:\n"
-            f'    return v.with_text(await ask({model}, v.text, instructions=prompt("clean.md")))\n')
+def asks(endpoint, model):
+    return ("from gruve.post import Conversation, Transcript, endpoints, prompt\n\n\n"
+            "async def process(said: Transcript) -> Transcript:\n"
+            '    chat = Conversation(system=prompt("clean.md"))\n    chat.append_user(said.text or "")\n'
+            f'    reply = await endpoints.{endpoint}.send(chat, model="{model}")\n'
+            "    return said.with_text(reply.text)\n")
 
 
 class Authoring(unittest.TestCase):
@@ -46,7 +49,7 @@ class Authoring(unittest.TestCase):
         self.enterContext(patch.object(settings, "ask", side_effect=self.recorder))
         self.book = studio.make_processor(self.home, "Book").path.parent
         self.reply, self.asked, self.meanwhile = {}, [], lambda: None
-        self.enterContext(patch.object(models, "ask", self.ask))
+        self.enterContext(patch.object(author, "ask", self.ask))
 
     async def ask(self, model, payload, *, instructions):
         self.asked.append((model, json.loads(payload)))
@@ -77,11 +80,11 @@ class Authoring(unittest.TestCase):
         self.assertFalse(list(self.drafts.glob("*")))
 
     def test_duplicate_the_current_one_and_use_haiku(self):
-        self.reply = {"Polish/main.graph.py": graph("edit.py"), "Polish/edit.py": asks("LUNA"), "Polish/clean.md": "Fix it.\n"}
+        self.reply = {"Polish/main.graph.py": graph("edit.py"), "Polish/edit.py": asks("OPENAI", "gpt-6-luna"), "Polish/clean.md": "Fix it.\n"}
         self.call("draft", new_name="Polish", request="Correct spelling with Luna.")
         self.call("use", name="Polish")
         before = self.library()
-        self.reply = {"Fast/main.graph.py": graph("edit.py"), "Fast/edit.py": asks("HAIKU"), "Fast/clean.md": "Fix it.\n"}
+        self.reply = {"Fast/main.graph.py": graph("edit.py"), "Fast/edit.py": asks("ANTHROPIC", "claude-haiku-5-5"), "Fast/clean.md": "Fix it.\n"}
         made = self.call("draft", new_name="Fast", based_on="current", request="Use Haiku instead.")
         self.assertEqual((made["name"], made["kind"], made["saved"], made["active"]), ("Fast", "graph", True, False))
         self.assertEqual((made["providers"], made["models"]), (["Anthropic"], ["anthropic claude-haiku-5-5"]))
@@ -95,7 +98,7 @@ class Authoring(unittest.TestCase):
         self.assertEqual({k: v for k, v in self.library().items() if k in before}, before)
         self.assertFalse(self.drafts.exists())
         writer, body = self.asked[-1]
-        self.assertEqual(writer, models.LUNA)
+        self.assertEqual(writer, author.LUNA)
         self.assertIn('"Fast"', body["request"])
         self.assertTrue(body["request"].endswith("Use Haiku instead."))
         self.assertEqual(self.call("use", name="Fast")["post_processor"], "Fast")
@@ -103,8 +106,8 @@ class Authoring(unittest.TestCase):
     def test_turn_the_current_one_into_a_race_without_changing_it_before_save(self):
         self.call("use", name="Book")
         before = self.library()
-        self.reply = {"Book/main.graph.py": graph("luna.py", "haiku.py", when="race"), "Book/luna.py": asks("LUNA"),
-                      "Book/haiku.py": asks("HAIKU"), "Book/clean.md": "Fix it.\n"}
+        self.reply = {"Book/main.graph.py": graph("luna.py", "haiku.py", when="race"), "Book/luna.py": asks("OPENAI", "gpt-6-luna"),
+                      "Book/haiku.py": asks("ANTHROPIC", "claude-haiku-5-5"), "Book/clean.md": "Fix it.\n"}
         made = self.call("draft", request="Paste whichever of Luna and Haiku replies first.", writer="Haiku")
         self.assertEqual(self.library(), before)
         self.assertEqual((made["name"], made["saved"], made["active"], made["affects"]), ("Book", False, True, ["Book"]))
@@ -217,7 +220,7 @@ class Authoring(unittest.TestCase):
         self.assertEqual(self.call("save", draft=made["draft"])["live_editing"]["mode"], "apply")
 
     def test_a_script_can_be_the_start_and_steps_can_not(self):
-        self.reply = {"Mine/main.graph.py": graph("edit.py"), "Mine/edit.py": asks("HAIKU"), "Mine/clean.md": "Fix it.\n"}
+        self.reply = {"Mine/main.graph.py": graph("edit.py"), "Mine/edit.py": asks("ANTHROPIC", "claude-haiku-5-5"), "Mine/clean.md": "Fix it.\n"}
         made = self.call("draft", new_name="Mine", based_on="cleanup-haiku", request="Shorter.")
         self.assertEqual(made["kind"], "graph")
         self.assertTrue(any(name.endswith(".md") for name in made["sent"]["files"]))

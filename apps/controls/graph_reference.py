@@ -12,49 +12,70 @@ from PySide6.QtWidgets import (
 )
 
 from ... import post
-from ...post import catalog
-from ...post.files import bindings
-from ...shape.filters import cleanup, source_files
-from .model_list import Lister, describe, efforts, thinking
-from .theme import Button, Choice, GOLD, MUTED, STYLE, box, caption, font, glyph_icon, label, line, note
+from ...post import calls as written, catalog, endpoints, judges
+from ...post.endpoints import Unsupported
+from .model_list import Lister, describe
+from .theme import Button, Choice, GOLD, MUTED, RED, STYLE, box, caption, font, glyph_icon, label, line, note
 
 # Keep the Python objects here. Go to definition opens the same installed implementation.
 ENTRIES = {
-    "Transcript": (post.Transcript, "from gruve.post import Transcript",
-              "What a node receives and returns. Read .text, .data and .inputs. Return None to send nothing."),
-    "with_text": (post.Transcript.with_text, "value.with_text('hello')", "Keep the fields and change the text."),
-    "with_data": (post.Transcript.with_data, "value.with_data(words=12)", "Attach named fields for later decisions."),
-    "map": (post.Transcript.map, "value.map(str.strip)", "Run a function on present text."),
-    "history": (post.Transcript.history, "tuple(value.history())", "Walk the earlier values, including both sides of a join."),
-    "Model": (post.Model, 'Model("openai", "gpt-6-luna", effort="low", tier="priority")',
-              "A provider, model and its settings. Double-click a Model call to change literal arguments."),
-    "ask": (post.ask, 'await ask(model, value.text or "", instructions=prompt("task.md"))',
-            "Generate text with OpenAI, Anthropic or OpenRouter. Uses GRUVE keys."),
-    "respond": (post.respond, 'reply = await respond(model, value.text, history=turns, instructions=policy)',
-                "Get .text, .id, .usage and .raw. Pass headers= or body= for provider-specific options."),
-    "request": (post.request, 'await request(model, body, headers=headers)',
-                "Send a native payload. API defaults to the selected provider’s format. Returns a dict."),
-    "DecisionModel": (post.DecisionModel, 'DecisionModel("openai", "gpt-6-luna")',
-                      "A separate scoring endpoint. Use with score, judge or rank."),
-    "rank": (post.rank, 'await rank(JEV, value.text, topics, rubric="Does this continue the topic?")',
-             "Score each named candidate independently. Get a dict sorted by decreasing probability."),
-    "judge": (post.judge, 'await judge(LUNA_DECISIONS, value.text, questions)',
-              "Send a dictionary of named questions. Pass headers= or body= for provider options."),
-    "prompt": (post.prompt, 'prompt("../shared.md")', "Read a text file relative to this script."),
-    "defer": (post.defer, "defer(review(value))",
+    "Transcript": (post.Transcript, "def process(said: Transcript) -> Transcript:",
+                   "What a node receives and returns. Read .text, .data and .inputs. Return None to send nothing."),
+    "with_text": (post.Transcript.with_text, "said.with_text('hello')", "Keep the fields and change the text."),
+    "with_data": (post.Transcript.with_data, "said.with_data(words=12)", "Attach named fields for later decisions."),
+    "map": (post.Transcript.map, "said.map(str.strip)", "Run a function on present text."),
+    "history": (post.Transcript.history, "tuple(said.history())", "Walk the earlier values, including both sides of a join."),
+    "Outputs": (post.Outputs, "class Out(Outputs):\n    roleplay: Transcript | None = None\n    other: Transcript | None = None",
+                "Several named outputs. Each field is one dot on the node. None sends nothing down that wire."),
+    "Conversation": (post.Conversation, 'chat = Conversation(system=prompt("system-prompt.md"))',
+                     "The system prompt and the turns, in order. You add every turn yourself."),
+    "append_user": (post.Conversation.append_user, 'chat.append_user(said.text or "")', "Add what the person said as a user turn. Returns the conversation."),
+    "append_assistant": (post.Conversation.append_assistant, "chat.append_assistant(reply.text)",
+                         "Add the model's answer, so the next request has it."),
+    "append_system": (post.Conversation.append_system, 'chat.append_system("From now on, answer in German.")',
+                      "Add an instruction in the middle of the conversation."),
+    "save": (post.Conversation.save, 'chat.save("memory.json")', "Write the turns to a file in this post-processor's folder."),
+    "load": (post.Conversation.load, 'chat = Conversation.load("memory.json", system=prompt("system-prompt.md"))',
+             "Read the turns back. A missing file gives an empty conversation."),
+    "Turn": (post.Turn, 'chat.append(Turn(Role.USER, "hello", cache=True))', "One turn: a role, the text, and whether to cache up to it."),
+    "endpoints": (endpoints, "print(endpoints.OPENAI)", "Where a request goes. Each constant prints its URL, protocol and who pays."),
+    "send": (post.Endpoint.send, 'reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna", effort=Effort.LOW)',
+             "Send the conversation as it is and get a Reply. A wrong setting is an error before the request."),
+    "payload": (post.Endpoint.payload, 'body = endpoints.ANTHROPIC.payload(chat, model="claude-haiku-5-5")',
+                "The JSON that send would post. Change it, then post it yourself."),
+    "post": (post.Endpoint.post, 'raw = await endpoints.ANTHROPIC.post(body, headers={"anthropic-beta": "..."})',
+             "Post your own JSON with the endpoint's sign-in. Returns the provider's JSON."),
+    "read": (post.Endpoint.read, "reply = endpoints.ANTHROPIC.read(raw)", "Turn the provider's JSON into a Reply."),
+    "check": (post.Endpoint.check, 'endpoints.CODEX.check(model="gpt-6-luna", tier=Tier.FLEX)',
+              "Raise Unsupported, with what to change, when the endpoint or model does not take a setting."),
+    "Reply": (post.Reply, "reply.text, reply.usage, reply.seconds, reply.raw", "What send returns. reply.turn is the answer as a turn."),
+    "Effort": (post.Effort, "effort=Effort.LOW", "How much the model reasons."),
+    "Thinking": (post.Thinking, "thinking=Thinking.ADAPTIVE", "Anthropic's thinking setting."),
+    "Tier": (post.Tier, "tier=Tier.PRIORITY", "The provider's service tier."),
+    "OpenAIEndpoint": (post.OpenAIEndpoint, 'LOCAL = OpenAIEndpoint("My server", "http://localhost:8080/v1/chat/completions",\n'
+                       '                       signin=Anonymous())',
+                       "An endpoint of your own that speaks an OpenAI protocol."),
+    "judges": (judges, "from gruve.post import judges", "Questions answered with a probability. They need a decision endpoint."),
+    "ask": (judges.ask, 'p = await judges.ask(endpoints.OPENAI_DECISIONS, "Is this roleplay?", said.text or "", model="gpt-6-luna")',
+            "One yes or no question. The text comes last. Returns a probability from 0 to 1."),
+    "ask_all": (judges.ask_all, 'scores = await judges.ask_all(endpoints.OPENAI_DECISIONS, questions, said.text or "", model="gpt-6-luna")',
+                "Several named questions in one request. Returns {name: probability}."),
+    "pick_one": (judges.pick_one, 'pick = await judges.pick_one(endpoints.OPENAI_DECISIONS, choices, said.text or "", model="gpt-6-luna")',
+                 "The most likely of several named choices. pick.name, pick.score and pick.scores."),
+    "pick_several": (judges.pick_several, 'picks = await judges.pick_several(endpoints.OPENAI_DECISIONS, choices, said.text or "", model="gpt-6-luna")',
+                     "Every choice at or above the threshold."),
+    "rank": (judges.rank, 'order = await judges.rank(endpoints.OPENAI_DECISIONS, choices, said.text or "", rubric="Does this continue the topic?", model="gpt-6-luna")',
+             "All choices, most likely first."),
+    "prompt": (post.prompt, 'prompt("system-prompt.md")', "Read a text file relative to this script."),
+    "defer": (post.defer, "defer(review(said))",
               "In async process, start a coroutine that can finish after delivery. Tests wait for its result."),
     "race": (post.race, "await race(first(), second(), timeout=3)",
              "Run calls together. Ignore failed attempts, None and blank text. Set accept= to choose your own rule."),
-    "score": (post.score, 'await score(JEV, value.text or "", question="Is this a question?")',
-              "Return named probabilities. Your own Python decides how to act on them."),
     "source": (post.source, "said = source()", "Start a graph with the transcript or the parent node's input."),
     "node": (post.node, 'title = node("title.py", said)', "Call a Python function or another graph by relative path."),
     "graph": (post.graph, "process = graph()", "Run all branches. Naming returns limits the run to their dependencies."),
     "paste": (post.paste, "deliver = paste(title)", "Request one ordered paste and pass the value on. A test only displays it."),
     "run": (post.run, "run(process)", "Read stdin and print the result when launched as a Python script."),
-    "clean": (cleanup.clean, "from gruve.shape.filters.cleanup import clean", "Existing text cleanup helper."),
-    "instructions": (cleanup.instructions, 'instructions(__file__, "../system-prompt.md")',
-                     "Read the local prompt, or point an existing cleanup script at a shared one."),
 }
 
 
@@ -160,106 +181,63 @@ def definition(name):
         from ...post.author import GUIDE
         return GUIDE.resolve(), 0
     obj = ENTRIES[name][0]
-    return Path(inspect.getfile(obj)).resolve(), inspect.getsourcelines(obj)[1] - 1
+    return Path(inspect.getfile(obj)).resolve(), max(0, inspect.getsourcelines(obj)[1] - 1)
+
+
+SETTINGS = ("effort", "thinking", "tier", "cache")
 
 
 @dataclass
 class Call:
+    """One written-out request: `endpoints.NAME.send(...)` or `judges.ask(endpoints.NAME, ...)`."""
     start: int
     end: int
     line: int
-    options: dict
-    legacy: bool
-    name: str
-    operation: str
-    written: tuple = ()  # The settings the author spelled out. The others are Model's own defaults.
+    options: dict      # endpoint, model, and for send: effort, thinking, tier, cache
+    operation: str     # "send" or "judge"
+    unread: tuple = () # Settings that are computed in the code. The form leaves them alone.
+
+    @property
+    def endpoint(self):
+        return ENDPOINTS[self.options["endpoint"]]
 
     def rewrite(self, text, options):
-        changed = {k: v for k, v in options.items() if self.options.get(k) != v}
-        if not changed:
+        """The source with this call changed to what the form says. Unsupported when the endpoint refuses it."""
+        name = options["endpoint"]
+        if self.operation == "send":
+            given = {key: options[key] for key in SETTINGS if options.get(key) is not None}
+            ENDPOINTS[name].check(model=options["model"], **given)
+        changes = {key: value for key, value in options.items()
+                   if key != "endpoint" and key not in self.unread and self.options.get(key) != value}
+        if not changes and name == self.options["endpoint"]:
             return text
-        if self.legacy:
-            if "provider" in changed:
-                return source_files.switch_provider(text, options)
-            return source_files.configure(text, changed)
-        provider = options["provider"]
-        if self.operation != "score" and provider in ("openai", "anthropic"):
-            source_files.validate_settings(options)
-        parts = [repr(provider), repr(options["model"])]
-        for key in ("effort", "tier", "thinking"):
-            if key in options:
-                # Write a setting the author wrote or just changed. None means it is left to the model.
-                value = options[key]
-                keep = value is not None and (key in self.written or value != self.options.get(key))
-            else:
-                # The form did not show this one. It stays as written while the provider stays.
-                value = self.options.get(key)
-                keep = key in self.written and value is not None and provider == self.options["provider"]
-            if keep:
-                parts.append(f"{key}={value!r}")
-        expression = self.name + "(" + ", ".join(parts) + ")"
-        raw = text.encode()
-        return (raw[:self.start] + expression.encode() + raw[self.end:]).decode()
+        tree = ast.parse(text)
+        found = next(item for item in written.find(tree) if written.span(text, item.call)[0] == self.start)
+        return written.rewrite(text, tree, found, endpoint=name, changes=changes)
+
+
+ENDPOINTS = {**written.TEXT, **written.DECISIONS}
 
 
 def calls(text):
-    """Offer a form only for known literals. Dynamic expressions stay in the editor."""
-    if len(text) > 256 * 1024 or "Model" not in text and "clean(" not in text:
+    """Offer a form only for a call that is written out. A computed endpoint or model stays in the editor."""
+    if len(text) > 256 * 1024 or ".send(" not in text and "judges" not in text:
         return ()
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
         return ()
-    names = bindings(tree)
-    models = {key: value for key, value in names.items() if value in ("Model", "DecisionModel")}
-    # Older files passed Model to score. Preserve that form only where it is
-    # unambiguous. Typed DecisionModel calls always carry their own role.
-    operations = {names.get(expr.func.id) for expr in ast.walk(tree)
-                  if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)}
-    legacy_score = ("score" in operations and not operations.intersection(("respond", "ask", "DecisionModel")))
-    offsets = [0]
-    for row in text.splitlines(keepends=True):
-        offsets.append(offsets[-1] + len(row.encode()))
-    results = []
-    for call in ast.walk(tree):
-        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+    known, results = written.names(tree), []
+    for found in written.find(tree):
+        if found.model is None or any(item.arg is None for item in found.call.keywords):
             continue
-        name = call.func.id
-        operation, written = "ask", ()
-        if name == "clean" and (options := source_files.model_info(text)):
-            legacy = True
-        elif name in models:
-            args = call.args + [k.value for k in call.keywords]
-            if any(not isinstance(a, ast.Constant) or not isinstance(a.value, str) for a in args):
-                continue
-            try:
-                decision = models[name] == "DecisionModel"
-                constructor = post.DecisionModel if decision else post.Model
-                model = constructor(*(arg.value for arg in call.args),
-                                    **{k.arg: k.value.value for k in call.keywords})
-            except TypeError:
-                continue
-            if model.provider not in ("openai", "anthropic", "openrouter"):
-                continue
-            options = dict(provider=model.provider, model=model.name)
-            if decision or legacy_score:
-                operation = "score"
-            else:
-                # An unset thinking is the default. It means the request does not mention thinking.
-                if any(getattr(model, key) not in allowed and (key, getattr(model, key)) != ("thinking", None)
-                       for key, allowed in source_files._OPTIONS.items()):
-                    continue
-                options.update(effort=model.effort, tier=model.tier, thinking=model.thinking)
-                order = ("provider", "name", "effort", "tier", "thinking")
-                written = tuple(key for key in (*order[:len(call.args)], *(k.arg for k in call.keywords))
-                                if key in order[2:])
-            legacy = False
-        else:
-            continue
-        results.append(Call(offsets[call.lineno-1] + call.col_offset,
-                            offsets[call.end_lineno-1] + call.end_col_offset, call.lineno, options, legacy, name,
-                            operation, written))
-    return tuple(sorted(results, key=lambda x: x.start))
+        options, unread = dict(endpoint=found.endpoint, model=found.model), ()
+        if found.kind == "send":
+            options.update(written.settings(found, known))
+            unread = tuple(key for key in SETTINGS if options[key] is written.UNREAD)
+        start, end = written.span(text, found.call)
+        results.append(Call(start, end, found.call.lineno, options, found.kind, unread))
+    return tuple(results)
 
 
 def at_cursor(text, row, column):
@@ -268,7 +246,7 @@ def at_cursor(text, row, column):
     return next((c for c in calls(text) if c.start <= index <= c.end), None)
 
 
-def combo(options):
+def combo(options=()):
     widget = Choice("")
     widget.setStyleSheet("QComboBox { background:#1d2735; border:1px solid #374c63; padding:7px 10px; }"
                          "QComboBox:focus { border-color:#79dcbc; }")
@@ -276,38 +254,45 @@ def combo(options):
     return widget
 
 
-# What a provider's field starts with when the code names a model of another provider.
-# These are the library's own presets, not a list of what exists.
-PRESETS = {("ask", "openai"): post.LUNA, ("ask", "anthropic"): post.HAIKU,
-           ("score", "openai"): post.LUNA_DECISIONS, ("score", "openrouter"): post.JEV}
+def where(name):
+    """One row of the endpoint list: the constant, its protocol and the address the request goes to."""
+    endpoint = ENDPOINTS[name]
+    return f"{name}   ·   {endpoint.protocol.value}   ·   {endpoint.url.removeprefix('https://')}"
+
+
+def first_model(name, call):
+    """The model a newly chosen endpoint starts with: the one in the code when the company is the same."""
+    if written.COMPANIES[name] == written.COMPANIES[call.options["endpoint"]]:
+        return call.options["model"]
+    # OpenRouter has no model of its own to suggest for text. Its decision model is one address.
+    return "" if name in ("OPENROUTER", "OPENROUTER_RESPONSES") else ENDPOINTS[name].example
 
 
 class ModelDialog(QDialog):
-    """Change one literal model call. The names come from the provider's own list."""
+    """Change one written-out request: where it goes, the model and the settings of the call."""
 
     def __init__(self, parent, call):
         super().__init__(parent)
-        self.setWindowTitle("GRUVE · Model arguments")
+        self.setWindowTitle("GRUVE · Request")
         self.setObjectName("shell")
         self.setStyleSheet(STYLE)
-        self.setMinimumWidth(430)
+        self.setMinimumWidth(560)
         body = box(self, vertical=True, gap=13, margin=20)
-        title = {"ask": "Generate text", "score": "Score a decision"}.get(call.operation, "Edit model")
+        self.call = call
+        self.scoring = call.operation == "judge"
+        title = "Ask a judge" if self.scoring else "Send a conversation"
         body.addLayout(line(label(title, 19, weight=600), None, caption(f"Line {call.line}")))
         form = QFormLayout()
         form.setSpacing(10)
-        self.call = call
-        self.scoring = call.operation == "score"
         self.entries, self.when = [], None
         self.lister = Lister(self)
         self.lister.listed.connect(self.show_list)
-        choices = {"ask": ["openai", "anthropic", "openrouter"], "score": ["openai", "openrouter"]}
-        providers = ["openai", "anthropic"] if call.legacy else choices[call.operation]
-        if call.options["provider"] not in providers:
-            providers.append(call.options["provider"])
-        self.provider = combo(providers)
-        self.provider.setCurrentText(call.options["provider"])
-        self.model = combo([])
+        # Text endpoints and decision endpoints are never in the same list. A judge cannot use the first kind.
+        self.endpoint = combo()
+        self.endpoint.fill([(where(name), name) for name in (written.DECISIONS if self.scoring else written.TEXT)],
+                           call.options["endpoint"])
+        self.goes = label("", 12, MUTED, wrap=True)
+        self.model = combo()
         self.model.setEditable(True)
         self.model.setInsertPolicy(Choice.NoInsert)
         self.model.lineEdit().setPlaceholderText("Choose or type a model")
@@ -322,65 +307,70 @@ class ModelDialog(QDialog):
         finder.popup().setStyleSheet(STYLE + "QAbstractItemView { background:#1d2633; color:#eaf1ff; border:1px solid #414f61; }"
                                      "QAbstractItemView::item { padding:6px 10px; }"
                                      "QAbstractItemView::item:selected { background:#315052; color:#cbfff0; }")
-        # Each starts with what the code says. update_model then offers what the model supports.
-        self.effort = combo([call.options.get("effort", "low")])
-        self.tier = combo(source_files._OPTIONS["tier"])
-        self.tier.setCurrentText(call.options.get("tier") or "default")
-        self.thinking = combo([])
-        self.thinking.addItem("", call.options.get("thinking"))
-        self.fields = dict(provider=self.provider, model=self.model, effort=self.effort,
-                           tier=self.tier, thinking=self.thinking)
+        self.effort, self.thinking, self.tier, self.cache = combo(), combo(), combo(), combo()
+        self.cache.fill([("Off", False), ("On   ·   cache=True", True)], call.options.get("cache", False))
+        self.fields = dict(endpoint=self.endpoint, model=self.model, effort=self.effort,
+                           thinking=self.thinking, tier=self.tier, cache=self.cache)
+        # The value each setting has now. A change of endpoint or model keeps it when it is still offered.
+        self.chosen = {key: call.options.get(key) for key in ("effort", "thinking", "tier")}
         for name, field in self.fields.items():
-            title = {"tier": "Service tier", "effort": "Reasoning"}.get(name, name.capitalize())
+            title = {"tier": "Service tier", "effort": "Effort", "cache": "Prompt cache"}.get(name, name.capitalize())
             field.setAccessibleName(title)
             form.addRow(title, field)
+            if name == "endpoint":
+                form.addRow("", self.goes)
         body.addLayout(form)
         self.form = form
         self.told = label("", 12, MUTED, wrap=True)
         body.addWidget(self.told)
-        self.provider.currentTextChanged.connect(self.update_provider)
+        self.problem = label("", 12, RED, wrap=True)
+        self.problem.setAccessibleName("Why this cannot be sent")
+        self.problem.hide()
+        body.addWidget(self.problem)
+        for key in ("effort", "thinking", "tier"):
+            self.fields[key].currentIndexChanged.connect(lambda _, key=key: self.choose(key))
+        self.endpoint.currentIndexChanged.connect(self.update_endpoint)
         self.model.currentTextChanged.connect(self.update_model)
-        self.update_provider()
-        text = ("Changing providers replaces the model settings, including any environment overrides. "
-                "The prompt stays linked." if call.legacy else
-                "Changing a setting replaces its Python expression, including any environment override."
-                if call.options.get("overrides") else "Updates this call in the draft. Save to change the file.")
-        body.addWidget(note(text, GOLD if call.options.get("overrides") else MUTED))
+        self.update_endpoint()
+        text = "Updates this call in the draft. Save to change the file."
+        if call.unread:
+            text = (f"{', '.join(call.unread)}= is computed in the code, so it is not shown here and stays as written. "
+                    + text)
+        body.addWidget(note(text, GOLD if call.unread else MUTED))
         body.addLayout(line(None, Button("Cancel", self.reject), Button("Update draft", self.accept, "primary")))
 
-    def update_provider(self, *_):
-        provider = self.provider.currentText()
-        if provider == self.call.options["provider"]:
-            name = self.call.options["model"]
-        else:
-            preset = PRESETS.get((self.call.operation, provider))
-            name = preset.name if preset else ""
-            if self.call.legacy and provider == "openai":
-                self.tier.setCurrentText("priority")  # What the older cleanup script uses when none is written.
-        self.form.setRowVisible(self.tier, not self.scoring and provider == "openai")
+    def read(self, key):
+        """The chosen member of Effort, Thinking or Tier. Qt hands the data back as plain text."""
+        data = self.fields[key].currentData()
+        return None if data is None else written.SETTINGS[key](data)
+
+    def choose(self, key):
+        self.chosen[key] = self.read(key)
+        self.problem.hide()
+
+    def target(self):
+        return ENDPOINTS[self.endpoint.currentData()]
+
+    def update_endpoint(self, *_):
+        name, endpoint = self.endpoint.currentData(), self.target()
+        self.goes.setText(str(endpoint))
+        self.problem.hide()
+        provider = getattr(endpoint, "catalog", "")
+        self.entries, self.when = catalog.saved(provider) if provider and not self.scoring else ([], None)
+        self.fill(first_model(name, self.call))
         if self.scoring:
             # No provider's list says which models answer Decisions, so none is fetched for them.
-            self.fill(name)
             self.told.setText("Providers do not list which models score decisions. Any name can be typed.")
             return
-        self.entries, self.when = self.saved(provider)
-        self.fill(name)
         # The saved list shows at once. This asks the provider for a fresh one in the background.
-        asking = provider in catalog.NAMES and (self.lister.ask(provider) or provider in self.lister.asking)
+        asking = bool(provider) and (self.lister.ask(provider) or provider in self.lister.asking)
         self.told.setText(describe(provider, len(self.entries), self.when, asking=asking)
                           if asking or self.entries else "Any name can be typed.")
-
-    def saved(self, provider):
-        entries, when = catalog.saved(provider)
-        if self.call.legacy:  # The older cleanup script takes only these names.
-            entries = [entry for entry in entries if source_files._model_id(provider, entry.id)]
-        return entries, when
 
     def fill(self, name):
         """List the provider's models, newest first, and leave `name` in the field."""
         names = [entry.id for entry in self.entries]
-        provider, own = self.provider.currentText(), self.call.options
-        start = own["model"] if provider == own["provider"] else getattr(PRESETS.get((self.call.operation, provider)), "name", "")
+        start = first_model(self.endpoint.currentData(), self.call)
         if start and start not in names:
             names.insert(0, start)
         edit = self.model.lineEdit()
@@ -398,33 +388,54 @@ class ModelDialog(QDialog):
 
     def show_list(self, provider, reason, advice):
         """A fresh list arrived, or could not. What was typed or chosen stays."""
-        if provider != self.provider.currentText() or self.scoring:
+        if self.scoring or provider != self.target().catalog:
             return
-        self.entries, self.when = self.saved(provider)
+        self.entries, self.when = catalog.saved(provider)
         self.fill(self.model.currentText())
         self.told.setText(describe(provider, len(self.entries), self.when, reason=reason, advice=advice))
 
     def update_model(self, *_):
-        """Offer the effort and thinking that this model supports, or all of them when unknown."""
-        provider = self.provider.currentText()
+        """Offer what this endpoint takes, narrowed to what the provider's list says the model takes."""
+        endpoint = self.target()
         entry = None if self.scoring else catalog.match(self.entries, self.model.currentText().strip())
-        levels, kinds = efforts(entry), thinking(entry)
-        if self.call.legacy:  # The older script always sends both, so both always have a value.
-            levels, kinds = levels or efforts(None), kinds or thinking(None)
-        current = self.effort.currentText()
-        self.effort.clear()
-        self.effort.addItems(levels)
-        self.effort.setCurrentText(current if current in levels else "low")
-        rows = [(kind, kind) for kind in kinds]
-        # Automatic writes nothing, and the model then follows its own default.
-        self.thinking.fill(rows if self.call.legacy else [("Automatic", None), *rows], self.thinking.currentData())
-        self.form.setRowVisible(self.effort, not self.scoring and provider != "openrouter" and bool(levels))
-        self.form.setRowVisible(self.thinking, not self.scoring and provider == "anthropic")
+        listed = dict(effort=getattr(entry, "efforts", None), thinking=getattr(entry, "thinking", None), tier=None)
+        self.problem.hide()
+        for key in ("effort", "thinking", "tier"):
+            allowed = getattr(endpoint, key + "s", ())  # A decision endpoint takes none of them.
+            offered = [item for item in allowed if listed[key] is None or item.value in listed[key]]
+            # Not set writes nothing, and the provider then uses its own default.
+            self.fields[key].fill([("Not set", None), *((item.name, item.value) for item in offered)],
+                                  getattr(self.chosen[key], "value", None))
+            self.form.setRowVisible(self.fields[key], not self.scoring and bool(offered) and key not in self.call.unread)
+        self.form.setRowVisible(self.cache, not self.scoring and "cache" not in self.call.unread)
 
     def options(self):
-        """What the form says. Thinking is None when it is left to the model."""
-        result = {key: field.currentText().strip() for key, field in self.fields.items()
-                  if self.form.isRowVisible(field)}
-        if "thinking" in result:
-            result["thinking"] = self.thinking.currentData()
+        """What the form says. A setting is None when it is not set or this endpoint does not take it."""
+        result = dict(endpoint=self.endpoint.currentData(), model=self.model.currentText().strip())
+        if self.scoring:
+            return result
+        for key in SETTINGS:
+            if key not in self.call.unread:
+                if not self.form.isRowVisible(self.fields[key]):
+                    result[key] = False if key == "cache" else None
+                else:
+                    result[key] = bool(self.cache.currentData()) if key == "cache" else self.read(key)
         return result
+
+    def accept(self):
+        """Close only when the endpoint takes these settings. Otherwise say what to change."""
+        try:
+            if not self.model.currentText().strip():
+                raise Unsupported("Enter a model name.")
+            self.check()
+        except Unsupported as error:
+            self.problem.setText(str(error))
+            self.problem.show()
+            return
+        super().accept()
+
+    def check(self):
+        options = self.options()
+        if not self.scoring:
+            given = {key: options[key] for key in SETTINGS if options.get(key) is not None}
+            self.target().check(model=options["model"], **given)

@@ -1,11 +1,48 @@
-"""Write a GRUVE post-processor as a Python function or a graph of functions."""
-from .concurrent import defer, race
+"""The building blocks of a GRUVE post-processor. A node is a Python file with one function:
+
+    from gruve.post import Conversation, Transcript, endpoints
+
+    async def process(said: Transcript) -> Transcript:
+        chat = Conversation(system="Fix the spelling. Return only the text.")
+        chat.append_user(said.text)
+        reply = await endpoints.OPENAI.send(chat, model="gpt-6-luna")
+        return said.with_text(reply.text)
+
+What is here, by what you want to do:
+
+  Say where a request goes     endpoints.ANTHROPIC, OPENAI, OPENAI_CHAT, CODEX, OPENROUTER, ...
+                               Endpoint, Protocol, and the classes to make your own
+  Say what is sent             Conversation, Turn, Role
+  Read what came back          Reply, Usage
+  Choose settings              Effort, Thinking, Tier (checked before the request: Unsupported)
+  Ask a yes-or-no question     judges.ask, ask_all, pick_one, pick_several, rank
+  Receive and return           Transcript, Outputs (several named outputs)
+  Wire nodes into a graph      source, node, paste, graph, run
+  Run things side by side      race, fastest, defer
+  Read a prompt file           prompt
+
+`post/README.md` has a worked example for each of these.
+"""
+from . import endpoints, judges
+from .concurrent import defer, fastest, race
+from .conversation import Conversation, Role, Turn
 from .diagram import Graph, graph, node, paste, source
-from .models import (HAIKU, JEV, LUNA, LUNA_DECISIONS, DecisionModel, Model, Reply,
-                     ask, judge, prompt, rank, request, respond, score)
+from .endpoints import (Anonymous, AnthropicEndpoint, CodexEndpoint, DecisionEndpoint, Effort, Endpoint, Incomplete,
+                        Key, NoSignIn, OpenAIEndpoint, OpenRouterEndpoint, PostError, Protocol, Refused, Reply,
+                        SignIn, Thinking, Tier, TokenCommand, Unreachable, Unsupported, Usage)
+from .judges import Pick
+from .prompts import prompt
 from .runtime import run
 from .transcript import NodeError, Outputs, Transcript
 
-__all__ = ["Graph", "NodeError", "Outputs", "Transcript", "graph", "node", "paste", "defer", "race", "run", "source",
-           "HAIKU", "JEV", "LUNA", "LUNA_DECISIONS", "DecisionModel", "Model", "Reply",
-           "ask", "judge", "prompt", "rank", "request", "respond", "score"]
+__all__ = [
+    "Transcript", "Outputs", "NodeError",
+    "Conversation", "Turn", "Role",
+    "endpoints", "Endpoint", "Protocol", "AnthropicEndpoint", "OpenAIEndpoint", "CodexEndpoint", "OpenRouterEndpoint",
+    "DecisionEndpoint", "SignIn", "Key", "TokenCommand", "Anonymous",
+    "Reply", "Usage", "Effort", "Thinking", "Tier",
+    "PostError", "Unsupported", "Refused", "Incomplete", "Unreachable", "NoSignIn",
+    "judges", "Pick",
+    "prompt", "race", "fastest", "defer",
+    "Graph", "graph", "node", "paste", "run", "source",
+]

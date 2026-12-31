@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
-from ...post import author, models
+from ...post import author
 from ...post.files import is_graph
 from . import graph_menus as menus
 from .graph_authoring import Conversation, Scope
@@ -25,7 +25,7 @@ from .theme import (
     rule,
 )
 
-WRITERS = {"OpenAI · Luna": models.LUNA, "Anthropic · Haiku": models.HAIKU}
+WRITERS = {"OpenAI · Luna": author.LUNA, "Anthropic · Haiku": author.HAIKU}
 STYLE = """
 QFrame#scope, QFrame#composer {background:#151c27; border:1px solid #2c394b; border-radius:8px;}
 QFrame#composer QPlainTextEdit {background:transparent; border:0; padding:2px;}
@@ -312,7 +312,7 @@ class Review(QWidget):
         pages.append(("GRUVE guide", author.RULES + author.GUIDE.read_text(encoding="utf-8"), None))
         size = len(context.files)
         self.count.setText(("1 file" if size == 1 else f"{size} files") + " to send")
-        self.explain.setText(f"These files, your request and the GRUVE guide go to {WRITERS[writer].name}."
+        self.explain.setText(f"These files, your request and the GRUVE guide go to {WRITERS[writer].model}."
                              + ("" if not previous else " The last exchange goes along." if len(previous) == 1
                                 else f" The last {len(previous)} exchanges go along."))
         self.warning.setText("Check the files for private content. This uses your provider key and may incur charges.")
@@ -931,7 +931,7 @@ class Chat(QWidget):
         amount = "no files" if not files else "1 file" if files == 1 else f"{files} files"
         self.count.setText(f"Sends {amount} to {provider}…")
         self.count.setToolTip("Read exactly what would be sent: every file under “Reads”, your request and the "
-                              f"GRUVE guide go to {WRITERS[self.writer.currentText()].name}. Nothing else does.")
+                              f"GRUVE guide go to {WRITERS[self.writer.currentText()].model}. Nothing else does.")
         sources = len(self.reads)
         self.sources.setText(f"{'1 source' if sources == 1 else f'{sources} sources'}, {amount}")
         self.sources.setToolTip(", ".join(str(p.relative_to(page.root)) for p in self.reads))
@@ -1016,7 +1016,7 @@ class Chat(QWidget):
             widget.setEnabled(False)
         self.go.hide()
         self.cancel.show()
-        self.waiting.setText(f"{writer.name} is drafting. You can keep editing. A reply is checked against your draft.")
+        self.waiting.setText(f"{writer.model} is drafting. You can keep editing. A reply is checked against your draft.")
         self.talk.insertWidget(self.talk.count() - 1, self.waiting)
         self.waiting.show()
         self.bottom()

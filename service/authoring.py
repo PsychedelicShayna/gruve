@@ -15,11 +15,11 @@ import re
 import secrets
 
 from ..core.files import save as save_file
-from ..post import author, files, library, models, studio
+from ..post import author, files, library, studio
 from ..shape.filters import chain, stages
 from . import profiles, settings
 
-WRITERS = dict(luna=models.LUNA, haiku=models.HAIKU)
+WRITERS = dict(luna=author.LUNA, haiku=author.HAIKU)
 SECONDS = 100  # The voice tool gives up after 120.
 KEPT = 20
 SHOWN = 24_000
@@ -87,7 +87,7 @@ def refuse(why):
 
 def answer(proposal, context, writer):
     return dict(summary=proposal.summary, sent=dict(
-        to=profiles.COMPANIES[WRITERS[writer].provider], files=[context.name(path) for path in context.files]))
+        to=WRITERS[writer].company, files=[context.name(path) for path in context.files]))
 
 
 def draft(home, folder, request, *, name=None, new_name=None, based_on=None, writer="luna"):
@@ -98,7 +98,7 @@ def draft(home, folder, request, *, name=None, new_name=None, based_on=None, wri
     """
     if not isinstance(request, str) or not request.strip():
         raise ValueError("Say in request what the post-processor should do.")
-    writer = settings.pick("writer", writer, {key: (model.name,) for key, model in WRITERS.items()})
+    writer = settings.pick("writer", writer, {key: (writer.model,) for key, writer in WRITERS.items()})
     home.ensure_presets()
     if new_name is None:
         if based_on is not None:

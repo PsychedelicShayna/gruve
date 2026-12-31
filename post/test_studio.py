@@ -116,20 +116,19 @@ class Documents(unittest.TestCase):
                          {"main.graph.py", "luna.py", "haiku.py", "clean.md"})
         request = choices.review(self.home, doc.owner)
         self.assertEqual(request["step_info"][0]["providers"], ("Anthropic", "OpenAI"))
-        seen = []
+        from .stand_in import StandIn
 
-        async def generate(model, text, *, instructions):
-            seen.append((model.provider, text, instructions))
-            if model.provider == "openai":
-                raise RuntimeError("unavailable")
-            await asyncio.sleep(.01)
-            return "Revised."
+        def answer(request):
+            return (503, "unavailable") if "openai" in request.url else "Revised."
 
-        with patch("gruve.post.ask", generate):
+        with StandIn(answer, delay=.01) as provider:
             result = asyncio.run(Runtime(self.root).evaluate(doc.path, Transcript("original")))
         self.assertEqual(result.delivery, "Revised.")
-        self.assertEqual({p for p, _, _ in seen}, {"openai", "anthropic"})
-        self.assertEqual(len({(t, i) for _, t, i in seen}), 1)
+        self.assertEqual({r.url for r in provider.requests},
+                         {"https://api.openai.com/v1/responses", "https://api.anthropic.com/v1/messages"})
+        # Both candidates send the same prompt and the same single user turn.
+        self.assertEqual(len({(r.system, tuple(r.turns)) for r in provider.requests}), 1)
+        self.assertEqual(provider.requests[0].turns, [("user", "original")])
         self.assertEqual(result.values[0].data["editor"], "claude-haiku-5-5")
         self.assertIsNone(self.home.preset())
 

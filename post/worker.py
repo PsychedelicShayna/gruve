@@ -107,19 +107,14 @@ def explain(error, root):
     while isinstance(error, BaseExceptionGroup):
         error = error.exceptions[0]
     # Exception messages can echo the transcript, headers or a model response.
-    # Return only a type and a source location to the recorder or editor. A provider's refusal
-    # is the exception: it describes the request, and without it the cause cannot be found.
+    # Return only a type and a source location to the recorder or editor. The library's own errors
+    # are the exception: they say what to change, and without them the cause cannot be found.
     from .endpoints import PostError
-    from .models import Refused
     from .transcript import NodeError
-    what = type(error).__name__
-    if isinstance(error, Refused):
-        what = f"the provider refused (HTTP {error.status})" + (f": {error.reason}" if error.reason else "")
-    elif isinstance(error, (PostError, NodeError)):
-        # These are written to be shown. They describe the request or the node, never the words.
-        what = str(error)
-        if isinstance(error, NodeError):
-            return what
+    if isinstance(error, NodeError):
+        return str(error)
+    # These two kinds are written to be shown. They describe the request or the node, never the words.
+    what = str(error) if isinstance(error, PostError) else type(error).__name__
     for frame in reversed(traceback.extract_tb(error.__traceback__)):
         path = Path(frame.filename)
         if path.is_relative_to(root):
@@ -128,7 +123,7 @@ def explain(error, root):
         return f"Python syntax error on line {error.lineno}"
     if isinstance(error, FileNotFoundError):
         return "Missing file. Check the script paths and prompts."
-    return f"Post-processor stopped · {type(error).__name__}"
+    return what if isinstance(error, PostError) else f"Post-processor stopped · {type(error).__name__}"
 
 
 def write(stream, result):
