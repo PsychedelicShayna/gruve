@@ -1,14 +1,12 @@
 """Per-pipeline speech editing. Opening this page never contacts a provider."""
-import asyncio
-import threading
 import time
-from contextlib import suppress
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QTextCharFormat
 from PySide6.QtWidgets import QBoxLayout, QButtonGroup, QCheckBox, QPlainTextEdit, QTextEdit, QWidget
 
 from .gallery import plain
+from .session import Trial
 from .theme import Button, GOLD, MUTED, RED, SKY, box as layout, caption, font, label, line, note, panel
 from .timeline_art import VIOLET
 from .ui import Page
@@ -168,34 +166,6 @@ class LunaPanel(QWidget):
         self.timeline.shell.open(Example, self.repairs.isChecked() and self.group.checkedId() > 0)
 
 
-class Trial:
-    """Cancel remaining provider requests even when the user leaves mid-test."""
-    def __init__(self):
-        self.cancelled = threading.Event()
-        self.worker = None
-
-    def cancel(self):
-        if self.cancelled.is_set():
-            return
-        self.cancelled.set()
-        if worker := self.worker:
-            with suppress(RuntimeError):  # The event loop may already be closed.
-                worker.get_loop().call_soon_threadsafe(worker.cancel)
-
-    def run(self, text, repairs):
-        async def work():
-            self.worker = asyncio.current_task()
-            try:
-                if not self.cancelled.is_set():
-                    return await sample(text, repairs)
-            finally:
-                self.worker = None
-        try:
-            return asyncio.run(work())
-        except asyncio.CancelledError:
-            return None
-
-
 async def sample(text, repairs):
     def observe(frame, reading):
         if reading.score is not None:
@@ -327,7 +297,7 @@ class Example(Page):
                 self.changed()
             else:
                 self.send.setEnabled(True)
-        self.run(lambda: trial.run(text, repairs), done, failed=failed, finally_=finish)
+        self.run(lambda: trial.run(sample, text, repairs), done, failed=failed, finally_=finish)
 
     def render(self, result, mark, reading, elapsed):
         signal = []

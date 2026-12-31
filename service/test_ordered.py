@@ -1216,6 +1216,7 @@ sys.stdout.write(text.upper())''')
             await self.delivered()
         self.assertFalse(self.file.exists())
         self.assertEqual(self.history.recent()[0]["status"], "Not delivered")
+        self.assertEqual(self.history.recent()[0]["delivery_issue"], "focus")
 
     async def test_start_and_stop_inside_controls_has_no_implicit_destination(self):
         self.ready("mine")
@@ -1245,6 +1246,7 @@ sys.stdout.write(text.upper())''')
         row, = self.history.recent()
         self.assertEqual(row["status"], "Not delivered")
         self.assertEqual(row["text"], "mine")
+        self.assertEqual(row["delivery_issue"], "focus")
 
     async def test_can_select_the_target_while_speaking(self):
         self.ready("mine")

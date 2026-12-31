@@ -56,6 +56,10 @@ class SentToStudio(Exception):
     """Studio explicitly claimed a stopped dictation. Skip all desktop input."""
 
 
+class HeldForFocus(RuntimeError):
+    """Only this specific cause is safe to store. External errors can include speech."""
+
+
 @dataclass(frozen=True)
 class WaitingResult:
     text: str
@@ -99,7 +103,7 @@ async def ready_to_deliver(owner, target, turn, result):
                     await owner.wake_delivery.wait()
             if owner.claimed:
                 break
-        raise RuntimeError("Window changed or unavailable. Dictation held for manual recovery.")
+        raise HeldForFocus("Window changed or unavailable. Dictation held for manual recovery.")
     finally:
         # focus() and in_menu() can both yield. A claim that won while either
         # was pending must defeat every exit path, including a matching target.
@@ -202,9 +206,12 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
         if not await update("Kept in history"):
             raise RuntimeError(history_problem or "Held dictation cleared or expired before it finished")
         return None
-    except BaseException:
+    except BaseException as cause:
         if ident:
-            await update("Not delivered")
+            result = execution.result()
+            if isinstance(cause, HeldForFocus):
+                result["delivery_issue"] = "focus"
+            await save(history.update, ident, "Not delivered", final_text, result)
         if not plan.action and not ident and not owner._withheld(phrase):
             service.recovery.add(started, owner.state["engine"], execution.plan.preset, phrase.text, final_text)
         raise

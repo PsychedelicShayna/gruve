@@ -167,6 +167,11 @@ def step_summary(row):
     if row.get("delivery"):
         from .pipelines import delivery_name
         parts.append(f"Delivery  ·  {delivery_name(row['delivery'])}")
+    if row.get("status") == "Not delivered":
+        if row.get("delivery_issue") == "focus":
+            parts.append("The original window lost focus or was unavailable. Copy the saved text below.")
+        elif row.get("trace") and all(item.get("outcome") == "ok" for item in row["trace"]):
+            parts.append("Processing finished. Delivery failed. You can copy the result below.")
     return "\n".join(parts)
 
 
@@ -181,7 +186,7 @@ class HistoryPage(Page):
         self.selected = selected
         self.rows = {}
         self.initial = self.search = QLineEdit()
-        self.search.setPlaceholderText("Search original words, edits, pipelines or models…")
+        self.search.setPlaceholderText("Search original words, edits, post-processors or models…")
         self.search.setAccessibleName("Search dictations")
         clear = Button("Clear history", self.clear_history, "danger")
         from .extras import Privacy
@@ -216,6 +221,9 @@ class HistoryPage(Page):
             self.view[name] = button
             switch.addWidget(button)
         switch.addStretch()
+        self.replay = Button("Post-processor…", self.reprocess)
+        self.replay.setToolTip("Run the selected text or this dictation through a saved post-processor")
+        switch.addWidget(self.replay)
         self.duration = label("", 14, MUTED)
         switch.addWidget(self.duration)
         self.detail.addLayout(switch)
@@ -290,6 +298,7 @@ class HistoryPage(Page):
         row = self.rows[self.selected]
         self.engine.setText(f"{ENGINE_LABELS.get(row['engine'], row['engine'])}   /   {route_summary(row)}")
         self.state.setText(row["status"])
+        self.state.setStyleSheet(f"color:{GOLD if row['status'] == 'Not delivered' else MINT}")
         info = step_summary(row)
         self.trace.setText(info)
         self.trace.setVisible(bool(info))
@@ -324,6 +333,16 @@ class HistoryPage(Page):
                 self.run(lambda: changes(row["raw"], row["text"]), finished)
         else:
             self.text.setPlainText(row["text" if mode == "Result" else "raw"])
+
+    def reprocess(self):
+        from .reprocess import Reprocess
+        row = self.rows.get(self.selected)
+        if row is None:
+            return
+        # A diff mixes insertions with deletions. Never send the decorated text.
+        cursor = self.text.textCursor()
+        selection = cursor.selectedText().replace("\u2029", "\n") if self.mode != "Changes" else ""
+        self.shell.open(Reprocess, row, self.mode, selection)
 
     def clear_history(self):
         reviewed = list(self.rows.values())
