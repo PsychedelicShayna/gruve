@@ -235,7 +235,7 @@ class Graph:
             return len(spec.inputs) + int(key.rpartition("_")[2]) - 1
         raise NodeProblem(f"{box.name} has no input named {key}.")
 
-    def set(self, name, key, value):
+    def set(self, name, key, value, specs):
         """Give a property a value of its own. MISSING goes back to the default. INPUT gives it a socket."""
         box = self.names[name]
         values, dynamic = dict(box.values), dict(box.dynamic)
@@ -247,14 +247,14 @@ class Graph:
         values.pop(key, None)
         if value is not MISSING:
             values[key] = value
-        made = self.with_box(replace(box, values=values, dynamic=dynamic))
-        return made.drop_kept(name, {key}) if key in box.dynamic and key in box.keep else made
+        made = self.drop_kept(name, {key}, specs) if key in box.dynamic else self
+        return made.with_box(replace(made.names[name], values=values, dynamic=dynamic))
 
-    def drop_kept(self, name, keys):
-        """Stop passing inputs on, and take out the wires that came from there."""
-        box = self.names[name]
-        made = self.with_box(replace(box, keep=tuple(key for key in box.keep if key not in keys)))
-        return made.without({Link(name, port) for port in (*keys, *(key + "_in" for key in keys))})
+    def drop_kept(self, name, keys, specs):
+        """Stop passing inputs on, and take out the wires that came from there. The node's own outputs keep theirs."""
+        made = self.without({Link(name, out.key) for out in self.outputs(name, specs) if out.kept in keys})
+        box = made.names[name]
+        return made.with_box(replace(box, keep=tuple(key for key in box.keep if key not in keys)))
 
     def without(self, links):
         cut = lambda link: None if link in links else link
@@ -266,9 +266,7 @@ class Graph:
         """Return an input as an extra output, or stop. This is the same for every kind of node."""
         box = self.names[name]
         if not on:
-            out = next((o.key for o in self.outputs(name, specs) if o.kept == key), None)
-            made = self.without({Link(name, out)}) if out else self
-            return made.with_box(replace(made.names[name], keep=tuple(k for k in box.keep if k != key)))
+            return self.drop_kept(name, {key}, specs)
         order = [socket.key for socket in self.sockets(name, specs)]
         return self.with_box(replace(box, keep=tuple(k for k in order if k in box.keep or k == key)))
 
@@ -279,8 +277,8 @@ class Graph:
         extra = (*box.wires[fixed:], *[None] * count)[:count]
         wires = (*(*box.wires, *[None] * fixed)[:fixed], *extra)
         gone = {f"{spec.several.name}_{i + 1}" for i in range(count, 40)} & set(box.keep)
-        made = self.with_box(replace(box, wires=wires))
-        return made.drop_kept(name, gone) if gone else made
+        made = self.drop_kept(name, gone, specs)
+        return made.with_box(replace(made.names[name], wires=wires))
 
     def rename(self, old, new, taken=()):
         check_name(new, {*self.names, *(p.name for p in self.params)} - {old}, taken)

@@ -379,7 +379,7 @@ class Properties(QFrame):
         def write(value):
             if value != read() or type(value) is not type(read()):
                 # Written down even when it is the usual value, so the graph stays the same when that changes.
-                self.alter(lambda g: g.set(name, item.name, MISSING if value is None and item.default is None else value), key=(name, item.name))
+                self.alter(lambda g: g.set(name, item.name, MISSING if value is None and item.default is None else value, self.editor.specs), key=(name, item.name))
 
         if item.kind == "choice":
             widget = Choice(item.name)
@@ -460,7 +460,7 @@ class Properties(QFrame):
                     kind = kinds.pop() if len(kinds) == 1 else "Any"
                     if len(given.outputs) > 1:
                         kind = f"dict[str, {kind}]"
-                    self.alter(lambda g: g.set(name, "type", f"list[{kind}]" if str(field.default).startswith("list[") else kind),
+                    self.alter(lambda g: g.set(name, "type", f"list[{kind}]" if str(field.default).startswith("list[") else kind, self.editor.specs),
                                key=(name, item.name))
             widget.currentTextChanged.connect(name_node)
             follow = lambda: widget.setEditText("" if read() in (None, MISSING) else str(read()))

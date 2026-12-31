@@ -543,10 +543,10 @@ class VisualEditor(QWidget):
         if to_input:
             if key in node.values:
                 level.memory[name, key] = node.values[key]
-            self.alter(self.graph.set(name, key, INPUT))
+            self.alter(self.graph.set(name, key, INPUT, self.specs))
             self.say(f"{key} has a socket now. Wire something into it.")
         else:
-            self.alter(self.graph.set(name, key, level.memory.pop((name, key), MISSING)))
+            self.alter(self.graph.set(name, key, level.memory.pop((name, key), MISSING), self.specs))
 
     def remove(self):
         names = [item for item in self.selection if isinstance(item, str) and item != INTO]
@@ -923,7 +923,7 @@ class VisualEditor(QWidget):
     def apply_preset(self, name, title):
         spec, graph = self.specs[self.graph.names[name].type], self.graph
         for key, value in presets.load(spec, title).items():
-            graph = graph.set(name, key, MISSING if value is None else value)
+            graph = graph.set(name, key, MISSING if value is None else value, self.specs)
         self.alter(graph)
         self.canvas.setFocus()  # The node is what was worked on, so Delete and the other keys mean the node.
         self.say(f"{title} applied.")

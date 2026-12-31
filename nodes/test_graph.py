@@ -72,13 +72,22 @@ class Drawing(unittest.TestCase):
     def test_a_property_becomes_a_socket_and_a_value_again(self):
         said = self.add("get_field", field="content")
         count = len(self.graph.sockets(said, self.specs))
-        self.graph = self.graph.set(said, "field", INPUT)
+        self.graph = self.graph.set(said, "field", INPUT, self.specs)
         self.assertEqual(len(self.graph.sockets(said, self.specs)), count + 1)
         name = self.add("text", value="content")
         self.wire(name, self.graph.outputs(name, self.specs)[0].key, said, "field")
-        self.graph = self.graph.set(said, "field", "content")
+        self.graph = self.graph.set(said, "field", "content", self.specs)
         self.assertEqual(len(self.graph.sockets(said, self.specs)), count)
         self.assertEqual(self.graph.names[said].values["field"], "content")
+
+    def test_a_property_that_is_a_value_again_only_stops_what_it_passed_on(self):
+        given = self.add("data")  # Its property and its output have the same name.
+        self.graph = self.graph.set(given, "value", INPUT, self.specs).pass_on(given, "value", True, self.specs)
+        self.assertEqual([out.key for out in self.graph.outputs(given, self.specs)], ["value", "value_in"])
+        self.graph = self.graph.set_results([Result("made", Link(given, "value")), Result("kept", Link(given, "value_in"))])
+        for graph in (self.graph.set(given, "value", "abc", self.specs), self.graph.pass_on(given, "value", False, self.specs)):
+            self.assertEqual([item.link for item in graph.results], [Link(given, "value"), None])
+            self.assertEqual(graph.names[given].keep, ())
 
     def test_a_wire_that_breaks_a_node_further_on_is_refused(self):
         """A generic node hands on what it is given, so a new wire can spoil one that is already there."""
@@ -117,7 +126,7 @@ class Drawing(unittest.TestCase):
     @COCONUT
     def test_a_property_that_was_set_and_then_wired_opens_again(self):
         said, name = self.add("get_field", field="content"), self.add("text", value="content")
-        self.graph = self.graph.set(said, "field", INPUT)
+        self.graph = self.graph.set(said, "field", INPUT, self.specs)
         self.wire(name, self.graph.outputs(name, self.specs)[0].key, said, "field")
         self.wire_object(said)
         again = load(compiler.compiled(write(self.graph, self.specs), "main.graph.coco"))
@@ -404,7 +413,7 @@ class Library(unittest.TestCase):
         doc = store.create_node("read")
         graph, kind = doc.graph.add(specs["text"], values={"value": "list[str]"})
         graph, box = graph.add(specs["load_json"], values={"file": str(file), "type": INPUT})
-        graph = graph.set(box, "type", INPUT)
+        graph = graph.set(box, "type", INPUT, specs)
         graph = graph.connect(Link(kind, "text"), box, "type", specs).set_results([Result("found", Link(box, "value"))])
         doc.graph = graph
         store.save(doc)
@@ -443,7 +452,7 @@ class Library(unittest.TestCase):
         self.assertTrue(same(store.open_graph(doc.path).graph, doc.graph))
         self.assertEqual(asyncio.run(mine.find("lines")(" a \n\n b\n\nc ")), {"all": "a+b+c"})
         self.assertEqual(mine.users("tidy"), ["lines"])
-        graph = doc.graph.set(each, "node", "nobody")
+        graph = doc.graph.set(each, "node", "nobody", doc.specs)
         self.assertIn("no node named nobody", resolve(graph, doc.specs).problems[each, "node"])
 
     def test_a_node_cannot_run_itself_for_every_item(self):

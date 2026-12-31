@@ -64,7 +64,7 @@ class Window(unittest.TestCase):
         self.editor.add(kind, QPointF(x, y))
         name = self.editor.selection[0]
         for key, value in values.items():
-            self.editor.alter(self.editor.graph.set(name, key, value))
+            self.editor.alter(self.editor.graph.set(name, key, value, self.editor.specs))
         self.settle()
         return name
 
@@ -141,7 +141,7 @@ class Window(unittest.TestCase):
     def test_a_property_is_an_input_and_a_value_again(self):
         e = self.editor
         field = self.add("get_field", 300, 0)
-        e.alter(e.graph.set(field, "field", "content"))
+        e.alter(e.graph.set(field, "field", "content", e.specs))
         plugs = lambda: [p.key for p in e.canvas.items_by[field].plugs if not p.out]
         self.assertNotIn("field", plugs())
         self.press("Field · Input")
