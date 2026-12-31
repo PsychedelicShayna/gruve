@@ -397,6 +397,17 @@ class Library(unittest.TestCase):
         self.assertEqual(resolve(made, specs).problems, {})
         self.assertEqual(made.names[end].wires[0].box, fresh)
 
+    def test_boxes_with_another_between_them_do_not_become_one_node(self):
+        specs = store.catalogue()
+        graph, one = Graph("chain", params=(Param("text"),)).add(specs["strip"])
+        graph, two = graph.add(specs["change_case"])
+        graph, end = graph.add(specs["length"])
+        graph = graph.connect(Link(INTO, "text"), one, "text", specs)
+        graph = graph.connect(Link(one, "text"), two, "text", specs).connect(Link(two, "text"), end, "text", specs)
+        with self.assertRaisesRegex(NodeProblem, f"{two} stands between"):
+            graph.pack([one, end], "both", resolve(graph, specs))
+        self.assertEqual(len(graph.pack([two, end], "both", resolve(graph, specs))[0].boxes), 2)
+
     def test_a_preset_keeps_values_choices_and_which_properties_are_inputs(self):
         spec = store.catalogue()["paste"]
         presets.save("paste", "Terminal", {"method": Method.CTRL_SHIFT_V})

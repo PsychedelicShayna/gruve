@@ -319,6 +319,17 @@ class Window(unittest.TestCase):
         self.assertEqual(e.graph.names[used].type, "polish")
         self.assertEqual([out.key for out in e.graph.outputs(used, e.specs)], ["text", "first"])
 
+    def test_nodes_with_another_between_them_are_not_packed(self):
+        e = self.editor
+        one, two, end = self.add("strip", 300, 0), self.add("change_case", 600, 0), self.add("length", 900, 0)
+        for source, target in ((INTO, one), (one, two), (two, end)):
+            self.wire(source, e.graph.outputs(source, e.specs)[0].key, target, "text")
+        before, e.level.selection = e.graph, [one, end]
+        e.pack()
+        self.assertFalse(e.ask.isVisible())
+        self.assertIn(f"{two} stands between", e.board.message.text())
+        self.assertEqual((e.graph, list((self.root / "nodes").glob("*"))), (before, []))
+
     @COCONUT
     def test_a_node_that_is_not_saved_yet_keeps_its_name(self):
         e = self.editor

@@ -827,6 +827,11 @@ class VisualEditor(QWidget):
         names = [n for n in self.selection if isinstance(n, str) and n in self.graph.names]
         if not names:
             return
+        try:
+            self.graph.pack(names, "node", self.typing)
+        except NodeProblem as error:  # Said before anyone thinks of a name.
+            self.say(str(error), RED)
+            return
 
         def make(name):
             check_name(name, taken=self.specs)

@@ -327,9 +327,14 @@ class Graph:
     def pack(self, names, title, typing):
         """Take these boxes out into a graph of their own. Returns that graph, and where its sockets are wired.
 
-        What came from outside becomes an input, and what is used outside becomes an output.
+        What came from outside becomes an input, and what is used outside becomes an output. One node cannot
+        be both before and after another, so what stands between these boxes has to be one of them.
         """
         inside = {name for name in names if name in self.names}
+        needed = set().union(*(self.before(name) for name in inside)) - inside
+        if between := [box.name for box in self.boxes if box.name in needed and self.before(box.name) & inside]:
+            is_, it = ("stands", "it") if len(between) == 1 else ("stand", "them")
+            raise NodeProblem(f"{', '.join(between)} {is_} between these nodes. Select {it} as well, or one side only.")
         params, given, results, used = [], {}, [], {}
         carried = lambda link: typing.carries.get(link, "Any")
         for link, target, _ in self.links():
