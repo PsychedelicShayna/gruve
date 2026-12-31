@@ -7,11 +7,13 @@ choice: `when` sends its value on or sends nothing.
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from enum import Enum
+import fcntl
 import inspect
+import os
 from pathlib import Path
 from threading import Thread
 from time import monotonic
@@ -40,6 +42,7 @@ class Host:
     observe: object = None
     pastes: list[Paste] = field(default_factory=list)
     calls: int = 0
+    turn: bool = False  # Whether this run has the folder to itself.
     began: float = field(default_factory=monotonic)
 
     def unsaid(self, place):
@@ -347,12 +350,48 @@ def placed(error, label, watched):
     return made
 
 
+def disk(flow, seen=None) -> set[str]:
+    """What this graph does with files, also inside its nodes."""
+    seen = {} if seen is None else seen
+    for kind, spec in flow.specs.items():
+        if kind not in seen:
+            seen[kind] = spec.disk
+            if spec.flow is not None:
+                disk(spec.flow, seen)
+    return set(seen.values())
+
+
+@asynccontextmanager
+async def turn(flow):
+    """Wait for another run in the same folder when this graph reads files and replaces them.
+
+    Two dictations can be worked on at once. Both would read the same conversation, and the one that is saved
+    last would write over what the other had added.
+    """
+    run, folder = here(), None
+    if not run.turn and {"reads", "replaces"} <= disk(flow):
+        with suppress(OSError):  # Without a folder there is nothing to share.
+            folder = os.open(run.folder, os.O_RDONLY | os.O_DIRECTORY)
+    if folder is None:
+        yield
+        return
+    run.turn = True
+    try:
+        with suppress(OSError):
+            await beside(fcntl.flock, folder, fcntl.LOCK_EX)
+        yield
+    finally:
+        run.turn = False
+        os.close(folder)  # This gives the turn to the next one, and so does the end of the program.
+
+
 async def start(flow, given: dict) -> dict:
     """Check the whole graph, then run it. Nothing runs when something is not connected."""
     if found := next(problems(flow), None):
         raise NodeProblem(f"{found[0]}: {found[1]}")
     try:
-        return await execute(flow, given)
+        async with turn(flow):
+            return await execute(flow, given)
     finally:
         here().pastes.sort(key=lambda item: item.place)  # Branches finish in any order. The graph has only one.
 

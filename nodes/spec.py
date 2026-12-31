@@ -83,6 +83,7 @@ class Spec:
     owner: object = field(default=None, compare=False, repr=False)  # What is called in the code.
     early: bool = False          # It is given its inputs as they arrive, to choose among them.
     lost: str = ""               # Why this node is not there. It is still drawn, so that it can be replaced.
+    disk: str = ""               # "reads" or "replaces" a file. Two runs that do both take turns.
 
     def field(self, name):
         return next((item for item in self.fields if item.name == name), None)
@@ -125,7 +126,7 @@ def _kind(annotation, given):
 
 
 def describe(function, *, id=None, title=None, group="Mine", noun="", kinds=None, help=None, count=1, out="", early=False,
-             path=None) -> Spec:
+             path=None, disk="") -> Spec:
     """Read the kind of node from a function's first line."""
     kinds, help = kinds or {}, help or {}
     id = id or function.__name__
@@ -165,4 +166,4 @@ def describe(function, *, id=None, title=None, group="Mine", noun="", kinds=None
     except (OSError, TypeError, AttributeError):
         text = ""
     return Spec(id, title or humane(id), group, doc, tuple(inputs), several, count, tuple(fields), outputs, noun or f"{id}_1",
-                function, None, text.rstrip(), path, None, early)
+                function, None, text.rstrip(), path, None, early, disk=disk)

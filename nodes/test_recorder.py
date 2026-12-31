@@ -69,7 +69,8 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         for step in steps:
             kind, values = step if isinstance(step, tuple) else (step, None)
             doc.graph, box = doc.graph.add(doc.specs[kind], values=values)
-            doc.graph = doc.graph.connect(link, box, doc.graph.sockets(box, doc.specs)[0].key, doc.specs)
+            for socket in doc.graph.sockets(box, doc.specs)[:1]:
+                doc.graph = doc.graph.connect(link, box, socket.key, doc.specs)
             link = Link(box, next((out.key for out in doc.graph.outputs(box, doc.specs)), ""))
         store.save(doc)
         return doc
@@ -161,6 +162,15 @@ class Recorder(unittest.IsolatedAsyncioTestCase):
         store.save(doc)
         async with asyncio.timeout(10):
             self.assertEqual((await execute(self.pin(doc), "my words"))["delivery"], "my words")
+
+    async def test_two_dictations_at_once_both_stay_in_the_conversation(self):
+        doc = self.chain("talk", "load_json", "append_user", ("wait", {"seconds": .3}), "save_json")
+        doc.graph = doc.graph.connect(SAID, doc.graph.boxes[1].name, "text", doc.specs)
+        store.save(doc)
+        plan = self.pin(doc)
+        await asyncio.gather(*(execute(plan, text) for text in ("one", "two", "three")))
+        turns = json.loads((doc.path.parent / "conversation.json").read_text())
+        self.assertEqual(sorted(turn["content"] for turn in turns), ["one", "three", "two"])
 
     async def test_stopping_a_graph_stops_the_program_it_runs(self):
         began, late = self.root / "began", self.root / "late"
