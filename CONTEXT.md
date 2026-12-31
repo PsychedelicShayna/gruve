@@ -39,6 +39,8 @@ Some engines are in between: Nemotron and Parakeet recognise speech during recor
 
 **Preset**: an ordered set of filters applied to a transcript before delivery.
 
+**Graph post-processor**: a preset that is a folder whose graph is the file `main.graph.py`. It is selected by the folder's name. A graph calls another graph only through that folder's `main.graph.py`.
+
 **Action**: a final preset stage that acts on the transcript itself, so nothing is pasted.
 
 **Input method**: the program that puts the final text into the focused window.

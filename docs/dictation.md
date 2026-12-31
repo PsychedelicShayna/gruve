@@ -296,7 +296,7 @@ Studio’s Vim keys edit the open file. They work without a provider, a voice co
 Everything lives in the directory holding `config.toml` (default `~/.config/gruve/`), created by the service or the picker on first use:
 
 ```
-presets/<name>/          .chain.json order, otherwise lexicographic executable order
+presets/<name>/          main.graph.py if present, else .chain.json order, else lexicographic executable order
 input-methods/<name>     executables that put the final text on screen
 active-preset         -> presets/<name>   (or any single executable; absent = raw)
 active-input-method   -> input-methods/<name>
