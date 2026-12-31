@@ -331,6 +331,23 @@ class Window(unittest.TestCase):
         self.assertEqual((e.graph, list((self.root / "nodes").glob("*"))), (before, []))
 
     @COCONUT
+    def test_undo_goes_back_to_what_was_saved(self):
+        e = self.editor
+        words = self.add("text", 300, 0)
+
+        def write(said):
+            e.alter(e.graph.set(words, "value", said, e.specs), key=(words, "value"))
+        write("one")
+        write("one two")
+        self.assertTrue(e.save())
+        write("later")
+        e.step_back()
+        self.assertEqual(e.graph.names[words].values, {"value": "one two"})
+        self.assertFalse(e.dirty())
+        e.step_back()  # What was typed before it is one step.
+        self.assertNotIn("value", e.graph.names[words].values)
+
+    @COCONUT
     def test_text_that_was_typed_into_a_file_is_never_lost(self):
         e, sheet = self.editor, self.editor.board.sheet
         for name in ("one", "two"):

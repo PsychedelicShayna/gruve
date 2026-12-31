@@ -914,7 +914,7 @@ class VisualEditor(QWidget):
         except (NodeProblem, OSError, ValueError) as error:
             self.say(str(error), RED)
             return False
-        self.level.moved = False
+        self.level.moved, self.level.key = False, None  # What is typed from here on is a step of its own.
         self.specs_again()
         self.refresh()
         problems = len(self.typing.problems)
