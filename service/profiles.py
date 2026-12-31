@@ -1,11 +1,13 @@
 """Post-processors by name, for callers without a window: list, inspect, create, duplicate, live editing.
 
 Everything is done by the functions that Studio and the menu use. Nothing here runs a post-processor
-or makes one active: that is the post_processor setting. Nothing here needs Qt.
+or makes one active: that is the post_processor setting. Nothing here needs Qt. A description in
+words is the business of authoring.py.
 """
 
 import ast
 import os
+from pathlib import Path
 
 from ..post import files, models, studio
 from ..shape.filters import chain, gallery, source_files, stages
@@ -99,6 +101,37 @@ def model_names(text):
             if all(isinstance(value, str) for value in values):
                 found.add(" ".join(values))
     return found
+
+
+def contacts(texts):
+    """The companies and models named in these files, which need not be saved yet."""
+    found, named = set(), set()
+    for path, text in texts.items():
+        if path.suffix != ".py":
+            continue
+        names = model_names(text)
+        named |= names
+        found |= {COMPANIES.get(name.split()[0], name.split()[0]) for name in names}
+        try:
+            found.update(files.describe_text(path, text)[1])  # Also sees a provider whose model is computed.
+        except (ValueError, RecursionError):
+            pass  # A script of the older kind.
+    return found, named
+
+
+def users(home, paths):
+    """The post-processors that would behave differently if these files changed."""
+    paths, known, found = set(paths), rows(home), set()
+    for name, row in known.items():
+        folder = home.presets / name
+        used = {path for path in paths if path == folder or path.parent == folder}
+        try:
+            used |= paths.intersection(map(Path, contents(home, row)[0]))
+        except (OSError, ValueError, RecursionError):
+            pass
+        if used:
+            found.update((name, *row.get("callers", ())))
+    return sorted(found)
 
 
 def contents(home, row):

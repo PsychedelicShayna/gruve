@@ -17,7 +17,7 @@ import time
 from ..core.control import peer
 from ..core.process import detach, refuse_in_test
 from ..core.menu_window import current
-from . import profiles, settings
+from . import authoring, profiles, settings
 from .history import History
 
 PAGES = (
@@ -262,7 +262,7 @@ def save_payload(record, folder):
         }
 
 
-def profile(data, home, runtime):
+def profile(data, home, runtime, state):
     """Everything about post-processors except making one active, which is a setting."""
     action, name = data["action"], data.get("name")
     if action == "profile_list":
@@ -276,6 +276,12 @@ def profile(data, home, runtime):
     if action == "profile_live_editing":
         options = {key: data[key] for key in ("repairs", "context", "allow_luna") if key in data}
         return profiles.live_editing(home, name, data.get("mode"), **options)
+    drafts = state.parent / "post-processor-drafts"
+    if action == "profile_draft":
+        options = {key: data[key] for key in ("new_name", "based_on", "writer") if key in data}
+        return authoring.draft(home, drafts, data.get("request"), name=name, **options)
+    if action == "profile_save":
+        return authoring.save(home, drafts, data.get("draft"))
     if action == "profile_open":
         return menu(runtime, "studio", profiles.find(home, name))
     raise ValueError("Unknown post-processor action.")
@@ -313,7 +319,7 @@ def dispatch(data, home, runtime, state):
         data = {k: v for k, v in data.items() if k != "changes"} | dict(key="post_processor", value=name)
         action = "set"
     elif action.startswith("profile_"):
-        return profile(data, home, runtime)
+        return profile(data, home, runtime, state)
     if action not in ("set", "settings", "status"):
         raise ValueError("Unknown GRUVE action.")
     history = History(state)
