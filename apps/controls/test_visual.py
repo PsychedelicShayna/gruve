@@ -331,6 +331,31 @@ class Window(unittest.TestCase):
         self.assertEqual((e.graph, list((self.root / "nodes").glob("*"))), (before, []))
 
     @COCONUT
+    def test_text_that_was_typed_into_a_file_is_never_lost(self):
+        e, sheet = self.editor, self.editor.board.sheet
+        for name in ("one", "two"):
+            store.create(self.presets, name)
+        prompt = self.presets / "one/prompt.md"
+        ways = {"another graph": lambda: e.open(self.presets / "two"), "a definition": lambda: e.open_kind(e.specs["paste"]),
+                "another file": lambda: e.edit_file("other.md"), "save": e.save, "back": e.leave}
+        for count, (way, go) in enumerate(ways.items()):
+            e.open(self.presets / "one")
+            e.edit_file("prompt.md")
+            sheet.text.setPlainText(f"draft {count}")
+            self.assertEqual(e.unsaved(), ["journal", "prompt.md"])
+            go()
+            self.assertEqual(prompt.read_text(), f"draft {count}", way)
+            self.assertEqual(e.unsaved(), ["journal"])
+        e.edit_file("prompt.md")
+        sheet.text.setPlainText("no room")
+        with patch.object(mine, "put", side_effect=OSError(28, "No space left on device")):
+            e.leave()
+            self.assertIn("prompt.md could not be saved: No space left", e.board.message.text())
+            self.assertEqual((e.board.pages.currentWidget(), sheet.text.toPlainText()), (sheet, "no room"))
+        e.leave()
+        self.assertEqual(prompt.read_text(), "no room")
+
+    @COCONUT
     def test_a_node_that_is_not_saved_yet_keeps_its_name(self):
         e = self.editor
         e.new_node()

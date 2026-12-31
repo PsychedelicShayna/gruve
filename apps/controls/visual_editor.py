@@ -115,10 +115,10 @@ class Sheet(QWidget):
 
     def __init__(self, editor):
         super().__init__()
-        self.editor, self.path = editor, None
+        self.editor, self.path, self.was = editor, None, ""
         column = box(self, vertical=True, gap=10, margin=(20, 16, 20, 16))
         self.title = label("", 16, INK, 700)
-        self.close_ = Button("Back to the graph", self.leave)
+        self.close_ = Button("Back to the graph", lambda: self.leave())
         self.write = Button("Save file", self.save, "primary")
         for button in (self.close_, self.write):
             button.setFont(font(13, 600))
@@ -133,25 +133,43 @@ class Sheet(QWidget):
         column.addWidget(self.text, 1)
 
     def open(self, path):
+        self.was = path.read_text(encoding="utf-8") if path.exists() else ""  # First, because it may not be text.
         self.path = path
-        self.was = path.read_text(encoding="utf-8") if path.exists() else ""
         self.title.setText(path.name)
         self.text.setPlainText(self.was)
         self.editor.board.pages.setCurrentWidget(self)
         self.text.setFocus()
 
-    def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        mine.put(self.path, self.text.toPlainText())
-        self.was = self.text.toPlainText()
-        self.editor.back_to_graph()
-        self.editor.refresh()
-        self.editor.say(f"{self.path.name} saved.")
+    @property
+    def dirty(self):
+        return self.path is not None and self.text.toPlainText() != self.was
 
-    def leave(self):
-        if self.text.toPlainText() != self.was:  # Going back never loses what was written.
-            self.save()
+    def keep(self, always=False):
+        """Write what was typed. This comes before anything that shows another page, so no text is ever lost."""
+        if not always and not self.dirty:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            mine.put(self.path, self.text.toPlainText())
+        except OSError as error:
+            raise NodeProblem(f"{self.path.name} could not be saved: {error.strerror or error}.") from None
+        self.was = self.text.toPlainText()
+
+    def save(self):
+        self.leave(always=True)
+        if not self.dirty:
+            self.editor.refresh()
+            self.editor.say(f"{self.path.name} saved.")
+
+    def leave(self, always=False):
+        """Go back to the graph. False when the text could not be written, and then it stays here."""
+        try:
+            self.keep(always)
+        except NodeProblem as error:
+            self.editor.say(str(error), RED)
+            return False
         self.editor.back_to_graph()
+        return True
 
 
 class Board(QFrame):
@@ -333,6 +351,7 @@ class VisualEditor(QWidget):
     def open(self, path):
         """Show a post-processor or a node of your own, on its own."""
         path = path / store.ENTRY if path.is_dir() else path
+        self.board.sheet.keep()
         level = self.kept.get(path) or Level(store.open_graph(path))
         self.show_levels([level])
 
@@ -399,7 +418,8 @@ class VisualEditor(QWidget):
 
     def unsaved(self):
         """The names of every graph with changes that were not saved."""
-        return [level.doc.title for level in {id(v): v for v in (*self.kept.values(), *self.levels)}.values() if self.dirty(level)]
+        graphs = [level.doc.title for level in {id(v): v for v in (*self.kept.values(), *self.levels)}.values() if self.dirty(level)]
+        return [*graphs, self.board.sheet.path.name] if self.board.sheet.dirty else graphs
 
     def header(self):
         while self.crumbs.count():
@@ -706,6 +726,7 @@ class VisualEditor(QWidget):
             if any(level.doc.path == doc.path for level in (*self.levels, *self.kept.values())):
                 raise NodeProblem(f"{name} is already open. Go back to save it first.")
             doc.graph = doc.graph.set_results([Result("result")])
+            self.board.sheet.keep()
             self.remember_view()
             self.settle_level()
             level = Level(doc, place=point)
@@ -729,6 +750,8 @@ class VisualEditor(QWidget):
         self.card.hide()
         if spec.lost:
             self.say(spec.lost, RED)
+            return
+        if self.board.pages.currentIndex() == 2 and not self.board.sheet.leave():
             return
         if spec.flow is None:
             self.canvas.choose(name) if name else None
@@ -769,7 +792,10 @@ class VisualEditor(QWidget):
     def edit_file(self, name):
         path = self.home_folder / name
         try:
+            self.board.sheet.keep()
             self.board.sheet.open(path)
+        except NodeProblem as error:
+            self.say(str(error), RED)
         except (OSError, UnicodeDecodeError):
             self.say(f"{path.name} is not a text file.", RED)
 
@@ -786,8 +812,7 @@ class VisualEditor(QWidget):
 
     def leave(self, index=None):
         """Go back out. What was changed in a node is saved on the way, so the graph outside sees it."""
-        if self.board.pages.currentIndex() == 2:
-            self.board.sheet.leave()
+        if self.board.pages.currentIndex() == 2 and (not self.board.sheet.leave() or index is None or isinstance(index, bool)):
             return
         if self.board.pages.currentIndex() == 1:
             self.back_to_graph()
@@ -884,6 +909,7 @@ class VisualEditor(QWidget):
             return False
         doc = self.doc
         try:
+            self.board.sheet.keep()
             store.save(doc)
         except (NodeProblem, OSError, ValueError) as error:
             self.say(str(error), RED)
@@ -900,6 +926,7 @@ class VisualEditor(QWidget):
     def discard(self):
         """Forget what was not saved, everywhere."""
         self.kept.clear()
+        self.board.sheet.path = None
         self.levels, self.at = [], -1
 
     # Presets ---------------------------------------------------------------------------------
@@ -1203,6 +1230,7 @@ class VisualEditor(QWidget):
             return
         text = self.words.text()
         try:
+            self.board.sheet.keep()  # The nodes read the file, and it should say what is on the screen.
             python, file, self.cut = self.trial()
         except (NodeProblem, OSError, ValueError) as error:
             self.show_outcome(str(error), RED)
