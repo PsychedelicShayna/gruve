@@ -253,7 +253,9 @@ def plan_pipeline(desk, wanted):
         raise ValueError("This post-processor runs a command instead of pasting. "
                          "It needs her approval, given as allow_action.")
     current = desk.recording().get("recording_plan") if boolean(options.get("current", False)) else None
-    message = choices.command(home, choice, current=current, keep_delivery=method is None,
+    # Her approval covers the preview window that the disclosure describes, as in the menu.
+    window = True if choice["editing"] == "preview" and boolean(options.get("allow_luna", False)) else None
+    message = choices.command(home, choice, current=current, keep_delivery=method is None, separate_preview=window,
                               allow_luna=allow_luna, allow_action=allow_action)
 
     def write():
@@ -275,6 +277,24 @@ def luna_approved(home):
     except ValueError:
         return False
     return True
+
+
+def live_editing(stages):
+    """How Luna edits the words before the rest of these stages, or off."""
+    if stages and isinstance(stages[0], Luna):
+        return dict(mode=stages[0].mode, repairs=stages[0].repairs, context=stages[0].context)
+    return dict(mode="off")
+
+
+def active_editing(desk):
+    now = live_editing(desk.home.stages())
+    if now["mode"] != "off" and not luna_approved(desk.home):
+        now["needs_approval"] = True  # A recording is refused until she selects it again.
+    return now
+
+
+def plan_editing(desk, wanted):
+    raise ValueError("Live editing belongs to one post-processor. Change it with gruve_profile live_editing.")
 
 
 def plan_history(desk, wanted):
@@ -492,6 +512,9 @@ SETTINGS = {item.name: item for item in (
             lambda desk: desk.history.enabled(), lambda desk: ON_OFF, plan_history),
     Setting("post_processor", "The profile that edits dictated text before it is pasted. none pastes the words as heard.",
             lambda desk: desk.home.preset() or "none", lambda desk: ["none", *desk.home.processor_names()], plan_pipeline),
+    Setting("live_editing", "Luna carries out her spoken corrections before the active post-processor runs. "
+            "Read only here. Change it with gruve_profile live_editing.", active_editing,
+            lambda desk: dict(mode=["off", "preview", "apply"], repairs=ON_OFF, context=ON_OFF), plan_editing),
     Setting("delivery", "How finished text gets into the focused window.",
             lambda desk: desk.home.input_method(), lambda desk: desk.home.input_names(), plan_pipeline),
     Setting("read_aloud_voice", "The voice that reads selected text aloud. Changing it stops playback. xai voices use the cloud.",

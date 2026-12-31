@@ -1,4 +1,4 @@
-"""Post-processors by name, for callers without a window: list, inspect, create and duplicate.
+"""Post-processors by name, for callers without a window: list, inspect, create, duplicate, live editing.
 
 Everything is done by the functions that Studio and the menu use. Nothing here runs a post-processor
 or makes one active: that is the post_processor setting. Nothing here needs Qt.
@@ -12,6 +12,7 @@ from ..shape.filters import chain, gallery, source_files, stages
 from . import settings
 
 COMPANIES = dict(openai="OpenAI", anthropic="Anthropic", openrouter="OpenRouter")
+DIRECT = "Luna direct"
 KNOWN = {key: value for key, value in vars(models).items() if isinstance(value, (models.Model, models.DecisionModel))}
 
 
@@ -47,9 +48,16 @@ def companies(row):
     return sorted(set(found))
 
 
+def editing(row):
+    """The Luna options of a post-processor, in the form that status uses."""
+    if step := chain.luna_step(row["stages"]):
+        return {key: value for key, value in step.items() if key != "type"}
+    return dict(mode="off")
+
+
 def summary(home, row):
     name = row["name"]
-    result = dict(name=name, active=row["selected"], providers=companies(row), live_editing=row["editing"])
+    result = dict(name=name, active=row["selected"], providers=companies(row), live_editing=editing(row))
     try:
         result["kind"] = kind(home, name)
     except (OSError, ValueError):
@@ -96,12 +104,12 @@ def model_names(text):
 def contents(home, row):
     """Its files and the models named in them. A graph also counts the files it links to."""
     path = home.presets / row["name"]
+    found = {f"{step['provider']} {step['model']}" for step in row["step_info"] if step.get("model")}
     if entry := stages.post_entry(path):
         sources, _ = files.source_bundle(home.presets, entry)
-        found = set().union(*(model_names(text) for file, text in sources.items() if file.suffix == ".py"))
+        found = found.union(*(model_names(text) for file, text in sources.items() if file.suffix == ".py"))
         return sorted(map(str, sources)), sorted(found)
     folder = path if path.is_dir() else path.parent
-    found = {f"{step['provider']} {step['model']}" for step in row["step_info"] if step.get("model")}
     return [str(folder / item["name"]) for item in row["files"]], sorted(found)
 
 
@@ -164,3 +172,69 @@ def duplicate(home, name, copy):
             raise ValueError(f"{name} cannot be copied. {row['error']}")
         made = gallery.duplicate(home, name, row["revision"], copy)["name"]
     return dict(saved(home, made), copied_from=name)
+
+
+def only_luna(home):
+    """The profile for Luna with no other step. Made once, then reused."""
+    if not os.path.lexists(home.presets / DIRECT):
+        return None
+    row = rows(home).get(DIRECT)
+    if row is None or row["error"] or row["stages"] not in ([], [chain.luna_step(row["stages"])]):
+        raise ValueError(f"{DIRECT} already exists and does more than live editing. Rename it, or name another one.")
+    return row
+
+
+def luna_stage(before, mode, repairs, context):
+    """The wanted step. An option that is not given keeps its value, and starts as off."""
+    if mode is None and before is None:
+        raise ValueError("Live editing is off here. Choose the mode preview or apply.")
+    mode = before["mode"] if mode is None else settings.pick("mode", mode, dict.fromkeys(("off", "preview", "apply"), ()))
+    options = {}
+    for key, value in dict(repairs=repairs, context=context).items():
+        if mode == "off" and value is not None:
+            raise ValueError("Spelling and memory belong to preview and apply.")
+        options[key] = settings.boolean(value) if value is not None else bool(before and before[key])
+    return None if mode == "off" else dict(type="luna", mode=mode, **options)
+
+
+def live_editing(home, name=None, mode=None, *, repairs=None, context=None, allow_luna=False):
+    """Set Luna as the first step of one post-processor. No name, or current, means the active one.
+
+    `none`, or no active post-processor, means Luna with nothing after it. That profile is made when
+    needed and is not active yet. For the active one, the change counts from the next recording.
+    """
+    home.ensure_presets()
+    if name is None or name == "current":
+        name = home.preset() or "none"
+    if name == "none":
+        row = only_luna(home)
+        name = DIRECT
+        if row is None and mode == "off":
+            raise ValueError("No post-processor is active, so live editing is already off.")
+    else:
+        name = find(home, name)
+        row = rows(home).get(name)
+        if row is None:
+            raise ValueError(f"{name} is outside the post-processor library.")
+    now = row["stages"] if row else []
+    before = chain.luna_step(now)
+    step = luna_stage(before, mode, repairs, context)
+    changed = row is None or step != before
+    if changed and step:
+        about = stages.Luna(step["mode"], step["repairs"], step["context"]).disclosure()
+        if not settings.boolean(allow_luna):
+            raise ValueError(f"This needs her approval, given as allow_luna. {about}")
+        if row is None:
+            gallery.create(home, name, [step])
+    if changed and row:
+        # A window for the preview is part of what she approved, as in the menu.
+        gallery.save(home, name, row["revision"], [*([step] if step else []), *now[1 if before else 0:]], [],
+                     native=True, allow_luna=True, separate_preview=bool(step) and step["mode"] == "preview")
+    result = dict(show(home, name), changed=changed)
+    if changed and step:
+        result["sends"] = about
+    if step and not result["active"]:
+        result["next"] = f"{name} is not active. Call use with allow_luna to dictate with it."
+    elif not changed and row["needs_approval"] and step:
+        result["next"] = f"{name} was selected without approval for Luna. Call use with allow_luna before she dictates."
+    return result

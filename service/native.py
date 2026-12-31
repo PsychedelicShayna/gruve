@@ -17,7 +17,6 @@ import time
 from ..core.control import peer
 from ..core.process import detach, refuse_in_test
 from ..core.menu_window import current
-from ..shape.filters.stages import Luna
 from . import profiles, settings
 from .history import History
 
@@ -130,16 +129,6 @@ def change(desk, data):
     return result
 
 
-def active_profile(home):
-    """What the active post-processor is, and whether Luna edits the words before it."""
-    name, stages = home.preset(), home.stages()
-    luna = stages[0] if stages and isinstance(stages[0], Luna) else None
-    return dict(
-        post_processor_kind=profiles.kind(home, name) if name else "none",
-        live_editing=dict(mode=luna.mode, repairs=luna.repairs, context=luna.context) if luna else dict(mode="off"),
-    )
-
-
 def status(desk):
     """What is active now, in one reply. Never the words of a recording."""
     result, missing = settings.values(desk, [name for name in settings.SETTINGS if name != "api_keys"])
@@ -155,9 +144,10 @@ def status(desk):
         except Exception as error:
             unavailable["capture"] = str(error)
     try:
-        result.update(active_profile(desk.home))
+        name = desk.home.preset()
+        result["post_processor_kind"] = profiles.kind(desk.home, name) if name else "none"
     except (OSError, ValueError) as error:
-        unavailable["live_editing"] = str(error)
+        unavailable["post_processor_kind"] = str(error)
     if unavailable:
         result["unavailable"] = unavailable
     try:
@@ -283,6 +273,9 @@ def profile(data, home, runtime):
         return profiles.create(home, name, race=data.get("race", False))
     if action == "profile_duplicate":
         return profiles.duplicate(home, name, data.get("new_name"))
+    if action == "profile_live_editing":
+        options = {key: data[key] for key in ("repairs", "context", "allow_luna") if key in data}
+        return profiles.live_editing(home, name, data.get("mode"), **options)
     if action == "profile_open":
         return menu(runtime, "studio", profiles.find(home, name))
     raise ValueError("Unknown post-processor action.")

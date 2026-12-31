@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 from . import choices, native, profiles, settings
 from .pipeline import Home
-from ..post import studio
-from ..shape.filters import chain
+from ..post import library, studio
+from ..shape.filters import chain, source_files
 
 SCRIPT = "#!/bin/sh\ntr a-z A-Z\n"
 
@@ -78,7 +78,7 @@ class Profiles(unittest.TestCase):
         self.steps("Tidy", dict(type="luna", mode="apply", repairs=True, context=False), dict(type="trim"))
         self.script("Loud")
         made = self.call("duplicate", name="tidy", new_name="Tidy two")
-        self.assertEqual((made["kind"], made["live_editing"]), ("steps", "apply"))
+        self.assertEqual((made["kind"], made["live_editing"]["mode"]), ("steps", "apply"))
         self.assertEqual(chain.load(self.home, "Tidy two")["stages"], chain.load(self.home, "Tidy")["stages"])
         made = self.call("duplicate", name="Loud", new_name="Loud two")
         self.assertEqual(made["kind"], "scripts")
@@ -129,6 +129,93 @@ class Profiles(unittest.TestCase):
             self.call("use", name="Live")
         self.assertEqual(self.applied, [])
         self.assertEqual(self.call("use", name="Live", allow_luna=True)["live_editing"]["mode"], "apply")
+
+    def test_live_editing_on_the_active_graph(self):
+        self.call("create", name="Journal")
+        self.call("use", name="Journal")
+        with self.assertRaisesRegex(ValueError, "allow_luna.*OpenAI"):
+            self.call("live_editing", mode="apply")
+        self.assertIsNone(self.home.resolve().luna)
+        reply = self.call("live_editing", mode="apply", allow_luna=True)
+        self.assertEqual((reply["name"], reply["active"], reply["changed"]), ("Journal", True, True))
+        self.assertEqual((reply["kind"], reply["providers"], reply["models"]), ("graph", ["OpenAI"], ["openai gpt-6-luna"]))
+        self.assertIn("goes to OpenAI", reply["sends"])
+        self.assertNotIn("next", reply)
+        plan = self.home.resolve()  # Refuses a selection without approval.
+        self.assertEqual((plan.preset, plan.luna.mode, len(plan.stages)), ("Journal", "apply", 2))
+        link = self.home.active_preset.lstat().st_ino
+        # An option alone keeps the mode, and sending more needs approval too.
+        with self.assertRaisesRegex(ValueError, "last result from this window"):
+            self.call("live_editing", context=True)
+        self.call("live_editing", context=True, repairs=True, allow_luna=True)
+        wanted = dict(mode="apply", repairs=True, context=True)
+        status = native.dispatch(dict(action="status"), self.home, self.runtime, self.state)
+        self.assertEqual((status["live_editing"], status["post_processor_kind"]), (wanted, "graph"))
+        listed = native.dispatch(dict(action="settings"), self.home, self.runtime, self.state)["settings"]
+        self.assertEqual(listed["live_editing"]["value"], wanted)
+        self.assertEqual(listed["live_editing"]["allowed"]["mode"], ["off", "preview", "apply"])
+        self.assertTrue(self.home.resolve().luna.context)
+        self.assertEqual(self.home.active_preset.lstat().st_ino, link)
+        self.assertFalse(self.call("live_editing", mode="apply")["changed"])
+        self.assertEqual(self.call("live_editing", mode="off")["live_editing"], dict(mode="off"))
+        self.assertEqual(len(self.home.resolve().stages), 1)
+        self.assertFalse(chain.has_manifest(self.home.presets / "Journal"))
+
+    def test_live_editing_stays_with_a_copy_and_a_new_name(self):
+        self.call("create", name="Journal")
+        reply = self.call("live_editing", name="journal", mode="preview", repairs=True, allow_luna=True)
+        self.assertIn("not active", reply["next"])
+        made = self.call("duplicate", name="Journal", new_name="Copy")
+        self.assertEqual(made["live_editing"], dict(mode="preview", repairs=True, context=False))
+        old = self.home.presets / "Journal"
+        library.move(self.home, old, self.home.presets / "Diary", source_files.identity(old.lstat()))
+        self.assertEqual(self.call("show", name="Diary")["live_editing"], made["live_editing"])
+        with self.assertRaisesRegex(ValueError, "allow_luna"):
+            self.call("use", name="Diary")
+        self.call("use", name="Diary", allow_luna=True)
+        self.assertTrue(self.home.resolve().separate_preview)
+
+    def test_luna_with_no_cleaner(self):
+        self.assertRaisesRegex(ValueError, "already off", self.call, "live_editing", mode="off")
+        with self.assertRaisesRegex(ValueError, "allow_luna"):
+            self.call("live_editing", name="none", mode="apply")
+        self.assertFalse((self.home.presets / "Luna direct").exists())
+        self.call("use", name="cleanup-haiku")
+        made = self.call("live_editing", name="none", mode="apply", allow_luna=True)
+        self.assertEqual((made["name"], made["active"], len(made["steps"])), ("Luna direct", False, 1))
+        self.assertEqual(self.home.preset(), "cleanup-haiku")
+        self.call("use", name="Luna direct", allow_luna=True)
+        self.assertEqual([stage.mode for stage in self.home.resolve().stages], ["apply"])
+        again = self.call("live_editing", name="none", mode="apply", allow_luna=True)
+        self.assertEqual((again["name"], again["changed"]), ("Luna direct", False))
+        chain.save(self.home, "Luna direct", chain.load(self.home, "Luna direct")["revision"], [dict(type="trim")])
+        with self.assertRaisesRegex(ValueError, "more than live editing"):
+            self.call("live_editing", name="none", mode="apply", allow_luna=True)
+
+    def test_live_editing_before_scripts_and_steps(self):
+        self.script("Loud")
+        self.steps("Tidy", dict(type="trim"), dict(type="lower"))
+        for name in ("Loud", "Tidy", "cleanup-haiku"):
+            with self.subTest(name):
+                before = self.call("show", name=name)["steps"]
+                reply = self.call("live_editing", name=name, mode="apply", allow_luna=True)
+                self.assertEqual(reply["steps"][1:], before)
+                self.assertEqual(self.call("live_editing", name=name, mode="off")["steps"], before)
+        with self.assertRaisesRegex(ValueError, "Choose the mode"):
+            self.call("live_editing", name="Tidy", repairs=True, allow_luna=True)
+        for bad in (dict(mode="on"), dict(mode="apply", context="yes"), dict(mode="off", context=True)):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.call("live_editing", name="Tidy", allow_luna=True, **bad)
+        with self.assertRaisesRegex(ValueError, "gruve_profile"):
+            native.dispatch(dict(action="set", changes=dict(live_editing="off")), self.home, self.runtime, self.state)
+
+    def test_a_selection_without_approval_is_reported(self):
+        self.call("create", name="Journal")
+        self.call("live_editing", name="Journal", mode="apply", allow_luna=True)
+        self.home.active_preset.symlink_to("presets/Journal")  # By hand, or by an older bar.
+        status = native.dispatch(dict(action="status"), self.home, self.runtime, self.state)
+        self.assertTrue(status["live_editing"]["needs_approval"])
+        self.assertIn("without approval", self.call("live_editing", mode="apply", allow_luna=True)["next"])
 
     def test_names_that_cannot_be_used(self):
         self.call("create", name="Journal")
