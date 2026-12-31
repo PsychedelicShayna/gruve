@@ -8,7 +8,7 @@ from unittest.mock import patch
 from ..service.pipeline import Home, stage_identity
 from ..shape.filters import chain, library
 from . import syntax, worker
-from .files import identity, program
+from .files import ENTRY, identity, program
 from .library import entries, mkdir, move, save, trash, uses
 
 
@@ -20,7 +20,7 @@ class Files(unittest.IsolatedAsyncioTestCase):
         self.folder = mkdir(self.home, self.root, "Notes")
         self.prompt = self.folder/"system-prompt.md"
         self.script = self.folder/"10-cleanup.py"
-        self.graph = self.root/"notes.post.py"
+        self.graph = self.root/"notes"/ENTRY
         self.local = (
             "#!/usr/bin/env python3\nfrom gruve.shape.filters.cleanup import instructions\n"
             "def transform(text):\n    return '✔ ' + instructions(__file__) + text  # keep\n"
@@ -28,7 +28,7 @@ class Files(unittest.IsolatedAsyncioTestCase):
         self.prompt.write_text("word ")
         self.script.write_text(self.local)
         self.script.chmod(0o700)
-        self.draft = syntax.create(syntax.read(syntax.create()).diagram.add("Notes/10-cleanup.py", "said")[0])
+        self.draft = syntax.create(syntax.read(syntax.create()).diagram.add("../Notes/10-cleanup.py", "said")[0])
 
     def change(self, old, new):
         stamp = next(entry.stamp for entry in entries(self.root) if entry.path == old)
@@ -76,14 +76,15 @@ class Files(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(plan, program(self.root, self.graph))
 
     async def test_folder_moves_retarget_only_real_calls_and_keep_selection(self):
-        save(self.home, self.graph, self.draft + "# Notes/10-cleanup.py\n", None)
+        save(self.home, self.graph, self.draft + "# ../Notes/10-cleanup.py\n", None)
         self.home.select_preset(self.folder.name)
         self.assertEqual(self.change(self.folder, self.root/"Daily notes"), 1)
         self.assertEqual(self.home.preset(), "Daily notes")
-        self.assertIn("# Notes/10-cleanup.py", self.graph.read_text())
+        self.assertIn("# ../Notes/10-cleanup.py", self.graph.read_text())
         self.assertEqual(worker.output(await worker.execute(program(self.root, self.graph), "three")),
                          "✔ word three")
-        self.assertEqual(self.change(self.graph, self.root/"new.post.py"), 0)
+        self.assertEqual(self.change(self.graph.parent, self.root/"new"), 0)
+        self.assertEqual(program(self.root, self.root/"new"/ENTRY).name, "new")
 
     def test_no_lost_edits_links_or_clobbers(self):
         stamp = save(self.home, self.graph, self.draft, None)
@@ -92,6 +93,12 @@ class Files(unittest.IsolatedAsyncioTestCase):
             save(self.home, self.graph, self.draft, stamp)
         with self.assertRaises(FileExistsError):
             save(self.home, self.graph, self.draft, None)
+        for fresh, text in ((self.root/"fresh"/ENTRY, "def broken(:"), (self.root/ENTRY, self.draft),
+                            (self.root/"missing"/"plain.py", self.draft)):
+            with self.subTest(fresh=fresh), self.assertRaises(ValueError):
+                save(self.home, fresh, text, None)
+            self.assertFalse(os.path.lexists(fresh))
+            self.assertFalse(os.path.lexists(self.root/"fresh"))
         with self.assertRaises(ValueError):
             save(self.home, self.root.parent/"outside.py", self.draft, None)
         (self.root/"other").symlink_to(self.folder)

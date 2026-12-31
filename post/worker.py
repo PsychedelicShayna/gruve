@@ -48,9 +48,11 @@ async def launch(root, file, text, *, revision="", draft=None, linked=None, trac
         raise ValueError("A recording must run its saved version.")
     payload = dict(text=text, revision=revision, trace=trace, draft=draft, early=on_output is not None,
                    linked={str(path): source for path, source in (linked or {}).items()})
+    folder = checked(root, file, exists=draft is None).parent
+    if draft is not None and not folder.is_dir():
+        folder = folder.parent  # A new post-processor has no folder until its first save.
     raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
-                    json.dumps(payload, ensure_ascii=False), 90, cwd=checked(root, file, exists=draft is None).parent,
-                    private=True, on_output=on_output)
+                    json.dumps(payload, ensure_ascii=False), 90, cwd=folder, private=True, on_output=on_output)
     reply = json.loads(raw)
     if reply.get("error"):
         raise ValueError(reply["error"])

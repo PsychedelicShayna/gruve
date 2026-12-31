@@ -17,7 +17,7 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.child = self.root / "format.py"
         self.child.write_text("from gruve.post import prompt\ndef process(v): return v.with_text(prompt('format.md') + v.text)")
-        self.entry = self.root / "notes.post.py"
+        self.entry = self.root / "main.graph.py"
         self.entry.write_text(HEADER + "said = source()\nresult = node('format.py', said)\nprocess = graph(result)\n" + FOOTER)
         self.prompt = self.root / "format.md"
         self.prompt.write_text("notes · ")
@@ -25,7 +25,7 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
     async def test_files_belong_to_the_entry_directory_even_with_shared_nodes(self):
         folder = self.root/"private"
         folder.mkdir()
-        entry = folder/"notes.post.py"
+        entry = folder/"main.graph.py"
         entry.write_text(HEADER + "said = source()\nstep = node('../format.py', said)\nprocess = graph()\n" + FOOTER)
         self.child.write_text("""from pathlib import Path
 def process(v):
@@ -35,6 +35,7 @@ def process(v):
     return v.with_text(str(count))
 """)
         plan = program(self.root, entry)
+        self.assertEqual((plan.name, program(self.root, self.entry).name), ("private", self.root.name))
         self.assertEqual(output(await execute(plan, "one")), "1")
         self.assertEqual(output(await launch(self.root, entry, "two")), "2")
         self.assertFalse((self.root/"visits.txt").exists())
@@ -130,6 +131,12 @@ async def process(v):
         with self.assertRaisesRegex(ValueError, "without links"):
             program(self.root, self.entry)
         self.child.write_text(self.entry.read_text())
+        with self.assertRaisesRegex(ValueError, "only as its folder’s main.graph.py"):
+            program(self.root, self.entry)
+        loop = self.root/"loop"/"main.graph.py"
+        loop.parent.mkdir()
+        loop.write_text(self.entry.read_text().replace("format.py", "../main.graph.py"))
+        self.entry.write_text(self.entry.read_text().replace("format.py", "loop/main.graph.py"))
         with self.assertRaisesRegex(ValueError, "Recursive"):
             program(self.root, self.entry)
 

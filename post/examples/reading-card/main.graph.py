@@ -3,9 +3,9 @@
 from gruve.post import graph, node, paste, run, source
 
 said = source()
-headline = node("reading-card/headline.py", said)
-questions = node("reading-card/questions.py", said)
-card = node("reading-card/card.py", headline, questions, when="all")
+headline = node("headline.py", said)
+questions = node("questions.py", said)
+card = node("card.py", headline, questions, when="all")
 deliver = paste(card)
 process = graph(deliver)
 

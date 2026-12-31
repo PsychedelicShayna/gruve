@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 from . import chain
+from .stages import ENTRY, post_entry
 from ...core import files
 from ...core.files import executable
 
@@ -50,25 +51,25 @@ def preset_path(home, name, *, allow_links=False) -> Path:
 
 
 def processor_path(home, name, *, allow_links=False) -> Path:
-    """Resolve a selectable item. Only an explicit Python entry can be nested.
+    """Resolve a selectable item. Only a folder with its own graph can be nested.
 
-    Legacy steps and editable manifests keep their single-component names.
+    Script folders and editable manifests keep their single-component names.
     Never turn a relative path into permission to run an arbitrary helper.
     """
     if not isinstance(name, str):
         raise ValueError("Choose a post-processor.")
     if "/" not in name:
         return preset_path(home, name, allow_links=allow_links)
-    if not name.endswith(".post.py") or any(not part or part != part.strip() or
-            not part.isprintable() or part.startswith(".") or part == "__pycache__" or "\\" in part
-            for part in name.split("/")):
-        raise ValueError("Choose a visible .post.py file inside the post-processor library.")
+    if any(not part or part != part.strip() or not part.isprintable() or part.startswith(".")
+           or part == "__pycache__" or "\\" in part for part in name.split("/")):
+        raise ValueError("Choose a visible folder inside the post-processor library.")
     from ...post.files import checked, identity
     check_root(home)
     path = checked(home.presets, home.presets / name)
-    identity(path)
-    if not executable(path):
-        raise ValueError(f"{name} is disabled. Choose an executable post-processor.")
+    entry = post_entry(path)
+    if entry is None:
+        raise ValueError(f"{name} has no {ENTRY}. Choose a folder that holds a graph.")
+    identity(entry)
     return path
 
 

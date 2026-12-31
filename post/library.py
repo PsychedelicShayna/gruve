@@ -10,7 +10,7 @@ import tempfile
 
 from ..core import files
 from ..shape.filters import chain, library, source_files
-from .files import checked, identity, references, validate_edits
+from .files import ENTRY, checked, identity, is_graph, references, validate_edits
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ def entries(root):
             if stat.S_ISDIR(info.st_mode):
                 kind = "Folder"
             elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                kind = ("Post-processor" if file.name.endswith(".post.py") else
+                kind = ("Post-processor" if is_graph(file) else
                         "Python" if file.suffix == ".py" else
                         "Markdown" if file.suffix == ".md" else
                         "Action" if file.suffix == ".action" else "File")
@@ -56,6 +56,8 @@ def destination(root, parent, name):
     path = checked(root, parent / name, exists=False)
     if not path.parent.is_dir():
         raise ValueError("Choose an existing folder.")
+    if name == ENTRY and path.parent == Path(root).absolute():
+        raise ValueError(f"Put {ENTRY} in a folder. The folder is the post-processor.")
     if os.path.lexists(path) or (path.parent == root and chain.has_manifest(path)):
         raise FileExistsError(f"{name} already exists. Choose another name.")
     return path
@@ -98,11 +100,21 @@ def save_many(home, changes, *, entry=None):
         if any(expected is not None for _, expected in changes.values()):
             stack.enter_context(chain.scripts_in_use(home, replacing=True))
         staged = {}
+        created = []
+
+        def discard():
+            for folder in created:
+                folder.rmdir()
+        stack.callback(discard)  # Runs after the staged files are gone, and only if the save failed.
         for file, (text, expected) in changes.items():
             file = checked(root, file, exists=expected is not None)
             if expected is None:
+                if is_graph(file) and not os.path.lexists(file.parent):
+                    # A new post-processor is its folder. Create both in the same save.
+                    destination(root, file.parent.parent, file.parent.name).mkdir(mode=0o700)
+                    created.append(file.parent)
                 destination(root, file.parent, file.name)
-                mode = 0o700 if file.name.endswith(".post.py") else 0o600
+                mode = 0o700 if is_graph(file) else 0o600
             else:
                 mode = expected[2]
                 if identity(file) != expected:
@@ -118,7 +130,9 @@ def save_many(home, changes, *, entry=None):
                     raise ValueError(f"{file.name} changed while saving. Reload it first.")
                 library.rename(pending, file, exchange=expected is not None)
                 published.append((file, pending, expected is not None))
-            return {file: identity(file) for file in staged}
+            stamps = {file: identity(file) for file in staged}
+            created.clear()
+            return stamps
         except BaseException:
             for file, pending, replaced in reversed(published):
                 library.rename(file, pending, exchange=replaced)
@@ -130,8 +144,8 @@ def publish(home, folder, entry, contents, *, originals=None):
     root = home.presets
     with chain.lock(home, timeout=.5), ExitStack() as stack:
         folder = destination(root, folder.parent, folder.name)
-        if entry not in contents or not entry.name.endswith(".post.py"):
-            raise ValueError("Choose the .post.py file that starts this post-processor.")
+        if entry not in contents or entry != folder / ENTRY:
+            raise ValueError(f"A new post-processor starts at {ENTRY} in its own folder.")
         temp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".studio-", dir=folder.parent)))
         stage = temp / "files"
         stage.mkdir(mode=0o700)
@@ -243,13 +257,15 @@ def move_many(home, changes):
             folder = old.is_dir()
             if not folder:
                 identity(old)
-                if old.suffix != new.suffix or old.name.endswith(".post.py") != new.name.endswith(".post.py"):
+                if is_graph(old) != is_graph(new):
+                    raise ValueError(f"A graph is always named {ENTRY}. Rename its folder instead.")
+                if old.suffix != new.suffix:
                     raise ValueError("Keep the original file extension.")
             if old.parent == root:
                 chain.check_unreferenced(home, old.name)
             if chain.has_manifest(old) and (not folder or new.parent != root):
                 raise ValueError("This entry uses a step list. Keep the original in place and use a graph copy.")
-            if not folder and old.stat().st_mode & 0o111 and not old.name.endswith(".post.py"):
+            if not folder and old.stat().st_mode & 0o111 and not is_graph(old):
                 for parent in (old.parent, new.parent):
                     if parent != root and chain.has_manifest(parent):
                         raise ValueError("Remove the script from the folder’s step list first.")
@@ -257,18 +273,18 @@ def move_many(home, changes):
         if any(new.is_relative_to(old) for new in moves.values() for old in moves):
             raise ValueError("Choose a destination outside the selected folders.")
         active = library.active_path(home)
-        # A top-level folder may be selected via its main.post.py entry. If the
-        # entry itself moves, keep the microphone on the same graph.
+        # A post-processor is selected as a folder but is really its graph. If
+        # the graph itself moves to another folder, keep the microphone on it.
         real = active
-        if active and active.is_dir() and (active / "main.post.py").is_file():
-            real = active / "main.post.py"
+        if active and (active / ENTRY).is_file():
+            real = active / ENTRY
         selected = translated(real, moves) if real is not None else None
         if selected == real:
             selected = active
-        elif selected.name == "main.post.py" and selected.parent.parent == root:
+        elif is_graph(selected):
             selected = selected.parent
-        if selected != active and selected.parent != root and not selected.name.endswith(".post.py"):
-            raise ValueError("Select another post-processor before moving an active legacy script into a folder.")
+        elif selected.parent != root:
+            raise ValueError("Select another post-processor before moving the active scripts into a folder.")
         staged = []
         for entry, text in _updates(root, moves):
             temp = _stage(stack, entry.path, text, entry.stamp[2], directory=root)
@@ -288,11 +304,11 @@ def move_many(home, changes):
                 library.rename(old, new)
                 moved.append((new, old))
             for parent in {p.parent for p in (*moves.keys(), *moves.values()) if p.parent != root}:
-                if (parent / "main.post.py").is_file():
+                if (parent / ENTRY).is_file():
                     from ..shape.filters.stages import post_entry
                     post_entry(parent)
                     if chain.has_manifest(parent):
-                        raise ValueError("Keep main.post.py separate from an older step list.")
+                        raise ValueError(f"Keep {ENTRY} separate from a step list.")
             if selected != active:
                 files.point(home.active_preset, selected)
         except BaseException:
