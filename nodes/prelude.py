@@ -20,7 +20,7 @@ from ..post.conversation import Turn as _Turn
 from ..post.endpoints import Effort, Speed, Thinking, Tier
 from .build import primitive
 from .run import Paste as _Paste
-from .run import here
+from .run import apply, here
 from .spec import By, NodeProblem
 
 A = TypeVar("A")
@@ -689,6 +689,62 @@ def filter_items(items: list[A], *, field: str = "", test: Compare = Compare.CON
 def pluck(items: list[dict[str, A]], *, field: str = "content") -> list[A]:
     """One field of every dictionary in a list. Those without the field are left out."""
     return [item[field] for item in items if field in item]
+
+
+async def _each(node, items, same, at_once):
+    """Run a node for every item, some at the same time. The results are in the order of the items."""
+    from .mine import known
+    spec, free = known(node).spec, asyncio.Semaphore(max(1, at_once))
+
+    async def one(index, item):
+        async with free:
+            try:
+                return await apply(spec, (item, *same), index)
+            except NodeProblem as error:
+                raise NodeProblem(f"Item {index + 1}: {error}") from None
+    running = [asyncio.ensure_future(one(index, item)) for index, item in enumerate(items)]
+    try:
+        return spec, await asyncio.gather(*running)
+    finally:
+        for task in running:
+            task.cancel()
+
+
+_EACH = {"node": "It gets the item in its first input.", "at_once": "How many items it works on at the same time."}
+_SAME = "Goes into the next inputs of the node, the same for every item."
+
+
+@primitive("Lists", "For Each", noun="results", count=0, out="items", kinds={"node": "node", "type": "type"},
+           help={**_EACH, "same": _SAME, "type": "What the list of results is."})
+async def for_each(items: list[Any], *same: Any, node: str = "", type: str = "list[str]", at_once: int = 4) -> By("type"):
+    """Run a node for every item of a list, and collect what comes out in the same order."""
+    spec, made = await _each(node, items, same, at_once)
+    return made if spec.outputs else []
+
+
+@primitive("Lists", "Keep If", noun="passed", count=0, kinds={"node": "node"},
+           help={**_EACH, "node": "It gets the item in its first input, and answers yes or no.", "same": _SAME})
+async def keep_if(items: list[A], *same: Any, node: str = "", at_once: int = 4) -> {"kept": list[A], "rest": list[A]}:
+    """Divide a list into the items for which a node answers yes, and the rest."""
+    spec, made = await _each(node, items, same, at_once)
+    if any(not isinstance(answer, bool) for answer in made):
+        raise NodeProblem(f"{spec.title} has to answer yes or no here. Its output is {spec.outputs[0].type if spec.outputs else 'nothing'}.")
+    return {"kept": [item for item, yes in zip(items, made) if yes], "rest": [item for item, yes in zip(items, made) if not yes]}
+
+
+@primitive("Lists", "Fold", noun="folded", count=0, kinds={"node": "node", "type": "type"},
+           help={"node": "It gets the result so far in its first input and the item in its second.", "same": _SAME,
+                 "type": "What the result is."})
+async def fold(items: list[Any], start: Any, *same: Any, node: str = "", type: str = "str") -> By("type"):
+    """Go through a list with one result that a node changes at every item. It begins as the start."""
+    from .mine import known
+    spec = known(node).spec
+    for index, item in enumerate(items):
+        try:
+            start = await apply(spec, (start, item, *same), index)
+        except NodeProblem as error:
+            raise NodeProblem(f"Item {index + 1}: {error}") from None
+    return start
 
 
 @primitive("Lists", "Repeat", noun="copies", out="items")

@@ -77,6 +77,30 @@ class Library(unittest.TestCase):
                     self.assertIn(type(choice).__name__, names, spec.id)
 
 
+class Each(InFolder):
+    """Nodes that run another node."""
+
+    def test_for_each_keeps_the_order_and_says_which_item_failed(self):
+        self.assertEqual(asyncio.run(p.for_each([" a", "b "], node="strip")), ["a", "b"])
+        self.assertEqual(asyncio.run(p.for_each([1, 2], 10, node="same")), [False, False])
+        self.assertEqual(asyncio.run(p.for_each([], node="strip")), [])
+        with self.assertRaisesRegex(NodeProblem, "Item 2: Strip: text takes str, and received int"):
+            asyncio.run(p.for_each(["a", 3], node="strip"))
+        with self.assertRaisesRegex(NodeProblem, "also needs"):
+            asyncio.run(p.for_each(["a"], node="same"))
+        with self.assertRaisesRegex(NodeProblem, "takes 1 input, and gets 2"):
+            asyncio.run(p.for_each(["a"], "b", node="strip"))
+        with self.assertRaisesRegex(NodeProblem, "chooses among its inputs"):
+            asyncio.run(p.for_each(["a"], node="fastest"))
+
+    def test_keep_if_and_fold(self):
+        self.assertEqual(asyncio.run(p.keep_if([1, 2, 1], 1, node="same")), {"kept": [1, 1], "rest": [2]})
+        with self.assertRaisesRegex(NodeProblem, "yes or no"):
+            asyncio.run(p.keep_if(["a"], node="strip"))
+        self.assertEqual(asyncio.run(p.fold([[1], [2, 3]], [0], node="extend")), [0, 1, 2, 3])
+        self.assertEqual(asyncio.run(p.fold([], "start", node="join")), "start")
+
+
 class Texts(InFolder):
     def test_values(self):
         self.assertEqual((p.text(value="a"), p.number(value=1.5), p.whole_number(value=2), p.switch(value=False), p.data(value=[1])),
