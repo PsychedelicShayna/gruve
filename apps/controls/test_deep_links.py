@@ -15,6 +15,7 @@ except ImportError:
 
 from . import home
 from .deep_links import serve_pages
+from ...core.menu_window import RELEASE
 from .devices import REGULAR, TRIAL
 from .graph_studio import Studio
 from .session import Session
@@ -81,6 +82,38 @@ class Pages(unittest.TestCase):
     def test_a_page_without_a_profile_stays_as_it_was(self):
         self.assertEqual(self.ask("keys")["page"], "keys")
         self.assertIn("Only Studio", str(self.ask("keys", "First")))
+
+    def replace(self, release):
+        answers = []
+        thread = threading.Thread(target=lambda: answers.append(
+            native.make_way(self.root, (str(os.getpid()), "1"), release)))
+        thread.start()
+        until = time.monotonic() + 10
+        while thread.is_alive() and time.monotonic() < until:
+            self.app.processEvents()
+        thread.join(1)
+        self.app.processEvents()
+        return answers[0]
+
+    def test_the_shortcut_of_the_same_release_keeps_the_window(self):
+        self.shell.show()
+        self.assertFalse(self.replace(RELEASE))
+        self.assertTrue(self.shell.isVisible())
+
+    def test_the_shortcut_of_another_release_closes_the_window(self):
+        self.shell.show()
+        self.assertTrue(self.replace("/somewhere/else"))
+        self.assertFalse(self.shell.isVisible())
+
+    def test_unsaved_edits_keep_a_window_that_another_release_asked_to_close(self):
+        self.shell.show()
+        with patch.object(self.shell.current, "can_leave", return_value=False):
+            self.assertTrue(self.replace("/somewhere/else"))
+            self.assertTrue(self.shell.isVisible())
+
+    def test_a_window_from_before_this_question_stays(self):
+        with patch("gruve.apps.controls.deep_links.make_way", side_effect=KeyError("page")):
+            self.assertFalse(self.replace("/somewhere/else"))
 
     def test_an_older_window_that_ignores_the_name_is_reported(self):
         studio.make_processor(self.home, "First")

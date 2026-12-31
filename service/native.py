@@ -236,6 +236,24 @@ def open_page(runtime, entry, page, profile=None):
         return answer
 
 
+def make_way(runtime, entry, release):
+    """Ask a window from another release to close. True once it has agreed to.
+
+    It closes the way its close button does, so unsaved edits still raise its own question.
+    """
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(4)
+            s.connect(str(runtime / f"menu-{entry[0]}.sock"))
+            if peer(s) != (int(entry[0]), os.getuid()):
+                return False
+            s.sendall(json.dumps({"replace": release}).encode() + b"\n")
+            with s.makefile("rb") as f:
+                return json.loads(f.readline(4096)).get("menu") == "closing"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def save_payload(record, folder):
     """Save the exact UTF-8 contents. The filename labels the data without modifying its bytes."""
     import hashlib

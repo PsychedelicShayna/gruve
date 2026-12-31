@@ -1,5 +1,6 @@
 """Native GRUVE menu. The daemon and classic pickers need no Qt installation."""
 from importlib.util import find_spec
+import time
 
 
 def classic(args, home):
@@ -19,7 +20,7 @@ def launch(args, home):
     if args.classic or find_spec("PySide6") is None:
         return classic(args, home)
     from PySide6.QtWidgets import QApplication
-    from ...core.menu_window import register
+    from ...core.menu_window import RELEASE, register
     from ...core.settings import load_config
     from .home import Menu
     from .pipelines import Pipelines
@@ -45,23 +46,33 @@ def launch(args, home):
     elif getattr(args, "page", None):
         navigate(dialog, args.page, args.profile)
     x11 = app.platformName() == "xcb"
-    with register(args.runtime, dialog.winId()) as running:
-        if running is not None:
-            session.close()
-            if running and getattr(args, "page", None):
-                from ...service.native import open_page
-                open_page(args.runtime, running, args.page, args.profile)
+    asked, until = False, 0  # `until` is set while a window from another release closes for this one.
+    while True:
+        with register(args.runtime, dialog.winId()) as running:
+            if running is None:
+                pages = serve_pages(dialog, args.runtime)
+                try:
+                    dialog.show()
+                    session.start()
+                    return app.exec()
+                finally:
+                    pages.close()
+            if running and not asked:
+                from ...service.native import make_way
+                asked = True
+                if make_way(args.runtime, running, RELEASE):
+                    until = time.monotonic() + 3
+            if time.monotonic() >= until:
+                session.close()
+                if running and not until and getattr(args, "page", None):
+                    from ...service.native import open_page
+                    open_page(args.runtime, running, args.page, args.profile)
+                    return 0
+                # A window that agreed to close and is still here is asking about unsaved edits.
+                if running and x11 and _x11("getwindowpid", running[1]) == running[0]:
+                    _x11("windowactivate", running[1])
                 return 0
-            if running and x11 and _x11("getwindowpid", running[1]) == running[0]:
-                _x11("windowactivate", running[1])
-            return 0
-        pages = serve_pages(dialog,args.runtime)
-        try:
-            dialog.show()
-            session.start()
-            return app.exec()
-        finally:
-            pages.close()
+        time.sleep(0.05)
 
 
 def _x11(*args):

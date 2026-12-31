@@ -2,7 +2,12 @@
 from contextlib import contextmanager
 import fcntl
 import os
+from pathlib import Path
 import stat
+
+# The installed tree this process was started from. An install switches a link to a new tree, so a
+# window that is still open keeps running the tree it was started from.
+RELEASE = str(Path(__file__).resolve().parents[1])
 
 
 def _open(runtime, flags):

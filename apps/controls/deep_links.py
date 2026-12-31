@@ -3,9 +3,11 @@
 import json
 import os
 
+from PySide6.QtCore import QTimer
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import QApplication
 
+from ...core.menu_window import RELEASE
 from ...service.native import PAGES
 
 
@@ -76,6 +78,19 @@ def show_profile(page, name, done):
     page.flush(show)
 
 
+def make_way(shell, release):
+    """The shortcut was pressed by another release. Close like the close button, then it opens.
+
+    The answer leaves first. A window with unsaved edits asks about them and may stay open.
+    """
+    if release == RELEASE:
+        return {"menu": "current"}
+    if QApplication.activeModalWidget() not in (None, shell):
+        raise RuntimeError("Close the active dialog first.")
+    QTimer.singleShot(0, shell.close)
+    return {"menu": "closing"}
+
+
 def serve_pages(shell, runtime):
     server = QLocalServer(shell)
     server.setSocketOptions(QLocalServer.UserAccessOption)
@@ -105,6 +120,8 @@ def serve_pages(shell, runtime):
                     return
                 try:
                     request = json.loads(bytes(client.readLine()))
+                    if "replace" in request:
+                        return reply(make_way(shell, request["replace"]))
                     name, profile = request["page"], request.get("profile")
                     navigate(shell, name, profile, lambda: reply(dict(menu="opened", page=name, profile=profile)))
                     shell.show()
