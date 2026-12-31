@@ -38,7 +38,7 @@ mod work;
 
 pub use agent::Launcher;
 pub use client::{Client, Next, read_line};
-pub use conversation::Conversation;
+pub use conversation::{Change, Conversation};
 pub use conversations::{Conversations, Listed, ListedSession};
 pub use earlier::{EarlierOrder, read_earlier_orders};
 pub use folders::Folders;

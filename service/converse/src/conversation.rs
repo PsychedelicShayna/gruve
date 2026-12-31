@@ -39,6 +39,9 @@ use crate::work::{Helpers, NewJob, Work, list_orders};
 use crate::{EarlierOrder, Handle, Status};
 use gruve_steps::WindowAtStart;
 
+mod switching;
+pub use switching::Change;
+
 fn no_voice(speech: SpeechId) -> Event {
     Event::VoiceFailed {
         speech,
@@ -119,6 +122,15 @@ pub struct Conversation {
     is_disk_problem_told: bool,
     /// Not carried out before this start. They can only be listed.
     earlier: Vec<EarlierOrder>,
+    /// Which conversations there are, and which one is open. A test may have none.
+    conversations: Option<crate::Conversations>,
+    /// Number One's session folder. It takes the wish for an older session.
+    sessions: Option<gruve_neopi::Conversation>,
+    /// The change that is being asked of the machine right now: a conversation's number, or a
+    /// new one.
+    opening: Option<Option<u32>>,
+    /// The same, for a change that waits until nothing is under way.
+    scheduled: Option<Option<u32>>,
 }
 
 fn find_moment(envelope: &Envelope) -> Moment {
@@ -191,6 +203,10 @@ impl Conversation {
             answers: VecDeque::new(),
             is_disk_problem_told: false,
             earlier,
+            conversations: None,
+            sessions: None,
+            opening: None,
+            scheduled: None,
         };
         Ok((conversation, handle))
     }
@@ -499,6 +515,7 @@ impl Conversation {
         }
 
         self.wake.observe(&event, at);
+        self.follow_conversations(&event);
         let envelope = self.stream.number(event, cause, at);
         let saved = self.journal.append(&envelope);
         self.check_saved(saved, envelope.seq);
@@ -1248,8 +1265,18 @@ impl Conversation {
                     live: self.stream.follow(preview),
                 });
             }
+            Input::Conversations(reply) => {
+                let _ = reply.send(self.list_conversations());
+            }
+            Input::ChangeConversation(change, reply) => {
+                let _ = reply.send(self.change_conversation(change));
+            }
             Input::Status { status } => {
+                let conversation = self
+                    .name_open_conversation()
+                    .map(|(id, title)| crate::status::OpenConversation { id, title });
                 let _ = status.send(Status {
+                    conversation,
                     snapshot: self.snapshot(),
                     live: self.live.as_ref().map(|live| live.status.clone()),
                     is_waiting: self.is_waiting(),
@@ -1326,6 +1353,7 @@ impl Conversation {
                 }
             }
             self.service_wake();
+            self.open_what_waits();
             if self.resume_after_capture && !self.wake.acknowledged() {
                 self.resume_after_capture = false;
                 if let Some(players) = &self.players {

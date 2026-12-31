@@ -63,6 +63,11 @@ pub enum Input {
     Status {
         status: oneshot::Sender<Status>,
     },
+    Conversations(oneshot::Sender<Vec<crate::Listed>>),
+    ChangeConversation(
+        crate::conversation::Change,
+        oneshot::Sender<Result<serde_json::Value, String>>,
+    ),
     End,
 }
 
@@ -187,6 +192,23 @@ impl Handle {
         let (status, its_status) = oneshot::channel();
         self.send(Input::Status { status })?;
         its_status.await.ok()
+    }
+
+    /// The open one first.
+    pub async fn list_conversations(&self) -> Option<Vec<crate::Listed>> {
+        let (reply, list) = oneshot::channel();
+        self.send(Input::Conversations(reply))?;
+        list.await.ok()
+    }
+
+    /// Opens, begins or renames a conversation. The answer has a sentence for the person.
+    pub async fn change_conversation(
+        &self,
+        change: crate::conversation::Change,
+    ) -> Option<Result<serde_json::Value, String>> {
+        let (reply, result) = oneshot::channel();
+        self.send(Input::ChangeConversation(change, reply))?;
+        result.await.ok()
     }
 
     pub(crate) async fn live(
