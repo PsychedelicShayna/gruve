@@ -21,7 +21,7 @@ def defer(work):
     """
     jobs = _jobs.get()
     if not asyncio.iscoroutine(work):
-        raise TypeError("Pass a coroutine, for example defer(review(value)).")
+        raise TypeError("Pass a coroutine, for example defer(review(said)).")
     if jobs is None or len(jobs) >= 64:
         work.close()
         if jobs is None:
@@ -32,7 +32,7 @@ def defer(work):
         loop = asyncio.get_running_loop()
     except RuntimeError:
         work.close()
-        raise RuntimeError("Use async def process(value) to defer a coroutine.") from None
+        raise RuntimeError("Use async def process to defer a coroutine.") from None
     context = copy_context()
     context.run(_jobs.set, None)
     jobs.append(loop.create_task(work, context=context))
@@ -95,3 +95,23 @@ async def race(*attempts: Awaitable[T], accept: Callable[[T], bool] = present,
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
+
+
+def fastest(*senders: Callable[[object], Awaitable[T]], accept: Callable[[T], bool] = present,
+            timeout: float | None = None) -> Callable[[object], Awaitable[T]]:
+    """Make one step out of several: give each sender the same conversation and race them.
+
+        luna = partial(endpoints.OPENAI.send, model="gpt-6-luna")
+        haiku = partial(endpoints.ANTHROPIC.send, model="claude-haiku-5-5")
+        reply = await fastest(luna, haiku, timeout=5)(chat)
+
+    A sender is anything that takes one argument and can be awaited, such as an endpoint's
+    `send` with its keywords already given (`functools.partial`). The result is the same as
+    `await race(luna(chat), haiku(chat), timeout=5)`. `accept=` and `timeout=` are race's.
+    """
+    if not senders or not all(callable(sender) for sender in senders):
+        raise ValueError("Give fastest at least one sender, such as partial(endpoints.OPENAI.send, model=\"gpt-6-luna\").")
+
+    async def step(conversation):
+        return await race(*(sender(conversation) for sender in senders), accept=accept, timeout=timeout)
+    return step

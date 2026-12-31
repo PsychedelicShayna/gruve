@@ -166,6 +166,15 @@ class Expression:
     inputs: tuple = ()
     when: str = "each"
 
+    def __call__(self, *inputs: Expression | Outlet, when: str | None = None) -> Expression:
+        """Wire a node that has no wires yet: `node("x.py")(said)` is `node("x.py", said)`.
+
+        The wire comes last, so a node with its file given is a step that takes the value.
+        """
+        if self.kind != "node" or self.inputs or not inputs:
+            raise TypeError('Only a node without wires takes them this way: node("file.py")(said).')
+        return Expression("node", self.path, inputs, self.when if when is None else when)
+
     def __getitem__(self, port: str):
         """Select an output by name, as in annotated['question']."""
         if not isinstance(port, str) or not port:
@@ -185,7 +194,10 @@ def source() -> Expression:
 
 
 def node(path: str, *inputs: Expression | Outlet, when: str = "each") -> Expression:
-    """Call a Python file or another graph. Paths are relative to this file."""
+    """Call a Python file or another graph. Paths are relative to this file.
+
+    `node("x.py", said)` and `node("x.py")(said)` are the same edge.
+    """
     return Expression("node", path, inputs, when)
 
 

@@ -11,9 +11,9 @@ from .conversation import Conversation, Role, Turn
 class Conversations(unittest.TestCase):
     def test_turns_are_objects_with_fields_and_the_system_prompt_is_not_a_turn(self):
         chat = Conversation(system="Be brief.")
-        first = chat.append_user("hello")
-        chat.append_assistant("hi", cache=True)
-        chat.append_system("Answer in French.")
+        # Each append returns the conversation, so steps chain. The new turn is chat.turns[-1].
+        self.assertIs(chat.append_user("hello").append_assistant("hi", cache=True).append_system("Answer in French."), chat)
+        first = chat.turns[0]
         self.assertEqual(chat.system, "Be brief.")
         self.assertEqual([(t.role, t.content, t.cache) for t in chat.turns],
                          [(Role.USER, "hello", False), (Role.ASSISTANT, "hi", True), (Role.SYSTEM, "Answer in French.", False)])
@@ -24,8 +24,8 @@ class Conversations(unittest.TestCase):
     def test_an_assistant_turn_that_was_never_sent_is_an_ordinary_turn(self):
         chat = Conversation()
         chat.append_user("Review of your last correction")
-        turn = chat.append_assistant("Next time keep the product name.")
-        turn.meta["from"] = "reviewer"
+        chat.append_assistant("Next time keep the product name.")
+        chat.turns[-1].meta["from"] = "reviewer"
         self.assertEqual(chat.to_data()[1], {"role": "assistant", "content": "Next time keep the product name.",
                                              "meta": {"from": "reviewer"}})
 

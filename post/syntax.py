@@ -101,10 +101,16 @@ def read(text: str) -> Document:
     diagram = None
     for stmt in body:
         if (not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name)
-                or not isinstance(stmt.value, ast.Call) or not isinstance(stmt.value.func, ast.Name)
-                or stmt.lineno - 1 < previous or stmt.col_offset):
+                or not isinstance(stmt.value, ast.Call) or stmt.lineno - 1 < previous or stmt.col_offset):
             raise ValueError(f"Line {stmt.lineno} uses custom Python. Keep editing it in Source.")
         name, call = stmt.targets[0].id, stmt.value
+        inner = call.func
+        if (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name) and inner.func.id == "node"
+                and len(inner.args) == 1 and call.args):
+            # node("x.py")(said) is node("x.py", said): the file first, the wires in a second call.
+            call = ast.Call(inner.func, [*inner.args, *call.args], [*inner.keywords, *call.keywords])
+        if not isinstance(call.func, ast.Name):
+            raise ValueError(f"Line {stmt.lineno} uses custom Python. Keep editing it in Source.")
         op = call.func.id
         if name in entries or diagram is not None or len(entries) > 256:
             raise ValueError("Use unique names and finish with process = graph(…).")

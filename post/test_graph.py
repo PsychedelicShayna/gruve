@@ -235,6 +235,24 @@ def process(v: Transcript) -> Colours:
                                       "deliver = paste(kept)\nprocess = graph()")
         self.assertEqual((result.delivery, [v.origin for v in result.values]), ("speech", ["deliver"]))
 
+    async def test_a_node_takes_its_wires_in_the_same_call_or_in_a_second_one(self):
+        one = "kept = node('identity.py', said)\nboth = node('identity.py', kept, when='serial')\ndeliver = paste(both)\nprocess = graph()"
+        two = "kept = node('identity.py')(said)\nboth = node('identity.py', when='serial')(kept)\ndeliver = paste(both)\nprocess = graph()"
+        self.assertEqual(read(self.graph(one).read_text()).diagram, read(self.graph(two).read_text()).diagram)
+        self.assertEqual((await self.run_graph(two)).delivery, "speech")
+        for line in ("n = node('identity.py')()", "n = node()(said)", "n = paste()(said)", "n = node('identity.py', said)(said)"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                read(HEADER + f"said = source()\n{line}\nprocess = graph()\n" + FOOTER)
+
+    async def test_empty_text_flows_on_and_only_none_sends_nothing(self):
+        self.write("empty.py", "def process(v) -> Transcript: return v.with_text('')")
+        self.write("nothing.py", "def process(v) -> Transcript | None: return None")
+        self.write("mark.py", "def process(v) -> Transcript: return v.with_text('[' + v.text + ']')")
+        flows = await self.run_graph("a = node('empty.py', said)\nb = node('mark.py', a)\nprocess = graph()")
+        self.assertEqual([v.text for v in flows.values], ["[]"])
+        stops = await self.run_graph("a = node('nothing.py', said)\nb = node('mark.py', a)\nprocess = graph()")
+        self.assertEqual(stops.values, ())
+
     async def test_several_parameters_take_one_wire_each_in_order(self):
         self.write("upper.py", "def process(v) -> Transcript: return v.map(str.upper)")
         self.write("nothing.py", "def process(v) -> Transcript | None: return None")

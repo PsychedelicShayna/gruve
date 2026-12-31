@@ -90,22 +90,22 @@ class Conversation:
     def __eq__(self, other):
         return isinstance(other, Conversation) and (self.system, self.turns) == (other.system, other.turns)
 
-    def append(self, turn: Turn) -> Turn:
+    def append(self, turn: Turn) -> Conversation:
         """Add a Turn you built yourself, for example `reply.turn`."""
         if not isinstance(turn, Turn):
             raise TypeError("Append a Turn, or use append_user, append_assistant or append_system.")
         self.turns.append(turn)
-        return turn
+        return self
 
-    def append_user(self, text: str, *, cache: bool = False) -> Turn:
+    def append_user(self, text: str, *, cache: bool = False) -> Conversation:
         """Add what the user said."""
         return self.append(Turn(Role.USER, text, cache))
 
-    def append_assistant(self, text: str, *, cache: bool = False) -> Turn:
+    def append_assistant(self, text: str, *, cache: bool = False) -> Conversation:
         """Add what the model said. Also for a turn the model never said, such as advice you wrote."""
         return self.append(Turn(Role.ASSISTANT, text, cache))
 
-    def append_system(self, text: str) -> Turn:
+    def append_system(self, text: str) -> Conversation:
         """Add a system turn in the middle of the conversation.
 
         Chat completions and Responses send it where it stands. Messages sends it where it stands
@@ -130,7 +130,7 @@ class Conversation:
             raise ValueError("Saved turns are a list. An empty list is an empty conversation.")
         return cls(system, [Turn.from_data(item) for item in data])
 
-    def save(self, path) -> None:
+    def save(self, path) -> Conversation:
         """Write `to_data()` as JSON. The same as `Path(path).write_text(json.dumps(chat.to_data()))`.
 
         A relative path is inside the post-processor's folder, because a run starts there.
@@ -140,6 +140,7 @@ class Conversation:
         scratch = path.with_name(path.name + ".part")
         scratch.write_text(json.dumps(self.to_data(), ensure_ascii=False, indent=1), encoding="utf-8")
         scratch.replace(path)
+        return self
 
     @classmethod
     def load(cls, path, *, system: str | None = None) -> Conversation:

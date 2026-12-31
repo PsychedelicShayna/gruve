@@ -838,14 +838,14 @@ class DecisionEndpoint(_Destination, ABC):
     protocol = Protocol.DECISIONS
 
     @abstractmethod
-    def payload(self, text: str, questions: dict, *, model: str, body: dict | None = None) -> dict:
+    def payload(self, questions: dict, text: str, *, model: str, body: dict | None = None) -> dict:
         """Exactly the JSON that `scores()` would post, for yes-or-no questions by name."""
 
     @abstractmethod
     def read(self, raw: dict, questions: dict) -> dict:
         """The probability of yes for each question's name, from the provider's JSON."""
 
-    async def scores(self, text: str, questions: dict, *, model: str, headers: dict | None = None,
+    async def scores(self, questions: dict, text: str, *, model: str, headers: dict | None = None,
                      body: dict | None = None) -> dict:
         """Ask named yes-or-no questions about one text. Returns {name: probability of yes}.
 
@@ -853,14 +853,14 @@ class DecisionEndpoint(_Destination, ABC):
         numbers need not add up to one.
         """
         if not isinstance(text, str):
-            raise TypeError("The text to judge is a string. For a Transcript pass said.text.")
+            raise TypeError("The text to judge comes last and is a string. For a Transcript pass said.text.")
         if not isinstance(questions, dict) or not questions or not all(
                 isinstance(k, str) and k and isinstance(v, str) and v.strip() for k, v in questions.items()):
             raise Unsupported(f'{self.name}: questions are a dictionary of name to question, such as '
                               '{"roleplay": "Is this roleplay?"}.')
         if not isinstance(model, str) or not model.strip():
             raise Unsupported(f"{self.name}: model= is the decision model's name, for example model={self.example!r}.")
-        raw = await self.post(self.payload(text, questions, model=model, body=body), headers=headers)
+        raw = await self.post(self.payload(questions, text, model=model, body=body), headers=headers)
         try:
             result = self.read(raw, questions)
             if result.keys() != questions.keys() or not all(
@@ -887,7 +887,7 @@ class OpenAIDecisions(DecisionEndpoint):
                  headers=None):
         super().__init__(name, url, signin or Key("openai"), headers=headers)
 
-    def payload(self, text, questions, *, model, body=None):
+    def payload(self, questions, text, *, model, body=None):
         return self._merge({"model": model, "input": text, "questions": [
             {"type": "predicate", "name": name, "instructions": question} for name, question in questions.items()]}, body)
 
@@ -906,7 +906,7 @@ class OpenRouterDecisions(DecisionEndpoint):
                  headers=None):
         super().__init__(name, url, signin or Key("openrouter"), headers=headers)
 
-    def payload(self, text, questions, *, model, body=None):
+    def payload(self, questions, text, *, model, body=None):
         return self._merge({"model": model, "state": text, "questions": {
             name: {"type": "noul", "instructions": question} for name, question in questions.items()}}, body)
 
