@@ -1,0 +1,162 @@
+"""Post-processors by name, for callers without a window: list, inspect, create and duplicate.
+
+Everything is done by the functions that Studio and the menu use. Nothing here runs a post-processor
+or makes one active: that is the post_processor setting. Nothing here needs Qt.
+"""
+
+import ast
+import os
+
+from ..post import files, models, studio
+from ..shape.filters import chain, gallery, source_files, stages
+from . import settings
+
+COMPANIES = dict(openai="OpenAI", anthropic="Anthropic", openrouter="OpenRouter")
+KNOWN = {key: value for key, value in vars(models).items() if isinstance(value, (models.Model, models.DecisionModel))}
+
+
+def find(home, name=None):
+    """The exact name of a post-processor. No name, or current, means the active one."""
+    names = home.processor_names()
+    if name is None or name == "current" and "current" not in names:
+        if active := home.preset():
+            return active
+        raise ValueError("No post-processor is active. Name one from list.")
+    return settings.pick("post-processor", name, dict.fromkeys(names, ()))
+
+
+def kind(home, name):
+    """A graph, a list of steps, or programs that run in order."""
+    path = home.presets / name
+    if stages.post_entry(path):
+        return "graph"
+    return "steps" if chain.has_manifest(path) else "scripts"
+
+
+def companies(row):
+    """The model companies that its steps name."""
+    found = []
+    for step in row["step_info"]:
+        found += step.get("providers", ())
+        if company := step.get("provider"):
+            found.append(COMPANIES.get(company, company))
+    return sorted(set(found))
+
+
+def summary(home, row):
+    name = row["name"]
+    result = dict(name=name, active=row["selected"], providers=companies(row), live_editing=row["editing"])
+    try:
+        result["kind"] = kind(home, name)
+    except (OSError, ValueError):
+        pass  # The row has its own explanation.
+    if row["action"]:
+        result["runs_command"] = True
+    if row["error"]:
+        result["problem"] = row["error"]
+    return result
+
+
+def rows(home):
+    return {row["name"]: row for row in gallery.catalog(home, include_graphs=True)}
+
+
+def listing(home):
+    """What can be selected, with the active one marked."""
+    known = rows(home)
+    return dict(active=home.preset() or "none",
+                profiles=[summary(home, known[name]) for name in home.processor_names() if name in known])
+
+
+def model_names(text):
+    """Models written out in a source file. One that is computed or imported from elsewhere is not seen."""
+    if info := source_files.model_info(text):
+        return {f"{info['provider']} {info['model']}"}
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+    names, found = files.bindings(tree), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in KNOWN:
+            found.add(f"{KNOWN[node.id].provider} {KNOWN[node.id].name}")
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and names.get(node.func.id) in ("Model", "DecisionModel")):
+            given = dict(zip(("provider", "name"), node.args)) | {item.arg: item.value for item in node.keywords}
+            values = [getattr(given.get(key), "value", None) for key in ("provider", "name")]
+            if all(isinstance(value, str) for value in values):
+                found.add(" ".join(values))
+    return found
+
+
+def contents(home, row):
+    """Its files and the models named in them. A graph also counts the files it links to."""
+    path = home.presets / row["name"]
+    if entry := stages.post_entry(path):
+        sources, _ = files.source_bundle(home.presets, entry)
+        found = set().union(*(model_names(text) for file, text in sources.items() if file.suffix == ".py"))
+        return sorted(map(str, sources)), sorted(found)
+    folder = path if path.is_dir() else path.parent
+    found = {f"{step['provider']} {step['model']}" for step in row["step_info"] if step.get("model")}
+    return [str(folder / item["name"]) for item in row["files"]], sorted(found)
+
+
+def show(home, name=None):
+    """What one post-processor consists of. Its text is not included, only where it is."""
+    name = find(home, name)
+    row = rows(home).get(name)
+    if row is None:
+        raise ValueError(f"{name} is outside the post-processor library.")
+    result = summary(home, row)
+    try:
+        result["files"], result["models"] = contents(home, row)
+    except (OSError, ValueError, RecursionError) as error:
+        result.setdefault("problem", str(error))
+    result["steps"] = [step["name"] for step in row["step_info"]]
+    if any(step["kind"] in ("custom", "command") for step in row["step_info"]):
+        result["note"] = "It runs programs of its own. What they contact is not listed here."
+    return result
+
+
+def new_name(home, name):
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Give the new post-processor a name.")
+    name = name.strip()
+    if settings.plain(name) in ("current", "none"):
+        raise ValueError(f"{name} has a special meaning here. Choose another name.")
+    if os.path.lexists(home.presets / name):
+        raise FileExistsError(f"{name} already exists. Choose another name.")
+    return name
+
+
+def saved(home, name):
+    return dict(show(home, name), saved=True)
+
+
+def create(home, name, *, race=False):
+    """A new post-processor that is not active: one that only tidies spaces, or a race of two models."""
+    home.ensure_presets()
+    race = settings.boolean(race)
+    return saved(home, studio.make_processor(home, new_name(home, name), race=race).owner)
+
+
+def single_file(home, name):
+    try:
+        return studio.direct_file(home.presets, name).suffix == ".py"
+    except (OSError, ValueError):
+        return False
+
+
+def duplicate(home, name, copy):
+    """An independent copy that is not active. A graph or a single Python file becomes its own graph."""
+    name, copy = find(home, name), new_name(home, copy)
+    if single_file(home, name):
+        made = studio.duplicate_processor(home, name, copy)
+    else:
+        row = rows(home).get(name)
+        if row is None:
+            raise ValueError(f"{name} is outside the post-processor library.")
+        if row["error"]:
+            raise ValueError(f"{name} cannot be copied. {row['error']}")
+        made = gallery.duplicate(home, name, row["revision"], copy)["name"]
+    return dict(saved(home, made), copied_from=name)

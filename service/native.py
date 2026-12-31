@@ -17,10 +17,8 @@ import time
 from ..core.control import peer
 from ..core.process import detach, refuse_in_test
 from ..core.menu_window import current
-from ..post.files import ENTRY
-from ..shape.filters import chain
 from ..shape.filters.stages import Luna
-from . import settings
+from . import profiles, settings
 from .history import History
 
 PAGES = (
@@ -132,19 +130,12 @@ def change(desk, data):
     return result
 
 
-def profile_kind(home, name):
-    path = home.presets / name
-    if (path / ENTRY).is_file():
-        return "graph"
-    return "steps" if chain.has_manifest(path) else "scripts"
-
-
-def profile(home):
+def active_profile(home):
     """What the active post-processor is, and whether Luna edits the words before it."""
     name, stages = home.preset(), home.stages()
     luna = stages[0] if stages and isinstance(stages[0], Luna) else None
     return dict(
-        post_processor_kind=profile_kind(home, name) if name else "none",
+        post_processor_kind=profiles.kind(home, name) if name else "none",
         live_editing=dict(mode=luna.mode, repairs=luna.repairs, context=luna.context) if luna else dict(mode="off"),
     )
 
@@ -164,7 +155,7 @@ def status(desk):
         except Exception as error:
             unavailable["capture"] = str(error)
     try:
-        result.update(profile(desk.home))
+        result.update(active_profile(desk.home))
     except (OSError, ValueError) as error:
         unavailable["live_editing"] = str(error)
     if unavailable:
@@ -281,6 +272,22 @@ def save_payload(record, folder):
         }
 
 
+def profile(data, home, runtime):
+    """Everything about post-processors except making one active, which is a setting."""
+    action, name = data["action"], data.get("name")
+    if action == "profile_list":
+        return profiles.listing(home)
+    if action == "profile_show":
+        return profiles.show(home, name)
+    if action == "profile_create":
+        return profiles.create(home, name, race=data.get("race", False))
+    if action == "profile_duplicate":
+        return profiles.duplicate(home, name, data.get("new_name"))
+    if action == "profile_open":
+        return menu(runtime, "studio", profiles.find(home, name))
+    raise ValueError("Unknown post-processor action.")
+
+
 def dispatch(data, home, runtime, state):
     if not isinstance(data, dict) or not isinstance(data.get("action"), str):
         raise ValueError("Supply a control action.")
@@ -304,6 +311,14 @@ def dispatch(data, home, runtime, state):
         return record
     if action in ("debug_start", "debug_stop", "debug_clear"):
         return live(action)
+    if action == "profile_use":
+        if not data.get("name"):
+            raise ValueError("Say which post-processor to use, or none.")
+        name = data["name"] if data["name"] == "none" else profiles.find(home, data["name"])
+        data = {k: v for k, v in data.items() if k != "changes"} | dict(key="post_processor", value=name)
+        action = "set"
+    elif action.startswith("profile_"):
+        return profile(data, home, runtime)
     if action not in ("set", "settings", "status"):
         raise ValueError("Unknown GRUVE action.")
     history = History(state)
