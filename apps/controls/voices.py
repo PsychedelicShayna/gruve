@@ -4,6 +4,7 @@ from .ui import Page
 from .recognize import slider
 from ...core.control import request
 from ...core.paths import SPEECH, runtime_folder
+from ...service.settings import choose_voice, voices
 
 
 def short_name(choice):
@@ -23,12 +24,6 @@ def current_voice():
         return short_name(data["choice"])
     except (OSError, ValueError, KeyError, RuntimeError):
         return "Offline"
-
-
-def choices():
-    from ...speak.dispatch.__main__ import roster
-    status = request(runtime_folder(SPEECH), {"command": "status"}, connect=2, reply=75)
-    return status, roster(offline=True, preferred=status["choice"])
 
 
 class Voices(Page):
@@ -56,7 +51,7 @@ class Voices(Page):
         self.save.setEnabled(False)
         self.body.addLayout(line(None, self.save))
         self.picker.currentIndexChanged.connect(self.describe)
-        self.run(choices, self.loaded, failed=self.unavailable)
+        self.run(voices, self.loaded, failed=self.unavailable)
 
     def unavailable(self, error):
         self.summary.setText("Read aloud is unavailable")
@@ -94,11 +89,10 @@ class Voices(Page):
 
     def apply(self):
         key = self.picker.currentData()
-        data = {"command": "choose", "choice": key}
-        if key.startswith("local:"):
-            data.update(tweaks=dict(speed=self.speed.value()/100, initial_silence=self.silence.value()))
+        tweaks = (dict(speed=self.speed.value()/100, initial_silence=self.silence.value())
+                  if key.startswith("local:") else None)
         self.shell.notify("Loading voice…", MINT, 75000)
         self.inner.setEnabled(False)
-        self.run(lambda: request(runtime_folder(SPEECH), data, connect=2, reply=75),
+        self.run(lambda: choose_voice(key, tweaks),
                  lambda _: self.saved("Selected " + short_name(key)),
                  finally_=lambda: self.inner.setEnabled(True), change="Voice selection")

@@ -22,7 +22,6 @@ BIN = Path.home() / ".local/bin"
 REGULAR = BIN / "gruve-converse"
 TRIAL = BIN / "number-one-codex"
 MODEL = BIN / "number-one-model"
-SOUNDS = "gruve-sound-follow.service"
 
 
 def run_tool(*args, timeout=4):

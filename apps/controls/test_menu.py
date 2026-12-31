@@ -396,16 +396,16 @@ class MenuTests(unittest.TestCase):
         row = dict(id="local:bm_fable", name="Fable", style="Male", language_name="British",
                    defaults={"speed": 1, "initial_silence": 7})
         data = dict(choice=row["id"], tweaks={row["id"]: {"speed": 1.25}})
-        with patch("gruve.apps.controls.voices.choices", return_value=(data, [row])), \
-                patch("gruve.apps.controls.voices.request") as request:
+        with patch("gruve.apps.controls.voices.voices", return_value=(data, [row])), \
+                patch("gruve.apps.controls.voices.choose_voice") as choose:
             self.shell.open(Voices)
             page = self.shell.current
             self.assertEqual(page.speed.value(), 125)
             page.describe(defaults=True)
             self.assertEqual(page.speed.value(), 100)
-            request.assert_not_called()
+            choose.assert_not_called()
             page.apply()
-            self.assertEqual(request.call_args.args[1]["tweaks"], row["defaults"])
+            choose.assert_called_once_with(row["id"], row["defaults"])
 
     def test_assistant_does_not_launch_on_open(self):
         with patch("gruve.apps.controls.devices.assistant_state", return_value={REGULAR:"On", TRIAL:"Off"}), \
