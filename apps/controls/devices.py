@@ -13,6 +13,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import QLineEdit
 
+from .conversations import Conversations
 from .theme import Button, GOLD, MINT, SKY, caption, label, line, note, panel, rule
 from .ui import Page
 from ...core.control import peer
@@ -58,7 +59,24 @@ def assistant_state():
                 info[program] = "On"
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
             info[program] = "Unknown"
+    if os.access(TRIAL, os.X_OK):
+        try:
+            # The list is read from disk while the service is off. An older program has none.
+            result = run_tool(TRIAL, "conversations", "--json")
+            found = json.loads(result.stdout) if not result.returncode else None
+            if isinstance(found, list):
+                info["conversations"] = found
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+            pass
     return info
+
+
+def converse(args):
+    """Open, rename or begin a conversation. What the service answers is what the person reads."""
+    reply = run_tool(TRIAL, *args, timeout=20)
+    if reply.returncode:
+        words = reply.stderr.strip().removeprefix("Error: ")
+        raise RuntimeError(words or "Number One did not accept the request.")
 
 
 def voice_routes(home, states):
@@ -155,8 +173,8 @@ def order(program, args):
 class Assistant(Page):
     title = "Number One"
     width_hint = 714
-    height_hint = 812
-    hint = "Use in a trusted room. Say “fresh conversation” after the wake name to start over."
+    height_hint = 900
+    hint = "↵ Open    F2 Rename    Menu Sessions    Use in a trusted room"
 
     def __init__(self, shell):
         super().__init__(shell)
@@ -164,6 +182,7 @@ class Assistant(Page):
         self.working = False
         self.refreshing = False
         self.submitting = False
+        self.placed = False
         self.controls = {}
         self.info = {}
         # The dedicated channel carries call state only. No recorder,
@@ -190,6 +209,9 @@ class Assistant(Page):
         live.addWidget(self.call_hint)
         from .live import CallControls
         self.live_controls = CallControls(self,live)
+        # Above the wake phrases: which conversation an order joins is read before how to give one.
+        self.conversations = Conversations(self, self.change_conversation, self.open_terminal)
+        self.body.addWidget(self.conversations)
         self.routes = panel(self.body, gap=6)
         self.address = label("", 20, MINT, 500, wrap=True)
         self.routes.addWidget(caption("Number One"))
@@ -367,6 +389,11 @@ class Assistant(Page):
                 if action == "hush":
                     button.setVisible(not off and "hands_free" in states)
         self.send.setEnabled(not self.submitting and current in ("Regular", "Codex trial"))
+        self.conversations.present(states.get("conversations"), states[TRIAL] not in ("Off", "Unknown", "Unavailable"))
+        if not self.placed and not self.conversations.isHidden():
+            # Once, when the page opens: Down and Enter are then enough to change the conversation.
+            self.placed = True
+            self.conversations.rows.setFocus()
         self.show_call()
         if states.get("live") and not testing() and self.live_feed.state() == QLocalSocket.UnconnectedState:
             path = Path(os.environ["XDG_RUNTIME_DIR"]) / "gruve/profiles/codex/converse.sock"
@@ -404,6 +431,30 @@ class Assistant(Page):
             else:
                 self.shell.notify("Request accepted")
         self.run(lambda: order(program, args), accepted, finally_=complete, change=f"Number One · {args[0]}")
+
+    def change_conversation(self, args, said):
+        """The service refuses in a plain sentence while something is under way. That sentence is shown."""
+        if self.working:
+            return
+        self.working = True
+        self.conversations.setEnabled(False)
+
+        def complete():
+            self.working = False
+            self.conversations.setEnabled(True)
+            self.conversations.rows.setFocus()
+            self.refresh()
+            # A change of session is finished by NeoPi a moment after the service accepted it.
+            QTimer.singleShot(1500, self, self.refresh)
+
+        self.run(lambda: converse(args), lambda _: self.shell.notify(said), finally_=complete,
+                 change="Number One · conversation")
+
+    def open_terminal(self, command):
+        try:
+            detach(command)
+        except (OSError, RuntimeError) as exc:
+            self.shell.warn(str(exc))
 
     def submit(self):
         if self.typed.text().strip() and self.send.isEnabled():
