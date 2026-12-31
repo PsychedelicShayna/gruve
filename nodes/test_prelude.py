@@ -94,6 +94,12 @@ class Each(InFolder):
         with self.assertRaisesRegex(NodeProblem, "chooses among its inputs"):
             asyncio.run(p.for_each(["a"], node="fastest"))
 
+    def test_an_empty_item_is_passed_over(self):
+        self.assertEqual(asyncio.run(p.for_each([" a", None, "b "], node="strip")), ["a", None, "b"])
+        self.assertEqual(asyncio.run(p.for_each(["a", None], node="is_present")), [True, False])  # This one takes None.
+        self.assertEqual(asyncio.run(p.keep_if(["a", None], node="compare_text")), {"kept": ["a"], "rest": [None]})
+        self.assertEqual(asyncio.run(p.fold([[1], None, [2]], [0], node="extend")), [0, 1, 2])
+
     def test_keep_if_and_fold(self):
         self.assertEqual(asyncio.run(p.keep_if([1, 2, 1], 1, node="same")), {"kept": [1, 1], "rest": [2]})
         with self.assertRaisesRegex(NodeProblem, "yes or no"):

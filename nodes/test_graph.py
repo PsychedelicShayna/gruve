@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from ..post.stand_in import StandIn
 from . import Method, Provider, compiler, mine, presets, store, types
-from .code import check, load, same, write
+from .code import HEAD, check, load, same, write
 from .graph import INTO, Graph, Link, Param, Result, accepts, resolve
 from .run import Host, host, start
 from .spec import INPUT, NodeProblem
@@ -72,13 +72,22 @@ class Drawing(unittest.TestCase):
     def test_a_property_becomes_a_socket_and_a_value_again(self):
         said = self.add("get_field", field="content")
         count = len(self.graph.sockets(said, self.specs))
-        self.graph = self.graph.set(said, "field", INPUT)
+        self.graph = self.graph.set(said, "field", INPUT, self.specs)
         self.assertEqual(len(self.graph.sockets(said, self.specs)), count + 1)
         name = self.add("text", value="content")
         self.wire(name, self.graph.outputs(name, self.specs)[0].key, said, "field")
-        self.graph = self.graph.set(said, "field", "content")
+        self.graph = self.graph.set(said, "field", "content", self.specs)
         self.assertEqual(len(self.graph.sockets(said, self.specs)), count)
         self.assertEqual(self.graph.names[said].values["field"], "content")
+
+    def test_a_property_that_is_a_value_again_only_stops_what_it_passed_on(self):
+        given = self.add("data")  # Its property and its output have the same name.
+        self.graph = self.graph.set(given, "value", INPUT, self.specs).pass_on(given, "value", True, self.specs)
+        self.assertEqual([out.key for out in self.graph.outputs(given, self.specs)], ["value", "value_in"])
+        self.graph = self.graph.set_results([Result("made", Link(given, "value")), Result("kept", Link(given, "value_in"))])
+        for graph in (self.graph.set(given, "value", "abc", self.specs), self.graph.pass_on(given, "value", False, self.specs)):
+            self.assertEqual([item.link for item in graph.results], [Link(given, "value"), None])
+            self.assertEqual(graph.names[given].keep, ())
 
     def test_a_wire_that_breaks_a_node_further_on_is_refused(self):
         """A generic node hands on what it is given, so a new wire can spoil one that is already there."""
@@ -117,7 +126,7 @@ class Drawing(unittest.TestCase):
     @COCONUT
     def test_a_property_that_was_set_and_then_wired_opens_again(self):
         said, name = self.add("get_field", field="content"), self.add("text", value="content")
-        self.graph = self.graph.set(said, "field", INPUT)
+        self.graph = self.graph.set(said, "field", INPUT, self.specs)
         self.wire(name, self.graph.outputs(name, self.specs)[0].key, said, "field")
         self.wire_object(said)
         again = load(compiler.compiled(write(self.graph, self.specs), "main.graph.coco"))
@@ -312,6 +321,77 @@ class Library(unittest.TestCase):
         box = doc.graph.boxes[0].name
         self.assertEqual(doc.graph.follow(before, after).names[box].wires, (None, Link(INTO, "text")))
 
+    def test_a_closed_graph_keeps_its_wires_when_a_node_inside_changes(self):
+        pair = store.create_node("pair")
+        graph = pair.graph.set_params([Param("left"), Param("right")])
+        both = pair.graph = graph.set_results([Result("first", Link(INTO, "left")), Result("second", Link(INTO, "right"))])
+        store.save(pair)
+        doc = store.create(self.root / "presets", "uses_pair")
+        doc.specs = store.catalogue()
+        graph, text = doc.graph.add(doc.specs["text"], values={"value": "B"})
+        graph, used = graph.add(doc.specs["pair"])
+        graph = graph.connect(Link(INTO, "transcript"), used, "left", doc.specs).connect(Link(text, "text"), used, "right", doc.specs)
+        graph, one = graph.add(doc.specs["paste"])
+        graph, two = graph.add(doc.specs["paste"])
+        doc.graph = graph.connect(Link(used, "first"), one, "content", doc.specs) \
+            .connect(Link(used, "second"), two, "content", doc.specs)
+        store.save(doc)
+        again = store.open_graph(doc.path)
+        self.assertTrue(same(again.graph, doc.graph))
+        self.assertIn("pair(left=transcript, right=words)", doc.text)
+
+        def wires(box):
+            now = store.open_graph(doc.path)
+            return {s.key: s.link and s.link.port for s in now.graph.sockets(box, now.specs)}, store.problems(now)
+        pair.graph = both.set_params(both.params[1:]).set_results(both.results[1:])
+        store.save(pair)
+        self.assertEqual(wires(used)[0], {"right": "text"})  # And not the transcript, which was the first one before.
+        self.assertIn((one, "content"), wires(one)[1])
+        self.assertNotIn((two, "content"), wires(two)[1])
+        with self.assertRaisesRegex(NodeProblem, "left"):
+            load(doc.path.with_suffix(".py").read_text(), doc.path)
+
+    def test_saving_keeps_the_order_in_which_a_graph_pastes(self):
+        said = store.create_node("announce")
+        graph, end = said.graph.add(said.specs["paste"])
+        said.graph = graph.connect(Link(INTO, "text"), end, "content", said.specs).set_results([Result("same", Link(INTO, "text"))])
+        store.save(said)
+        doc = store.create(self.root / "presets", "order")
+        doc.specs = specs = store.catalogue()
+        graph, first = doc.graph.add(specs["announce"])
+        graph, words = graph.add(specs["text"], values={"value": "B"})
+        graph, second = graph.add(specs["paste"])
+        graph, last = graph.add(specs["strip"])  # It reads the first node, and stands after the paste.
+        graph = graph.connect(Link(INTO, "transcript"), first, "text", specs).connect(Link(words, "text"), second, "content", specs)
+        doc.graph = graph.connect(Link(first, "same"), last, "text", specs)
+        store.save(doc)
+        again = store.open_graph(doc.path)
+        self.assertTrue(same(again.graph, doc.graph))
+        for flow in (load(store.python(doc)), load(store.python(again))):
+            run = Host()
+            token = host.set(run)
+            asyncio.run(start(flow, {"transcript": "A"}))
+            host.reset(token)
+            self.assertEqual([item.text for item in run.pastes], ["A", "B"])
+
+    def test_inputs_may_be_added_in_any_order(self):
+        doc = store.create_node("greet")
+        named = [Param("mood", "str", "calm", setting=True), Param("title", "str", "Dr"), Param("maybe", "str | None"), Param("name")]
+        doc.graph = doc.graph.set_params(named)
+        self.assertEqual([item.name for item in doc.graph.params], ["maybe", "name", "title", "mood"])
+        doc.graph = doc.graph.set_results([Result("name", Link(INTO, "name"))])
+        store.save(doc)
+        self.assertTrue(same(store.open_graph(doc.path).graph, doc.graph))
+        self.assertEqual(asyncio.run(mine.find("greet")(None, "Ada")), {"name": "Ada"})
+
+    def test_a_call_with_too_many_wires_opens_with_empty_sockets(self):
+        self.make("tidy", "strip", "clean")
+        doc = store.create(self.root / "presets", "hand_written")
+        doc.path.write_text(HEAD + "\nfrom gruve.nodes.mine import tidy\n\n\n@node\ndef process(transcript: str) -> None:\n"
+                            "    (transcript, 'B') |*> tidy |> paste\n")
+        now = store.open_graph(doc.path)
+        self.assertIn(("tidy_1", "text"), store.problems(now))
+
     def test_some_boxes_become_one_node_and_the_result_is_the_same(self):
         specs = store.catalogue()
         graph, one = Graph("shout", params=(Param("text"),)).add(specs["strip"])
@@ -327,6 +407,17 @@ class Library(unittest.TestCase):
         self.assertEqual(resolve(made, specs).problems, {})
         self.assertEqual(made.names[end].wires[0].box, fresh)
 
+    def test_boxes_with_another_between_them_do_not_become_one_node(self):
+        specs = store.catalogue()
+        graph, one = Graph("chain", params=(Param("text"),)).add(specs["strip"])
+        graph, two = graph.add(specs["change_case"])
+        graph, end = graph.add(specs["length"])
+        graph = graph.connect(Link(INTO, "text"), one, "text", specs)
+        graph = graph.connect(Link(one, "text"), two, "text", specs).connect(Link(two, "text"), end, "text", specs)
+        with self.assertRaisesRegex(NodeProblem, f"{two} stands between"):
+            graph.pack([one, end], "both", resolve(graph, specs))
+        self.assertEqual(len(graph.pack([two, end], "both", resolve(graph, specs))[0].boxes), 2)
+
     def test_a_preset_keeps_values_choices_and_which_properties_are_inputs(self):
         spec = store.catalogue()["paste"]
         presets.save("paste", "Terminal", {"method": Method.CTRL_SHIFT_V})
@@ -334,6 +425,9 @@ class Library(unittest.TestCase):
         presets.save("paste", "Wired", {"method": INPUT, "gone": 3})
         self.assertEqual(presets.load(spec, "Wired"), {"method": INPUT})
         self.assertEqual(presets.names("paste"), ["Terminal", "Wired"])
+        for value in ({"input": True}, {"choice": "CTRL_V"}, {"values": {}, "inputs": ["value"]}, None):  # Data stays data.
+            presets.save("data", "Odd", {"value": value})
+            self.assertEqual(presets.load(store.catalogue()["data"], "Odd"), {"value": value})
         presets.forget("paste", "Terminal")
         self.assertEqual(presets.names("paste"), ["Wired"])
 
@@ -343,7 +437,7 @@ class Library(unittest.TestCase):
         doc = store.create_node("read")
         graph, kind = doc.graph.add(specs["text"], values={"value": "list[str]"})
         graph, box = graph.add(specs["load_json"], values={"file": str(file), "type": INPUT})
-        graph = graph.set(box, "type", INPUT)
+        graph = graph.set(box, "type", INPUT, specs)
         graph = graph.connect(Link(kind, "text"), box, "type", specs).set_results([Result("found", Link(box, "value"))])
         doc.graph = graph
         store.save(doc)
@@ -382,7 +476,7 @@ class Library(unittest.TestCase):
         self.assertTrue(same(store.open_graph(doc.path).graph, doc.graph))
         self.assertEqual(asyncio.run(mine.find("lines")(" a \n\n b\n\nc ")), {"all": "a+b+c"})
         self.assertEqual(mine.users("tidy"), ["lines"])
-        graph = doc.graph.set(each, "node", "nobody")
+        graph = doc.graph.set(each, "node", "nobody", doc.specs)
         self.assertIn("no node named nobody", resolve(graph, doc.specs).problems[each, "node"])
 
     def test_a_node_cannot_run_itself_for_every_item(self):

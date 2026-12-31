@@ -20,7 +20,7 @@ from ..post.conversation import Turn as _Turn
 from ..post.endpoints import Effort, Speed, Thinking, Tier
 from .build import primitive
 from .run import Paste as _Paste
-from .run import apply, here
+from .run import apply, here, lacking
 from .spec import By, NodeProblem
 
 A = TypeVar("A")
@@ -725,9 +725,9 @@ async def for_each(items: list[Any], *same: Any, node: str = "", type: str = "li
 @primitive("Lists", "Keep If", noun="passed", count=0, kinds={"node": "node"},
            help={**_EACH, "node": "It gets the item in its first input, and answers yes or no.", "same": _SAME})
 async def keep_if(items: list[A], *same: Any, node: str = "", at_once: int = 4) -> {"kept": list[A], "rest": list[A]}:
-    """Divide a list into the items for which a node answers yes, and the rest."""
+    """Divide a list into the items for which a node answers yes, and the rest. No answer is not a yes."""
     spec, made = await _each(node, items, same, at_once)
-    if any(not isinstance(answer, bool) for answer in made):
+    if made and not spec.outputs or any(answer is not None and not isinstance(answer, bool) for answer in made):
         raise NodeProblem(f"{spec.title} has to answer yes or no here. Its output is {spec.outputs[0].type if spec.outputs else 'nothing'}.")
     return {"kept": [item for item, yes in zip(items, made) if yes], "rest": [item for item, yes in zip(items, made) if not yes]}
 
@@ -736,10 +736,12 @@ async def keep_if(items: list[A], *same: Any, node: str = "", at_once: int = 4) 
            help={"node": "It gets the result so far in its first input and the item in its second.", "same": _SAME,
                  "type": "What the result is."})
 async def fold(items: list[Any], start: Any, *same: Any, node: str = "", type: str = "str") -> By("type"):
-    """Go through a list with one result that a node changes at every item. It begins as the start."""
+    """Go through a list with one result that a node changes at every item. It begins as the start. Empty items change nothing."""
     from .mine import known
     spec = known(node).spec
     for index, item in enumerate(items):
+        if item is None and start is not None and lacking(spec, (start, item)):
+            continue
         try:
             start = await apply(spec, (start, item, *same), index)
         except NodeProblem as error:

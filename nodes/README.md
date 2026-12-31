@@ -28,7 +28,7 @@ A wire carries one type, such as `str` or `list[dict[str, str]]`. When two do no
 
 ## Empty wires
 
-`str | None` means that there may be nothing. A node that needs a value does not run when nothing arrives, and neither does what comes after it. **Or Else** and **First Present** give a value for that case. **When** and **Route** make a wire empty on purpose, which is how a graph takes one way or another.
+`str | None` means that there may be nothing. A node that needs a value does not run when nothing arrives, and neither does what comes after it. **Or Else** and **First Present** give a value for that case. **When** and **Route** make a wire empty on purpose, which is how a graph takes one way or another. The nodes that go through a list treat an empty item in the same way: **For Each** has nothing in that place, **Keep If** puts it with the rest, and **Fold** passes over it.
 
 ## The files
 
@@ -47,6 +47,8 @@ def process(transcript: str) -> None:
 ```
 
 You can edit the Coconut by hand. Studio compiles it again when it opens it, and shows it as long as it only has nodes and wires in it. Nodes of your own are in `nodes`, beside `presets`, in the same form. A Python file there with one function of the same name is a node as well.
+
+A node of your own with several inputs or outputs is called with their names: `pair(left=transcript, right=words).first`. You can change such a node while other graphs that use it are closed. They find the right socket by its name, and say so when it is gone.
 
 Saving needs Coconut on your computer: `pipx install coconut`. Running a graph does not.
 

@@ -227,8 +227,17 @@ async def execute(flow, given: dict, prefix="") -> dict:
         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
+def lacking(spec, args):
+    """The first input that needs a value and is given None. The node then does not run, here as anywhere."""
+    ports = [*spec.inputs, *[spec.several] * (len(args) - len(spec.inputs))] if spec.several else spec.inputs
+    return next((port for port, value in zip(ports, args) if value is None and not port.optional and not types.optional(port.type)), None)
+
+
 async def apply(spec, args, index=0):
-    """Run a node on these inputs from inside another node. The result is that of its first output when it has one."""
+    """Run a node on these inputs from inside another node. The result is that of its first output when it has one.
+
+    Nothing comes out when an input that needs a value is empty.
+    """
     if spec.early or spec.lost:
         raise NodeProblem(spec.lost or f"{spec.title} chooses among its inputs while they arrive, so another node cannot run it.")
     names = [port.name for port in spec.inputs]
@@ -238,6 +247,8 @@ async def apply(spec, args, index=0):
         raise NodeProblem(f"{spec.title} also needs {lacks.name}. Add an input for what is the same every time.")
     if lacks := next((item for item in spec.fields if item.default is MISSING), None):
         raise NodeProblem(f"{spec.title} needs its property {lacks.name}. Put it in a node of your own with that set, and use that one.")
+    if lacking(spec, args):
+        return None
     run = here()
     run.calls += 1
     if run.calls > 20000:

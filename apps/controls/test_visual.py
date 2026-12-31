@@ -64,7 +64,7 @@ class Window(unittest.TestCase):
         self.editor.add(kind, QPointF(x, y))
         name = self.editor.selection[0]
         for key, value in values.items():
-            self.editor.alter(self.editor.graph.set(name, key, value))
+            self.editor.alter(self.editor.graph.set(name, key, value, self.editor.specs))
         self.settle()
         return name
 
@@ -141,7 +141,7 @@ class Window(unittest.TestCase):
     def test_a_property_is_an_input_and_a_value_again(self):
         e = self.editor
         field = self.add("get_field", 300, 0)
-        e.alter(e.graph.set(field, "field", "content"))
+        e.alter(e.graph.set(field, "field", "content", e.specs))
         plugs = lambda: [p.key for p in e.canvas.items_by[field].plugs if not p.out]
         self.assertNotIn("field", plugs())
         self.press("Field · Input")
@@ -318,6 +318,74 @@ class Window(unittest.TestCase):
         e.leave()
         self.assertEqual(e.graph.names[used].type, "polish")
         self.assertEqual([out.key for out in e.graph.outputs(used, e.specs)], ["text", "first"])
+
+    def test_nodes_with_another_between_them_are_not_packed(self):
+        e = self.editor
+        one, two, end = self.add("strip", 300, 0), self.add("change_case", 600, 0), self.add("length", 900, 0)
+        for source, target in ((INTO, one), (one, two), (two, end)):
+            self.wire(source, e.graph.outputs(source, e.specs)[0].key, target, "text")
+        before, e.level.selection = e.graph, [one, end]
+        e.pack()
+        self.assertFalse(e.ask.isVisible())
+        self.assertIn(f"{two} stands between", e.board.message.text())
+        self.assertEqual((e.graph, list((self.root / "nodes").glob("*"))), (before, []))
+
+    @COCONUT
+    def test_undo_goes_back_to_what_was_saved(self):
+        e = self.editor
+        words = self.add("text", 300, 0)
+
+        def write(said):
+            e.alter(e.graph.set(words, "value", said, e.specs), key=(words, "value"))
+        write("one")
+        write("one two")
+        self.assertTrue(e.save())
+        write("later")
+        e.step_back()
+        self.assertEqual(e.graph.names[words].values, {"value": "one two"})
+        self.assertFalse(e.dirty())
+        e.step_back()  # What was typed before it is one step.
+        self.assertNotIn("value", e.graph.names[words].values)
+
+    @COCONUT
+    def test_an_input_that_may_be_missing_can_stand_first(self):
+        e = self.editor
+        e.new_node()
+        e.ask.field.setText("greet")
+        e.ask.submit()
+        e.canvas.choose(INTO)
+        QTest.mouseClick(e.properties.fields["maybe 0"], Qt.LeftButton)
+        self.settle()
+        QTest.mouseClick(e.properties.fields["add"], Qt.LeftButton)
+        self.settle()
+        e.connected(Link(INTO, "value"), BACK, "result")
+        self.assertTrue(e.save(), e.board.message.text())
+        self.assertIn("def greet(text: str | None, value: str)", e.doc.text)
+
+    @COCONUT
+    def test_text_that_was_typed_into_a_file_is_never_lost(self):
+        e, sheet = self.editor, self.editor.board.sheet
+        for name in ("one", "two"):
+            store.create(self.presets, name)
+        prompt = self.presets / "one/prompt.md"
+        ways = {"another graph": lambda: e.open(self.presets / "two"), "a definition": lambda: e.open_kind(e.specs["paste"]),
+                "another file": lambda: e.edit_file("other.md"), "save": e.save, "back": e.leave}
+        for count, (way, go) in enumerate(ways.items()):
+            e.open(self.presets / "one")
+            e.edit_file("prompt.md")
+            sheet.text.setPlainText(f"draft {count}")
+            self.assertEqual(e.unsaved(), ["journal", "prompt.md"])
+            go()
+            self.assertEqual(prompt.read_text(), f"draft {count}", way)
+            self.assertEqual(e.unsaved(), ["journal"])
+        e.edit_file("prompt.md")
+        sheet.text.setPlainText("no room")
+        with patch.object(mine, "put", side_effect=OSError(28, "No space left on device")):
+            e.leave()
+            self.assertIn("prompt.md could not be saved: No space left", e.board.message.text())
+            self.assertEqual((e.board.pages.currentWidget(), sheet.text.toPlainText()), (sheet, "no room"))
+        e.leave()
+        self.assertEqual(prompt.read_text(), "no room")
 
     @COCONUT
     def test_a_node_that_is_not_saved_yet_keeps_its_name(self):

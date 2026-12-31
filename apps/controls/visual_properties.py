@@ -379,7 +379,7 @@ class Properties(QFrame):
         def write(value):
             if value != read() or type(value) is not type(read()):
                 # Written down even when it is the usual value, so the graph stays the same when that changes.
-                self.alter(lambda g: g.set(name, item.name, MISSING if value is None and item.default is None else value), key=(name, item.name))
+                self.alter(lambda g: g.set(name, item.name, MISSING if value is None and item.default is None else value, self.editor.specs), key=(name, item.name))
 
         if item.kind == "choice":
             widget = Choice(item.name)
@@ -460,7 +460,7 @@ class Properties(QFrame):
                     kind = kinds.pop() if len(kinds) == 1 else "Any"
                     if len(given.outputs) > 1:
                         kind = f"dict[str, {kind}]"
-                    self.alter(lambda g: g.set(name, "type", f"list[{kind}]" if str(field.default).startswith("list[") else kind),
+                    self.alter(lambda g: g.set(name, "type", f"list[{kind}]" if str(field.default).startswith("list[") else kind, self.editor.specs),
                                key=(name, item.name))
             widget.currentTextChanged.connect(name_node)
             follow = lambda: widget.setEditText("" if read() in (None, MISSING) else str(read()))
@@ -596,7 +596,7 @@ class Properties(QFrame):
         may = Tick("May be missing")
         may.setChecked(empty)
         may.setToolTip("Then it can stay unconnected, and what needs it does not run.")
-        may.toggled.connect(lambda on: put(type=types.maybe(bare) if on else bare, default=None if on else MISSING))
+        may.toggled.connect(lambda on: put(type=types.maybe(bare) if on else bare, default=None if on and item.setting else MISSING))
         self.fields[f"maybe {index}"] = may
         as_property = Tick("A property")
         as_property.setChecked(item.setting)
