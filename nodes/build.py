@@ -63,8 +63,8 @@ class Builder:
 
     def add(self, spec, args, keep, fields):
         fixed = len(spec.inputs)
-        if lenient.get() and not spec.several:
-            args = args[:fixed]
+        if lenient.get() and len(args) > fixed and not spec.several:
+            args = ()  # Nobody can say which of them is gone. Empty sockets ask for their wires.
         if len(args) > fixed and not spec.several:
             raise NodeProblem(f"{spec.id} takes {fixed} input{'s' * (fixed != 1)}, and {len(args)} are given.")
         named = {port.name: index for index, port in enumerate(spec.inputs)}
@@ -78,7 +78,7 @@ class Builder:
                 continue
             elif spec.field(key) is None:
                 known = [*named, *(item.name for item in spec.fields)]
-                raise NodeProblem(f"{spec.id} has no property named {key}. It has {', '.join(known) or 'none'}.")
+                raise NodeProblem(f"{spec.id} has no input or property named {key}. It has {', '.join(known) or 'none'}.")
             elif isinstance(value, Wire) or value is INPUT:
                 dynamic[key] = None if value is INPUT else self.link(value)
             elif isinstance(value, Node):  # A node that is run by another one: for_each$(node=tidy)

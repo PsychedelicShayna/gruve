@@ -48,6 +48,8 @@ def process(transcript: str) -> None:
 
 You can edit the Coconut by hand. Studio compiles it again when it opens it, and shows it as long as it only has nodes and wires in it. Nodes of your own are in `nodes`, beside `presets`, in the same form. A Python file there with one function of the same name is a node as well.
 
+A node of your own with several inputs or outputs is called with their names: `pair(left=transcript, right=words).first`. You can change such a node while other graphs that use it are closed. They find the right socket by its name, and say so when it is gone.
+
 Saving needs Coconut on your computer: `pipx install coconut`. Running a graph does not.
 
 `PYTHONPATH=core/python python3 -m gruve.nodes` lists every built-in node.

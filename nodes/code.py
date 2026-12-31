@@ -8,6 +8,8 @@
 
 `x |> f` puts one wire into f. `(x, y) |*> f` puts one wire into each input. `f$(a=1)` sets a property,
 and `f$(a=x)` reads it from a wire. `x |?> f` runs f only when there is something in x.
+A node of your own with several inputs or outputs is written with their names, `f(a=x, b=y).out`.
+It can change while this graph is closed, and a name still finds the right one, or says that it is gone.
 Where an input or a result has the name of a node, that node is written as `nodes.text`.
 """
 from __future__ import annotations
@@ -64,13 +66,25 @@ class Writer:
         """A node as it is called. An input named `text` would otherwise hide the node with that name."""
         return f"nodes.{name}" if name in self.names else name
 
+    def own(self, box):
+        """Whether this is a node of your own whose sockets are known. Of one that is lost, only their order is."""
+        spec = self.specs[box.type]
+        return spec.path is not None and bool(spec.source)
+
+    def named(self, box):
+        return self.own(box) and len(self.specs[box.type].inputs) > 1
+
+    def plain(self, link):
+        """Whether a result can be written without the name of the output it comes from."""
+        box, first = self.graph.names[link.box], self.graph.outputs(link.box, self.specs)[0]
+        return first.key == link.port and not first.kept and not (self.own(box) and len(self.specs[box.type].outputs) > 1)
+
     def link(self, link):
         if link is None:
             return "unwired"
         if link.box == INTO:
             return link.port
-        first = self.graph.outputs(link.box, self.specs)[0]
-        return link.box if first.key == link.port and not first.kept else f"{link.box}.{link.port}"
+        return link.box if self.plain(link) else f"{link.box}.{link.port}"
 
     def settings(self, box):
         spec, parts = self.specs[box.type], []
@@ -99,12 +113,14 @@ class Writer:
         if len(uses) != 1 or uses[0][1] == BACK or uses[0][2] != 0:
             return None
         target = self.graph.names[uses[0][1]]
-        outs = self.graph.outputs(box.name, self.specs)
-        return target if len(self.given(target)) == 1 and outs and outs[0].key == uses[0][0].port and not outs[0].kept else None
+        return target if len(self.given(target)) == 1 and not self.named(target) and self.plain(uses[0][0]) else None
 
     def steps(self, box, silent):
         """The parts of the pipe that ends in this box."""
         spec, wires, settings = self.specs[box.type], self.given(box), self.settings(box)
+        if self.named(box):
+            parts = [f"{port.name}={self.link(link)}" for port, link in zip(spec.inputs, wires) if link]
+            return [f"{self.kind(box.type)}({', '.join([*parts, *([settings] if settings else [])])})"]
         if not wires:
             return [f"{self.kind(box.type)}({settings})"]
         call = f"{self.kind(box.type)}$({settings})" if settings else self.kind(box.type)

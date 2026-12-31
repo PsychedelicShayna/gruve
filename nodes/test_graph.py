@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from ..post.stand_in import StandIn
 from . import Method, Provider, compiler, mine, presets, store, types
-from .code import check, load, same, write
+from .code import HEAD, check, load, same, write
 from .graph import INTO, Graph, Link, Param, Result, accepts, resolve
 from .run import Host, host, start
 from .spec import INPUT, NodeProblem
@@ -311,6 +311,44 @@ class Library(unittest.TestCase):
         after = store.catalogue()
         box = doc.graph.boxes[0].name
         self.assertEqual(doc.graph.follow(before, after).names[box].wires, (None, Link(INTO, "text")))
+
+    def test_a_closed_graph_keeps_its_wires_when_a_node_inside_changes(self):
+        pair = store.create_node("pair")
+        graph = pair.graph.set_params([Param("left"), Param("right")])
+        both = pair.graph = graph.set_results([Result("first", Link(INTO, "left")), Result("second", Link(INTO, "right"))])
+        store.save(pair)
+        doc = store.create(self.root / "presets", "uses_pair")
+        doc.specs = store.catalogue()
+        graph, text = doc.graph.add(doc.specs["text"], values={"value": "B"})
+        graph, used = graph.add(doc.specs["pair"])
+        graph = graph.connect(Link(INTO, "transcript"), used, "left", doc.specs).connect(Link(text, "text"), used, "right", doc.specs)
+        graph, one = graph.add(doc.specs["paste"])
+        graph, two = graph.add(doc.specs["paste"])
+        doc.graph = graph.connect(Link(used, "first"), one, "content", doc.specs) \
+            .connect(Link(used, "second"), two, "content", doc.specs)
+        store.save(doc)
+        again = store.open_graph(doc.path)
+        self.assertTrue(same(again.graph, doc.graph))
+        self.assertIn("pair(left=transcript, right=words)", doc.text)
+
+        def wires(box):
+            now = store.open_graph(doc.path)
+            return {s.key: s.link and s.link.port for s in now.graph.sockets(box, now.specs)}, store.problems(now)
+        pair.graph = both.set_params(both.params[1:]).set_results(both.results[1:])
+        store.save(pair)
+        self.assertEqual(wires(used)[0], {"right": "text"})  # And not the transcript, which was the first one before.
+        self.assertIn((one, "content"), wires(one)[1])
+        self.assertNotIn((two, "content"), wires(two)[1])
+        with self.assertRaisesRegex(NodeProblem, "left"):
+            load(doc.path.with_suffix(".py").read_text(), doc.path)
+
+    def test_a_call_with_too_many_wires_opens_with_empty_sockets(self):
+        self.make("tidy", "strip", "clean")
+        doc = store.create(self.root / "presets", "hand_written")
+        doc.path.write_text(HEAD + "\nfrom gruve.nodes.mine import tidy\n\n\n@node\ndef process(transcript: str) -> None:\n"
+                            "    (transcript, 'B') |*> tidy |> paste\n")
+        now = store.open_graph(doc.path)
+        self.assertIn(("tidy_1", "text"), store.problems(now))
 
     def test_some_boxes_become_one_node_and_the_result_is_the_same(self):
         specs = store.catalogue()

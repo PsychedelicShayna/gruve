@@ -402,7 +402,7 @@ def check_name(name, used=(), taken=()):
         raise NodeProblem(f"{name!r} cannot be a name. Use letters, digits and _, and start with a letter.")
     if name in taken:
         raise NodeProblem(f"{name} is the name of a node type. Choose another.")
-    if name in (INTO, BACK, "node", "nodes", "outputs", "unwired"):
+    if name in (INTO, BACK, "keep", "node", "nodes", "outputs", "unwired"):
         raise NodeProblem(f"{name} already means something in a graph. Choose another.")
     if name in used:
         raise NodeProblem(f"There is already something named {name}.")
