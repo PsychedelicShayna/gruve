@@ -389,8 +389,10 @@ def passed(key, taken):
 def check_name(name, used=(), taken=()):
     if not name.isidentifier() or keyword.iskeyword(name) or name.startswith("_"):
         raise NodeProblem(f"{name!r} cannot be a name. Use letters, digits and _, and start with a letter.")
-    if name in (INTO, BACK) or name in taken:
+    if name in taken:
         raise NodeProblem(f"{name} is the name of a node type. Choose another.")
+    if name in (INTO, BACK, "node", "nodes", "outputs", "unwired"):
+        raise NodeProblem(f"{name} already means something in a graph. Choose another.")
     if name in used:
         raise NodeProblem(f"There is already something named {name}.")
 
