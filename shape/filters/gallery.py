@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
 from . import chain, inspection, library, source_files
-from .stages import Luna
+from .stages import Luna, Program
 from ...core import files
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
@@ -249,7 +249,7 @@ class Library(_Index):
                                                 for n, p in local.items()],
                    presets=[_link(n, self.resolver.compiled[self.paths[n]][0], r['kind'] == 'python')
                             for n, r in self.rows.items() if n != name and not r['error'] and r['editing'] == 'off'
-                            and not any(s.suffix == ".post.py" for s in self.resolver.compiled[self.paths[n]][0])])
+                            and not any(isinstance(s, Program) for s in self.resolver.compiled[self.paths[n]][0])])
         return {**row, **doc, 'entries': row['files'], 'stamp': row['revision'],
                 'references': {k: r['revision'] for k, r in self.rows.items() if k != name}}
 

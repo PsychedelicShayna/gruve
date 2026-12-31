@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .source_files import identity, python_script
-from .stages import Luna, Transform, legacy_stages, post_entry
+from .stages import Luna, Program, Transform, legacy_stages, post_entry
 from ...core.files import executable
 from ...deliver.input_methods import DEFAULT_INPUT
 
@@ -303,7 +303,7 @@ def load(home, name):
     stages, files = resolver.sources[path]
     presets = []
     for candidate, resolved in _available(home, name, resolver):
-        if resolved and resolved[0].suffix == ".post.py":
+        if resolved and isinstance(resolved[0], Program):
             continue
         if resolved and isinstance(resolved[0], Luna):
             continue

@@ -10,6 +10,7 @@ from pathlib import Path
 import stat
 
 from ..shape.filters import source_files
+from ..shape.filters.stages import Program
 from . import syntax
 
 
@@ -151,20 +152,6 @@ def describe_text(path, text):
     if source_files.paired_prompt(text):
         refs.append((path.with_suffix(".md").name, False))
     return tuple(refs), tuple(sorted(models)), graph
-
-
-@dataclass(frozen=True)
-class Program:
-    file: Path
-    root: Path
-    revision: str
-    providers: tuple
-    graph: bool
-    suffix = ".post.py"
-
-    @property
-    def name(self):
-        return self.file.name
 
 
 def _inspect(root, entry, drafts):

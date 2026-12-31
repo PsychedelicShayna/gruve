@@ -15,7 +15,7 @@ from ..deliver.input_methods import INPUT_TIMEOUT, InputMethods
 from ..shape.filters import chain, inspection, source_files
 from ..shape.filters.inspection import label
 from ..shape.filters.presets import Presets
-from ..shape.filters.stages import Luna, Transform
+from ..shape.filters.stages import Luna, Program, Transform
 
 STAGE_TIMEOUT = 90
 ACTION_TIMEOUT = 210  # A decision can dispatch a separate 180 s code request.
@@ -226,7 +226,7 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
                 execution.record(stage, began, 'skipped' if edited is None else 'ok')
             continue
         await publish(pipeline=f'processing {stage.name}')
-        if stage.suffix == ".post.py":
+        if isinstance(stage, Program):
             from ..post.worker import execute, output
             try:
                 reply = await execute(stage, processed, supervise=supervise)

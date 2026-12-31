@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import source_files
-from .stages import Luna
+from .stages import Luna, Program
 
 
 def label(stage):
@@ -38,7 +38,7 @@ def adapter(path, identity):
 
 def describe(stage, identity):
     name = label(stage)
-    if stage.suffix == ".post.py":
+    if isinstance(stage, Program):
         return dict(name=name, kind="graph" if stage.graph else "function", providers=stage.providers)
     if isinstance(stage, Luna):
         return dict(name=name, kind='luna', provider='openai', model='gpt-6-luna')

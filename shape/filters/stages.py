@@ -104,7 +104,22 @@ class Transform:
         raise ValueError(f'Unknown transform: {self.type}')
 
 
-def preset_stages(target: Path, *, root=None) -> tuple[Path | Transform | Luna, ...]:
+@dataclass(frozen=True)
+class Program:
+    """A Python post-processor pinned with every file it links to. It runs in a worker, not as a script."""
+    file: Path
+    root: Path
+    revision: str
+    providers: tuple
+    graph: bool
+    suffix = ''
+
+    @property
+    def name(self):
+        return self.file.name
+
+
+def preset_stages(target: Path, *, root=None) -> tuple[Path | Transform | Luna | Program, ...]:
     from . import chain
 
     if entry := post_entry(target):
