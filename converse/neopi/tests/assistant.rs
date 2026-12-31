@@ -662,6 +662,88 @@ async fn a_new_session_is_done_once_its_file_is_noted() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_older_session_is_opened_in_place_of_an_empty_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let conversation = Conversation::in_folder(folder.path()).unwrap();
+    let (mut assistant, mut script) = assistant(Some(conversation.clone())).await;
+    let older = folder.path().join("older.jsonl");
+    std::fs::write(&older, "").unwrap();
+
+    conversation.open_next(Some(&older)).unwrap();
+    assistant.new_session(CAUSE).await.unwrap();
+    let command = script
+        .grant("switch_session", json!({"cancelled": false}))
+        .await;
+    assert_eq!(command["sessionPath"], json!(older));
+    // The scripted NeoPi names no model, so none is forced on the older session.
+    assert_eq!(command.get("modelId"), None);
+    script
+        .grant("get_state", json!({"sessionFile": older}))
+        .await;
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [Event::NewSessionDone { ok: true }]
+    );
+    assert_eq!(conversation.find_current().unwrap(), Some(older.clone()));
+    assert_eq!(conversation.find_next(), None);
+
+    // The wish is for one change only. The next one opens an empty session again.
+    assistant.new_session(CAUSE).await.unwrap();
+    script
+        .grant("new_session", json!({"cancelled": true}))
+        .await;
+    script
+        .grant("get_state", json!({"sessionFile": older}))
+        .await;
+    assert_eq!(
+        hear_all(&mut assistant).await,
+        [Event::NewSessionDone { ok: false }]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_another_neopi_holds_leaves_the_conversation_as_it_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let conversation = Conversation::in_folder(folder.path()).unwrap();
+    let (mut assistant, mut script) = assistant(Some(conversation.clone())).await;
+    let before = conversation.find_noted();
+    let older = folder.path().join("older.jsonl");
+    std::fs::write(&older, "").unwrap();
+
+    conversation.open_next(Some(&older)).unwrap();
+    assistant.new_session(CAUSE).await.unwrap();
+    let command = script.hear().await;
+    assert_eq!(command["type"], "switch_session");
+    script
+        .say(json!({
+            "id": command["id"], "type": "response", "command": "switch_session",
+            "success": false, "error": "Session is in use.", "code": "session_in_use",
+        }))
+        .await;
+    script
+        .grant("get_state", json!({"sessionFile": "/nowhere/first.jsonl"}))
+        .await;
+
+    let events = hear_all(&mut assistant).await;
+    let [
+        Event::Notice { text, .. },
+        Event::NewSessionDone { ok: true },
+    ] = &events[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert!(text.contains("open in another NeoPi"), "{text}");
+    assert_eq!(conversation.find_noted(), before);
+    assert_eq!(conversation.find_next(), None);
+
+    // A file that is gone is no wish: NeoPi would begin an empty session under its name.
+    conversation
+        .open_next(Some(&folder.path().join("gone.jsonl")))
+        .unwrap();
+    assert_eq!(conversation.find_next(), None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_bash_execution_is_work_and_its_contents_stay_private() {
     let (mut assistant, mut script) = assistant(None).await;
     for tool in ["read", "report", "bash"] {
