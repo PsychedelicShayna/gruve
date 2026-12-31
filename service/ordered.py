@@ -180,11 +180,13 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
                 raise RuntimeError("Empty post-processor result. Nothing was sent.")
             requested = bool(voice.finished and voice.finished.action == "submit")
             submit = (voice.submit and not execution.raw_fallback and not (edited and edited.warning)
-                      and not service.shutdown_deadline and not owner.cut_off)
+                      and not service.shutdown_deadline and not owner.cut_off
+                      and not execution.remaining)  # Enter only after the last paste.
             review = (voice.review_id and voice.finished and voice.finished.action == "paste"
                       and not voice.manual and not voice.problem and not execution.raw_fallback
                       and not (edited and edited.warning) and not service.shutdown_deadline
-                      and not owner.cut_off and service.recording == owner.recording)
+                      and not owner.cut_off and service.recording == owner.recording
+                      and not execution.remaining)
             confirmed = await destination.send_voice(method, text, target, voice.pin, submit=submit,
                                                      **({"review": True} if review else {}))
             if review and confirmed:
@@ -195,7 +197,7 @@ async def deliver_recording(owner, phrase, *, started, turn=None, target=None):
                     destination.owner.stdin.close()
             elif review:
                 submit_warning = "Paste received. The window changed before spoken confirmation was available."
-            if requested and not (submit and confirmed):
+            if requested and not execution.remaining and not (submit and confirmed):
                 submit_warning = "Pasted without pressing Enter. Check the destination."
         else:
             await destination.send(method, text, target)
