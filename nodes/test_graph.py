@@ -342,6 +342,29 @@ class Library(unittest.TestCase):
         with self.assertRaisesRegex(NodeProblem, "left"):
             load(doc.path.with_suffix(".py").read_text(), doc.path)
 
+    def test_saving_keeps_the_order_in_which_a_graph_pastes(self):
+        said = store.create_node("announce")
+        graph, end = said.graph.add(said.specs["paste"])
+        said.graph = graph.connect(Link(INTO, "text"), end, "content", said.specs).set_results([Result("same", Link(INTO, "text"))])
+        store.save(said)
+        doc = store.create(self.root / "presets", "order")
+        doc.specs = specs = store.catalogue()
+        graph, first = doc.graph.add(specs["announce"])
+        graph, words = graph.add(specs["text"], values={"value": "B"})
+        graph, second = graph.add(specs["paste"])
+        graph, last = graph.add(specs["strip"])  # It reads the first node, and stands after the paste.
+        graph = graph.connect(Link(INTO, "transcript"), first, "text", specs).connect(Link(words, "text"), second, "content", specs)
+        doc.graph = graph.connect(Link(first, "same"), last, "text", specs)
+        store.save(doc)
+        again = store.open_graph(doc.path)
+        self.assertTrue(same(again.graph, doc.graph))
+        for flow in (load(store.python(doc)), load(store.python(again))):
+            run = Host()
+            token = host.set(run)
+            asyncio.run(start(flow, {"transcript": "A"}))
+            host.reset(token)
+            self.assertEqual([item.text for item in run.pastes], ["A", "B"])
+
     def test_a_call_with_too_many_wires_opens_with_empty_sockets(self):
         self.make("tidy", "strip", "clean")
         doc = store.create(self.root / "presets", "hand_written")

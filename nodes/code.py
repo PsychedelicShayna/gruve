@@ -155,13 +155,27 @@ class Writer:
             visit(box)
         return lines, order
 
+    def acts(self, box):
+        """Whether this box may do something that is seen outside: it ends here, or it runs other nodes."""
+        spec = self.specs[box.type]
+        return not spec.outputs or spec.path is not None or spec.flow is not None or any(item.kind == "node" for item in spec.fields)
+
     def nameless(self):
-        """Boxes that need no name in the code, because reading it back gives them the same one."""
+        """Boxes that need no name in the code, because reading it back gives them the same one.
+
+        A box without a name stands in the pipe of the box that uses it, which can be further down. What
+        a graph does is done in the order it is written, so a box that acts never moves past another one.
+        """
+        acting = [box.name for box in self.order if self.acts(box)]
         silent = {box.name for box in self.order
                   if re.sub(r"_\d+$", "", box.name) == re.sub(r"_\d+$", "", self.specs[box.type].noun)
                   and (not self.uses.get(box.name) or self.inline(box))}
         while True:
             _, order = self.body(silent)
+            written = [name for name in order if name in set(acting)]
+            if moved := next((name for name, now in zip(acting, written) if name != now), None):
+                silent = silent - {moved}
+                continue
             taken = {INTO, BACK, *(p.name for p in self.graph.params), *(name for name in order if name not in silent)}
             for name in order:
                 if name in silent:
