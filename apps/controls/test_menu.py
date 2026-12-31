@@ -12,7 +12,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("PySide6 is optional")
 
-from . import home
+from . import conversations, home
 from .devices import Assistant, REGULAR, TRIAL
 from .extras import Overlay, Privacy
 from .launcher_stand_in import Recorder
@@ -502,7 +502,8 @@ class MenuTests(unittest.TestCase):
             self.assertEqual(QApplication.clipboard().text(), "npi-nightly --resume '/s/c.jsonl'")
             by_title["Open in a terminal"].run()
             command = detach.call_args.args[0]
-            self.assertEqual(command[0], "alacritty")
+            self.assertIn(command[0], conversations.TERMINALS)
+            self.assertEqual(command[1:5], ["--title", command[2], "-e", "sh"])
             self.assertIn("npi-nightly --resume '/s/c.jsonl'", command[-1])
             menu = panel.menu()
             self.assertIsNotNone(menu)

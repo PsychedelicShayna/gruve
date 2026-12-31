@@ -1,5 +1,7 @@
 """The conversations of Number One and Epsilon: which one is open, and the way into the others."""
 from datetime import datetime, timezone
+import os
+import shutil
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QFrame, QLineEdit, QListWidget, QListWidgetItem, QWidget
@@ -39,10 +41,19 @@ def day(text):
     return then.astimezone().strftime("%-d %b %Y, %H:%M") if then else ""
 
 
+TERMINALS = ("kitty", "alacritty", "foot")  # Each takes --title and -e.
+
+
 def terminal(command, title):
-    """A terminal that runs one command and stays until Enter, so that a refusal can be read."""
+    """A terminal that runs one command and stays until Enter, so that a refusal can be read.
+
+    $TERMINAL wins when it names one of the terminals above. Otherwise the first one installed.
+    """
     script = command + '; printf "\\nPress Enter to close. "; read -r _'
-    return ["alacritty", "--title", title, "-e", "sh", "-c", script]
+    chosen = os.path.basename(os.environ.get("TERMINAL", ""))
+    names = ([chosen] if chosen in TERMINALS else []) + list(TERMINALS)
+    program = next((name for name in names if shutil.which(name)), TERMINALS[0])
+    return [program, "--title", title, "-e", "sh", "-c", script]
 
 
 class Title(QLineEdit):
