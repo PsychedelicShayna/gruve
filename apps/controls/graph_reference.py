@@ -276,7 +276,8 @@ class ModelDialog(QDialog):
         self.setWindowTitle("GRUVE · Request")
         self.setObjectName("shell")
         self.setStyleSheet(STYLE)
-        self.setMinimumWidth(560)
+        # Wide enough that the endpoint list shows a whole address.
+        self.setMinimumWidth(700)
         body = box(self, vertical=True, gap=13, margin=20)
         self.call = call
         self.scoring = call.operation == "judge"
@@ -292,6 +293,8 @@ class ModelDialog(QDialog):
         self.endpoint.fill([(where(name), name) for name in (written.DECISIONS if self.scoring else written.TEXT)],
                            call.options["endpoint"])
         self.goes = label("", 12, MUTED, wrap=True)
+        # A wrapping label asks for the height of its narrowest shape unless it is told its width.
+        self.goes.setMinimumWidth(500)
         self.model = combo()
         self.model.setEditable(True)
         self.model.setInsertPolicy(Choice.NoInsert)
