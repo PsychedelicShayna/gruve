@@ -179,6 +179,12 @@ class MenuTests(unittest.TestCase):
             self.shell.open(Plain)
             self.assertTrue(area.contains(self.shell.geometry()))
 
+    def test_the_header_shows_that_it_can_be_dragged(self):
+        for part in (self.shell.title, self.shell.orb, self.shell.status):
+            self.assertEqual(part.cursor().shape(), Qt.OpenHandCursor)
+        self.assertEqual(self.shell.back_button.cursor().shape(), Qt.PointingHandCursor)
+        self.assertEqual(self.menu.search.cursor().shape(), Qt.IBeamCursor)
+
     def test_every_advertised_engine_can_be_selected(self):
         self.shell.open(Recognize)
         page = self.shell.current

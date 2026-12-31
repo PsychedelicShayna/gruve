@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 
 from .art import Orb
 from .drag import WindowDrag
-from .theme import Button, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, keys, label, line, note, rule
+from .theme import Button, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, keys, label, note, rule
 
 
 class Page(QScrollArea):
@@ -120,10 +120,14 @@ class Shell(QDialog):
         heading.addWidget(self.title)
         self.status = label("Offline", 14, MUTED, 500)
         self.back_button = Button("Esc", self.back)
-        header = line(self.orb, heading, self.status, self.back_button, gap=13)
-        header.setStretch(1, 1)
-        header.setContentsMargins(0, 0, 8, 0)
-        body.addLayout(header)
+        header = QWidget()
+        header.setCursor(Qt.OpenHandCursor)  # The window can be dragged by it.
+        row = box(header, gap=13, margin=(0, 0, 8, 0))
+        row.addWidget(self.orb)
+        row.addLayout(heading, 1)
+        row.addWidget(self.status)
+        row.addWidget(self.back_button)
+        body.addWidget(header)
         self.stack = QStackedWidget()
         body.addWidget(self.stack, 1)
         body.addWidget(rule())
