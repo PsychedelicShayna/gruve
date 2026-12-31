@@ -718,6 +718,18 @@ request.url, request.model, request.system, request.turns     # where it went an
 
 `StandIn(score=0.9)` sets what a judge answers. `StandIn(lambda request: ...)` answers by request.
 
+## Running a node in a terminal
+
+Put these two lines at the end of a node or a graph, with `run` in its import:
+
+```python
+if __name__ == "__main__":
+    run(process)
+```
+
+Then `echo "teh words" | python clean.py` prints the result. Nothing is pasted, and requests to models are real.
+A failure is one line and exit status 1. The four cleaners that come with GRUVE are written this way.
+
 ## In Studio
 
 Open **Studio** in the GRUVE menu. **+ Post-processor** creates a folder with a graph and one node.
