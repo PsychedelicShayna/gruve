@@ -17,6 +17,14 @@ from .runtime import Runtime
 from .transcript import Transcript, plain
 
 
+class Failed(ValueError):
+    """A post-processor that stopped. `events` is what a trace saw until then."""
+
+    def __init__(self, message, events=()):
+        super().__init__(message)
+        self.events = events
+
+
 async def execute(plan, text, *, trace=False, supervise=None):
     if supervise is None:
         return await launch(plan.root, plan.file, text, revision=plan.revision, trace=trace)
@@ -58,7 +66,7 @@ async def launch(root, file, text, *, revision="", draft=None, linked=None, trac
                         json.dumps(payload, ensure_ascii=False), 90, cwd=cwd, private=True, on_output=on_output)
     reply = json.loads(raw)
     if reply.get("error"):
-        raise ValueError(reply["error"])
+        raise Failed(reply["error"], reply.get("events", ()))
     return reply
 
 
@@ -85,6 +93,10 @@ async def evaluate(root, entry, data, stream=None):
     token = prompt_drafts.set(prompts)
     try:
         outcome = await engine.evaluate(entry, Transcript(data["text"]), release=release if data.get("early") else None)
+    except Exception as error:
+        if stream and stream.closed:
+            raise
+        return dict(error=explain(error, root), events=engine.events)
     finally:
         prompt_drafts.reset(token)
     return None if stream and stream.closed else serialize(outcome)
@@ -92,7 +104,7 @@ async def evaluate(root, entry, data, stream=None):
 
 def serialize(outcome):
     items = [dict(text=v.text, data=plain(v.data), ports=v.ports, origin=v.origin) for v in outcome.values]
-    return dict(values=items, delivery=outcome.delivery, events=outcome.events)
+    return dict(values=items, pastes=outcome.pastes, delivery=outcome.delivery, events=outcome.events)
 
 
 def output(reply):
@@ -111,7 +123,8 @@ def explain(error, root):
     # are the exception: they say what to change, and without them the cause cannot be found.
     from .endpoints import PostError
     from .transcript import NodeError
-    if isinstance(error, NodeError):
+    written = (NodeError, nodes.NodeProblem) if (nodes := sys.modules.get("gruve.nodes.spec")) else NodeError
+    if isinstance(error, written):
         return str(error)
     # These two kinds are written to be shown. They describe the request or the node, never the words.
     what = str(error) if isinstance(error, PostError) else type(error).__name__

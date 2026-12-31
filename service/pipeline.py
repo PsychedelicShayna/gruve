@@ -10,14 +10,17 @@ import stat
 from time import monotonic
 from pathlib import Path
 
+from ..core.files import executable
 from ..core.process import run
-from ..deliver.input_methods import INPUT_TIMEOUT, InputMethods
+from ..deliver.input_methods import BUILTIN_INPUTS, INPUT_TIMEOUT, InputMethods
 from ..shape.filters import chain, inspection, source_files
 from ..shape.filters.inspection import label
 from ..shape.filters.presets import Presets
 from ..shape.filters.stages import Luna, Program, Transform
 
 STAGE_TIMEOUT = 90
+# An application may ask for the clipboard a moment after the keys. The next paste must not replace it before that.
+PASTE_PAUSE = .15
 ACTION_TIMEOUT = 210  # A decision can dispatch a separate 180 s code request.
 
 
@@ -131,6 +134,19 @@ async def run_stage(stage, text, expected):
     return await run([str(stage)], text, timeout, cwd=stage.parent, private=True)
 
 
+def named_method(config, name):
+    """The input method that a Paste node names. It is in the same folder as the ones for dictation."""
+    methods = InputMethods(config)
+    path = methods.inputs / name
+    if Path(name).name != name or name.startswith('.'):
+        raise RuntimeError(f'{name!r} is not the name of an input method. Nothing was pasted.')
+    if name in BUILTIN_INPUTS and not path.exists() and methods.inputs.is_dir():
+        methods.restore(name)
+    if not executable(path):
+        raise RuntimeError(f'There is no input method named {name} in {methods.inputs}. Nothing was pasted.')
+    return path.resolve()
+
+
 class Execution:
     """The still-changeable suffix of one take. Mutated only on the service loop.
 
@@ -146,6 +162,7 @@ class Execution:
         self.trace = []
         self.raw_fallback = False
         self.retained = None
+        self.remaining = 0  # Pastes that follow the one being sent.
 
     def start_live(self):
         self.live_started = True
@@ -189,10 +206,14 @@ class Execution:
 
 
 async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, edited=None, execution=None, supervise=None):
-    """Run each claimed step once, then send with the last accepted delivery choice."""
+    """Run each claimed step once, then send with the last accepted delivery choice.
+
+    A graph can paste several times. `before_delivery` and `send` are called for each one, in order.
+    """
     execution = execution or Execution(pipeline)
     warning = None
     processed = text
+    pastes, config = None, None
     # An action owns delivery. A missing decision or failed prerequisite must
     # never turn an editing command into a paste in the focused application.
     action = pipeline.action
@@ -238,7 +259,8 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
                 return "Post-processor failed. No paste was requested from GRUVE."
             execution.record(stage, began, 'ok')
             processed = output(reply)
-            if not reply["delivery"]:
+            pastes, config = [item for item in reply["pastes"] if item["text"]], stage.root.parent
+            if not pastes:
                 execution.retained = ("Processed" if processed is not None else "No text output", processed or "")
                 execution.ready = True
                 return None
@@ -270,15 +292,25 @@ async def deliver(pipeline, text, publish, *, before_delivery=None, send=None, e
             execution.trace.append(dict(name=label(rest), ms=0, outcome='skipped', reason='Using original words'))
         break
     execution.ready = True
-    if before_delivery:
-        await before_delivery(processed)
-    execution.delivering = True
-    method = execution.plan.input_method
-    await publish(pipeline='delivering')
-    if stamp(method) != execution.plan.delivery_identity:
-        raise RuntimeError('The delivery method changed after selection. Recover the unsent result.')
-    if send:
-        await send(method, processed)
-    else:
-        await run([str(method)], processed, INPUT_TIMEOUT, cwd=method.parent, private=True)
+    if pastes is None:
+        pastes = [dict(text=processed, method='')]
+    named = {}
+    for index, item in enumerate(pastes):
+        if index:
+            import asyncio  # Not above: every key press loads this module, and only this needs it.
+            await asyncio.sleep(PASTE_PAUSE)
+        if before_delivery:
+            await before_delivery(processed)  # All of the text, so that a failure at any paste keeps all of it.
+        execution.delivering = True
+        if not index:  # A missing method stops the take before the first paste, not halfway.
+            named = {name: named_method(config, name) for name in {item['method'] for item in pastes} if name}
+        method = named.get(item['method'], execution.plan.input_method)
+        await publish(pipeline='delivering')
+        if not item['method'] and stamp(method) != execution.plan.delivery_identity:
+            raise RuntimeError('The delivery method changed after selection. Recover the unsent result.')
+        execution.remaining = len(pastes) - index - 1
+        if send:
+            await send(method, item['text'])
+        else:
+            await run([str(method)], item['text'], INPUT_TIMEOUT, cwd=method.parent, private=True)
     return warning

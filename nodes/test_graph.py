@@ -137,6 +137,21 @@ class Drawing(unittest.TestCase):
         self.assertEqual(resolve(flow.graph, flow.specs).problems, {})
 
     @COCONUT
+    def test_pastes_on_separate_branches_keep_the_order_of_the_graph(self):
+        text = "from gruve.nodes import *\n\n\n@node\ndef process(transcript: str) -> None:\n" \
+               "    slow = transcript |> wait$(seconds=0.05)\n    slow |> paste$(method=Method.TYPE)\n" \
+               "    transcript |> paste$(method=Method.CTRL_V)\n"
+        flow = load(compiler.compiled(text, "main.graph.coco"))
+        run = Host()
+
+        async def go():
+            host.set(run)
+            return await start(flow, {"transcript": "hey"})
+
+        asyncio.run(go())
+        self.assertEqual([p.method for p in run.pastes], ["type", "ctrl-v"])
+
+    @COCONUT
     def test_an_input_kept_by_a_race_is_a_value(self):
         text = "from gruve.nodes import *\n\n\n@node\ndef process(transcript: str) -> None:\n" \
                "    won = (transcript, transcript) |*> fastest$(keep=\"answer_1\")\n    won.answer_1 |?> paste\n"

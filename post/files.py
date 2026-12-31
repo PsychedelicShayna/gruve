@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from enum import Enum
 from functools import lru_cache
 import hashlib
 import os
@@ -10,7 +11,7 @@ from pathlib import Path
 import stat
 
 from ..shape.filters import source_files
-from ..shape.filters.stages import ENTRY, Program, is_graph
+from ..shape.filters.stages import DRAWING, ENTRY, LAYOUT, Program, is_graph
 from . import calls, signature, syntax
 from .transcript import NodeError
 
@@ -22,6 +23,13 @@ class Reference:
     start: int
     end: int
     callee: str
+
+
+@dataclass(frozen=True)
+class Compiled:
+    """What a Python file made from a graph says about itself."""
+    digest: str              # Of the graph that it was made from.
+    nodes: tuple[str, ...]   # The nodes of the user's own that it uses.
 
 
 def bindings(tree):
@@ -92,6 +100,8 @@ def describe_text(path, text):
         tree = ast.parse(text)
     except SyntaxError as error:
         raise ValueError(f"{path.name}, line {error.lineno} · {error.msg}") from None
+    if (made := compiled(text, tree)) and is_graph(path):
+        return ((DRAWING, False),), tuple(sorted(companies(tree))), True, made
     names = bindings(tree)
     graph = any(isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
                 and isinstance(n.value.func, ast.Name) and names.get(n.value.func.id) == "graph"
@@ -109,7 +119,73 @@ def describe_text(path, text):
     refs = [(ref.path, ref.kind == "node") for ref in references(text)]
     if source_files.paired_prompt(text):
         refs.append((path.with_suffix(".md").name, False))
-    return tuple(refs), tuple(sorted(models)), graph
+    return tuple(refs), tuple(sorted(models)), graph, None
+
+
+def compiled(text, tree):
+    """The stamp and the nodes of a file that was compiled from a graph, or None for any other file."""
+    if "# Compiled from " not in text:
+        return None
+    from ..nodes.code import stamp
+    digest = stamp(text)
+    return Compiled(digest, own_imports(tree)) if digest else None
+
+
+def own_imports(tree):
+    return tuple(sorted({item.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                         and node.module == "gruve.nodes.mine" and not node.level for item in node.names}))
+
+
+def companies(tree):
+    """Who a graph can contact: every provider that it names, and the usual one of a node that names none."""
+    from ..nodes.build import NODES
+    from ..nodes.prelude import CHOICES
+    kinds, named = {kind.__name__: kind for kind in CHOICES}, []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in kinds:
+            named.append(kinds[node.value.id].__members__.get(node.attr))
+        elif isinstance(node, ast.Call):
+            given = {item.arg for item in node.keywords}
+            # `ask$(judge=...)` is compiled to a call that has the node as its first argument.
+            for item in (node.func, *node.args[:1]):
+                if isinstance(item, ast.Name) and item.id in NODES:
+                    named += [field.default for field in NODES[item.id].spec.fields if field.name not in given]
+    return calls.companies(tree) | {calls.COMPANIES[item.value] for item in named
+                                    if isinstance(item, Enum) and item.value in calls.COMPANIES}
+
+
+def own_nodes(folder, names):
+    """The files of these nodes and of the nodes inside them, with the companies they name. Runs none of them."""
+    from ..nodes.code import digest, stamp
+    files, providers, todo, seen = {}, set(), list(names), set()
+
+    def text(path):
+        files[path] = identity(checked(folder, path))
+        return source_files.read(path, expected=files[path])
+
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        drawing, python = folder / f"{name}.coco", folder / f"{name}.py"
+        drawn = os.path.lexists(drawing)
+        if not drawn and not os.path.lexists(python):
+            raise NodeError(f"There is no node named {name} in {folder}.")
+        source = text(python) if os.path.lexists(python) else ""
+        if drawn and stamp(source) != digest(text(drawing)):
+            raise edited(drawing)
+        try:
+            tree = ast.parse(source)
+        except SyntaxError as error:
+            raise NodeError(f"{python.name}, line {error.lineno} · {error.msg}") from None
+        providers |= companies(tree)
+        todo.extend(own_imports(tree))
+    return files, providers
+
+
+def edited(path):
+    return NodeError(f"{path.name} was edited after it was compiled. Open it in Studio and save it.")
 
 
 def _inspect(root, entry, drafts):
@@ -129,13 +205,30 @@ def _inspect(root, entry, drafts):
         if path.suffix != ".py":
             raise ValueError("Choose a Python file for this node.")
         expanded.add(path)
-        dependencies, names, graph = (describe_text(path, drafts[path]) if path in drafts else describe(path, stamp))
+        dependencies, names, graph, made = (describe_text(path, drafts[path]) if path in drafts else describe(path, stamp))
         providers.update(names)
         if graph and ancestors and not is_graph(path):
             raise ValueError(f"{path.name} is a graph. A node can call another graph only as "
                              f"its folder’s {ENTRY}.")
+        if made:
+            if ancestors:
+                raise NodeError(f"{path.parent.name} was made with the new nodes. An earlier graph cannot call it.")
+            drawing = path.with_name(DRAWING)
+            if drawing not in drafts and not os.path.lexists(drawing):
+                raise NodeError(f"{DRAWING} is missing from {path.parent.name}. {ENTRY} was compiled from it.")
         for child, code in dependencies:
             visit(path.parent / child, (*ancestors, path), code)
+        if made:
+            from ..nodes.code import digest
+            text = drafts[drawing] if drawing in drafts else source_files.read(drawing, expected=files[drawing])
+            if digest(text) != made.digest:
+                raise edited(drawing)
+            # The user's own nodes are next to the library. This is the only folder outside it.
+            found, names = own_nodes(root.parent / "nodes", made.nodes)
+            files.update(found)
+            providers.update(names)
+        elif not ancestors and is_graph(path) and os.path.lexists(path.with_name(DRAWING)):
+            raise edited(path.with_name(DRAWING))
         return graph
 
     graph = visit(entry, ())
@@ -148,11 +241,18 @@ def validate_edits(root, entry, drafts):
 
 
 def source_bundle(root, entry):
-    """The same literal dependency set as dictation, with source read at those revisions."""
+    """The same literal dependency set as dictation, with source read at those revisions.
+
+    A visual graph brings its layout. The user's own nodes stay where they are, and a copy uses the same ones.
+    """
     stamps, _, _ = _inspect(root, entry, {})
-    if any(path.suffix not in (".py", ".md", ".txt") for path in stamps):
+    layout = Path(entry).with_name(LAYOUT)
+    if layout.with_name(DRAWING) in stamps and layout.is_file():
+        stamps[layout] = identity(layout)
+    inside = {path: stamp for path, stamp in stamps.items() if path.is_relative_to(root)}
+    if any(path.suffix not in (".py", ".md", ".txt") and path.name not in (DRAWING, LAYOUT) for path in inside):
         raise ValueError("This post-processor also uses other file types. Copy those files separately.")
-    return {p: source_files.read(p, expected=s) for p, s in stamps.items()}, stamps
+    return {p: source_files.read(p, expected=s) for p, s in inside.items()}, stamps
 
 
 def program(root, entry):

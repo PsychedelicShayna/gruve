@@ -92,8 +92,11 @@ def main():
             from ..post.files import is_graph, program
             from ..post.worker import execute, output
             entry = args.file.resolve(strict=True)
-            # A graph may use files next to its folder, but nothing further away.
-            plan = program(entry.parent.parent if is_graph(entry) else entry.parent, entry)
+            # A graph may use files next to its folder, but nothing further away. One in the library may use the
+            # whole library, as in a dictation, and the user's own nodes beside it.
+            library = ((args.config or config_path()).parent / 'presets').resolve()
+            root = entry.parent.parent if is_graph(entry) else entry.parent
+            plan = program(library if is_graph(entry) and entry.is_relative_to(library) else root, entry)
             reply = asyncio.run(execute(plan, sys.stdin.read(), trace=args.trace))
             if args.trace:
                 print(json.dumps(reply, ensure_ascii=False, indent=2))

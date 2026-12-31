@@ -19,10 +19,14 @@ from .graph import BACK, INTO, Link, resolve
 from .spec import MISSING, NodeProblem, humane
 
 
+place: ContextVar[tuple] = ContextVar("place", default=())  # Where the running node stands in the graph.
+
+
 @dataclass
 class Paste:
     text: str
     method: str = ""  # The name of an input method. Empty is the one chosen for dictation.
+    place: tuple = field(default_factory=place.get)
 
 
 @dataclass
@@ -100,6 +104,7 @@ async def execute(flow, given: dict, prefix="", depth=0) -> dict:
             raise Upstream from error
 
     async def work(box):
+        place.set((*here_at, order[box.name]))
         name, spec = prefix + box.name, specs[box.type]
         label = called(box.name, graph, specs)
         sockets, outs = graph.sockets(box.name, specs), graph.outputs(box.name, specs)
@@ -194,6 +199,7 @@ async def execute(flow, given: dict, prefix="", depth=0) -> dict:
         return made
 
     resolved = resolve(graph, specs)
+    here_at, order = place.get(), {box.name: index for index, box in enumerate(graph.ordered())}
     tasks = {box.name: asyncio.ensure_future(work(box)) for box in graph.boxes}
     ends = {tasks[name] for name in tasks if name not in readers} | {
         tasks[item.link.box] for item in graph.results or () if item.link and item.link.box != INTO}
@@ -248,7 +254,10 @@ async def start(flow, given: dict) -> dict:
     """Check the whole graph, then run it. Nothing runs when something is not connected."""
     if found := next(problems(flow), None):
         raise NodeProblem(f"{found[0]}: {found[1]}")
-    return await execute(flow, given)
+    try:
+        return await execute(flow, given)
+    finally:
+        here().pastes.sort(key=lambda item: item.place)  # Branches finish in any order. The graph has only one.
 
 
 def terminal(flow):
