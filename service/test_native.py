@@ -89,6 +89,16 @@ class VoiceActions(unittest.TestCase):
             self.call("preview", enabled=False)
             runner.assert_called_with("display", preview=False)
 
+    def test_the_frontend_is_muted_apart_from_the_microphone(self):
+        with patch.object(native, "voice", return_value={"result": {"speech_muted": True}}) as voice:
+            self.assertEqual(self.call("speech", muted=True), {"speech_muted": True})
+            voice.assert_called_once_with({"live_control": {"action": "speech", "muted": True}})
+            with self.assertRaises(ValueError):
+                self.call("speech")
+        call = {"phase": "listening", "speech_muted": True}
+        with patch.object(native, "voice", return_value={"status": {"live": call}}):
+            self.assertEqual(self.call("status")["live"], call)
+
     def test_export_is_an_exact_file_not_a_rendering(self):
         text = "  <realtime_delegation>\r\n  <input>Grüße  &amp;  42</input>\n\t</realtime_delegation>\n"
         raw = text.encode()

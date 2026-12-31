@@ -302,6 +302,8 @@ def dispatch(data, home, runtime, state):
         return {"monitors": monitors()}
     if action == "move_overlay":
         return live("display", monitor=display_name(data.get("monitor"), monitors()))
+    if action == "speech":  # What the frontend says. Her microphone has its own control.
+        return live("speech", muted=settings.boolean(data.get("muted")))
     if action == "preview":
         return live("display", preview=settings.boolean(data.get("enabled")))
     if action in ("debug_read", "debug_export"):
