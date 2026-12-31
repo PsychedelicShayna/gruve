@@ -58,6 +58,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         move, = moves
         self.assertEqual((move.source, move.target, move.joins, move.active, move.conflict),
                          (old, folder / ENTRY, True, True, ""))
+        self.assertEqual(str(move), move.describe(self.root))
         self.assertEqual(move.describe(self.root), "cleanup-openai-luna.post.py → cleanup-openai-luna/main.graph.py"
                          " · into the existing folder, stays selected for dictation")
         self.assertEqual(migrate.apply(self.home, moves), 1)
@@ -88,13 +89,15 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                          [("solo.post.py", "solo/main.graph.py", False, False),
                           ("Box/line.post.py", "Box/line/main.graph.py", False, False),
                           ("Box/main.post.py", "Box/main.graph.py", False, False),
-                          ("Box/Deep/main.post.py", "Box/Deep/main.graph.py", False, False)])
+                          ("Box/Deep/main.post.py", "Box/Deep/main.graph.py", False, False),
+                          ("shared.py", "unsorted/shared.py", False, False)])
+        self.assertEqual(moves[-1].kind, "shared")
         self.assertFalse(any(m.conflict for m in moves))
-        self.assertEqual(migrate.apply(self.home, moves), 3)  # Deep keeps its links.
+        self.assertEqual(migrate.apply(self.home, moves), 4)
         self.assertFalse([p for p in self.root.rglob("*.post.py")])
         self.assertTrue((self.root / "Box" / "notes.post.md").is_file())
         self.assertEqual(self.home.preset(), "Box")
-        self.assertEqual(self.home.processor_names(), ["Box", "Box/Deep", "solo"])
+        self.assertEqual(self.home.processor_names(), ["Box", "solo"])  # Deep is a part of Box.
         self.assertFalse(os.access(self.root / "Box" / "line" / ENTRY, os.X_OK))
         self.assertEqual(await self.run_processor("Box", "one"), "· one")
         self.assertEqual(await self.run_processor("solo", "one"), "ONE")
@@ -131,7 +134,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         os.link(linked, self.root / "second-name.py")
         before = self.tree()
         moves = migrate.plan(self.home)
-        problems = {m.source.name: m.conflict for m in moves}
+        problems = {m.source.name: m.conflict for m in moves if m.kind == "graph"}
         self.assertEqual(problems.pop("cleanup-openai-luna.post.py"), "")
         self.assertEqual(set(problems), {"scripts.post.py", "taken.post.py", "other.post.py", "twice.post.py",
                                          "main.post.py", "listed.post.py", "file.post.py", "alias.post.py",
@@ -143,11 +146,127 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                              ("linked.post.py", "hard link")]:
             with self.subTest(name=name):
                 self.assertIn(reason, problems[name])
-        self.assertIn("cannot convert", moves[0].describe(self.root))
+        self.assertIn("cannot convert", next(str(m) for m in moves if m.conflict))
         with self.assertRaisesRegex(ValueError, "Nothing was changed"):
             migrate.apply(self.home, moves)
         self.assertEqual(before, self.tree())
         self.assertEqual(self.home.preset(), "cleanup-openai-luna.post.py")
+
+    def owner_loose_files(self):
+        """The rest of the owner's library, beside the graph from owner_library()."""
+        self.write("10-cleanup-copy.py", "#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
+                   "sys.stdout.write(Path(__file__).with_suffix('.md').read_text() + sys.stdin.read())\n", 0o755)
+        self.write("10-cleanup-copy.md", "Copy · ", 0o644)
+        self.write("cleaner-system-prompt.md", "Nothing reads this.", 0o644)
+        self.write("haiku.py", "def process(value):\n    return value\n", 0o644)
+        self.write("cleanup-codex/10-cleanup.py", "#!/usr/bin/env python3\nimport sys\n"
+                   "sys.stdout.write(sys.stdin.read().upper())\n", 0o755)
+        self.write("cleanup-codex/system-prompt.md", "Codex", 0o644)
+        (self.root / "cleanup-test").mkdir()
+        self.write(".trash/old.post.py", graph("deliver = paste(said)"), 0o755)
+        self.write(".trash/note.md", "Gone")
+
+    async def test_owner_library_ends_with_only_folders_and_the_same_selection(self):
+        from ..shape.filters import gallery
+        self.owner_library()
+        self.owner_loose_files()
+        trash = {p.name: p.read_bytes() for p in (self.root / ".trash").iterdir()}
+        moves = migrate.plan(self.home)
+        self.assertEqual([m.describe() for m in moves], [
+            "cleanup-openai-luna.post.py → cleanup-openai-luna/main.graph.py"
+            " · into the existing folder, stays selected for dictation",
+            "10-cleanup-copy.py → 10-cleanup-copy/10-cleanup-copy.py · a script gets a folder of its own",
+            "10-cleanup-copy.md → 10-cleanup-copy/10-cleanup-copy.md · stays with the script of the same name",
+            "cleaner-system-prompt.md → unsorted/cleaner-system-prompt.md · nothing uses it",
+            "haiku.py → unsorted/haiku.py · nothing uses it"])
+        migrate.apply(self.home, moves)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()),
+                         [".trash", "10-cleanup-copy", "cleanup-codex", "cleanup-openai-luna", "cleanup-test", "unsorted"])
+        self.assertTrue(all(p.is_dir() and not p.is_symlink() for p in self.root.iterdir()))
+        self.assertEqual(trash, {p.name: p.read_bytes() for p in (self.root / ".trash").iterdir()})
+        self.assertEqual(self.home.preset(), "cleanup-openai-luna")
+        self.assertEqual(self.home.resolve().stages[0].file, self.root / "cleanup-openai-luna" / ENTRY)
+        self.assertEqual(await self.run_processor("cleanup-openai-luna", "words"), "Luna · words")
+        self.assertEqual(await self.run_processor("10-cleanup-copy", "words"), "Copy · words")
+        self.assertEqual(await self.run_processor("cleanup-codex", "words"), "WORDS")
+        self.assertTrue(os.access(self.root / "10-cleanup-copy" / "10-cleanup-copy.py", os.X_OK))
+        self.assertEqual(self.home.processor_names(), ["10-cleanup-copy", "cleanup-codex", "cleanup-openai-luna"])
+        rows = {r["name"]: r for r in gallery.catalog(self.home, include_graphs=True)}
+        self.assertEqual([n for n, r in rows.items() if r["selected"]], ["cleanup-openai-luna"])
+        self.assertFalse(any(r["error"] for r in rows.values()), rows)
+        self.assertEqual(migrate.plan(self.home), [])
+
+    def test_an_active_script_stays_selected_as_its_folder(self):
+        self.owner_loose_files()
+        os.symlink("presets/10-cleanup-copy.py", self.home.active_preset)
+        (self.home.root / ".last-pipeline").write_text("10-cleanup-copy.py")
+        moves = migrate.plan(self.home)
+        self.assertIn("stays selected for dictation", str(moves[0]))
+        migrate.apply(self.home, moves)
+        self.assertEqual(self.home.preset(), "10-cleanup-copy")
+        self.assertEqual(self.home.resolve().stages, (self.root / "10-cleanup-copy" / "10-cleanup-copy.py",))
+        self.assertEqual((self.home.root / ".last-pipeline").read_text(), "10-cleanup-copy")
+
+    def test_a_loose_file_follows_its_only_user_and_later_runs_join_unsorted(self):
+        self.write("Box/main.graph.py", graph('a = node("../clean.py", said)', "deliver = paste(a)"), 0o700)
+        self.write("clean.py", "from gruve.post import prompt\ndef process(v): return v.with_text(prompt('clean.md'))\n")
+        self.write("clean.md", "Clean")
+        self.write("draft.py", "from gruve.post import prompt\ndef process(v): return v.with_text(prompt('draft.md'))\n")
+        self.write("draft.md", "Draft")
+        self.write("unsorted/earlier.md", "From last time")
+        moves = migrate.plan(self.home)
+        self.assertEqual({m.source.name: (str(m.target.parent.relative_to(self.root)), m.kind) for m in moves},
+                         {"clean.py": ("Box", "used"), "clean.md": ("Box", "used"),
+                          "draft.py": ("unsorted", "unsorted"), "draft.md": ("unsorted", "used")})
+        migrate.apply(self.home, moves)
+        self.assertIn("node('clean.py', said)", (self.root / "Box" / ENTRY).read_text())
+        self.assertEqual({p.name for p in (self.root / "unsorted").iterdir()}, {"earlier.md", "draft.py", "draft.md"})
+        self.assertEqual(self.home.processor_names(), ["Box"])
+
+    def test_loose_files_that_need_a_decision_are_named(self):
+        self.write("tool", "#!/bin/sh\ncat\n", 0o755)
+        self.write("pair.py", "#!/bin/sh\ncat\n", 0o755)
+        self.write("pair.sh", "#!/bin/sh\ncat\n", 0o755)
+        self.write("taken.py", "#!/bin/sh\ncat\n", 0o755)
+        self.write("taken/notes.md", "Already here")
+        self.write("both.py", "#!/bin/sh\ncat\n", 0o755)
+        self.write("both.post.py", graph("deliver = paste(said)"), 0o755)
+        self.write("unsorted/10-run.py", "#!/bin/sh\ncat\n", 0o755)
+        self.write("stray.md", "Nothing reads this.")
+        self.write("listed.py", "#!/bin/sh\ncat\n", 0o755)
+        self.write(".listed.py.chain.json", '{"version": 1, "stages": []}')
+        (self.root / "alias.py").symlink_to(self.root / "tool")
+        before = self.tree()
+        problems = {m.source.name: m.conflict for m in migrate.plan(self.home)}
+        self.assertNotIn("alias.py", problems)
+        for name, reason in [("tool", "no file extension"), ("pair.py", "pair.sh has the same name"),
+                             ("pair.sh", "pair.py has the same name"), ("taken.py", "taken already exists"),
+                             ("both.py", "would also take the folder both"),
+                             ("both.post.py", "would also take the folder both"),
+                             ("stray.md", "unsorted is taken"), ("listed.py", "step list")]:
+            with self.subTest(name=name):
+                self.assertIn(reason, problems[name])
+        with self.assertRaisesRegex(ValueError, "Nothing was changed"):
+            migrate.apply(self.home, migrate.plan(self.home))
+        self.assertEqual(before, self.tree())
+
+    def test_the_remembered_choice_and_the_canvas_layout_follow_a_graph(self):
+        import hashlib
+        old = self.owner_library()
+        os.unlink(self.home.active_preset)
+        (self.home.root / ".last-pipeline").write_text("cleanup-openai-luna.post.py\n")
+        layouts = self.home.root / "state" / "studio-layouts"
+        layouts.mkdir(parents=True)
+
+        def key(path):
+            return layouts / (hashlib.sha256(str(path).encode()).hexdigest()[:32] + ".json")
+        key(old).write_text('{"clean": [40, 80]}')
+        migrate.apply(self.home, migrate.plan(self.home), layouts=layouts)
+        new = self.root / "cleanup-openai-luna" / ENTRY
+        self.assertEqual([p.read_text() for p in layouts.iterdir()], ['{"clean": [40, 80]}'])
+        self.assertTrue(key(new).is_file())
+        self.assertEqual((self.home.root / ".last-pipeline").read_text(), "cleanup-openai-luna")
+        self.assertIsNone(self.home.preset())
 
     def test_a_plan_made_before_another_change_is_refused(self):
         old = self.owner_library()
@@ -195,4 +314,4 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.home.preset(), "cleanup-openai-luna")
         with patch("sys.argv", [*arguments, "--apply"]), patch("builtins.print") as shown:
             self.assertEqual(cli.main(), 0)
-        self.assertIn("No graphs", shown.call_args.args[0])
+        self.assertIn("already a folder", shown.call_args.args[0])

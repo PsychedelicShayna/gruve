@@ -27,7 +27,7 @@ def main():
     enter.add_argument('provider')
     migrate = sub.add_parser('migrate', help='Show the move into GRUVE folders. Add --apply when idle.')
     migrate.add_argument('--apply', action='store_true')
-    graphs = sub.add_parser('migrate-graphs', help='Show how graphs saved under their earlier file names become '
+    graphs = sub.add_parser('migrate-graphs', help='Show how earlier graphs and loose files move into folders, graphs as '
                                                    '<folder>/main.graph.py. Add --apply to convert them.')
     graphs.add_argument('--apply', action='store_true')
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
@@ -110,9 +110,9 @@ def main():
             for move in moves:
                 print(move.describe(home.presets))
             if not moves:
-                print('No graphs use the earlier names.')
+                print('Every post-processor is already a folder.')
             elif args.apply:
-                graphs.apply(home, moves)
+                graphs.apply(home, moves, layouts=state_folder() / 'studio-layouts')
                 print('Converted.')
             else:
                 print('Nothing was changed. Add --apply to convert.')
