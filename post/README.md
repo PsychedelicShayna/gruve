@@ -6,14 +6,14 @@ The [authoring guide](AUTHORING.md) has a complete entry, editable functions and
 
 ## Make a post-processor from scratch
 
-1. In **Studio**, choose **+ New post-processor** or press Ctrl+Shift+N. Name it `Journal`, pick **Tidy spaces** and choose **Create and edit**. The two filenames in the preview are the files GRUVE writes. Nothing gets selected for dictation yet.
+1. In **Studio**, choose **+ Post-processor** or press Ctrl+Shift+N. Name it `Journal`, pick **Tidy spaces** and choose **Create and edit**. The two filenames in the preview are the files GRUVE writes. Nothing gets selected for dictation yet.
 2. In **Split**, select the middle node. Its **edit.py** tab contains the function. Replace its return line with `return value.with_text("Entry · " + value.text.title())`. Enter `violet notebook` as the test input. Press Ctrl+Enter and copy the result, `Entry · Violet Notebook`.
 3. Open the **main.graph.py** tab to see the wiring. Right-click the wire into **Paste in order** and choose **Insert on wire** to add another function. A new file is created immediately. The wiring and subsequent code edits stay in the draft until saved.
-4. Press Ctrl+S to save the entry and its edited dependencies. **Apply** selects the saved entry for dictation. If an active post-processor already uses a file you edited, saving affects its future runs too. The menu shows the current and next selections separately when they differ.
+4. Press Ctrl+S to save the entry and its edited dependencies. **Use for dictation** selects the saved post-processor. If an active post-processor already uses a file you edited, saving affects its future runs too. The menu shows the current and next selections separately when they differ.
 
 The new folder is the post-processor. It holds `main.graph.py` for the wiring, `edit.py` for the function and, for the OpenAI rewrite, `system-prompt.md` for the instructions. Python runs in the entry's folder, so relative paths such as `Path("state.json")` keep state beside the graph. Select the folder name for dictation. Expand it in **Files** to see the actual files.
 
-To change an existing cleanup, open **Post-processor**, select the original and choose **Duplicate…**. Name the copy. Click the model button beside the selected function, choose your provider, model and settings, then **Update draft**. Open the prompt tab to edit the instructions. Run a test, save and apply when ready. The copy includes Python and text files linked by literal GRUVE calls. Arbitrary paths computed by Python and custom state files need your own handling. A single file's **Duplicate…** command in the tree copies just that file.
+To change an existing cleanup, open **Post-processor**, select the original and choose **Duplicate…**. Name the copy. Click the model button beside the selected function, choose your provider, model and settings, then **Update draft**. Open the prompt tab to edit the instructions. Run a test, save and choose **Use for dictation** when ready. The copy includes Python and text files linked by literal GRUVE calls. Arbitrary paths computed by Python and custom state files need your own handling. A single file's **Duplicate…** command in the tree copies just that file.
 
 **First usable reply** creates a graph, two functions (`luna.py` and `haiku.py`) and a shared `clean.md`. Run sends text to OpenAI and Anthropic. The first nonblank reply wins. A failed provider can lose to a working one. To also use your original words after a delay, check the option and set the number of seconds. This adds an ordinary editable `original.py` branch. Its timer begins inside the worker. A request that was already sent may still be billed.
 
@@ -21,11 +21,11 @@ If you change post-processors while recording, **Apply now** switches this take 
 
 **Run test** uses the open entry and the edited Python and prompt files linked through GRUVE. A script that opens files itself reads the disk. For a same-name Markdown file opened directly with `Path(__file__).with_suffix(".md")`, Studio asks you to save the prompt before running. To test just one function, right-click its node and choose **Run just this file**. The test status names the file that ran.
 
-While **Test panel** is open, the bottom of each node shows a short preview of its output. `1/3` means the first of three results. Select the node to read the full text, or hover over it for the count and elapsed time. **{ }** shows additional fields. Closing **Test panel** hides the previews. Changing the input clears the result.
+After **Run test** in the test bar at the bottom, each node shows a short preview of its output and **Show** opens the full result above the bar. `1/3` means the first of three results. Select the node to read the full text, or hover over it for the count and elapsed time. **{ }** shows additional fields. Changing the test phrase clears the result.
 
 For a multi-output example, choose **Examples → Inbox** and press **Run test**. Select a wire to see the value that travelled along it. **Make a copy** creates a folder containing the graph and its functions. Change the dates node from **One at a time** to **First only** to drop the second calendar entry. **Reading card** demonstrates a join and one held paste. Both examples work offline.
 
-For a past take, open **History**, choose the original words or saved result, optionally highlight a passage, then open **Post-processor…**. Pick a saved processor and press **Run**. Inspect **Changes** or **Copy output**. Replays leave the saved take, active selection and delivery queue alone. If processing failed and history was enabled, choose **Original** and try a different post-processor. Studio can also load a take into **Test panel** to try a draft.
+For a past take, open **History**, choose the original words or saved result, optionally highlight a passage, then open **Post-processor…**. Pick a saved processor and press **Run**. Inspect **Changes** or **Copy output**. Replays leave the saved take, active selection and delivery queue alone. If processing failed and history was enabled, choose **Original** and try a different post-processor. The **History** button in Studio's test bar loads a take as the test phrase to try a draft.
 
 Run only scripts you trust. A test holds GRUVE's own paste request. Python runs with your permissions and can contact providers, incur charges, modify files or operate other programs itself.
 
@@ -91,12 +91,12 @@ Ordinary branches finish before a paste. A deferred coroutine can outlive the pa
 
 ## Ask for a draft
 
-Use **Assist** while editing to request a change from OpenAI Luna or Anthropic Haiku. These use your GRUVE provider keys. Typing a request and pressing Ctrl+Enter here opens a preview. F5 still tests the current post-processor.
+Open the **Chat** tab beside **Files** and **Docs**, or press Alt+3, to request a change from OpenAI Luna or Anthropic Haiku. These use your GRUVE provider keys. Type a request and press Enter to send it. Shift+Enter starts a new line. Ctrl+Enter still tests the current post-processor.
 
-1. Select **Only** to share just the file open in the editor. Choose **Whole graph** for a change across nodes. This includes the entry and the functions and prompts linked by literal paths, including your unsaved edits. It excludes unrelated files and the Test input.
-2. **Preview request** lists every file, the request and the authoring guide. Check the contents before you choose **Send**. A follow-up for the same target and model can include your last accepted request and its summary. Uncheck that option to omit them.
-3. You can keep typing while the request runs. **Review changes** lists each proposed edit and new file. Switch between the diff and **Full source**. The model can add linked files in the entry folder. Removing a node leaves its files alone.
-4. **Use as draft** updates the open buffers. If a file changed in the meantime, keep your edits and ask again. Inspect the code, make manual changes and try it on a test phrase. **Save** writes the graph and edited dependencies together. Generated Python has the same access and side effects as your own code.
+1. **Reads** lists what the model is sent. It starts with the open post-processor, including your unsaved edits. **+ Add files…** attaches other files or whole folders, and the cross on a chip removes one. **May change** limits what a reply can touch: the open folder, the selected node and its prompt, a new post-processor, or nothing.
+2. The line beside **Send** says how many files go to which provider. **Preview** shows every file, the request and the authoring guide exactly as they will be sent. Earlier requests and replies of the same chat are sent along. **New chat** starts without them.
+3. You can keep typing while the request runs. A reply that proposes files opens a review beside the conversation. It lists each changed and new file by folder, with its diff. The model can add linked files in the folder. Removing a node leaves its files alone.
+4. **Use as draft** puts the proposal in the open buffers and writes nothing. If a file changed in the meantime, keep your edits and ask again. Inspect the code, make manual changes and try it on a test phrase. **Save** writes the graph and edited dependencies together. Generated Python has the same access and side effects as your own code.
 
 ## Files, prompts and models
 

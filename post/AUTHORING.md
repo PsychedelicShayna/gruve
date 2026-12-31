@@ -1,6 +1,6 @@
 # Write a GRUVE post-processor
 
-Studio opens ordinary files. **New post-processor** creates a folder. The folder is the post-processor and its name is what you select. Its graph is always the file `main.graph.py`, next to an editable function in `edit.py`. Select a node to edit its function. Use the prompt tab to edit linked instructions. In **Test panel**, enter a phrase and click **Run test**. Pick a node to inspect the values it received and returned. Tests hold GRUVE paste requests. Your Python still runs with your permissions and provider calls can cost money. Save writes files. Apply selects the saved entry for dictation.
+Studio opens ordinary files. **+ Post-processor** creates a folder. The folder is the post-processor and its name is what you select. Its graph is always the file `main.graph.py`, next to an editable function in `edit.py`. Select a node to edit its function. Use the prompt tab to edit linked instructions. In the test bar at the bottom, enter a phrase and click **Run test**. Pick a node to inspect the values it received and returned. Tests hold GRUVE paste requests. Your Python still runs with your permissions and provider calls can cost money. Save writes files. **Use for dictation** selects the saved post-processor.
 
 ## One editable function
 
