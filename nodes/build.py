@@ -142,10 +142,14 @@ class Lost(Node):
         builder = building.get()
         if builder is None:
             raise NodeProblem(self.spec.lost)
-        known = builder.specs.get(self.spec.id, self.spec)
-        inputs = tuple(Port(f"input_{n + 1}", optional=True) for n in range(max(len(args), len(known.inputs))))
+        known, keep = builder.specs.get(self.spec.id, self.spec), (keep,) if isinstance(keep, str) else tuple(keep)
+        names = [port.name for port in known.inputs]
+        names += [f"input_{n + 1}" for n in range(len(names), len(args))]
+        if len(names) < 2 and (passed_on := [key for key in keep if key not in fields]):
+            names = passed_on[:1]  # What is passed on is an input, so this is what the only one was called.
+        inputs = tuple(Port(name, optional=True) for name in names)
         new = tuple(Field(key, "Any", None, "json") for key in fields if known.field(key) is None)
-        wire = builder.add(replace(known, inputs=inputs, fields=known.fields + new), args, (), fields)
+        wire = builder.add(replace(known, inputs=inputs, fields=known.fields + new), args, keep, fields)
         return LostWire(wire._box, wire._port, wire._outs, builder)
 
 
@@ -162,7 +166,7 @@ class LostWire(Wire):
             raise AttributeError(name)
         kind = self._builder.boxes[int(self._box[1:])].type
         spec = self._builder.specs[kind]
-        if name not in {port.name for port in spec.outputs}:
+        if name not in self._outs and name not in {port.name for port in spec.outputs}:
             self._builder.specs[kind] = replace(spec, outputs=(*spec.outputs, Port(name)))
         return LostWire(self._box, name, self._outs, self._builder)
 

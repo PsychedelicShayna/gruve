@@ -299,6 +299,33 @@ class Library(unittest.TestCase):
         self.assertTrue(same(back.graph, doc.graph))
         self.assertEqual(store.problems(back), {})
 
+    def test_a_node_that_is_gone_keeps_what_it_passed_on(self):
+        self.make("tidy", "strip", "clean")
+        both = store.create_node("both")
+        both.graph = both.graph.set_params([Param("left"), Param("right")]).set_results([Result("one", Link(INTO, "left"))])
+        store.save(both)
+        doc = store.create(self.root / "presets", "journal")
+        doc.specs = specs = store.catalogue()
+        graph = doc.graph
+        for kind, key, out in (("tidy", "text", "clean"), ("both", "right", "one")):
+            graph, box = graph.add(specs[kind])
+            graph = graph.connect(Link(INTO, "transcript"), box, key, specs).pass_on(box, key, True, specs)
+            for port in (out, key):
+                graph, end = graph.add(specs["paste"])
+                graph = graph.connect(Link(box, port), end, "content", specs)
+        doc.graph = graph
+        store.save(doc)
+        kept = {path: path.read_text() for path in (self.root / "nodes").iterdir()}
+        for path in kept:
+            path.unlink()
+        lost = store.open_graph(doc.path)
+        store.save(lost)
+        self.assertEqual(lost.text, doc.text)
+        for path, text in kept.items():
+            path.write_text(text)
+        self.assertTrue(same(store.open_graph(doc.path).graph, doc.graph))
+        self.assertTrue(same(lost.graph.follow(lost.specs, store.catalogue()), doc.graph))  # It came back while the graph was open.
+
     def test_a_graph_opens_when_a_node_inside_lost_what_it_used(self):
         self.make("tidy", "strip", "clean", "original")
         self.make("middle", "tidy", "clean", "original")
