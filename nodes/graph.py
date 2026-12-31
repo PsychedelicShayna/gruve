@@ -191,6 +191,10 @@ class Graph:
                  if item.kind == "node" and isinstance(box.values.get(item.name), str)}
         return {box.type for box in self.boxes} | named
 
+    def change(self, name, kind):
+        """Another kind of node in the same place. Both need the same sockets, as a node and its copy have."""
+        return self.with_box(replace(self.names[name], type=kind))
+
     def add(self, spec: Spec, *, values=None, name=None):
         """Put a node on the canvas. Returns the graph and the name of the new box."""
         name = self.free(name or spec.noun)

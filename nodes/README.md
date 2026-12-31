@@ -15,7 +15,7 @@ Build a post-processor by dragging nodes and connecting them. Open **Studio → 
 | Keep an input for later nodes | Tick it under **Pass through**. It also comes out of the node |
 | Keep a set of values | **Presets**, in the properties. They belong to the kind of node, and are not part of the graph |
 | See what a node does | Point at it, or click it |
-| Go inside a node | Double-click it. A built-in node shows its definition |
+| Go inside a node | Double-click it. A built-in node made of nodes opens as a graph too, and **Make it your own** gives you a copy to change. The others show their definition |
 | Try it | Type something at the bottom and press `Ctrl+Enter`. Files are written and models are called, but nothing is pasted |
 
 A wire carries one type, such as `str` or `list[dict[str, str]]`. When two do not fit, the message says what is carried and what is taken.
@@ -63,3 +63,5 @@ def shorten(text: str, *, limit: int = 200, ending: str = "…") -> str:
 ```
 
 Before the `*` are inputs, after it are properties, and what it returns is the output. The editor needs nothing else, and no node is a special case. Paste is one of these functions.
+
+A built-in node that is made of nodes goes into [`ready.py`](ready.py), written as a graph.

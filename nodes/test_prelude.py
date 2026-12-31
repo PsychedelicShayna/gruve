@@ -2,6 +2,7 @@
 import asyncio
 import builtins
 from datetime import datetime
+import json
 import keyword
 from pathlib import Path
 import sys
@@ -11,7 +12,7 @@ from unittest import mock
 
 from . import prelude as p
 from . import types
-from .build import REGISTRY, node, outputs
+from .build import NODES, REGISTRY, node, outputs
 from .run import Host, host, start
 from .spec import NodeProblem
 from ..post.stand_in import StandIn
@@ -99,6 +100,34 @@ class Each(InFolder):
             asyncio.run(p.keep_if(["a"], node="strip"))
         self.assertEqual(asyncio.run(p.fold([[1], [2, 3]], [0], node="extend")), [0, 1, 2, 3])
         self.assertEqual(asyncio.run(p.fold([], "start", node="join")), "start")
+
+
+class Ready(InFolder):
+    """Built-in nodes that are made of nodes."""
+
+    def test_ask_and_remember_keeps_the_conversation(self):
+        nodes = REGISTRY
+        self.assertIn("|> save_json", nodes["converse"].source)  # What the card shows is the graph as code.
+        self.assertEqual([port.name for port in nodes["converse"].outputs], ["answer", "conversation"])
+        with StandIn(answer=lambda request: f"You said {request.text}."):
+            where = p.endpoint(model="claude-haiku-5-5")
+            for count, said in enumerate(("one", "two"), 1):
+                made = asyncio.run(NODES["converse"](where, said, file="talk.json"))
+                self.assertEqual(made["answer"], f"You said {said}.")
+                self.assertEqual(json.loads((self.folder / "talk.json").read_text()), made["conversation"])
+                self.assertEqual(len(made["conversation"]), count * 2)
+
+    def test_rewrite_and_translate_say_what_they_want(self):
+        asked = []
+
+        def answer(request):
+            asked.append(request)
+            return " done "
+        with StandIn(answer=answer):
+            where = p.endpoint(model="claude-haiku-5-5")
+            self.assertEqual(asyncio.run(NODES["rewrite"](where, "helo", instructions="Fix it.")), {"text": "done"})
+            self.assertEqual(asyncio.run(NODES["translate"](where, "hallo", language="Danish")), {"text": "done"})
+        self.assertIn("Danish", str(vars(asked[1])))
 
 
 class Texts(InFolder):
