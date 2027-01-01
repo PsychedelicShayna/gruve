@@ -101,6 +101,30 @@ class Generate(unittest.TestCase):
         self.assertEqual([box.speed.itemText(i) for i in range(box.speed.count())], ["Normal", "Fast", "Ultrafast"])
         self.assertFalse(box.context.isHidden())
 
+    def test_showing_a_provider_does_not_change_it_and_its_models_can_be_browsed(self):
+        from PySide6.QtCore import Qt
+        from ...nodes import Provider
+        from ...post import catalog
+        listed = [catalog.Entry(name, name) for name in ("neoproxy/claude/claude-opus-5-6", "neoproxy/zai/glm-5.3")]
+        self.enterContext(patch.object(catalog, "models", lambda company: listed))
+        self.enterContext(patch("gruve.apps.controls.model_list.Lister.ask", lambda *_: False))
+        for provider in (Provider.CODEX, Provider.NEOPROXY):
+            self.editor.add("endpoint", QPointF(100, 100))
+            name = self.editor.selection[0]
+            self.editor.alter(self.editor.graph.set(name, "provider", provider, self.editor.specs))
+            self.app.processEvents()
+            self.assertEqual(self.editor.graph.names[name].values["provider"], provider)
+            self.assertEqual(self.editor.properties.fields["provider"].currentText(),
+                             "Codex" if provider is Provider.CODEX else "NeoProxy")
+        self.editor.properties.browse(name, self.editor.properties.fields["provider"])
+        window = self.editor.properties.browser
+        rows = lambda: [window.list.item(i).text() for i in range(window.list.count())]  # noqa: E731
+        self.assertEqual([row.split()[0] for row in rows()], ["claude", "zai"])
+        window.search.setText("/glm-5\\.[34]/")
+        self.assertEqual(rows(), ["zai  /  glm-5.3"])
+        window.pick(window.list.item(0))
+        self.assertEqual(self.editor.graph.names[name].values["model"], "neoproxy/zai/glm-5.3")
+
     def test_a_click_on_a_node_asks_for_its_properties(self):
         self.editor.add("text", QPointF(100, 100))
         asked = []

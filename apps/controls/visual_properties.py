@@ -21,6 +21,7 @@ from ...nodes.spec import MISSING, NodeProblem, humane
 from ...post import catalog
 from . import graph_menus
 from .model_list import Lister
+from .model_browser import Browser
 from .theme import GLYPHS, INK, MUTED, RED, Button, Choice, Elided, Segmented, box, caption, font, label, line, rule
 from .theme import STYLE as THEME
 from .visual_canvas import tint, words
@@ -29,7 +30,7 @@ TYPES = ["str", "list[dict[str, str]]", "dict[str, str]", "dict[str, Any]", "lis
 MEANS = {"str": "Text", "list[dict[str, str]]": "A conversation: a list of turns", "dict[str, str]": "One turn, or names with texts",
          "dict[str, Any]": "Names with values of any kind", "list[str]": "A list of texts", "list[Any]": "A list of anything",
          "int": "A whole number", "float": "A number", "bool": "Yes or no", "Endpoint": "A model and its settings", "Any": "Anything"}
-COMPANY = {"ANTHROPIC": "anthropic", "OPENAI": "openai", "CODEX": "openai", "OPENROUTER": "openrouter"}
+COMPANY = {"ANTHROPIC": "anthropic", "OPENAI": "openai", "CODEX": "openai", "OPENROUTER": "openrouter", "NEOPROXY": "neoproxy"}
 STYLE = """
 QFrame#properties {background:#19212d; border:1px solid #303e51; border-radius:10px;}
 QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {padding:5px 9px;}
@@ -120,6 +121,16 @@ class Free(QComboBox):
         event.ignore()
 
 
+def group_providers(combo, proxy):
+    """The providers GRUVE calls itself, with your keys, and apart from them the one that goes through NeoProxy."""
+    row = combo.findData(proxy)
+    combo.insertSeparator(row)
+    combo.insertItem(row + 1, "Through a proxy")
+    combo.model().item(row + 1).setEnabled(False)
+    combo.insertItem(0, "Direct, with your own key or sign-in")
+    combo.model().item(0).setEnabled(False)
+
+
 class Properties(QFrame):
     def __init__(self, editor):
         super().__init__()
@@ -136,7 +147,9 @@ class Properties(QFrame):
         self.shape_shown = None
         self.updaters, self.fields = [], {}
         self.lister = Lister(self)
-        self.lister.listed.connect(lambda *_: self.refill_models())
+        self.lister.listed.connect(self.listed)
+        self.browser, self.browsing = Browser(self), None
+        self.browser.chosen.connect(self.browsed)
         self.models = []
 
     # What is shown ---------------------------------------------------------------------------
@@ -388,8 +401,11 @@ class Properties(QFrame):
             widget.setFont(font(13))
             options = list(item.choices)
             widget.fill([(words(option), index) for index, option in enumerate(options)])
-            widget.currentIndexChanged.connect(lambda index: write(options[index]))
-            follow = lambda: widget.setCurrentIndex(options.index(read()) if read() in options else -1)
+            names = [getattr(option, "name", "") for option in options]
+            if item.name == "provider" and "NEOPROXY" in names:
+                group_providers(widget, names.index("NEOPROXY"))  # Before listening: adding rows moves the choice.
+            widget.currentIndexChanged.connect(lambda row: write(options[widget.itemData(row)]))
+            follow = lambda: widget.setCurrentIndex(widget.findData(options.index(read())) if read() in options else -1)
         elif item.kind == "bool":
             widget = Tick("Yes")
             widget.toggled.connect(write)
@@ -490,7 +506,13 @@ class Properties(QFrame):
                     widget.grow()
         update()
         self.updaters.append(update)
-        if item.kind == "file":
+        if item.name == "provider" and spec.field("model") is not None:
+            browse = Button("Browse models", name="Browse models")
+            browse.setFont(font(12, 500))
+            browse.setFixedHeight(32)
+            browse.clicked.connect(lambda: self.browse(name, browse))
+            self.body.addLayout(line((widget, 1), browse))
+        elif item.kind == "file":
             find = Button("…", lambda: self.choose_file(widget, write), name=f"Choose the {item.name}")
             find.setFixedSize(36, 32)
             find.setToolTip("Choose a file")
@@ -534,15 +556,40 @@ class Properties(QFrame):
             widget.setText(name)
             write(name)
 
+    def company(self, name):
+        """Whose model list a node's provider has, if GRUVE can ask for it."""
+        node = self.editor.graph.names.get(name)
+        spec = self.editor.specs.get(node.type) if node else None
+        field = spec.field("provider") if spec else None
+        chosen = node.values.get("provider", field.default) if field else None
+        company = next((key for word, key in COMPANY.items() if str(getattr(chosen, "name", "")).startswith(word)), None)
+        return company if company in catalog.NAMES else None
+
+    def browse(self, name, beside):
+        """Every model the node's provider lists, to pick one or to read the name off."""
+        if not (company := self.company(name)):
+            self.editor.say("GRUVE cannot ask this provider for its models. Type the model's name.", MUTED)
+            return
+        self.browsing = name, company
+        self.browser.fill([entry.id for entry in catalog.models(company)])
+        self.browser.open(beside)
+        self.lister.ask(company)
+
+    def browsed(self, model):
+        name = self.browsing[0]
+        if name in self.editor.graph.names:
+            self.alter(lambda g: g.set(name, "model", model, self.editor.specs), key=(name, "model"))
+
+    def listed(self, provider, reason, advice):
+        self.refill_models()
+        if self.browsing and self.browsing[1] == provider:
+            entries = [entry.id for entry in catalog.models(provider)]
+            self.browser.fill(entries, "" if not reason or entries else f"{reason}. {advice}".strip())
+
     def refill_models(self):
         """The saved list at once, and a fresh one from the provider when it answers."""
         for widget, name in self.models:
-            node = self.editor.graph.names.get(name)
-            spec = self.editor.specs.get(node.type) if node else None
-            field = spec.field("provider") if spec else None
-            chosen = node.values.get("provider", field.default) if field else None
-            company = next((key for word, key in COMPANY.items() if str(getattr(chosen, "name", "")).startswith(word)), None)
-            if company in catalog.NAMES:
+            if company := self.company(name):
                 widget.fill([entry.id for entry in catalog.models(company)])
                 self.lister.ask(company)
 
