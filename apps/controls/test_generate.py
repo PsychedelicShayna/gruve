@@ -119,9 +119,22 @@ class Generate(unittest.TestCase):
         self.editor.properties.browse(name, self.editor.properties.fields["provider"])
         window = self.editor.properties.browser
         rows = lambda: [window.list.item(i).text() for i in range(window.list.count())]  # noqa: E731
+        self.assertEqual((window.tab, window.list.isHidden()), ("curated", True))
+        self.assertIn("No curated models for NeoProxy", window.empty.text())
+        window.tabs.pick("all")
         self.assertEqual([row.split()[0] for row in rows()], ["claude", "zai"])
         window.search.setText("/glm-5\\.[34]/")
         self.assertEqual(rows(), ["zai  /  glm-5.3"])
+        window.list.setCurrentRow(0)
+        self.assertEqual(window.curating("neoproxy/zai/glm-5.3"), "Add to Curated")
+        window.curate("neoproxy/zai/glm-5.3")
+        self.assertEqual(rows(), ["★  zai  /  glm-5.3"])
+        window.tabs.pick("curated")
+        self.assertEqual((rows(), window.empty.isHidden()), (["zai  /  glm-5.3"], True))
+        # Kept on disk, and for this provider only.
+        self.assertEqual(window.curated.of("NEOPROXY"), ["neoproxy/zai/glm-5.3"])
+        self.assertEqual(window.curated.of("CODEX"), [])
+        window.list.setCurrentRow(0)
         self.assertTrue(window.insert.isEnabled())
         window.insert.click()
         self.assertEqual(self.editor.graph.names[name].values["model"], "neoproxy/zai/glm-5.3")
