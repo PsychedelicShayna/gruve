@@ -38,7 +38,8 @@ class Where(unittest.TestCase):
             ("chatgpt.com/backend-api/codex/responses", Protocol.RESPONSES),
             ("openrouter.ai/api/v1/chat/completions", Protocol.CHAT_COMPLETIONS),
             ("openrouter.ai/api/v1/responses", Protocol.RESPONSES),
-            ("api.x.ai/v1/chat/completions", Protocol.CHAT_COMPLETIONS)])
+            ("api.x.ai/v1/chat/completions", Protocol.CHAT_COMPLETIONS),
+            ("127.0.0.1:8800/v1/chat/completions", Protocol.CHAT_COMPLETIONS)])
         self.assertEqual(str(endpoints.XAI_COMPLETIONS), "XAI_COMPLETIONS: POST https://api.x.ai/v1/chat/completions · "
                                                          "Chat Completions protocol · paid by the xAI sign-in that npi keeps")
         self.assertTrue(all(e.protocol is Protocol.DECISIONS for e in endpoints.DECISIONS))
@@ -247,7 +248,7 @@ class Sending(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_same_call_reaches_every_endpoint_and_reads_the_same_reply(self):
         models = ["claude-haiku-5-5", "gpt-6-luna", "gpt-6-luna", "gpt-6-luna", "openai/gpt-6-luna", "openai/gpt-6-luna",
-                  "grok-4.20-0309-non-reasoning"]
+                  "grok-4.20-0309-non-reasoning", "neoproxy/claude/claude-haiku-5-5"]
         with StandIn(answer=lambda request: request.text.upper(), usage=(100, 7, 60)) as provider:
             for endpoint, model in zip(endpoints.TEXT, models):
                 talk = chat()

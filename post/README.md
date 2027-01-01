@@ -86,14 +86,17 @@ CODEX_RESPONSES: POST https://chatgpt.com/backend-api/codex/responses · Respons
 | `endpoints.OPENROUTER_COMPLETIONS` | `https://openrouter.ai/api/v1/chat/completions` | Chat Completions | the saved openrouter key |
 | `endpoints.OPENROUTER_RESPONSES` | `https://openrouter.ai/api/v1/responses` | Responses | the saved openrouter key |
 | `endpoints.XAI_COMPLETIONS` | `https://api.x.ai/v1/chat/completions` | Chat Completions | the xAI sign-in that npi keeps |
+| `endpoints.NEOPROXY` | `https://127.0.0.1:8800/v1/chat/completions` | Chat Completions | the saved neoproxy key |
 | `endpoints.OPENAI_DECISIONS` | `https://api.openai.com/v1/decisions` | Decisions | the saved openai key |
 | `endpoints.OPENROUTER_DECISIONS` | `https://openrouter.ai/api/v1/decisions` | Decisions | the saved openrouter key |
 <!-- /endpoints -->
 
-The first seven answer with text: use `send`. The last two answer with a probability: use them with `judges`. They are different classes, so one cannot be passed where the other is expected.
+The first eight answer with text: use `send`. The last two answer with a probability: use them with `judges`. They are different classes, so one cannot be passed where the other is expected.
 
 Keys are saved with `gruve keys set openai` (or `anthropic`, `openrouter`). Never write a key in a file.
 `CODEX_RESPONSES` and `XAI_COMPLETIONS` have no key. They run `npi token ...` for a token, so `npi` must be signed in.
+
+`NEOPROXY` is a server on your own computer that passes the request on to whichever provider has the model. Its model names are the ones it lists, such as `"neoproxy/claude/claude-haiku-5-5"`. Save its key with `gruve keys set neoproxy`. It is looked for at `https://127.0.0.1:8800/v1`, with the certificate in `~/.config/neoproxy/tls/root-ca.crt`; to change either, write `{"url": "...", "ca": "..."}` to `neoproxy.json` in GRUVE's settings folder. The other endpoints do not go through it.
 
 One call sends a conversation. It is the same on every text endpoint:
 
@@ -125,6 +128,7 @@ Each endpoint adds its own. Its `send` lists exactly these, so the editor comple
 | `OPENROUTER_COMPLETIONS` | all seven | none | none | none | `max_tokens` |
 | `OPENROUTER_RESPONSES` | all seven | none | none | none | `max_tokens` |
 | `XAI_COMPLETIONS` | none | none | none | none | `max_tokens` |
+| `NEOPROXY` | all seven | none | `AUTO` `DEFAULT` `FLEX` `PRIORITY` `SCALE` `FAST` `ULTRAFAST` `STANDARD_ONLY` | none | `max_tokens` |
 
 - The values are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY`, `Speed.FAST`. Import the class and type `Effort.` and the editor lists them. The table leaves the class name out to stay narrow.
 - `max_tokens=` is the longest answer allowed, a whole number.

@@ -503,9 +503,11 @@ class Request:
 async def _exchange(url: str, headers: dict, body: dict, seconds: float = SECONDS) -> tuple[int, str, bytes]:
     """POST JSON and return the status, the content type and the body. Tests replace this."""
     import httpx
+    from . import neoproxy
     data = bytearray()
     try:
-        async with asyncio.timeout(seconds), httpx.AsyncClient(trust_env=False, timeout=max(seconds - 5, 1)) as client:
+        async with asyncio.timeout(seconds), httpx.AsyncClient(trust_env=False, timeout=max(seconds - 5, 1),
+                                                               verify=neoproxy.trust(url)) as client:
             async with client.stream("POST", url, headers=headers, json=body) as reply:
                 async for chunk in reply.aiter_bytes():
                     if len(data) + len(chunk) > MAX_REPLY:
@@ -1057,6 +1059,24 @@ class CodexResponses(ResponsesEndpoint):
         return await self._request(conversation, settings).send()
 
 
+class NeoProxy(CompletionsEndpoint):
+    """NeoProxy on this computer with the Chat Completions protocol, paid by whatever it is signed in to.
+
+    Model names are the ones NeoProxy lists: "neoproxy/claude/claude-haiku-5-5".
+    Where it is, and its certificate, are said in `neoproxy.py`.
+
+    effort:     `reasoning_effort`. NeoProxy translates it for the model.
+    tier:       `service_tier`. Whether the provider honors it cannot be read from the reply.
+    max_tokens: `max_completion_tokens`.
+    """
+    catalog = "neoproxy"
+    example = "neoproxy/claude/claude-haiku-5-5"
+
+    def __init__(self, name="NEOPROXY", url=None, signin=None, *, headers=None):
+        from . import neoproxy
+        super().__init__(name, url or neoproxy.place().url + "/chat/completions", signin or Key("neoproxy"), headers=headers)
+
+
 class OpenRouterCompletions(CompletionsEndpoint):
     """OpenRouter with the Chat Completions protocol, paid by your OpenRouter API key.
 
@@ -1258,6 +1278,9 @@ OPENROUTER_RESPONSES = OpenRouterResponses()
 XAI_COMPLETIONS = XaiCompletions()
 """api.x.ai/v1/chat/completions. Chat Completions protocol. Your xAI account, through npi."""
 
+NEOPROXY = NeoProxy()
+"""NeoProxy on this computer. Chat Completions protocol. Your NeoProxy key."""
+
 OPENAI_DECISIONS = OpenAIDecisions()
 """api.openai.com/v1/decisions. Decisions protocol. For `judges`, never for a conversation."""
 
@@ -1265,7 +1288,7 @@ OPENROUTER_DECISIONS = OpenRouterDecisions()
 """openrouter.ai/api/v1/decisions. Decisions protocol. For `judges`, never for a conversation."""
 
 TEXT = (ANTHROPIC_MESSAGES, OPENAI_RESPONSES, OPENAI_COMPLETIONS, CODEX_RESPONSES, OPENROUTER_COMPLETIONS,
-        OPENROUTER_RESPONSES, XAI_COMPLETIONS)
+        OPENROUTER_RESPONSES, XAI_COMPLETIONS, NEOPROXY)
 """Every text endpoint above, for a list or a loop."""
 
 DECISIONS = (OPENAI_DECISIONS, OPENROUTER_DECISIONS)

@@ -66,7 +66,7 @@ def words(value):
     text = value.name if hasattr(value, "name") and str(value.value).isupper() else str(getattr(value, "value", value))
     known = {"ctrl-v": "Ctrl+V", "ctrl-shift-v": "Ctrl+Shift+V", "type": "Type it out", "ANTHROPIC": "Anthropic", "OPENAI": "OpenAI",
              "OPENAI_CHAT": "OpenAI chat", "OPENROUTER": "OpenRouter", "OPENROUTER_RESPONSES": "OpenRouter responses", "XAI": "xAI",
-             "CODEX": "Codex", "xhigh": "Extra high"}
+             "CODEX": "Codex", "NEOPROXY": "NeoProxy", "xhigh": "Extra high"}
     return known.get(text, humane(text) if text.islower() or "_" in text else text)
 
 

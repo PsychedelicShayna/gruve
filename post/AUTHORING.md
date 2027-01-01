@@ -60,7 +60,7 @@ async def process(said: str) -> str:
     return reply.text
 ```
 
-- Text endpoints: `endpoints.ANTHROPIC_MESSAGES`, `OPENAI_RESPONSES`, `OPENAI_COMPLETIONS`, `CODEX_RESPONSES`, `OPENROUTER_COMPLETIONS`, `OPENROUTER_RESPONSES`, `XAI_COMPLETIONS`. `print(endpoints.CODEX_RESPONSES)` says where it goes and who pays.
+- Text endpoints: `endpoints.ANTHROPIC_MESSAGES`, `OPENAI_RESPONSES`, `OPENAI_COMPLETIONS`, `CODEX_RESPONSES`, `OPENROUTER_COMPLETIONS`, `OPENROUTER_RESPONSES`, `XAI_COMPLETIONS`, `NEOPROXY`. `print(endpoints.CODEX_RESPONSES)` says where it goes and who pays.
 - `send(chat, model=, ...)`. Only `model` is required. Every endpoint takes `cache=`, `timeout=`, `headers=` and `body=`. Each adds its own: `effort=` everywhere, `thinking=` and `speed=` on `ANTHROPIC_MESSAGES` only, `tier=` on the OpenAI, Codex and Anthropic endpoints, `max_tokens=` everywhere, `store=` and `previous=` on `OPENAI_RESPONSES` only. Values are `Effort.LOW`, `Thinking.ADAPTIVE`, `Tier.PRIORITY`, `Speed.FAST`. A setting the endpoint or model does not take raises `endpoints.Unsupported` before anything is sent, and the message says what to change.
 - Model names are the provider's: `"gpt-6-luna"`, `"claude-haiku-5-5"`, on OpenRouter `"openai/gpt-6-luna"`.
 - `reply.text`, `reply.turn`, `reply.usage`, `reply.seconds`, `reply.raw`, `reply.request`. Return `reply.text`, not `reply`.
