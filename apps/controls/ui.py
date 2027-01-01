@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 
 from .art import Orb
 from .drag import WindowDrag
-from .theme import Button, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, keys, label, note, rule
+from .theme import Button, PanelButton, MINT, MUTED, RED, GOLD, SKY, STYLE, box, font, keys, label, note, rule
 
 
 class Page(QScrollArea):
@@ -16,6 +16,7 @@ class Page(QScrollArea):
     width_hint = 640
     height_hint = 805
     resizable = False
+    panels = False  # It has side panels, with a button for each in the header.
 
     def __init__(self, shell):
         super().__init__()
@@ -35,6 +36,13 @@ class Page(QScrollArea):
         self.body = box(self.inner, vertical=True, gap=13, margin=(1, 1, 8, 4))
         self.body.setAlignment(Qt.AlignTop)
         self.initial = None
+
+    def panel_shown(self, side):
+        """Whether the panel on this side is open, or None when there is none."""
+        return None
+
+    def show_panel(self, side, shown):
+        pass
 
     def shown(self):
         if self.initial is not None:
@@ -127,10 +135,14 @@ class Shell(QDialog):
         header = QWidget()
         header.setCursor(Qt.OpenHandCursor)  # The window can be dragged by it.
         row = box(header, gap=13, margin=(0, 0, 8, 0))
+        self.panel_buttons = {side: PanelButton(side, keys_, lambda side=side: self.toggle_panel(side))
+                              for side, keys_ in (("left", "Ctrl+B"), ("right", "Ctrl+Alt+B"))}
+        row.addWidget(self.panel_buttons["left"])
         row.addWidget(self.orb)
         row.addLayout(heading, 1)
         row.addWidget(self.status)
         row.addWidget(self.back_button)
+        row.addWidget(self.panel_buttons["right"])
         body.addWidget(header)
         self.stack = QStackedWidget()
         body.addWidget(self.stack, 1)
@@ -178,6 +190,17 @@ class Shell(QDialog):
         self.status.setText("●   " + text)
         self.status.setStyleSheet(f"color:{color}")
 
+    def toggle_panel(self, side):
+        shown = self.current.panel_shown(side)
+        if shown is not None:
+            self.current.show_panel(side, not shown)
+
+    def show_panels(self):
+        """The two buttons say what the page that is open has on either side."""
+        for side, button in self.panel_buttons.items():
+            button.setVisible(self.current.panels)
+            button.show_state(self.current.panel_shown(side))
+
     def _hint(self):
         self.expire.stop()
         self.footer.setStyleSheet(f"color:{MUTED}")
@@ -220,6 +243,7 @@ class Shell(QDialog):
         self.back_button.setText("‹  Back" if self.stack.count() > 1 else "Esc")
         self.back_button.setAccessibleName("Back" if self.stack.count() > 1 else "Close")
         self.fit(page)
+        self.show_panels()
         self._hint()
         page.shown()
 

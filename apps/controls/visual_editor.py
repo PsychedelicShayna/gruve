@@ -232,6 +232,7 @@ class VisualEditor(QWidget):
     saved = Signal(object)       # The document that was written.
     applied = Signal(object)     # Use this post-processor for dictation.
     changed = Signal()           # Something is unsaved now, or is not any more.
+    reveal = Signal()            # Something was clicked, and its properties should be in view.
     ran = Signal(object, object)
 
     def __init__(self, presets_folder, *, embedded=False):
@@ -300,6 +301,7 @@ class VisualEditor(QWidget):
         self.ghost.hide()
         canvas, palette = self.canvas, self.palette_list
         canvas.picked.connect(self.picked)
+        canvas.touched.connect(self.reveal)
         canvas.moved.connect(self.moved)
         canvas.connected.connect(self.connected)
         canvas.rewired.connect(self.rewired)
@@ -1120,6 +1122,7 @@ class VisualEditor(QWidget):
         self.alter(graph.without({link for link, _, _ in graph.links() if link.box == name}))
 
     def show_node(self, name, focus=None):
+        self.reveal.emit()
         self.canvas.choose(name)
         if (item := self.canvas.items_by.get(name)) and not self.canvas.viewport().rect().intersects(self.canvas.screen_of(item)):
             self.canvas.centerOn(item)

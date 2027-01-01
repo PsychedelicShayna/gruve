@@ -335,6 +335,7 @@ def about_spec(spec, values=None):
 
 class Canvas(QGraphicsView):
     picked = Signal()                          # Another selection.
+    touched = Signal()                         # The hand clicked or dragged a node or a wire.
     moved = Signal(dict)                       # Nodes were dragged: {name: (x, y)}
     connected = Signal(object, str, str)       # A link (or None) for a socket of a node.
     rewired = Signal(object, object)           # A wire pulled out of one socket and put into another.
@@ -674,6 +675,7 @@ class Canvas(QGraphicsView):
                 self.card.hide()
                 self.choose()
         elif act[0] == "move":
+            self.touched.emit()
             if act[3]:
                 self.moved.emit({name: (self.items_by[name].x(), self.items_by[name].y()) for name in act[2]})
             elif len(act[2]) == 1:

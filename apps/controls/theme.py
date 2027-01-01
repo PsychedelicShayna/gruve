@@ -2,7 +2,7 @@
 from functools import lru_cache
 import re
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPen, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout,
@@ -262,6 +262,33 @@ class Button(QPushButton):
             self.focusNextPrevChild(event.key() == Qt.Key_Down)
         else:
             super().keyPressEvent(event)
+
+
+class PanelButton(Button):
+    """Shows or hides the panel on one side. It is drawn as a window with that side ruled off."""
+
+    def __init__(self, side, keys_, callback):
+        super().__init__("", callback, "link", name=f"Hide the {side} panel")
+        self.side, self.keys = side, keys_
+        self.setFixedSize(32, 30)
+        self.setStyleSheet("padding:0")
+
+    def show_state(self, shown):
+        """`shown` is None where this page has nothing on that side."""
+        name = f"{'Hide' if shown else 'Show'} the {self.side} panel"
+        self.setAccessibleName(name)
+        self.setToolTip(f"{name}   {self.keys}")
+        self.setEnabled(shown is not None)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(QPen(QColor(MUTED if self.isEnabled() else "#4a5a70"), 1.5))
+            frame = QRectF((self.width() - 18) / 2, (self.height() - 15) / 2, 18, 15)
+            painter.drawRoundedRect(frame, 3.5, 3.5)
+            rule_ = frame.left() + 6 if self.side == "left" else frame.right() - 6
+            painter.drawLine(QPointF(rule_, frame.top()), QPointF(rule_, frame.bottom()))
 
 
 class Choice(QComboBox):
