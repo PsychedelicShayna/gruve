@@ -375,9 +375,10 @@ def conversation_text(conversation: Turns, *, user: str = "User", assistant: str
 @primitive("Models", "Endpoint", noun="provider", kinds={"model": "model"}, out="endpoint")
 def endpoint(*, provider: Provider = Provider.ANTHROPIC, model: str = "claude-opus-5-6", reasoning: Effort | None = None,
              thinking: Thinking | None = None, tier: Tier | None = None, speed: Speed | None = None,
-             max_tokens: int | None = None, cache: bool = False) -> Endpoint:
-    """Which model answers, where it is, and how it is set."""
-    settings = dict(effort=reasoning, thinking=thinking, tier=tier, speed=speed, max_tokens=max_tokens, cache=cache or None)
+             max_tokens: int | None = None, cache: bool = False, timeout: float | None = None) -> Endpoint:
+    """Which model answers, where it is, and how it is set. `timeout` is in seconds, 60 when left out."""
+    settings = dict(effort=reasoning, thinking=thinking, tier=tier, speed=speed, max_tokens=max_tokens, cache=cache or None,
+                    timeout=timeout)
     settings = {key: value for key, value in settings.items() if value is not None}
     getattr(_endpoints, provider.value).check(model=model, **settings)
     return Endpoint(provider, model, **settings)
