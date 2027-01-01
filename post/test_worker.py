@@ -55,6 +55,29 @@ def process(v) -> Transcript:
                 self.assertEqual(main(), 0)
             self.assertEqual(shown.getvalue(), "notes · six")
 
+    def by_hand(self, file, text="six"):
+        """What `echo six | python file` prints, and its exit status."""
+        import subprocess
+        import sys
+        home = Path(__file__).parents[1] / "core/python"
+        return subprocess.run([sys.executable, str(file)], input=text, capture_output=True, text=True,
+                              env={"PYTHONPATH": str(home), "PATH": "/usr/bin", "HOME": str(self.root), "XDG_CONFIG_HOME": str(self.root)})
+
+    def test_a_graph_that_fails_when_run_by_hand_says_so_in_one_line(self):
+        self.child.write_text("from gruve.post import Conversation, endpoints\n\n\nasync def process(said: str) -> str:\n"
+                              "    return (await endpoints.OPENAI_RESPONSES.send(Conversation().append_user(said), model='m')).text\n")
+        done = self.by_hand(self.entry)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertEqual(done.stderr, "NoSignIn: No openai key is saved. Add one with: gruve keys set openai\n")
+
+    def test_a_mistake_in_a_node_is_one_line_with_its_place(self):
+        self.child.write_text("def process(said: str) -> str:\n    if said:\n        raise ValueError('two\\n  lines')\n    return said\n")
+        done = self.by_hand(self.entry)
+        self.assertEqual((done.returncode, done.stderr), (1, "format.py, line 3: ValueError: two lines\n"))
+        self.child.write_text(self.child.read_text() + "\n\nfrom gruve.post import run\nrun(process)\n")
+        done = self.by_hand(self.child)
+        self.assertEqual((done.returncode, done.stderr), (1, "format.py, line 3: ValueError: two lines\n"))
+
     async def test_shared_prompt_changes_invalidate_a_review(self):
         plan = program(self.root, self.entry)
         result = await execute(plan, "two")
