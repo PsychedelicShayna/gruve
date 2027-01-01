@@ -14,8 +14,9 @@ import time
 from urllib.parse import quote
 
 from ..core.paths import GRUVE, cache_home
+from . import neoproxy
 
-NAMES = {"openai": "OpenAI", "anthropic": "Anthropic", "openrouter": "OpenRouter"}
+NAMES = {"openai": "OpenAI", "anthropic": "Anthropic", "openrouter": "OpenRouter", "neoproxy": "NeoProxy"}
 _URLS = {
     "anthropic": "https://api.anthropic.com/v1/models?limit=100",
     "openai": "https://api.openai.com/v1/models",
@@ -102,7 +103,7 @@ def _openrouter(item):
                  _words(efforts) if isinstance(efforts, list) else None)
 
 
-_READ = {"anthropic": _anthropic, "openai": _openai, "openrouter": _openrouter}
+_READ = {"anthropic": _anthropic, "openai": _openai, "openrouter": _openrouter, "neoproxy": _openai}
 
 
 def _entries(provider, items):
@@ -171,9 +172,13 @@ def _fetch(provider, key):
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
     else:
         headers = {"authorization": "Bearer " + key}
-    name, items, url = NAMES[provider], [], _URLS[provider]
+    if provider == "neoproxy":
+        url = neoproxy.place().url + "/models"
+    else:
+        url = _URLS[provider]
+    name, items = NAMES[provider], []
     try:
-        with httpx.Client(trust_env=False, timeout=20) as client:
+        with httpx.Client(trust_env=False, timeout=20, verify=neoproxy.trust(url)) as client:
             for _ in range(_PAGES):
                 with client.stream("GET", url, headers=headers) as reply:
                     if reply.status_code in (401, 403):

@@ -1362,7 +1362,8 @@ class Workspace(unittest.TestCase):
     def test_text_and_decision_endpoints_are_never_in_the_same_list_and_each_says_where_it_goes(self):
         text = ModelDialog(self.page, calls(studio.NEW_MODEL)[0])
         self.assertEqual(self.values(text.endpoint),
-                         ["ANTHROPIC_MESSAGES", "OPENAI_RESPONSES", "OPENAI_COMPLETIONS", "CODEX_RESPONSES", "OPENROUTER_COMPLETIONS", "OPENROUTER_RESPONSES", "XAI_COMPLETIONS"])
+                         ["ANTHROPIC_MESSAGES", "OPENAI_RESPONSES", "OPENAI_COMPLETIONS", "CODEX_RESPONSES", "OPENROUTER_COMPLETIONS", "OPENROUTER_RESPONSES", "XAI_COMPLETIONS",
+                          "NEOPROXY"])
         self.assertEqual(text.endpoint.currentText(), "OPENAI_RESPONSES")
         self.assertEqual(text.goes.text(), "OPENAI_RESPONSES: POST https://api.openai.com/v1/responses · Responses protocol · "
                                            "paid by the saved openai key")

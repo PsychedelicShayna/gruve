@@ -19,7 +19,8 @@ UNREAD = object()   # A setting that is written, but not as a value this module 
 JUDGES = ("ask", "ask_all", "pick_one", "pick_several", "rank")
 COMPANIES = {"ANTHROPIC_MESSAGES": "Anthropic", "OPENAI_RESPONSES": "OpenAI", "OPENAI_COMPLETIONS": "OpenAI", "CODEX_RESPONSES": "OpenAI",
              "OPENAI_DECISIONS": "OpenAI", "OPENROUTER_COMPLETIONS": "OpenRouter", "OPENROUTER_RESPONSES": "OpenRouter",
-             "OPENROUTER_DECISIONS": "OpenRouter", "XAI_COMPLETIONS": "xAI"}
+             "OPENROUTER_DECISIONS": "OpenRouter", "XAI_COMPLETIONS": "xAI",
+             "NEOPROXY": "NeoProxy"}
 
 
 @dataclass(frozen=True)

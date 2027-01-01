@@ -45,6 +45,7 @@ class Provider(str, Enum):
     OPENROUTER = "OPENROUTER_COMPLETIONS"
     OPENROUTER_RESPONSES = "OPENROUTER_RESPONSES"
     XAI = "XAI_COMPLETIONS"
+    NEOPROXY = "NEOPROXY"
 
 
 class Judge(str, Enum):

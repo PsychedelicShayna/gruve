@@ -13,6 +13,7 @@ A post-processor that is written in Python shows **Open as nodes** beside its na
 | See what fits | Pick up a wire. Sockets that take it light up. Drop it on an empty place to get a list of nodes that take it |
 | Take a wire out | Drag it off its input, or right-click it |
 | Set a property | Select the node. Its properties are on the right |
+| Find a model | Select an **Endpoint** and press **Browse models** beside its provider. Search for part of a name, or `/a regular expression/` |
 | Feed a property from another node | Switch it from **Value** to **Input**. It gets a square socket |
 | Keep an input for later nodes | Tick it under **Pass through**. It also comes out of the node |
 | Keep a set of values | **Presets**, in the properties. They belong to the kind of node, and are not part of the graph |
@@ -30,6 +31,10 @@ With nothing selected, the right panel has a field for saying what the graph sho
 [NeoPi](https://github.com/PsychedelicShayna/neopi) does the work, with its own models and sign-ins, so it needs the `npi` command. It gets a copy of the graph in `~/.cache/gruve/generate` and only its file tools. Each change is drawn as it is made. Nothing is saved until you press **Save**, and one request is one step of Undo.
 
 The canvas is also drawn again when another program changes the graph's file, unless you have unsaved changes of your own.
+
+## NeoProxy
+
+The provider list has your direct routes, each with its own key or sign-in, and apart from them **NeoProxy**, a proxy on your own computer that reaches whatever it is signed in to. Its models are the ones it lists, and **Browse models** shows them by the provider behind it. [The endpoints guide](../post/README.md) says where it is looked for and how to change that.
 
 ## Nodes of your own
 
