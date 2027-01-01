@@ -148,7 +148,7 @@ class Properties(QFrame):
         self.updaters, self.fields = [], {}
         self.lister = Lister(self)
         self.lister.listed.connect(self.listed)
-        self.browser, self.browsing = Browser(self), None
+        self.browser, self.browsing = Browser(self, editor.root.parent / "curated-models.json"), None
         self.browser.chosen.connect(self.browsed)
         self.models = []
 
@@ -571,8 +571,10 @@ class Properties(QFrame):
             self.editor.say("GRUVE cannot ask this provider for its models. Type the model's name.", MUTED)
             return
         self.browsing = name, company
+        node = self.editor.graph.names[name]
+        chosen = node.values.get("provider", self.editor.specs[node.type].field("provider").default)
         self.browser.fill([entry.id for entry in catalog.models(company)])
-        self.browser.open(beside)
+        self.browser.open(beside, chosen.name, words(chosen))
         self.lister.ask(company)
 
     def browsed(self, model):
