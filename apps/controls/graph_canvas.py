@@ -251,6 +251,24 @@ class Cable(QGraphicsPathItem):
             ink(p, self.tag().adjusted(4,0,-4,0), self.wire.port, 11, INK, 500, align=Qt.AlignCenter)
 
 
+def zoom(view, pos, factor, least, most):
+    """Make everything larger or smaller around one place on the view, which stays where it is.
+
+    Qt can do this by itself, but it takes the last mouse move that its own handler saw. A canvas that
+    handles the mouse itself never passes those on, so the view jumped to wherever that handler ran last.
+    """
+    now = view.transform().m11()
+    factor = max(least, min(most, now * factor)) / now
+    if factor == 1:
+        return
+    point = view.viewportTransform().inverted()[0].map(pos)
+    view.setTransformationAnchor(QGraphicsView.NoAnchor)
+    view.scale(factor, factor)
+    away = view.viewportTransform().map(point) - pos
+    for bar, step in ((view.horizontalScrollBar(), away.x()), (view.verticalScrollBar(), away.y())):
+        bar.setValue(bar.value() + round(step))
+
+
 class Canvas(QGraphicsView):
     picked = Signal(object)
     action = Signal(str, object)
@@ -330,7 +348,8 @@ class Canvas(QGraphicsView):
                 self.links[box.name].append(link)
                 self.paths.append(link)
                 self.scene().addItem(link)
-        self.setSceneRect(self.scene().itemsBoundingRect().adjusted(-3000,-1800,3000,1800))
+        # Qt centres a plane that is smaller than the window, so it stays larger at every scale.
+        self.setSceneRect(self.scene().itemsBoundingRect().adjusted(-20000, -20000, 20000, 20000))
         self.loading = False
         if focus in self.blocks:
             self.blocks[focus].setSelected(True)
@@ -383,13 +402,10 @@ class Canvas(QGraphicsView):
         self.centerOn(bounds.center())
 
     def zoom(self, factor):
-        if (factor > 1 or self.transform().m11() * factor >= .1) and self.transform().m11() * factor <= 2.5:
-            self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
-            self.scale(factor, factor)
-            self.setTransformationAnchor(QGraphicsView.AnchorViewCenter)
+        zoom(self, QPointF(self.viewport().rect().center()), factor, .1, 2.5)
 
     def wheelEvent(self, event):
-        self.zoom(1.12 if event.angleDelta().y() > 0 else 1/1.12)
+        zoom(self, event.position(), 1.12 ** (event.angleDelta().y() / 120), .1, 2.5)
         event.accept()
 
     def moved(self, name):
