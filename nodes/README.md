@@ -13,7 +13,7 @@ A post-processor that is written in Python shows **Open as nodes** beside its na
 | See what fits | Pick up a wire. Sockets that take it light up. Drop it on an empty place to get a list of nodes that take it |
 | Take a wire out | Drag it off its input, or right-click it |
 | Set a property | Select the node. Its properties are on the right |
-| Find a model | Select an **Endpoint** and press **Browse models** beside its provider. Search for part of a name, or `/a regular expression/` |
+| Find a model | Select an **Endpoint** and press **Browse models** beside its provider. **All Models** has everything the provider lists; right-click one to keep it in **Curated**, which the window opens on. Search for part of a name, or `/a regular expression/` |
 | Feed a property from another node | Switch it from **Value** to **Input**. It gets a square socket |
 | Keep an input for later nodes | Tick it under **Pass through**. It also comes out of the node |
 | Keep a set of values | **Presets**, in the properties. They belong to the kind of node, and are not part of the graph |
