@@ -10,7 +10,7 @@ import re
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import QApplication, QFrame, QLineEdit, QListWidget, QListWidgetItem
 
-from .theme import STYLE, box, font, label
+from .theme import STYLE, Button, box, font, label, line
 
 BACK = "‹  All providers"
 POPUP = STYLE + "QFrame#models { background:#1d2633; border:1px solid #414f61; border-radius:10px; }"
@@ -61,10 +61,18 @@ class Browser(QFrame):
         self.list.setUniformItemSizes(True)  # There can be thousands.
         self.list.setTextElideMode(Qt.ElideMiddle)
         self.list.setFocusPolicy(Qt.NoFocus)  # Typing keeps going into the search field.
-        self.list.itemClicked.connect(self.pick)
+        # A click only marks a model, to read or to insert with the button. A provider opens at once.
+        self.list.itemClicked.connect(lambda item: item.data(Qt.UserRole)[0] == "group" and self.pick(item))
+        self.list.itemDoubleClicked.connect(lambda item: item.data(Qt.UserRole)[0] == "model" and self.pick(item))
+        self.list.currentItemChanged.connect(lambda *_: self.offer())
         column.addWidget(self.list, 1)
         self.note = label("", 11, wrap=True)
-        column.addWidget(self.note)
+        self.insert = Button("Insert Model Slug", self.insert_marked, "primary")
+        self.insert.setFont(font(12, 600))
+        self.insert.setFixedHeight(30)
+        self.insert.setFocusPolicy(Qt.NoFocus)
+        self.insert.setEnabled(False)
+        column.addLayout(line((self.note, 1), self.insert))
         self.resize(480, 560)
 
     def open(self, beside):
@@ -132,6 +140,15 @@ class Browser(QFrame):
         if rows:
             self.list.setCurrentRow(1 if group is not None and len(rows) > 1 else 0)
         self.note.setText(note)
+        self.offer()
+
+    def offer(self):
+        item = self.list.currentItem()
+        self.insert.setEnabled(bool(item) and item.data(Qt.UserRole)[0] == "model")
+
+    def insert_marked(self):
+        if self.insert.isEnabled():
+            self.pick(self.list.currentItem())
 
     def pick(self, item):
         kind, value = item.data(Qt.UserRole)

@@ -122,7 +122,8 @@ class Generate(unittest.TestCase):
         self.assertEqual([row.split()[0] for row in rows()], ["claude", "zai"])
         window.search.setText("/glm-5\\.[34]/")
         self.assertEqual(rows(), ["zai  /  glm-5.3"])
-        window.pick(window.list.item(0))
+        self.assertTrue(window.insert.isEnabled())
+        window.insert.click()
         self.assertEqual(self.editor.graph.names[name].values["model"], "neoproxy/zai/glm-5.3")
 
     def test_a_click_on_a_node_asks_for_its_properties(self):
