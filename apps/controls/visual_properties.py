@@ -126,7 +126,7 @@ class Properties(QFrame):
         self.editor = editor
         self.setObjectName("properties")
         self.setStyleSheet(STYLE)
-        self.setMinimumWidth(300)
+        self.setMinimumWidth(380)
         outer = box(self, vertical=True, margin=1)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -185,6 +185,8 @@ class Properties(QFrame):
         return [item.name for item in getattr(self.editor.specs.get(node.type), "fields", ()) if item.name not in node.dynamic]
 
     def build(self, chosen):
+        prompt = self.editor.prompt_box
+        prompt.setParent(None)  # It outlives the page it was on, with what was typed.
         page = QWidget()
         page.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.body = box(page, vertical=True, gap=9, margin=(14, 13, 14, 16))
@@ -702,6 +704,11 @@ class Properties(QFrame):
                 words_.addWidget(item)
             go.setMinimumHeight(24 + 19 * (1 + len(sentence) // 34) + 14)
             self.body.addWidget(go)
+        if not editor.level.readonly:
+            self.section("Generate")
+            self.body.addWidget(editor.prompt_box)
+            editor.prompt_box.show()
+            self.fields["prompt"] = editor.prompt_box.text
 
     def event(self, event):
         if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:

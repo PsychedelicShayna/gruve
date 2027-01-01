@@ -15,13 +15,17 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QSizePolicy, QSplitter, QStackedWidget, QTextBrowser, QWidget
 
 from ...nodes import mine, presets, store
+from ...nodes.code import load
+from ...nodes.compiler import compiled
 from ...nodes.graph import BACK, INTO, Graph, Link, Result, accepts, check_name, resolve
 from ...nodes.spec import INPUT, MISSING, NodeProblem, Port, Spec
 from . import graph_menus
+from .generator import Generator, instructions
 from .graph_menus import Item
 from .theme import GLYPHS, GOLD, INK, MINT, MUTED, RED, VIOLET, Button, Elided, box, font, label, line
 from .visual_canvas import Canvas, Preview, about_spec, arrange, brief, colored, words
 from .visual_find import Finder, Palette
+from .prompt_box import PromptBox
 from .visual_properties import Long, Properties
 
 RETURN = Spec("return", "Return", "Output", "What you wire in here comes out of this node when you use it in another graph.",
@@ -50,6 +54,21 @@ class Level:
     box: str = ""                # The node it was entered through.
     readonly: bool = False       # A built-in node. It can be looked at, and copied.
     place: object = None         # Where to put it in the graph before this one, once it is saved.
+    disk: object = None          # The graph as it was last read from the file.
+
+    def __post_init__(self):
+        self.disk = self.doc.graph
+
+
+@dataclass
+class Drafting:
+    """A request that is being carried out on one graph."""
+    level: Level
+    generator: Generator
+    choice: object
+    key: tuple
+    retries: int = 0
+    error: str = ""              # Why the last version of the file could not be drawn.
 
 
 class Ask(QFrame):
@@ -232,6 +251,7 @@ class VisualEditor(QWidget):
     saved = Signal(object)       # The document that was written.
     applied = Signal(object)     # Use this post-processor for dictation.
     changed = Signal()           # Something is unsaved now, or is not any more.
+    reveal = Signal()            # Something was clicked, and its properties should be in view.
     ran = Signal(object, object)
 
     def __init__(self, presets_folder, *, embedded=False):
@@ -242,6 +262,11 @@ class VisualEditor(QWidget):
         self.levels, self.at = [], -1
         self.kept = {}        # Every graph that was opened and has unsaved changes, by path.
         self.typing = None
+        self.turn = 0
+        self.stamp = None  # Which file was last looked at, and when it had been written.
+        self.disk = QTimer(self, interval=700)
+        self.disk.timeout.connect(self.watch_file)
+        self.disk.start()
         self.events, self.cut, self.running = [], (), None
         self.clipboard = None
         self.fits = {}
@@ -249,6 +274,9 @@ class VisualEditor(QWidget):
         self.canvas, self.finder, self.ask = self.board.canvas, self.board.finder, self.board.ask
         self.palette_list = Palette()
         self.properties = Properties(self)
+        self.drafting = None  # What a running request is changing.
+        self.generators = {}  # One NeoPi session for each graph, so that the next request follows on.
+        self.prompt_box = PromptBox(presets_folder.parent / "generate.json", self.generate, self.stop_generating)
         self.card = Preview(self)
 
         outer = box(self, vertical=True, gap=7)
@@ -290,7 +318,7 @@ class VisualEditor(QWidget):
         self.columns.addWidget(self.board)
         self.columns.addWidget(self.properties)
         self.columns.setStretchFactor(self.columns.indexOf(self.board), 1)
-        self.columns.setSizes([900, 320] if embedded else [230, 900, 320])
+        self.columns.setSizes([800, 420] if embedded else [230, 820, 420])
         outer.addWidget(self.columns, 1)
         self.build_try()
 
@@ -300,6 +328,7 @@ class VisualEditor(QWidget):
         self.ghost.hide()
         canvas, palette = self.canvas, self.palette_list
         canvas.picked.connect(self.picked)
+        canvas.touched.connect(self.reveal)
         canvas.moved.connect(self.moved)
         canvas.connected.connect(self.connected)
         canvas.rewired.connect(self.rewired)
@@ -370,12 +399,7 @@ class VisualEditor(QWidget):
         level = self.level
         self.board.pages.setCurrentIndex(0)
         self.properties.setEnabled(True)
-        if missing := [name for name in self.boxes_of(self.graph) if name not in self.doc.places]:
-            if len(missing) == len(self.boxes_of(self.graph)) or len(missing) > 2:
-                self.doc.places = arrange(self.graph, self.specs)
-            else:
-                spots = arrange(self.graph, self.specs)
-                self.doc.places.update({name: spots[name] for name in missing})
+        self.place_new(self.doc)
         self.refresh()
         if level.view is None:
             self.canvas.fit()
@@ -464,6 +488,139 @@ class VisualEditor(QWidget):
 
     def say(self, text, color=MINT):
         self.board.say(text, color)
+
+    # The file on disk ------------------------------------------------------------------------
+
+    def watch_file(self):
+        """Draw the graph again when something else writes its file. Unsaved changes are never replaced."""
+        if not (self.levels and self.isVisible()) or self.drafting or self.level.readonly:
+            return
+        doc = self.doc
+        try:
+            stamp = doc.path, doc.path.stat().st_mtime_ns
+            if stamp == self.stamp:
+                return
+            text = doc.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return
+        self.stamp = stamp
+        if text == doc.text:
+            return
+        # A hand-written file counts as unsaved as soon as it is read, so the graph itself is compared too.
+        if self.dirty() and doc.graph != self.level.disk:
+            self.say(f"{doc.path.name} changed on disk. Your unsaved changes are kept; saving replaces the file.", GOLD)
+            return
+        try:
+            fresh = store.open_graph(doc.path)
+        except Exception as error:  # Half written, or not only nodes and wires.
+            self.say(f"{doc.path.name} changed and cannot be drawn: {error}", GOLD)
+            return
+        level = self.level
+        level.undo.append((doc.graph, dict(doc.places), list(level.selection)))
+        level.redo.clear()
+        level.key = None
+        doc.graph, doc.specs, doc.text = fresh.graph, fresh.specs, fresh.text
+        level.disk = fresh.graph
+        self.place_new(doc)
+        self.refresh()
+
+    def place_new(self, doc):
+        """Find room for nodes that have none. With many new ones, everything is arranged again."""
+        names = self.boxes_of(doc.graph)
+        if not (missing := [name for name in names if name not in doc.places]):
+            return False
+        spots = arrange(doc.graph, doc.specs)
+        kept = [doc.places[name] for name in names if name not in missing]
+        # A new node that would lie on another one: then everything is arranged again.
+        crowded = any(abs(spots[new][0] - x) < 230 and abs(spots[new][1] - y) < 120 for new in missing for x, y in kept)
+        doc.places = spots if crowded or len(missing) > 2 or not kept else doc.places | {n: spots[n] for n in missing}
+        return True
+
+    # Generating ------------------------------------------------------------------------------
+
+    def generate(self, request, choice):
+        """Have NeoPi change this graph. What it writes appears here as an ordinary change, not yet saved."""
+        if self.drafting:
+            return
+        level = self.level
+        if level.readonly:
+            self.prompt_box.say("This node is built in. Make it your own to change it.", True)
+            return
+        try:
+            path = level.doc.path
+            generator = self.generators.get(path)
+            if generator is None:
+                generator = self.generators[path] = Generator(self, path, instructions(path.name, level.doc.specs))
+                generator.said.connect(self.prompt_box.say)
+                generator.drafted.connect(self.take_draft)
+                generator.done.connect(self.generated)
+            generator.write(store.source(level.doc))
+            self.turn += 1
+            self.drafting = Drafting(level, generator, choice, ("generate", self.turn))
+            self.prompt_box.busy(True)
+            generator.ask(request, choice)
+        except (NodeProblem, OSError, RuntimeError) as error:
+            self.drafting = None
+            self.prompt_box.busy(False)
+            self.prompt_box.say(str(error), True)
+
+    def stop_generating(self):
+        if self.drafting:
+            self.drafting.generator.abort()
+
+    def take_draft(self, text):
+        """The graph file was changed. Draw it, unless it is only half written."""
+        if not (drafting := self.drafting):
+            return
+        level, doc = drafting.level, drafting.level.doc
+        try:
+            python = compiled(text, doc.path.name, entry=doc.entry)
+            flow = load(python, doc.path)
+        except Exception as error:  # A model wrote it. Anything can be wrong with it.
+            drafting.error = str(error) or type(error).__name__
+            return
+        drafting.error = ""
+        if flow.graph == doc.graph:
+            return
+        if level.key != drafting.key:  # One request is one step back.
+            level.undo.append((doc.graph, dict(doc.places), list(level.selection)))
+            del level.undo[:-200]
+            level.key = drafting.key
+        level.redo.clear()
+        doc.specs = doc.specs | flow.specs
+        doc.graph = flow.graph
+        added = self.place_new(doc)
+        level.selection = [item for item in level.selection if item in self.boxes_of(doc.graph)]
+        if self.levels and self.level is level:
+            self.refresh()
+            if added:
+                self.canvas.fit()
+
+    def generated(self, status, message):
+        if not (drafting := self.drafting):
+            return
+        if status == "completed" and drafting.error and drafting.retries < 2:
+            drafting.retries += 1
+            problem, drafting.error = drafting.error, ""
+            drafting.generator.ask(f"The canvas cannot draw the file: {problem}\nFix it.", drafting.choice)
+            return
+        self.drafting = None
+        self.prompt_box.busy(False)
+        if status == "error":
+            self.prompt_box.say(message, True)
+        elif drafting.error:
+            self.prompt_box.say(f"The last version could not be drawn: {drafting.error}", True)
+        elif status == "aborted":
+            self.prompt_box.say("Stopped.")
+        else:
+            self.prompt_box.say(message or "Done.")
+            self.prompt_box.sent()
+
+    def close_generators(self):
+        self.drafting = None
+        for generator in self.generators.values():
+            generator.close()
+        self.generators = {}
 
     # Changing --------------------------------------------------------------------------------
 
@@ -1120,6 +1277,7 @@ class VisualEditor(QWidget):
         self.alter(graph.without({link for link, _, _ in graph.links() if link.box == name}))
 
     def show_node(self, name, focus=None):
+        self.reveal.emit()
         self.canvas.choose(name)
         if (item := self.canvas.items_by.get(name)) and not self.canvas.viewport().rect().intersects(self.canvas.screen_of(item)):
             self.canvas.centerOn(item)

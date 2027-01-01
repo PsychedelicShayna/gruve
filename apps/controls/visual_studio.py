@@ -31,6 +31,8 @@ class Drawn:
             editor.applied.connect(lambda doc: self.use_drawing())
             editor.saved.connect(self.drawing_saved)
             editor.changed.connect(self.drawing_status)
+            editor.reveal.connect(lambda: self.show_panel("right", True))
+            editor.properties.setVisible(not (self.home.root / "studio-hide-right").exists())
         known = self.visual.levels and self.visual.levels[0].doc.path == folder / DRAWING
         if not known:
             try:
@@ -44,6 +46,7 @@ class Drawn:
         self.sidebar.show_open(folder)
         self.initial = self.visual.canvas
         self.visual.canvas.setFocus()
+        self.panels_changed()
         self.drawing_status()
 
     def drawing_status(self):
@@ -67,6 +70,7 @@ class Drawn:
             return
         if editor.typing.problems:
             editor.canvas.choose()
+            self.show_panel("right", True)
             editor.say("This cannot run yet. What is left to do is listed on the right.", "#ffda80")
         elif not editor.dirty() or editor.save():
             self.safe(lambda: self.use_for_dictation(name))

@@ -24,6 +24,7 @@ from ...nodes import redraw
 from ...post import author, library, studio, syntax
 from ...post import files as post_files
 from ...post.files import checked, is_graph
+from ...service.settings import mark
 from ...shape.filters import chain
 from .graph_actions import Actions
 from .graph_canvas import Canvas, Stage
@@ -127,6 +128,7 @@ class Studio(Drawn, Actions, Owner):
     width_hint = 1570
     height_hint = 986
     resizable = True
+    panels = True
     hint = GAP.join(KEYS["other"])
 
     def __init__(self, shell, name=None, *, new=False):
@@ -153,11 +155,13 @@ class Studio(Drawn, Actions, Owner):
         self.left = QStackedWidget()
         self.left.setMinimumWidth(NARROW)
         self.side.addWidget(self.left)
+        self.left.setVisible(not (self.home.root / "studio-hide-left").exists())
         self.book = QStackedWidget()
         self.book.setMinimumWidth(380)
         self.side.addWidget(self.book)
         self.side.setStretchFactor(0, 0)
         self.side.setStretchFactor(1, 1)
+        self.book.currentChanged.connect(lambda _: self.panels_changed())
         self.desk = desk = QWidget()
         self.book.addWidget(desk)
         self.creator = Create(self)
@@ -294,9 +298,11 @@ class Studio(Drawn, Actions, Owner):
                 ("Ctrl+Shift+N", self.new_processor, self), ("Ctrl+N", self.new_processor, self),
                 ("F12", self.definition, self),
                 ("Ctrl+Z", self.undo_edit, self.page), ("Ctrl+Shift+Z", lambda: self.undo_edit(True), self.page),
-                ("Alt+1", lambda: self.sidebar.tab("files"), self), ("Alt+2", lambda: self.sidebar.tab("docs"), self),
-                ("Alt+3", lambda: self.sidebar.tab("chat"), self),
-                ("Alt+4", lambda: self.drawing_open() and self.sidebar.tab("nodes"), self),
+                ("Alt+1", lambda: self.left_tab("files"), self), ("Alt+2", lambda: self.left_tab("docs"), self),
+                ("Alt+3", lambda: self.left_tab("chat"), self),
+                ("Alt+4", lambda: self.drawing_open() and self.left_tab("nodes"), self),
+                ("Ctrl+B", lambda: self.shell.toggle_panel("left"), self),
+                ("Ctrl+Alt+B", lambda: self.shell.toggle_panel("right"), self),
                 ("Ctrl+1", lambda: self.view.pick("graph"), self), ("Ctrl+2", lambda: self.view.pick("both"), self),
                 ("Ctrl+3", lambda: self.view.pick("code"), self),
                 ("Ctrl+D", lambda: self.tree_key("copy"), tree), ("F2", lambda: self.tree_key("rename"), tree),
@@ -337,10 +343,43 @@ class Studio(Drawn, Actions, Owner):
     def small(self):
         return self.shell.width() < 1200 or self.shell.height() < 860
 
+    def panel_shown(self, side):
+        if side == "left":
+            return not self.left.isHidden()
+        return not self.visual.properties.isHidden() if self.drawing_open() else None
+
+    def show_panel(self, side, shown):
+        """Open or close a side panel. The choice is kept for the next time."""
+        if self.panel_shown(side) in (None, shown):
+            return
+        if side == "left":
+            if not shown and self.side.width() > 100:
+                self.layouts[self.tab_key] = self.side.sizes(), self.vertical.sizes()
+            self.left.setVisible(shown)
+            if shown:
+                self.arrange_columns()
+        else:
+            self.visual.properties.setVisible(shown)
+        try:
+            mark(self.home.root / f"studio-hide-{side}", not shown)
+        except (OSError, ValueError) as error:
+            self.shell.warn(str(error))
+        self.panels_changed()
+        QTimer.singleShot(0, self, self.fit_header)
+
+    def panels_changed(self):
+        if self.shell.current is self:
+            self.shell.show_panels()
+
+    def left_tab(self, key):
+        """A key that names a tab of the left panel also opens the panel."""
+        self.show_panel("left", True)
+        self.sidebar.tab(key)
+
     def tab_changed(self, key):
         """Each left tab keeps its own split positions. Chat starts with half of the window."""
         previous = getattr(self, "tab_key", None)
-        if previous and self.side.width() > 100:
+        if previous and self.side.width() > 100 and not self.left.isHidden():
             self.layouts[previous] = self.side.sizes(), self.vertical.sizes()
         self.tab_key = key
         if key != "chat" and self.reviewing():
@@ -348,13 +387,14 @@ class Studio(Drawn, Actions, Owner):
         self.left.setMinimumWidth(CHAT_LEAST if key == "chat" else NARROW)
         self.arrange_columns()
         if key == "chat":
+            self.show_panel("left", True)
             self.chat.set_target()
             self.chat.input.setFocus()
         self.show_keys()
 
     def arrange_columns(self, reset=False):
         total = sum(self.side.sizes()) or self.side.width()
-        if total < 200:
+        if total < 200 or self.left.isHidden():
             return
         key = getattr(self, "tab_key", "files")
         if reset:
@@ -545,6 +585,7 @@ class Studio(Drawn, Actions, Owner):
         if self.reviewing():
             self.chat.reader.files.setFocus()
         else:
+            self.show_panel("left", True)
             self.sidebar.find()
 
     def folder_of(self, path):
@@ -1231,5 +1272,7 @@ class Studio(Drawn, Actions, Owner):
         self.settle.stop()
         self.bench.stop()
         self.chat.stop()
+        if self.visual is not None:
+            self.visual.close_generators()
         self.source.code.dispose()
         super().dispose()
