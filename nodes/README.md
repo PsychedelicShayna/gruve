@@ -2,6 +2,8 @@
 
 Build a post-processor by dragging nodes and connecting them. Open **Studio → Post-processors**, choose **Post-processor**, give it a name, and leave **Nodes and wires** chosen.
 
+A post-processor that is written in Python shows **Open as nodes** beside its name when it can be drawn: it sends the words with a prompt file to one model and pastes the answer. The drawing sends the same request and replaces the Python files in the folder, which are kept under `presets/.before-conversion/`. `gruve migrate-graphs --nodes` lists every one in the library that can be drawn, and `--apply` draws them. Code that does anything else stays Python.
+
 ## In the window
 
 | To do this | Do that |
