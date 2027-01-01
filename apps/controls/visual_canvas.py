@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from ...nodes import types
 from ...nodes.graph import BACK, INTO, Link, accepts
 from ...nodes.spec import INPUT, MISSING, NodeProblem, humane
+from .graph_canvas import zoom
 from .theme import FACE, GLYPHS, GOLD, INK, MINT, MUTED, RED, SKY, VIOLET, box, font, label
 
 ORANGE, PINK, GREY = "#ffb482", "#ff9ecb", "#a5b3c7"
@@ -354,7 +355,7 @@ class Canvas(QGraphicsView):
         self.ghost = None
         self.setFrameShape(QFrame.NoFrame)
         self.setRenderHint(QPainter.Antialiasing)
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setTransformationAnchor(QGraphicsView.NoAnchor)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
@@ -698,13 +699,10 @@ class Canvas(QGraphicsView):
             self.adding.emit(self.mapToScene(pos), pos)
 
     def wheelEvent(self, event):
-        steps = event.angleDelta().y() / 120
-        if not steps:
-            return
-        scale = self.transform().m11()
-        factor = max(.2, min(2.0, scale * 1.12 ** steps)) / scale
-        self.scale(factor, factor)
+        zoom(self, event.position(), 1.12 ** (event.angleDelta().y() / 120), .2, 2.0)
         self.card.hide()
+        if self.lead:  # The loose end of a wire stays at the mouse.
+            self.aim(event.position().toPoint())
         event.accept()
 
     def contextMenuEvent(self, event):

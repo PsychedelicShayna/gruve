@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 try:
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QContextMenuEvent, QMouseEvent
+    from PySide6.QtGui import QContextMenuEvent, QMouseEvent, QWheelEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QAbstractButton, QApplication, QCheckBox, QLineEdit
 except ImportError:
@@ -27,6 +27,30 @@ COCONUT = unittest.skipIf(compiler.interpreter() is None, "Coconut is not instal
 
 def titles(groups):
     return [item.title for group in groups for item in group if item]
+
+
+def wheel(view, pos, turn):
+    """Turn the wheel over one place of the view."""
+    view.wheelEvent(QWheelEvent(pos, view.viewport().mapToGlobal(pos), QPoint(), QPoint(0, turn), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+
+
+def zooms_in_place(test, view):
+    """Zoom here and there, before and after the view is moved with the mouse. Nothing may jump."""
+    place = lambda pos: view.viewportTransform().inverted()[0].map(pos)  # noqa: E731
+    for at, turn, drag in ((QPointF(200, 150), 360, None), (QPointF(700, 420), 120, None), (QPointF(400, 300), 240, (-300, 90)),
+                           (QPointF(650, 90), -480, None), (QPointF(120, 380), -2400, (210, -160)), (QPointF(500, 200), 3000, None)):
+        if drag:  # It ends where the wheel is turned next, without another move of the mouse.
+            end, start = at.toPoint(), at.toPoint() - QPoint(*drag)
+            QTest.mousePress(view.viewport(), Qt.MiddleButton, pos=start)
+            for where in (start + (end - start) / 2, end):
+                view.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPointF(where), view.viewport().mapToGlobal(QPointF(where)),
+                                                Qt.NoButton, Qt.MiddleButton, Qt.NoModifier))
+            QTest.mouseRelease(view.viewport(), Qt.MiddleButton, pos=end)
+        before, scale = place(at), view.transform().m11()
+        wheel(view, at, turn)
+        test.assertNotEqual(view.transform().m11(), scale)
+        away = view.viewportTransform().map(before) - at
+        test.assertLessEqual(max(abs(away.x()), abs(away.y())), 1, (at, turn, drag))
 
 
 class Window(unittest.TestCase):
@@ -120,6 +144,17 @@ class Window(unittest.TestCase):
         self.settle()
 
     # Tests -----------------------------------------------------------------------------------
+
+    def test_zooming_keeps_the_place_under_the_mouse_wherever_the_view_was_moved(self):
+        e, canvas = self.editor, self.editor.canvas
+        for index, kind in enumerate(("strip", "wrap_tag", "ask", "paste")):
+            self.add(kind, index * 260, index % 2 * 220)
+        zooms_in_place(self, canvas)
+        name = e.graph.boxes[0].name
+        canvas.take((name, "text", True))
+        canvas.aim(QPoint(300, 300))
+        wheel(canvas, QPointF(300, 300), 240)
+        self.assertEqual(canvas.mapFromScene(canvas.ghost.path().currentPosition()), QPoint(300, 300))
 
     def test_a_wire_is_dragged_and_one_that_does_not_fit_is_refused(self):
         e = self.editor

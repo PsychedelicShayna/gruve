@@ -316,6 +316,12 @@ class Workspace(unittest.TestCase):
 
     # The canvas ----------------------------------------------------------------------------------
 
+    def test_zooming_keeps_the_place_under_the_mouse(self):
+        from .test_visual import zooms_in_place
+        self.page.view.pick("graph")
+        self.settle()
+        zooms_in_place(self, self.page.canvas)
+
     def test_selection_never_moves_nodes_or_changes_zoom(self):
         p = self.page
         p.view.pick("graph")
