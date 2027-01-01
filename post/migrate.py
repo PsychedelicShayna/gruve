@@ -953,14 +953,14 @@ def _is_node(text):
         return False
 
 
-def _called(root):
-    """Every file that some file in the library names in node("...")."""
+def _called(root, skip=()):
+    """Every file that some file in the library names in node("..."), apart from the files in `skip`."""
     from .files import references
     found = set()
     for base, dirs, names in os.walk(root, followlinks=False):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
         for name in names:
-            if name.endswith(".py"):
+            if name.endswith(".py") and Path(base) / name not in skip:
                 with suppress(OSError, ValueError, UnicodeError):
                     text = (Path(base) / name).read_text(encoding="utf-8")
                     found.update(Path(os.path.abspath(Path(base) / ref.path)) for ref in references(text) if ref.kind == "node")

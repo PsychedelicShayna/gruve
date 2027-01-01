@@ -182,6 +182,8 @@ class Texts(InFolder):
     def test_tags(self):
         self.assertEqual(p.surround("a", before="<", after=">"), "<a>")
         self.assertEqual(p.unwrap_tag("so " + p.wrap_tag("a\nb", tag="answer")), "a\nb")
+        self.assertEqual([p.strip_tag(text) for text in (" <transcript>\na <transcript> b\n</transcript> ", " plain ", "a <transcript>b</transcript> c")],
+                         ["a <transcript> b", "plain", "a <transcript>b</transcript> c"])
         self.assertEqual((p.unwrap_tag('<answer id="1">x</answer>'), p.unwrap_tag("<answers>x</answers>")), ("x", None))
 
     def test_json(self):

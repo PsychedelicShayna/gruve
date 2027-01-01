@@ -972,6 +972,12 @@ def unwrap_tag(text: str, *, tag: str = "answer") -> str | None:
     return found and found[1].strip()
 
 
+@primitive("Text", "Take Off Tags", noun="bare", out="text", help={"tag": "The name only, without < and >."})
+def strip_tag(text: str, *, tag: str = "transcript") -> str:
+    """The text without a tag before and after it. Without such tags it stays as it is, and a tag inside it always stays."""
+    return text.strip().removeprefix(f"<{tag}>").removesuffix(f"</{tag}>").strip()
+
+
 @primitive("Text", "To Text", noun="shown", out="text")
 def to_text(value: Any) -> str:
     """Any value as text. A list or a dictionary becomes JSON."""
