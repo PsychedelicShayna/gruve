@@ -10,7 +10,7 @@ from .launcher_parts import Icon, Watch, later
 from .launcher_status import heading, pipeline_name, recording
 from .recognize import Recognize
 from .results import HistoryPage, QueuePage, changes, duration, single
-from .theme import Button, GOLD, MINT, MUTED, SKY, box, caption, label, line, note, panel, rule
+from .theme import Button, Elided, GOLD, MINT, MUTED, SKY, box, caption, label, line, note, panel, rule
 from .ui import Page
 from .voices import Voices, current_voice
 from ...core.engines import PROVIDERS, RECOGNITION
@@ -69,7 +69,7 @@ class Menu(Page):
         self.copy_button = Button("Copy", self.copy_last)
         self.clip.addLayout(line((self.summary, 1), Button("Review", self.review, "link"), self.copy_button))
         self.heading = caption("Quick settings")
-        self.now, self.next = label("", 13, SKY, 500), label("", 13, MINT, 500)
+        self.now, self.next = Elided("", 13, SKY, 500), Elided("", 13, MINT, 500)
         self.body.addLayout(line(self.heading, None, self.now, self.next, gap=16))
         self.rows = {}
         self.links = box(vertical=True, gap=1)
@@ -141,9 +141,12 @@ class Menu(Page):
         take, name = recording(data), pipeline_name(self.home.preset())
         self.rows["Post-processor"].update_value(name)
         self.now.setVisible(bool(take))
+        # Two long names do not fit beside each other, and the row below names the next one already.
+        current = pipeline_name(take.get("preset")) if take else None
+        self.next.setVisible(current != name)
         if take:
-            self.now.setText(f"{heading(take)}: {single(pipeline_name(take.get('preset')), 22)}")
-        self.next.setText(f"Next recording: {single(name, 22)}")
+            self.now.setText(f"{heading(take)}: {current}")
+        self.next.setText(f"Next{'' if take else ' recording'}: {name}")
 
     def status(self, data):
         key = data.get("engine")
