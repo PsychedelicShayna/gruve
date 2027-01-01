@@ -50,6 +50,10 @@ class Level:
     box: str = ""                # The node it was entered through.
     readonly: bool = False       # A built-in node. It can be looked at, and copied.
     place: object = None         # Where to put it in the graph before this one, once it is saved.
+    disk: object = None          # The graph as it was last read from the file.
+
+    def __post_init__(self):
+        self.disk = self.doc.graph
 
 
 class Ask(QFrame):
@@ -243,6 +247,10 @@ class VisualEditor(QWidget):
         self.levels, self.at = [], -1
         self.kept = {}        # Every graph that was opened and has unsaved changes, by path.
         self.typing = None
+        self.stamp = None  # Which file was last looked at, and when it had been written.
+        self.disk = QTimer(self, interval=700)
+        self.disk.timeout.connect(self.watch_file)
+        self.disk.start()
         self.events, self.cut, self.running = [], (), None
         self.clipboard = None
         self.fits = {}
@@ -372,12 +380,7 @@ class VisualEditor(QWidget):
         level = self.level
         self.board.pages.setCurrentIndex(0)
         self.properties.setEnabled(True)
-        if missing := [name for name in self.boxes_of(self.graph) if name not in self.doc.places]:
-            if len(missing) == len(self.boxes_of(self.graph)) or len(missing) > 2:
-                self.doc.places = arrange(self.graph, self.specs)
-            else:
-                spots = arrange(self.graph, self.specs)
-                self.doc.places.update({name: spots[name] for name in missing})
+        self.place_new(self.doc)
         self.refresh()
         if level.view is None:
             self.canvas.fit()
@@ -466,6 +469,53 @@ class VisualEditor(QWidget):
 
     def say(self, text, color=MINT):
         self.board.say(text, color)
+
+    # The file on disk ------------------------------------------------------------------------
+
+    def watch_file(self):
+        """Draw the graph again when something else writes its file. Unsaved changes are never replaced."""
+        if not (self.levels and self.isVisible()) or self.level.readonly:
+            return
+        doc = self.doc
+        try:
+            stamp = doc.path, doc.path.stat().st_mtime_ns
+            if stamp == self.stamp:
+                return
+            text = doc.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return
+        self.stamp = stamp
+        if text == doc.text:
+            return
+        # A hand-written file counts as unsaved as soon as it is read, so the graph itself is compared too.
+        if self.dirty() and doc.graph != self.level.disk:
+            self.say(f"{doc.path.name} changed on disk. Your unsaved changes are kept; saving replaces the file.", GOLD)
+            return
+        try:
+            fresh = store.open_graph(doc.path)
+        except Exception as error:  # Half written, or not only nodes and wires.
+            self.say(f"{doc.path.name} changed and cannot be drawn: {error}", GOLD)
+            return
+        level = self.level
+        level.undo.append((doc.graph, dict(doc.places), list(level.selection)))
+        level.redo.clear()
+        level.key = None
+        doc.graph, doc.specs, doc.text = fresh.graph, fresh.specs, fresh.text
+        level.disk = fresh.graph
+        self.place_new(doc)
+        self.refresh()
+
+    def place_new(self, doc):
+        """Find room for nodes that have none. With many new ones, everything is arranged again."""
+        names = self.boxes_of(doc.graph)
+        if not (missing := [name for name in names if name not in doc.places]):
+            return False
+        spots = arrange(doc.graph, doc.specs)
+        kept = [doc.places[name] for name in names if name not in missing]
+        # A new node that would lie on another one: then everything is arranged again.
+        crowded = any(abs(spots[new][0] - x) < 230 and abs(spots[new][1] - y) < 120 for new in missing for x, y in kept)
+        doc.places = spots if crowded or len(missing) > 2 or not kept else doc.places | {n: spots[n] for n in missing}
+        return True
 
     # Changing --------------------------------------------------------------------------------
 
