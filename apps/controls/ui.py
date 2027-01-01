@@ -28,6 +28,9 @@ class Page(QScrollArea):
         self.inner = QWidget()
         self.inner.setObjectName("page")
         self.setWidget(self.inner)
+        # There is no sideways scrolling. A line that is too long gets less room itself, instead of making
+        # the page wider than the window, which cut off the right side of every line.
+        self.inner.setMinimumWidth(1)
         self.body = box(self.inner, vertical=True, gap=13, margin=(1, 1, 8, 4))
         self.body.setAlignment(Qt.AlignTop)
         self.initial = None

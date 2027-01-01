@@ -436,12 +436,30 @@ class MenuTests(unittest.TestCase):
         self.home.select_preset("two")
         self.session.saved.emit()
         self.assertEqual(self.menu.now.text(), "Recording now: one")
-        self.assertEqual(self.menu.next.text(), "Next recording: two")
+        self.assertEqual(self.menu.next.text(), "Next: two")
         self.assertEqual(self.menu.rows["Post-processor"].value.text(), "two")
         recorder.advance(1)
         self.assertEqual(self.menu.now.text(), "Finishing now: one")
         recorder.finish()
         self.assertTrue(self.menu.now.isHidden())
+
+    def test_long_names_while_recording_do_not_widen_the_page(self):
+        names = ["cleanup-with-a-rather-long-name-" + end for end in ("one", "two")]
+        for name in names:
+            (self.home.presets / name).mkdir()
+        self.home.select_preset(names[0])
+        recorder = Recorder(self.session)
+        recorder.record()
+        self.assertTrue(self.menu.next.isHidden())  # The same one. The row below names it.
+        self.home.select_preset(names[1])
+        self.session.saved.emit()
+        self.app.processEvents()
+        self.assertEqual((self.menu.now.text(), self.menu.next.text()), (f"Recording now: {names[0]}", f"Next: {names[1]}"))
+        self.assertEqual(self.menu.inner.width(), self.menu.viewport().width())
+        for widget in (self.menu.now, self.menu.next, self.menu.more, self.menu.search, *self.menu.rows.values()):
+            self.assertTrue(widget.isVisible(), widget)
+            right = widget.mapTo(self.menu.viewport(), widget.rect().topRight()).x()
+            self.assertLess(right, self.menu.viewport().width(), widget)
 
     def test_a_typed_pipeline_name_opens_it_for_review(self):
         (self.home.presets / "mail-functions").mkdir()
