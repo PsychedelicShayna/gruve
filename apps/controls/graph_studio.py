@@ -1272,5 +1272,7 @@ class Studio(Drawn, Actions, Owner):
         self.settle.stop()
         self.bench.stop()
         self.chat.stop()
+        if self.visual is not None:
+            self.visual.close_generators()
         self.source.code.dispose()
         super().dispose()

@@ -1,0 +1,113 @@
+"""The Generate box and the side panels, with a stand-in for NeoPi. No network, display or key."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+try:
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    raise unittest.SkipTest("PySide6 is optional")
+
+from ...nodes import compiler, mine, store
+from .generator import MODELS, Choice
+from .visual_editor import VisualEditor
+
+# It writes down the commands it gets, changes the graph file as told, and answers like `npi --mode rpc`.
+STAND_IN = """#!{python}
+import json, os, pathlib, sys
+folder = pathlib.Path(sys.argv[sys.argv.index("--cwd") + 1])
+for line in sys.stdin:
+    command = json.loads(line)
+    with open(os.environ["STAND_IN_LOG"], "a") as log:
+        log.write(line)
+    if command["type"] != "prompt":
+        continue
+    graph = folder / "main.graph.coco"
+    graph.write_text(os.environ["STAND_IN_GRAPH"])
+    print(json.dumps({{"type": "message_end", "message": {{"role": "assistant", "content": [{{"type": "text", "text": "Added one node."}}]}}}}))
+    print(json.dumps({{"type": "prompt_result", "id": command["id"], "status": "completed"}}), flush=True)
+"""
+GRAPH = """from gruve.nodes import *
+
+@node
+def process(transcript: str) -> None:
+    words = transcript |> strip
+    words |> paste
+"""
+COCONUT = unittest.skipIf(compiler.interpreter() is None, "Coconut is not installed")
+
+
+class Generate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.addCleanup(setattr, mine, "_folder", None)
+        (self.root / "presets").mkdir()
+        program = self.root / "npi"
+        program.write_text(STAND_IN.format(python=sys.executable))
+        program.chmod(0o700)
+        self.log = self.root / "commands"
+        self.enterContext(patch.dict(os.environ, GRUVE_NPI=str(program), STAND_IN_LOG=str(self.log), STAND_IN_GRAPH=GRAPH,
+                                     XDG_CACHE_HOME=str(self.root / "cache")))
+        self.editor = e = VisualEditor(self.root / "presets")
+        self.addCleanup(self.close)
+        e.resize(1500, 900)
+        e.show()
+        e.show_document(store.Document(self.root / "presets/journal" / store.ENTRY, store.Graph(), store.catalogue()))
+        self.app.processEvents()
+
+    def close(self):
+        self.editor.close_generators()
+        self.editor.close()
+        self.editor.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+    def ask(self, text, choice):
+        self.editor.generate(text, choice)
+        for _ in range(300):
+            if not self.editor.drafting:
+                return
+            QTest.qWait(20)
+        self.fail("no answer")
+
+    @COCONUT
+    def test_the_canvas_gets_what_was_written_and_one_undo_takes_it_back(self):
+        sol = next(m for m in MODELS if m.title == "GPT-6.2 Sol")
+        self.ask("Paste what I said.", Choice(sol, "low", "-ultra", long=True))
+        self.assertEqual(set(self.editor.graph.names), {"words", "pasted"})
+        self.assertEqual(self.editor.prompt_box.status.text(), "Added one node.")
+        sent = self.log.read_text()
+        self.assertIn('"modelId": "gpt-6.2-sol-ultra-900k"', sent)
+        self.assertIn('"level": "low"', sent)
+        self.assertFalse(self.editor.doc.path.exists())  # Nothing is saved until the person says so.
+        self.editor.step_back()
+        self.assertEqual(dict(self.editor.graph.names), {})
+
+    def test_the_boxes_offer_only_what_the_model_has(self):
+        box = self.editor.prompt_box
+        box.model.setCurrentIndex(box.model.findData("zai/glm-5.3"))
+        self.assertTrue(box.speed.isHidden())
+        self.assertTrue(box.context.isHidden())
+        box.model.setCurrentIndex(box.model.findData("openai-codex/gpt-6.2-sol"))
+        self.assertEqual([box.speed.itemText(i) for i in range(box.speed.count())], ["Normal", "Fast", "Ultrafast"])
+        self.assertFalse(box.context.isHidden())
+
+    def test_a_click_on_a_node_asks_for_its_properties(self):
+        self.editor.add("text", QPointF(100, 100))
+        asked = []
+        self.editor.reveal.connect(lambda: asked.append(True))
+        self.editor.show_node(self.editor.selection[0])
+        self.assertTrue(asked)
+
+
+if __name__ == "__main__":
+    unittest.main()
