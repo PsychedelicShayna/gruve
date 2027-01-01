@@ -126,6 +126,7 @@ class Studio(Drawn, Actions, Owner):
     title = "Studio / Post-processors"
     width_hint = 1570
     height_hint = 986
+    resizable = True
     hint = GAP.join(KEYS["other"])
 
     def __init__(self, shell, name=None, *, new=False):
