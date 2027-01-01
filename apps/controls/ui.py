@@ -15,6 +15,7 @@ class Page(QScrollArea):
     hint = "Tab   Move      ↵   Choose"
     width_hint = 640
     height_hint = 805
+    resizable = False
 
     def __init__(self, shell):
         super().__init__()
@@ -230,7 +231,14 @@ class Shell(QDialog):
             if screen is not None:
                 self.screen_area = screen.availableGeometry()
         rect = self.screen_area
-        self.setFixedSize(min(page.width_hint, rect.width()-20), min(page.height_hint, rect.height()-32))
+        width, height = min(page.width_hint, rect.width()-20), min(page.height_hint, rect.height()-32)
+        if page.resizable:
+            self.setMinimumSize(min(width, 900), min(height, 600))
+            self.setMaximumSize(16777215, 16777215)  # Qt's "no limit".
+            self.resize(width, height)
+        else:
+            self.setFixedSize(width, height)
+        self.setSizeGripEnabled(page.resizable)  # There is no frame to pull, so the corner has a grip.
         corner = (place or rect.center()) - self.rect().center()
         # A larger page may not fit around that place. Keep all of it on the screen.
         self.move(max(rect.left(), min(corner.x(), rect.right() + 1 - self.width())),
