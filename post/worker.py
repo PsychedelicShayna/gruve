@@ -8,12 +8,11 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import traceback
 
 from ..core.files import prompt_drafts
 from ..core.process import run
 from .files import checked, program
-from .runtime import Runtime, drawn
+from .runtime import Runtime, cause, drawn, place
 from .transcript import NodeError, Transcript, plain
 
 
@@ -121,8 +120,7 @@ def output(reply):
 
 
 def explain(error, root):
-    while isinstance(error, BaseExceptionGroup):
-        error = error.exceptions[0]
+    error = cause(error)
     # Exception messages can echo the transcript, headers or a model response.
     # Return only a type and a source location to the recorder or editor. The library's own errors
     # are the exception: they say what to change, and without them the cause cannot be found.
@@ -132,10 +130,8 @@ def explain(error, root):
         return str(error)
     # These two kinds are written to be shown. They describe the request or the node, never the words.
     what = str(error) if isinstance(error, PostError) else type(error).__name__
-    for frame in reversed(traceback.extract_tb(error.__traceback__)):
-        path = Path(frame.filename)
-        if path.is_relative_to(root):
-            return f"{path.name} · line {frame.lineno} · {what}"
+    if at := place(error, root):
+        return f"{at[0]} · line {at[1]} · {what}"
     if isinstance(error, SyntaxError):
         return f"Python syntax error on line {error.lineno}"
     if isinstance(error, FileNotFoundError):

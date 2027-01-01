@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 from time import monotonic
+import traceback
 
 from .concurrent import deferred_work
 from .diagram import Graph
@@ -443,6 +444,31 @@ class Runtime:
         return tuple(item for branch in outputs.values() for item in branch)
 
 
+def cause(error):
+    """The first thing that went wrong. Nodes run side by side, so a graph wraps its failures in groups."""
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    return error
+
+
+def place(error, folder):
+    """Where in this folder it went wrong, as (file name, line), or None when it was not in there."""
+    for frame in reversed(traceback.extract_tb(error.__traceback__)):
+        path = Path(frame.filename)
+        if path.is_relative_to(folder):
+            return path.name, frame.lineno
+    return None
+
+
+def one_line(error, folder):
+    """A failure for a terminal. Mistakes that the library explains need no line number, other ones do."""
+    problem = getattr(sys.modules.get("gruve.nodes.spec"), "NodeProblem", NodeError)
+    said = " ".join(str(error).split())
+    text = f"{type(error).__name__}: {said}" if said else type(error).__name__
+    at = None if isinstance(error, (PostError, NodeError, problem)) else place(error, folder)
+    return f"{at[0]}, line {at[1]}: {text}" if at else text
+
+
 def run(process):
     """Try a file in a terminal, or run it as one step: echo "some words" | python clean.py.
 
@@ -470,8 +496,12 @@ def run(process):
             result = asyncio.run(finish(result))
         if inspect.isgenerator(result):
             result = list(result)
-    except (PostError, NodeError, OSError) as error:
-        raise SystemExit(f"{type(error).__name__}: {error}") from None
+    except (Exception, BaseExceptionGroup) as error:
+        error = cause(error)
+        if not isinstance(error, Exception):  # Ctrl+C is no failure of the file.
+            raise error from None
+        home = process.path if isinstance(process, Graph) or drawn(process) else process.__code__.co_filename
+        raise SystemExit(one_line(error, Path(home).resolve().parent)) from None
     lines = []
     for item in (result if isinstance(result, (list, tuple)) else () if result is None else (result,)):
         item = carry(item)
