@@ -139,6 +139,16 @@ class Generate(unittest.TestCase):
         window.insert.click()
         self.assertEqual(self.editor.graph.names[name].values["model"], "neoproxy/zai/glm-5.3")
 
+    def test_npi_is_found_when_the_path_lacks_the_folder_it_is_installed_in(self):
+        from . import generator
+        program = self.root / "home/.local/bin/npi"
+        program.parent.mkdir(parents=True)
+        program.write_text("#!/bin/sh\n")
+        with patch.dict(os.environ, HOME=str(self.root / "home"), PATH=str(self.root / "nothing"), GRUVE_NPI=""):
+            self.assertIsNone(generator.program())  # Not executable yet.
+            program.chmod(0o700)
+            self.assertEqual(generator.program(), str(program))
+
     def test_a_click_on_a_node_asks_for_its_properties(self):
         self.editor.add("text", QPointF(100, 100))
         asked = []
