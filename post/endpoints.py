@@ -506,7 +506,9 @@ async def _exchange(url: str, headers: dict, body: dict, seconds: float = SECOND
     from . import neoproxy
     data = bytearray()
     try:
-        async with asyncio.timeout(seconds), httpx.AsyncClient(trust_env=False, timeout=max(seconds - 5, 1),
+        # A longer wait than usual was asked for on purpose, so no part of it is cut short.
+        each = seconds if seconds > SECONDS else max(seconds - 5, 1)
+        async with asyncio.timeout(seconds), httpx.AsyncClient(trust_env=False, timeout=each,
                                                                verify=neoproxy.trust(url)) as client:
             async with client.stream("POST", url, headers=headers, json=body) as reply:
                 async for chunk in reply.aiter_bytes():

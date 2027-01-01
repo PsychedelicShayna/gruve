@@ -242,3 +242,12 @@ class Requests(unittest.IsolatedAsyncioTestCase):
         with StandIn(score=.2):
             self.assertEqual(await judges.ask(endpoints.OPENROUTER_DECISIONS, "New topic?", "x", model="typesafe/jev-1.16"), .2)
         self.assertIs(Tier("priority"), Tier.PRIORITY)
+class Allowed(unittest.TestCase):
+    def test_a_run_may_take_as_long_as_the_timeouts_written_in_it_ask(self):
+        from .worker import allowed
+        self.assertEqual(allowed(['endpoint(model="m")', "endpoint(timeout=None)"]), 90)
+        self.assertEqual(allowed(['endpoint(model="m", timeout=300)']), 390)
+        self.assertEqual(allowed(["endpoint(timeout=120.5)\n", "endpoint(timeout=30)"]), 240.5)
+        self.assertEqual(allowed(["endpoint(timeout=wait)"]), 690)  # Wired in, so not known yet.
+
+

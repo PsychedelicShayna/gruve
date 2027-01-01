@@ -6,6 +6,7 @@ from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -51,18 +52,38 @@ async def execute(plan, text, *, trace=False, supervise=None):
         raise
 
 
+# How long a whole run may take. A graph that gives a request longer is given longer too.
+SECONDS = 90
+
+
+def allowed(sources):
+    """Ninety seconds, plus every timeout= written in these sources.
+
+    A timeout that is not written out as a number, because it is wired from another node, allows for the
+    longest a request can ask for.
+    """
+    asked = [value.strip() for source in sources for value in re.findall(r"\btimeout\s*=\s*([^,)\n]+)", source)]
+    asked = [value for value in asked if value != "None"]
+    try:
+        return SECONDS + sum(float(value) for value in asked)
+    except ValueError:
+        return SECONDS + 600 * len(asked)
+
+
 async def launch(root, file, text, *, revision="", draft=None, linked=None, trace=True, on_output=None):
     """Use stdin for source and speech. On timeout or cancellation, kill the whole worker group and what it started."""
     if revision and (draft is not None or linked):
         raise ValueError("A recording must run its saved version.")
     payload = dict(text=text, revision=revision, trace=trace, draft=draft, early=on_output is not None,
                    linked={str(path): source for path, source in (linked or {}).items()})
-    folder = checked(root, file, exists=draft is None).parent
+    entry = checked(root, file, exists=draft is None)
+    folder = entry.parent
+    seconds = allowed([draft if draft is not None else entry.read_text(encoding="utf-8"), *payload["linked"].values()])
     # A post-processor that was never saved has no folder yet. Its files must not
     # land in the library before that, so give the trial an empty one.
     with (nullcontext(folder) if folder.is_dir() else tempfile.TemporaryDirectory(prefix="gruve-trial-")) as cwd:
         raw = await run([sys.executable, "-BP", "-m", "gruve.post.worker", str(root), str(file)],
-                        json.dumps(payload, ensure_ascii=False), 90, cwd=cwd, private=True, on_output=on_output, family=True)
+                        json.dumps(payload, ensure_ascii=False), seconds, cwd=cwd, private=True, on_output=on_output, family=True)
     reply = json.loads(raw)
     if reply.get("error"):
         raise Failed(reply["error"], reply.get("events", ()))
