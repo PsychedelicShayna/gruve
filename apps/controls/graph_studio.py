@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core import files
+from ...nodes import redraw
 from ...post import author, library, studio, syntax
 from ...post import files as post_files
 from ...post.files import checked, is_graph
@@ -131,7 +132,7 @@ class Studio(Drawn, Actions, Owner):
         super().__init__(shell)
         self.home.ensure_presets()
         self.root = self.home.presets
-        self.docs, self.trail, self.items, self.lives = {}, [], (), {}
+        self.docs, self.trail, self.items, self.lives, self.recipes = {}, [], (), {}, {}
         self.doc = None
         self.busy = self.opening = False
         self.active = self.home.preset()
@@ -508,7 +509,7 @@ class Studio(Drawn, Actions, Owner):
 
     def refresh(self):
         self.draft_key = None
-        self.lives = {}
+        self.lives, self.recipes = {}, {}
         self.items = library.entries(self.root)
         self.active_path = self.root / self.active if self.active else None
         self.sidebar.fill(self.items, self.active_path, self.doc.path if self.doc else None)
@@ -861,6 +862,12 @@ class Studio(Drawn, Actions, Owner):
             self.lives[folder] = before[0] if before else None
         return self.lives[folder]
 
+    def recipe(self, folder):
+        """What this Python post-processor is as nodes, or None. Read once per look at the library."""
+        if folder not in self.recipes:
+            self.recipes[folder] = redraw.recipe(folder)
+        return self.recipes[folder]
+
     def show_tag(self):
         d, count = self.doc, len(self.unsaved)
         wide = self.top.width() >= 820
@@ -877,6 +884,8 @@ class Studio(Drawn, Actions, Owner):
             return
         if d.readonly:
             self.previous()
+        elif self.offers_nodes:
+            self.draw_as_nodes(self.folder_of(d.path))
         else:
             self.clone(d.path)
 
@@ -916,8 +925,11 @@ class Studio(Drawn, Actions, Owner):
                                if live else "")
         back = next((self.docs[p] for p in reversed(self.trail) if p in self.docs), None) if d.readonly else None
         loose = inside and not folder and not d.pending and d.python and self.callable
+        self.offers_nodes = bool(whole and not d.readonly and not live and self.recipe(folder))
         self.offer.setText(f"{GLYPHS['back']}  Back to {self.label_of(back)}" if back else
-                           "Make a post-processor…" if loose else "")
+                           "Open as nodes" if self.offers_nodes else "Make a post-processor…" if loose else "")
+        self.offer.setToolTip("Show every step as a node that is set in a sidebar. The request stays the same, and the Python "
+                              "files are kept" if self.offers_nodes else "")
         # Links to the first modified file are stable while typing inside it.
         # Recompute on a change of entry, reload, or change of the modified set.
         key = (id(d), tuple(self.source_paths), *(id(item) for item in changed))

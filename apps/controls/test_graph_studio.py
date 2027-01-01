@@ -15,6 +15,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("PySide6 is optional")
 
+from ...nodes.test_redraw import COCONUT, GRAPH, LONG
 from ...post import files as post_files
 from ...post import author, catalog, migrate, studio, syntax
 from ...post.catalog_fixture import LISTED, listed
@@ -683,6 +684,26 @@ class Workspace(unittest.TestCase):
         self.assertFalse(p.drawing_open())
         self.assertTrue(p.sidebar.tabs.buttons["nodes"].isHidden())
         self.assertEqual(p.sidebar.current(), "files")
+
+    @COCONUT
+    def test_a_python_cleaner_opens_as_nodes_with_one_button(self):
+        p, folder = self.page, self.files / "cleanup"
+        self.assertNotEqual(p.offer.text(), "Open as nodes")  # This one does something else.
+        folder.mkdir()
+        for file, text in (("main.graph.py", GRAPH), ("clean.py", LONG), ("rules.md", "Tidy up.")):
+            (folder / file).write_text(text)
+        p.refresh()
+        p.open_processor("cleanup")
+        self.settle()
+        self.assertFalse(p.drawing_open())
+        self.assertEqual((p.offer.text(), p.offer.isVisible()), ("Open as nodes", True))
+        p.offer.click()
+        self.settle()
+        self.assertTrue(p.drawing_open())
+        self.assertEqual({box.type for box in p.visual.graph.boxes}, {"strip", "wrap_tag", "endpoint", "load_file", "ask", "strip_tag", "paste"})
+        self.assertFalse(p.visual.typing.problems)
+        self.assertFalse((folder / "clean.py").exists())
+        self.assertEqual(next(self.files.glob(".before-conversion/*/cleanup/clean.py")).read_text(), LONG)
 
     def test_clone_asks_only_for_a_name_and_copies_a_folder_or_a_loose_script(self):
         p = self.page

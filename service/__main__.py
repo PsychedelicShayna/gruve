@@ -31,6 +31,8 @@ def main():
                                                    '<folder>/main.graph.py, and how earlier nodes and cleaners are '
                                                    'rewritten. Add --apply to convert them.')
     graphs.add_argument('--apply', action='store_true')
+    graphs.add_argument('--nodes', action='store_true', help='Instead, show which Python cleaners can become graphs of nodes '
+                                                            'that send the same request. Add --apply to draw them.')
     sub.add_parser('cancel', help='End a listener recording at once and deliver nothing')
     post = sub.add_parser('post', help='Run a Python post-processor on stdin without pasting')
     post.add_argument('file', type=Path)
@@ -107,6 +109,19 @@ def main():
             from .migrate import migrate
             for line in migrate(apply=args.apply, runtime=args.runtime):
                 print(line)
+            return 0
+        if args.command == 'migrate-graphs' and args.nodes:
+            from ..nodes import redraw
+            home = Home((args.config or config_path()).parent)
+            found = redraw.review(home)
+            for item in found:
+                print(f"{item.folder.name} · {item.script.name} becomes nodes: {item.prompt} to {item.model}")
+            if not found:
+                print('No Python post-processor here can be drawn as nodes.')
+            elif args.apply:
+                print(f'Drawn. The Python files are in {redraw.apply(home, found)}.')
+            else:
+                print('Nothing was changed. Add --apply to draw them.')
             return 0
         if args.command == 'migrate-graphs':
             from ..post import migrate as graphs

@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QPointF, Qt
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
+from ...nodes import redraw
 from ...post import author, library, signature, studio, syntax
 from ...post.diagram import Wire
 from ...post import files as post_files
@@ -398,6 +399,29 @@ class Actions:
             self.run(lambda: studio.duplicate_processor(home, owner, name),
                      lambda made: self.safe(lambda: self.created(self.root / made, name)),
                      change="Clone post-processor", finish_on_close=True)
+        self.flush(ask)
+
+    def draw_as_nodes(self, folder):
+        """Turn a Python post-processor into a graph of nodes in the same folder, and open that."""
+        def ask():
+            if any(d.dirty or d.pending for p, d in self.docs.items() if p.is_relative_to(folder)):
+                raise ValueError(f"Save {folder.name} first. The nodes are made from the saved files.")
+            made = redraw.recipe(folder)
+            if made is None:
+                raise ValueError(f"{folder.name} has changed and cannot be drawn. Nothing was changed.")
+
+            def drawn(kept):
+                self.docs = {path: doc for path, doc in self.docs.items() if not path.is_relative_to(folder)}
+                self.trail = [path for path in self.trail if path in self.docs]
+                self.doc = None
+                self.refresh()
+                self.open_path(folder)
+                self.session.saved.emit()
+                self.shell.notify(f"{folder.name} is made of nodes now. The Python files are in "
+                                  f"{kept.relative_to(self.root.parent)}.", delay=7000)
+            home = self.home
+            self.run(lambda: redraw.apply(home, [made]), lambda kept: self.safe(lambda: drawn(kept)),
+                     change="Open as nodes", finish_on_close=True)
         self.flush(ask)
 
     def describe_in_chat(self):
