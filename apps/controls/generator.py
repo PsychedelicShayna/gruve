@@ -136,7 +136,8 @@ def instructions(name, specs):
 
 
 def program():
-    return os.environ.get("GRUVE_NPI") or shutil.which("npi")
+    """The npi command, on the PATH or in ~/.local/bin, which a window started by systemd may not have there."""
+    return os.environ.get("GRUVE_NPI") or shutil.which("npi") or shutil.which("npi", path=str(Path.home() / ".local/bin"))
 
 
 def work_folder(graph_path):
