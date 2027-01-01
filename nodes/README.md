@@ -19,8 +19,17 @@ A post-processor that is written in Python shows **Open as nodes** beside its na
 | See what a node does | Point at it, or click it |
 | Go inside a node | Double-click it. A built-in node made of nodes opens as a graph too, and **Make it your own** gives you a copy to change. The others show their definition |
 | Try it | Type something at the bottom and press `Ctrl+Enter`. Files are written and models are called, but nothing is pasted |
+| Make room | The buttons at the top left and top right close the side panels, also `Ctrl+B` and `Ctrl+Alt+B`. A click on a node opens its properties again |
 
 A wire carries one type, such as `str` or `list[dict[str, str]]`. When two do not fit, the message says what is carried and what is taken.
+
+## Generate
+
+With nothing selected, the right panel has a field for saying what the graph should do. Pick a model, how hard it reasons, and its speed, then press **Generate** or `Ctrl+Enter`. Ask for one change after another: the same conversation carries on.
+
+[NeoPi](https://github.com/PsychedelicShayna/neopi) does the work, with its own models and sign-ins, so it needs the `npi` command. It gets a copy of the graph in `~/.cache/gruve/generate` and only its file tools. Each change is drawn as it is made. Nothing is saved until you press **Save**, and one request is one step of Undo.
+
+The canvas is also drawn again when another program changes the graph's file, unless you have unsaved changes of your own.
 
 ## Nodes of your own
 
