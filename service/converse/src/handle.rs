@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use gruve_events::{Envelope, Event, Line, Snapshot, UttId, VERSION};
 use gruve_session::Screen;
@@ -132,29 +133,42 @@ impl Handle {
     }
 
     /// The physical key does not need an RPC receipt. A weak sender lets
-    /// the service end normally without waiting for another key press.
+    /// the service end normally without waiting for another key press. The
+    /// grab ends with its X server, so it is taken again from the next one.
     pub(crate) fn register_hush(&self, display: &str) -> bool {
-        let Ok(key) = gruve_desk::HushKey::register(display) else {
+        let Ok(mut key) = gruve_desk::HushKey::register(display) else {
             return false;
         };
+        let display = display.to_owned();
         let sender = self.inputs.downgrade();
         let clock = self.clock;
         std::thread::Builder::new()
             .name("voice-hush".into())
             .spawn(move || {
-                key.listen(|| {
-                    let event = Event::User {
-                        command: gruve_events::Command::YieldVoice,
-                    };
-                    let (number, _) = oneshot::channel();
-                    sender.upgrade().is_some_and(|tx| {
-                        tx.send(Arrived {
-                            input: Input::Event { event, number },
-                            at_ms: clock.now_ms(),
+                loop {
+                    key.listen(|| {
+                        let event = Event::User {
+                            command: gruve_events::Command::YieldVoice,
+                        };
+                        let (number, _) = oneshot::channel();
+                        sender.upgrade().is_some_and(|tx| {
+                            tx.send(Arrived {
+                                input: Input::Event { event, number },
+                                at_ms: clock.now_ms(),
+                            })
+                            .is_ok()
                         })
-                        .is_ok()
-                    })
-                });
+                    });
+                    key = loop {
+                        if sender.upgrade().is_none() {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_secs(2));
+                        if let Ok(next) = gruve_desk::HushKey::register(&display) {
+                            break next;
+                        }
+                    };
+                }
             })
             .is_ok()
     }
