@@ -45,6 +45,25 @@ class Trial(unittest.TestCase):
         child.kill.assert_called_once()
         self.assertEqual(child.wait.call_count, 2)
 
+    def test_a_panel_that_lost_its_desktop_is_started_again(self):
+        gone, back = Mock(), Mock()
+        gone.poll.return_value = 1
+        back.poll.return_value = None
+        panels = Mock(side_effect=[[Mock(), gone], [Mock(), back]])
+        self.ns.update(panel=panels, finish_child=Mock(), wait_for_audio=Mock(return_value="ready"))
+        self.ns["active"].side_effect = [False, True]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict("os.environ", XDG_RUNTIME_DIR=tmp, DISPLAY=":999"), \
+                patch("os.access", return_value=True), patch("shutil.which", return_value="npi"), \
+                patch("signal.signal"), patch("subprocess.Popen") as launch:
+            service = launch.return_value
+            service.poll.return_value = None
+            waiting = subprocess.TimeoutExpired("trial", .5)
+            service.wait.side_effect = [waiting, waiting, 0]
+            self.assertEqual(self.ns["run_trial"](False), 0)
+        self.assertEqual(panels.call_count, 2)
+        self.assertIn(back, [call.args[0] for call in self.ns["finish_child"].call_args_list])
+
     def test_cleanup_error_cannot_skip_recovery(self):
         restored = Mock()
 

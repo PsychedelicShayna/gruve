@@ -255,11 +255,19 @@ def run_trial(switch, check_seconds=None, *, operator=False):
                 service.terminate()
 
         def until_exit():
+            retry = 0
             while not ending:
                 try:
                     return service.wait(timeout=.5)
                 except subprocess.TimeoutExpired:
                     pass
+                # The panel fails with the desktop it was drawn on. Keep asking
+                # until the next sign-in takes it, or the mic listens unseen.
+                if children and children[-1].poll() not in (None, 0) and time.monotonic() >= retry:
+                    retry = time.monotonic() + 5
+                    for child in children:
+                        finish_child(child, 4)
+                    children[:] = panel()
             return 0
 
         signal.signal(signal.SIGINT, end)
