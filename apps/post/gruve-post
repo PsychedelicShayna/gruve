@@ -1,0 +1,14 @@
+#!/bin/sh
+# The post-processor editor, and its post-processors as commands.
+#
+#   gruve-post                    open the editor
+#   gruve-post FILE               open the editor on a post-processor
+#   gruve-post run FILE           text on standard input, what it pastes on standard output
+#   gruve-post use FILE FOLDER    write the two files that let GRUVE dictation run FILE
+here=$(dirname -- "$(readlink -f -- "$0")")
+PYTHONPATH="$here/../../core/python${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+case "$1" in
+    run|use) exec python3 -m gruve.shape.post "$@" ;;
+    *) exec python3 -m gruve.apps.post "$@" ;;
+esac
