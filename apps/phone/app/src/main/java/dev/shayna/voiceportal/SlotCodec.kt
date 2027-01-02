@@ -3,11 +3,16 @@ package dev.shayna.voiceportal
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Stored form of a [Slot]. A step of an unknown type or an unknown phone action becomes
+ * [BindingStep.Unknown] instead of an error: one button from a newer version must not discard the
+ * whole layout it is stored in. A known step with impossible values is still an error.
+ */
 object SlotCodec {
     fun encode(slot: Slot): JSONObject = JSONObject().put("label", slot.label)
         .put("steps", JSONArray().apply { slot.steps.forEach { put(encodeStep(it)) } })
 
-    private fun encodeStep(step: BindingStep): JSONObject = JSONObject().apply {
+    private fun encodeStep(step: BindingStep): JSONObject = if (step is BindingStep.Unknown) JSONObject(step.json) else JSONObject().apply {
         when (step) {
             is BindingStep.Key -> { put("type", "key"); put("key", step.key); put("mods", step.mods); put("mode", step.mode.wire) }
             is BindingStep.Text -> { put("type", "text"); put("value", step.value) }
@@ -15,7 +20,9 @@ object SlotCodec {
             is BindingStep.Preset -> { put("type", "preset"); put("name", step.name) }
             is BindingStep.Modifier -> { put("type", "modifier"); put("mask", step.mask) }
             is BindingStep.Pointer -> { put("type", "pointer"); put("button", step.button); put("mode", step.mode.wire) }
+            is BindingStep.Local -> { put("type", "local"); put("name", step.name) }
             BindingStep.Keyboard -> put("type", "keyboard")
+            is BindingStep.Unknown -> Unit
         }
     }
 
@@ -47,8 +54,10 @@ object SlotCodec {
                     "preset" -> BindingStep.Preset(row.getString("name"))
                     "modifier" -> BindingStep.Modifier(row.getInt("mask"))
                     "pointer" -> BindingStep.Pointer(row.getInt("button"), mode())
+                    "local" -> row.getString("name").let { name -> BindingStep.Local.entries.firstOrNull { it.name == name } }
+                        ?: BindingStep.Unknown(row.toString())
                     "keyboard" -> BindingStep.Keyboard
-                    else -> throw IllegalArgumentException("Unknown binding action type")
+                    else -> BindingStep.Unknown(row.toString())
                 }
                 validate(step)
                 step

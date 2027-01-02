@@ -20,6 +20,7 @@ data class PadButton(
 }
 
 object PadButtonLayout {
+    /** Where versions up to 14 kept them. [PadStore] reads it once, and nothing writes it. */
     const val PREF_KEY = "pad_buttons_v1"
 
     /** Pass the user's existing five bindings, not hard-coded replacements. */
@@ -27,13 +28,13 @@ object PadButtonLayout {
         val buttons = slots.mapIndexed { i, slot ->
             when {
                 i < 4 -> PadButton(i + 1L, .025f, .055f + i * .175f, .19f, .15f, slot)
-                i == 4 -> PadButton(i + 1L, .76f, .04f, .215f, .16f, slot)
+                // Both this one and Keyboard end before the scroll strip of a narrow phone, which takes the touches it covers.
+                i == 4 -> PadButton(i + 1L, .70f, .04f, .215f, .16f, slot)
                 else -> PadButton(i + 1L, .27f + ((i - 5) % 3) * .22f,
                     .06f + ((i - 5) / 3 % 4) * .18f, .20f, .15f, slot)
             }
         }.toMutableList()
         buttons += PadButton(slots.size + 1L, .26f, .85f, .32f, .125f, Slot("Space", listOf(BindingStep.Key(60))))
-        // Stop before the portrait scroll strip; zones intentionally win touches they overlap.
         buttons += PadButton(slots.size + 2L, .61f, .85f, .26f, .125f, Slot("Keyboard", listOf(BindingStep.Keyboard)))
         return buttons
     }
@@ -49,10 +50,6 @@ object PadButtonLayout {
                     button.copy(x = .61f, width = .26f) else button
             }
         } catch (_: Exception) { defaults }
-    }
-
-    fun save(preferences: SharedPreferences, buttons: List<PadButton>) {
-        preferences.edit().putString(PREF_KEY, encode(buttons)).apply()
     }
 
     fun encode(buttons: List<PadButton>): String {

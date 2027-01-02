@@ -4,16 +4,26 @@ import android.Manifest
 import android.app.Activity
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.TextureView
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.TextView
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Toast
+import dev.shayna.voiceportal.ui.KeyButton
+import dev.shayna.voiceportal.ui.Look
+import dev.shayna.voiceportal.ui.PairPanel
+import dev.shayna.voiceportal.ui.Theme
+import dev.shayna.voiceportal.ui.px
 import kotlin.concurrent.thread
 
 private const val STATE_REDEMPTION = "pair_redemption"
@@ -67,9 +77,12 @@ private class PairSession {
 
 class PairActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var session: PairSession
+    private lateinit var panel: PairPanel
+    /** The frame around [preview]. A TextureView cannot have an edge of its own. */
+    private lateinit var finder: FrameLayout
     private lateinit var preview: TextureView
-    private lateinit var action: Button
-    private lateinit var back: Button
+    private lateinit var action: KeyButton
+    private lateinit var back: KeyButton
     private var scanner: PairScanner? = null
     private var resumed = false
     private val saved get() = session.result == PairResult.SAVED || session.result == PairResult.SAVED_NO_ACK
@@ -78,12 +91,7 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        setContentView(R.layout.activity_pair)
-        preview = findViewById(R.id.pair_preview)
-        preview.surfaceTextureListener = this
-        action = findViewById(R.id.pair_action)
-        back = findViewById(R.id.pair_back)
-        back.setOnClickListener { leave() }
+        setContentView(build())
         val retained = lastNonConfigurationInstance as? PairSession
         session = retained ?: PairSession()
         if (retained == null && state?.getBoolean(STATE_REDEMPTION) == true) {
@@ -95,6 +103,42 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
         session.notify = { render() }
         if (state == null && !allowed()) askCamera()
         render()
+    }
+
+    /** Words, camera and buttons above each other, or in landscape the camera beside the rest. */
+    private fun build(): View {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        panel = PairPanel(this)
+        preview = TextureView(this).apply { surfaceTextureListener = this@PairActivity }
+        finder = FrameLayout(this).apply {
+            background = Theme.surface(context, Theme.PAD, Theme.PANEL_LINE, Theme.RADIUS_DECK)
+            clipToOutline = true
+            addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        action = KeyButton(this).apply { look = Look.PRIMARY; fireOnLift = true }
+        back = KeyButton(this).apply { fireOnLift = true; onPress = ::leave }
+
+        val words = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            addView(FrameLayout(context).apply {
+                addView(panel, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_VERTICAL))
+            }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val gap = px(10f)
+            addView(words, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            if (!landscape) addView(finder, LinearLayout.LayoutParams(MATCH_PARENT, 0, 2f).apply { topMargin = gap })
+            addView(action, LinearLayout.LayoutParams(MATCH_PARENT, px(Theme.TILE_HEIGHT)).apply { topMargin = gap })
+            addView(back, LinearLayout.LayoutParams(MATCH_PARENT, px(Theme.KEY_HEIGHT)).apply { topMargin = gap })
+        }
+        return LinearLayout(this).apply {
+            setBackgroundColor(Theme.SHELL)
+            setPadding(px(16f), px(16f), px(16f), px(16f))
+            if (landscape) addView(finder, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { marginEnd = px(16f) })
+            addView(column, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -148,22 +192,20 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
         render()
     }
 
-    private fun message(title: String, detail: String) {
-        findViewById<TextView>(R.id.pair_title).text = title
-        findViewById<TextView>(R.id.pair_detail).text = detail
-    }
+    private fun message(title: String, detail: String) = panel.say(title, detail)
 
     private fun render() {
         val result = session.result
         val scanning = result == null && !session.running && !session.cameraError && allowed()
         preview.keepScreenOn = scanning
         preview.visibility = if (scanning) View.VISIBLE else View.GONE
+        finder.visibility = preview.visibility
         back.isEnabled = true
         back.visibility = if (saved) View.GONE else View.VISIBLE
-        back.text = if (session.running || scanning) "Cancel" else "Back"
+        back.label = if (session.running || scanning) "Cancel" else "Back"
         action.visibility = if (session.running || scanning || session.permissionPending) View.GONE else View.VISIBLE
-        action.text = if (saved) "Open controls" else "Scan again"
-        action.setOnClickListener {
+        action.label = if (saved) "Open controls" else "Scan again"
+        action.onPress = {
             if (saved) leave()
             else {
                 session.cameraError = false
@@ -186,14 +228,14 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
             result == PairResult.EXPIRED -> message("Code expired", getString(R.string.pair_expired_detail, getString(R.string.pair_command)))
             result == PairResult.USED -> message("Code already used", "Another device may have used this code. Check access on your PC before creating a new one.")
             result == PairResult.INVALID_CODE -> message("Code not recognized", getString(R.string.pair_invalid_detail, getString(R.string.pair_command)))
-            result == PairResult.INVALID_REPLY -> message("Unexpected reply", "Check your Voice Portal version and create a new code.")
+            result == PairResult.INVALID_REPLY -> message("Unexpected reply", "Check your GRUVE version and create a new code.")
             result == PairResult.SAVE_FAILED -> message("Couldn’t save the connection", "Stop streaming and check available storage. Then create a new code.")
             result == PairResult.CANCELLED -> message("Pairing cancelled", "No code sent.")
             result != null -> message("Pairing interrupted", "Check your saved connection. You may need a new code.")
             session.cameraError -> message("Camera unavailable", "Close other camera apps and try again, or go back to enter details manually.")
             !allowed() -> message("Camera access needed", "Allow camera access in Android app settings, or go back and enter details manually.")
             else -> {
-                message("Scan the code", "Center the QR from your PC below. Keep all four corners in view.")
+                message("Scan the code", "Center the QR code of your PC in the picture. Keep all four corners in view.")
                 startCamera()
             }
         }

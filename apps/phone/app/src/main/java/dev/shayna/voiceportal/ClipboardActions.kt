@@ -22,12 +22,16 @@ object ClipboardActions {
         return clip.getItemAt(0).coerceToText(context)?.toString()
     }
 
-    /** Reads the clipboard now (main thread, focused) and sends it on a worker thread; the outcome comes back as a toast. */
-    fun sendCurrent(context: Context, host: String, port: Int, token: String, method: Int, pin: String) {
+    /**
+     * Reads the clipboard now (main thread, focused) and sends it on a worker thread. The outcome goes
+     * to [report] on the main thread, or becomes an Android toast when the caller has no screen of its own.
+     */
+    fun sendCurrent(context: Context, host: String, port: Int, token: String, method: Int, pin: String,
+                    report: ((String) -> Unit)? = null) {
         val app = context.applicationContext
         val text = readClipboard(context)
         if (text.isNullOrEmpty()) {
-            toast(app, app.getString(R.string.clipboard_empty))
+            tell(app, app.getString(R.string.clipboard_empty), report)
             return
         }
         val frame = try {
@@ -35,21 +39,21 @@ object ClipboardActions {
             require(token.toByteArray(Charsets.UTF_8).size in 1..32) { "Token must be 1–32 UTF-8 bytes" }
             ClipboardFrame.encode(method, token, text)
         } catch (e: Exception) {
-            toast(app, e.message ?: "Cannot send")
+            tell(app, e.message ?: "Cannot send", report)
             return
         }
         Thread({
             val r = ClipboardSender.send(host, port, frame, pin)
-            toast(app, r.message)
+            tell(app, r.message, report)
         }, "voiceportal-clipboard").start()
     }
 
     /** Uses the saved host, port, token, server pin and paste method. */
-    fun sendWithSavedSettings(context: Context) {
+    fun sendWithSavedSettings(context: Context, report: ((String) -> Unit)? = null) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val host = prefs.getString("host", "")?.trim().orEmpty()
         if (host.isEmpty()) {
-            toast(context.applicationContext, context.getString(R.string.clipboard_no_host))
+            tell(context.applicationContext, context.getString(R.string.clipboard_no_host), report)
             return
         }
         sendCurrent(
@@ -59,10 +63,13 @@ object ClipboardActions {
             prefs.getString("token", "") ?: "",
             prefs.getInt("paste_method", 0).coerceIn(ClipboardFrame.METHODS.indices),
             prefs.getString("server_pin", "") ?: "",
+            report,
         )
     }
 
-    private fun toast(app: Context, message: String) {
-        Handler(Looper.getMainLooper()).post { Toast.makeText(app, message, Toast.LENGTH_LONG).show() }
+    private fun tell(app: Context, message: String, report: ((String) -> Unit)?) {
+        Handler(Looper.getMainLooper()).post {
+            if (report != null) report(message) else Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+        }
     }
 }

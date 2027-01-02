@@ -40,7 +40,8 @@ installs it.
 `install.sh` provisions a private TLS identity and prints its **public server
 pin**, never its private key or the generated authentication token. The token
 is in the owner-only `~/.config/voiceportald/config`; provision it privately.
-Enter the locally verified public pin in **Setup** on the phone.
+Pairing carries the public pin to the phone. If you enter the details by hand,
+compare it with the one that you verified on the PC.
 There is no network trust-on-first-use or plaintext fallback. Existing
 pre-0.5 installations require the coordinated upgrade described below;
 the installer rejects a legacy config before replacing its binary. Check with:
@@ -205,7 +206,8 @@ per-network Wi-Fi MAC prevents that address change. Device-key authentication
 can avoid IP coupling only if the address filter does not veto the device first;
 adding authentication behind the same hard IP gate does not solve DHCP changes.
 
-For Tailscale, set the phone's Setup host to `desktop` or
+For Tailscale, set both addresses of the computer on the phone (**More**, then
+**Edit** beside its name) to `desktop` or
 `desktop.example` (or `198.51.100.10`); for ZeroTier use
 `203.0.113.10`. Set the input port to `47230`; the server pin and input token
 stay unchanged when switching overlays. Pin verification depends on the pinned
@@ -251,71 +253,86 @@ export ANDROID_HOME=~/Android/Sdk JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Run `gruve pair` on the PC and tap **Scan PC code** on the phone.
-Camera access is requested only when you choose to scan. Pairing saves
-the verified connection with the microphone off. To enter settings by hand,
-open **Setup** and supply the PC address, audio port, token and verified
-server pin. Remote input has its own address, port and token.
+Run `gruve pair` on the PC and tap **Scan the code** on the phone. Later
+computers are added with **More → Pair a computer**. Camera access is requested
+only when you choose to scan. Pairing saves the verified connection with the
+microphone off. **Enter details by hand** takes the address, audio port, token
+and verified server pin instead. The trackpad and keys have an address, port and
+token of their own.
 
 Capture runs in a foreground service with a Wi-Fi performance lock and
 continues with the screen off. If the PC denies microphone access on an
 individual profile, capture stops. An unreadable phone registry on the PC
-can also cause a denial. After restoring access, tap **Retry mic**. If the
+can also cause a denial. After restoring access, tap **Start mic**. If the
 registration was removed, pair again instead.
 
-### Phone controls
+### The screen
 
-The microphone bar below the trackpad starts and stops audio in one tap.
-Tap its status to choose a source or inspect the PC connection. The bar
-leaves room for keyboard shortcuts while the keyboard is open.
+The trackpad fills the screen. The line above it names the computer and says
+whether the trackpad is linked and what the microphone does. Tap its left half for
+**More** and its right half for **Mic**.
 
-**Sending audio** describes the phone. **PC receiving** means the daemon
-matched this phone's packets. **No app listening** means the PC has no
-active consumer. **PC audio flowing** requires fresh packet evidence for
-every stream and new output writes for at least one source. It does not
-confirm recording by any particular application.
+The deck lies at the bottom and has four faces, **Keys**, **Voice**, **Mic** and
+**More**. Drag or flick its handle, or tap it. The deck shows only its tabs, one row,
+or everything. Tapping the tab of the face that is already shown opens and folds it
+as well. **Type** opens the keyboard of the phone, with the row of modifiers above
+it. In landscape the deck stands at the right and is always open.
 
-The app has four main screens.
+- **Keys** has pages of keys that you swipe through, and a row at the bottom that
+  stays. A key acts when you touch it. Arrows, Backspace and similar keys repeat
+  while you hold them. Ctrl, Alt, Shift and Super apply to the next key, typed
+  letter or click. Tap one twice quickly to lock it, and once more to let it go.
+- **Voice** has the shortcuts of GRUVE and of the media player, a tile for every
+  named action of the PC, and phrases that you can say to an assistant.
+- **Mic** starts the microphone. Holding **Stop** for almost a second stops it, so
+  that a stray touch does not. It shows the way of the sound from the phone over
+  the PC and the virtual microphone to the program that records.
+- **More** has the computers, the pointer settings, the paste method and
+  **Send clipboard**.
 
-- **AUDIO** — the *Start/Stop streaming* control, PC health status and
-  details, the capture-source selector with a per-source line showing
-  `source → port → PC node` plus peak level and reception, and the
-  visualizer: a scrolling spectrogram (time right, log frequency up, colour =
-  level, 50 Hz–20 kHz, −100…−20 dBFS) with on/off, watched-source and
-  time-scale controls.
-- **CLIPBOARD** — live preview of what would be sent, the PC's clipboard
-  flag from health, paste method, and *Send clipboard to PC*.
-- **INPUT** — connection state, automatic reconnect while foregrounded, arrows,
-  tmux controls, one-shot modifiers and the relative trackpad. **Keyboard** opens
-  the system IME above a pageable, configurable shortcut panel; committed text is
-  sent directly, while Ctrl/Alt/Shift/Super and shortcut keys remain one tap away.
-  **Edit keys** creates, moves, resizes, removes and binds arbitrary delineated
-  trackpad buttons. Bindings may be chords, key sequences, literal text, a
-  host-configured named program, the keyboard or Android system STT.
-  Input is live whenever its pinned-TLS session is connected: there is no Arm
-  button or expiring grant. A finger that starts on the trackpad owns the gesture:
-  dragging never scrolls the page or activates a button entered later.
-- **SETUP** — audio and clipboard endpoint, server pin and separate input settings.
+### Changing the layout
+
+Hold any button or key, or tap **More → Edit layout**. While the layout is being
+edited nothing is sent to the PC.
+
+- Drag a button on the trackpad to move it, and its corner to resize it. Hold empty
+  space to add one. Where buttons lie on top of each other, tap again to select the
+  next one below.
+- Drag a key to move it on its page. Tap the title of the page to rename, resize,
+  add or delete pages.
+- Hold any of them, or tap **Bind**, to choose what it does.
+- **Undo** and **Redo** cover the trackpad, the keys and the Voice face together.
+- **Done**, Back, or a tap on empty space leaves and saves.
+
+### Microphone states
+
+The Mic face has a dot for each part of the way. **Phone** is about the recorder on
+the phone. **PC** means that the daemon matched the packets of this phone. **Virtual
+mic** requires new output writes for at least one source. **Reader** says whether a
+program has the virtual microphone open. It does not confirm that this
+program records. **Details** has the figures of every source and a check of the PC.
 
 Presets are **MIC**, **VOICE_COMMUNICATION**, **CAMCORDER**,
 **VOICE_RECOGNITION** and **UNPROCESSED**. They request Android capture policies;
 they are not guarantees of independent physical microphones, positions or
 absence of vendor DSP.
 
-The top spectrogram shows each source's **phone-side capture**, not proof of
-PC receipt. It defaults on; **Viz off** makes its region black, detaches PCM
-analysis, stops the worker/drawing and discards history. Background/screen-off
-does the same while audio continues. **Scale** selects 5/10/30/60 seconds
-(10 default). Analysis uses a Hann-windowed 960-sample frame zero-padded to a
-1024-point FFT, at most 20 displayed columns/s; history is bounded and uses
-monotonic time. Gaps are not reused/fabricated samples.
+The spectrogram shows what the **phone** records, which is no proof that the PC
+receives it. Tap it to choose the source and the time scale (5, 10, 30 or 60
+seconds, 10 by default) or to turn it off. Turned off, or with the app in the
+background, it detaches the PCM analysis, stops the worker and discards the history,
+while the audio continues. Analysis uses a Hann-windowed 960-sample frame
+zero-padded to a 1024-point FFT, at most 20 displayed columns/s, from 50 Hz to
+20 kHz and -100 to -20 dBFS; history is bounded and uses monotonic time. Gaps are
+not filled with reused or made-up samples.
 
-### All sources
+### Several sources
 
-The first spinner entry, *All sources*, is the default. It opens every source
-above at once, one `AudioRecord`, independent TLS-provisioned audio key and
-encrypted UDP stream each. Source *i* goes to the base port plus *i*, so the
-workstation needs one daemon instance per port with the same token and identity:
+The tiles on the Mic face switch each source on and off, also while the microphone
+is on. All five are on by default. Each has one `AudioRecord`, an independent
+TLS-provisioned audio key and an encrypted UDP stream. Source *i* goes to the base
+port plus *i*, so the workstation needs one daemon instance per port with the same
+token and identity:
 
 | port  | source               | node                              | unit                |
 |-------|----------------------|-----------------------------------|---------------------|
@@ -328,27 +345,24 @@ workstation needs one daemon instance per port with the same token and identity:
 `./install-multisource.sh` writes `~/.config/voiceportald/src<i>.conf` (token,
 TLS identity and optional registry path copied from the main config)
 and the four extra user units, and starts them.
-It never touches `voiceportald.service`. Picking a single source streams only
-that source to the base port, as before. A source that fails to open (Android
-may refuse some concurrent captures) is skipped; the app and its notification
-list which one failed.
+It never touches `voiceportald.service`. The first selected source always goes to
+the base port, so a single source needs only the main daemon. A source that fails to
+open (Android may refuse some concurrent captures) is skipped; its tile and the
+notification say so.
 
 ### Clipboard bridge
 
-The inline clipboard preview is a frozen snapshot. **Clip** sends exactly
-that snapshot in one tap; if the focused clipboard changed, it refreshes the
-preview and sends nothing. Tap the preview to inspect full text. **Setup**
-selects paste method; *PC default* uses the daemon's `paste_method`.
-The send goes to the base port inside pinned TLS and never stops audio.
+**More → Send clipboard** reads the clipboard of the phone once and sends it. **How
+the PC pastes**, further down on the same face, chooses the paste method; *PC
+default* uses the daemon's `paste_method`. The send goes to the base port inside
+pinned TLS and never stops audio.
 
-Android only lets a focused app read the clipboard. The streaming notification
-therefore shows the **last previewed snapshot**, not a fresh background read.
-Its **Send preview** action sends that exact snapshot without opening an
-activity. Changed/expired notification snapshot IDs are rejected. Long previews
-are explicitly truncated; clipboard contents are not logged or persisted,
-and lock-screen notification content is private.
+Android only lets a focused app read the clipboard. **Paste to PC** in the
+notification of the microphone therefore opens an invisible activity for a moment,
+which reads the clipboard, sends it with the saved settings and closes. Clipboard
+contents are not logged or stored.
 
-There is no extra confirmation sheet. After a transmission timeout/closed
+There is no confirmation. After a transmission timeout/closed
 connection, the result is **outcome unknown**: inspect the PC before tapping
 again. There is never an automatic resend.
 
@@ -581,29 +595,36 @@ rejected. Shared fixtures: `testdata/portal-vectors.txt`.
 
 ### X11 input and safety
 
-The lower area is a relative trackpad: one-finger tap clicks, two-finger tap
-right-clicks, two-finger drag scrolls both axes, and tap-then-drag or hold enables
-click-drag. The portrait scroll strip behaves like a mouse wheel: dragging up
-scrolls toward history, so tmux with `mouse on` enters copy-mode exactly as with
-a physical wheel. Deliberate taps beginning inside a delineated button send its
-assigned binding; pointer movement and drags never activate buttons. Buttons win
-touches where they overlap the strip. Selection belongs to the focused X11
-application and can become PRIMARY; it is not synced to the phone.
+The trackpad is relative. A tap clicks, with two fingers the right button and with
+three the middle one. Resting a finger until it ticks holds the left button, so
+that you can drag. **More → Tapping and dragging** changes that to a tap followed by
+a drag. Two fingers scroll in both directions, and four fingers swiped sideways
+change the tmux pane. The strip at the edge scrolls with one finger. For both, the
+page follows the fingers unless **More** says that it works like a wheel.
+tmux with `mouse on` sees ordinary wheel steps and enters copy-mode.
 
-Every binding is an ordered list of actions edited as numbered tiles: tiles fill
-a column and new columns continue to the right, with any number of steps. A step
-is an actual key (with modifiers and tap, press or release), a saved preset, text,
-a named host action, a pointer button, sticky modifiers, the keyboard toggle or
-system speech-to-text. Saving with a preset name stores the definition in the
-phone's library and binds a live reference, so other bindings can use it as a
-step and later edits apply everywhere. `tmux.prefix`, `tmux.nextPane` and
-`tmux.previousPane` are built-in presets that follow the configured prefix.
-Missing presets and cycles are rejected before anything is sent.
+A button on the trackpad acts when the finger lifts. A finger that slides off the
+button moves the pointer instead, and one that started on the surface never
+activates a button. A button that reaches into the strip is a button all over, and
+the strip scrolls only where no button lies.
+Selection belongs to the focused X11 application and can become PRIMARY; it is not
+synced to the phone.
 
-Ctrl/Alt/Shift/Super are one-shot sticky phone-side modifiers, cleared after the
-next key or focus loss. Chords invoke existing desktop bindings, not hard-coded
-dictation behavior: Ctrl+C in a terminal can interrupt its process. The system IME
-keeps composing text on the phone and sends only committed text.
+Every binding is an ordered list of steps, as many as you like. Drag a step by its ≡
+handle to change the order. A step is an actual key (with modifiers and tap, press or
+release), a saved preset, text, a named host action, a pointer button, sticky
+modifiers or something the phone does itself, such as opening its keyboard. **Save
+as preset** stores the definition in the phone's library and binds a live reference,
+so other bindings can use it as a step and later edits apply everywhere.
+`tmux.prefix`, `tmux.nextPane` and `tmux.previousPane` are built-in presets that
+follow the configured prefix. Missing presets and cycles are rejected before
+anything is sent.
+
+Ctrl/Alt/Shift/Super are sticky modifiers on the phone side. They last until the
+next key, letter or click, or while they are locked, and are cleared when the
+connection ends. Chords invoke existing desktop bindings, not hard-coded dictation
+behavior: Ctrl+C in a terminal can interrupt its process. The system IME keeps
+composing text on the phone and sends only committed text.
 
 X11 injection reuses one persistent `xdotool` process for the input session (plus
 one `xmodmap` keymap read at session start) and existing session discovery.
@@ -613,13 +634,13 @@ on the host as `input_action.NAME=[\"/absolute/program\",\"literal argument\"]`;
 the phone sends the bounded name, not a command or argv. Root and uinput are not
 accepted. Click commands explicitly use `xdotool click --delay 0`.
 
-Input is **off by default** on the daemon. To enable it, explicitly choose the
-PC's local address/port and configure a distinct 32-hex token generated from 16
-random bytes. Configure that endpoint, the verified server pin and token on the
-phone; input connects automatically while foregrounded. Blank/wildcard binds and
+Input is **off by default** on the daemon. To enable it, explicitly choose the PC's
+local address/port and configure a distinct 32-hex token generated from 16 random
+bytes. Configure that endpoint, the verified server pin and token on the phone; it
+connects by itself while the app is in front. Blank/wildcard binds and
 missing/reused tokens are rejected. Restrict network access through your VPN or
-firewall; a local bind address does not itself prove VPN membership.
-The existing `session_display`/`session_xauthority` overrides also apply.
+firewall; a local bind address does not itself prove VPN membership. The existing
+`session_display`/`session_xauthority` overrides also apply.
 
 TLS now prevents token/keystroke disclosure and tampering on the network, but
 does not protect a compromised endpoint or a deliberately misprovisioned pin.

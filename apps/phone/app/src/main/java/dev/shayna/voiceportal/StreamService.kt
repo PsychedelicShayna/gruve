@@ -20,6 +20,23 @@ import android.os.PowerManager
 import android.os.SystemClock
 
 /**
+ * The title and the sentence of the notification. [sources] are the names of what is captured, each
+ * with its error if it has stopped.
+ */
+internal fun captureNotice(computer: String, muted: Boolean, sources: List<Pair<String, String?>>): Pair<String, String> {
+    val failed = sources.filter { it.second != null }
+    val errors = failed.joinToString(" ") { (name, error) -> "$name stopped: ${captureError(error!!, computer)}." }
+    if (failed.size == sources.size) return "Microphone stopped" to "Nothing is sent. $errors"
+    val sending = when {
+        muted -> "$computer gets only silence."
+        sources.size == 1 -> "Sending to $computer."
+        failed.isEmpty() -> "Sending ${sources.size} sources to $computer."
+        else -> "Sending ${sources.size - failed.size} of ${sources.size} sources to $computer."
+    }
+    return (if (muted) "Microphone muted" else "Microphone on") to listOf(sending, errors).filter(String::isNotEmpty).joinToString(" ")
+}
+
+/**
  * Hosts the Streamers as a microphone foreground service so capture continues
  * with the screen off. Holds a partial wake lock and a high-performance Wi-Fi
  * lock: without the latter, Wi-Fi power saving adds tens of ms of jitter.
@@ -38,9 +55,6 @@ class StreamService : Service() {
         const val EXTRA_PIN = "server_pin"
         /** Lifecycle starts preserve existing capture; deliberate START remains a restart. */
         const val EXTRA_AUTOMATIC = "automatic"
-        /** Index into Streamer.SOURCES, or SOURCE_ALL. */
-        const val EXTRA_SOURCE = "source"
-        const val SOURCE_ALL = -1
         const val PREF_ACCESS_DENIED = "audio_access_denied"
         const val PREF_VOICE_ENABLED = "voice_enabled"
         private const val CHANNEL = "stream"
@@ -76,9 +90,9 @@ class StreamService : Service() {
         Thread({
             val answer = Doctor.check(Doctor.Target(base.name, base.host, base.port, base.token, base.pin))
             handler.post {
-                if (capture !== streamers) return@post
+                if (base !in streamers) return@post
                 base.access.endProbe(answer.accessStatus, SystemClock.elapsedRealtime())
-                if (base.access.denied) stopDenied(capture)
+                if (base.access.denied) stopDenied(streamers)
             }
         }, "voiceportal-access").start()
     }
@@ -124,13 +138,22 @@ class StreamService : Service() {
         val basePort = intent.getIntExtra(EXTRA_PORT, 47225)
         val token = intent.getStringExtra(EXTRA_TOKEN) ?: ""
         val pin = intent.getStringExtra(EXTRA_PIN) ?: ""
-        val chosen = intent.getIntExtra(EXTRA_SOURCE, SOURCE_ALL)
-        val all = chosen !in Streamer.SOURCES.indices
-        val list = if (all) Streamer.SOURCES.indices.map { i ->
-            Streamer(host, basePort + i, token, pin, Streamer.SOURCES[i].second, Streamer.SOURCES[i].first)
-        } else listOf(
-            Streamer(host, basePort, token, pin, Streamer.SOURCES[chosen].second, Streamer.SOURCES[chosen].first),
-        )
+        val old = streamers
+        val samePC = old.firstOrNull()?.let { it.host == host && it.token == token && it.pin == pin && it.port == basePort } == true
+        val existing = if (samePC) old.associateBy { it.sourceId } else emptyMap()
+        val mapping = routes(selectedSources(prefs), existing.mapValues { it.value.port - basePort })
+        if (basePort + mapping.values.max() > 65535) return
+        val list = mapping.map { (id, offset) ->
+            existing[id]?.also { it.routeTo(basePort + offset) } ?: Streamer(
+                host, basePort + offset, token, pin, Streamer.SOURCES[id].second, Streamer.SOURCES[id].first
+            ).apply { muted = prefs.getBoolean("muted", false) }
+        }
+        if (samePC) {
+            streamers = list
+            old.filterNot { it in list }.forEach { removed -> Thread { removed.stop() }.start() }
+            list.filterNot { it in old }.forEach { it.start() }
+            return
+        }
         if (!automatic) prefs.edit().putBoolean(PREF_VOICE_ENABLED, true).remove(PREF_ACCESS_DENIED).apply()
         handler.removeCallbacks(statusTicker)
         streamers.forEach { it.stop() }
@@ -138,7 +161,7 @@ class StreamService : Service() {
         wakeLock?.takeIf { it.isHeld }?.release()
 
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Streaming", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Microphone", NotificationManager.IMPORTANCE_LOW))
         val notification = notification(list)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -162,14 +185,9 @@ class StreamService : Service() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
-        val failed = list.filter { it.error != null }
-        val text = when {
-            list.size == 1 && failed.isEmpty() -> "Streaming microphone to ${list[0].host}:${list[0].port}"
-            list.size == 1 -> "FAILED ${list[0].name}: ${list[0].error}"
-            failed.isEmpty() -> "Streaming ${list.size} sources to ${list[0].host}:${list[0].port}-${list.last().port}"
-            else -> "Streaming ${list.size - failed.size}/${list.size} sources; failed: " +
-                failed.joinToString { "${it.name} (${it.error})" }
-        }
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val (title, text) = captureNotice(
+            Computers(prefs).current.ifBlank { list[0].host }, prefs.getBoolean("muted", false), list.map { it.label.substringBefore(" (") to it.error })
         // Reading the clipboard needs a focused activity, so the action opens an invisible one.
         val paste = PendingIntent.getActivity(
             this, 1, Intent(this, ClipboardSendActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
@@ -178,7 +196,7 @@ class StreamService : Service() {
             Icon.createWithResource(this, android.R.drawable.ic_menu_edit), getString(R.string.paste_to_pc), paste,
         ).build()
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Voice Portal")
+            .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
