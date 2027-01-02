@@ -39,6 +39,11 @@
         </LinearLayout>
     </LinearLayout>
 
+    <TextView android:id="@+id/legacy_warning" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:background="#45321A" android:textColor="#FFE4B7"
+        android:padding="6dp" android:gravity="center" android:visibility="gone"
+        android:text="Voice Portal is also enabled. Two recorders can silence your mic." />
+
     <include layout="@layout/screen_audio" />
 
     <include layout="@layout/screen_clipboard" />

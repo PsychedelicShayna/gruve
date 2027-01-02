@@ -33,6 +33,11 @@
                 android:textColor="@color/text"
                 android:textSize="28sp" />
 
+            <LinearLayout android:id="@+id/computers" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+            <TextView style="@style/SetupLabel" android:text="Computer name · use a new name to save another PC" />
+            <EditText android:id="@+id/computer_name" style="@style/SetupField" android:inputType="textCapWords" />
+            <TextView style="@style/SetupLabel" android:text="Audio and clipboard share one port. Keyboard and mouse use a separate port with their own permission." />
             <TextView android:id="@+id/setup_phone_id" style="@style/SetupLabel"
                 android:fontFamily="monospace" android:textColor="@color/text_dim"
                 android:saveEnabled="false" android:visibility="gone" />
@@ -96,11 +101,32 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <TextView style="@style/SetupLabel" android:labelFor="@+id/input_host" android:text="@string/input_host_label" />
-                    <EditText android:id="@id/input_host" style="@style/SetupField" android:inputType="textUri" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:baselineAligned="false">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+                        <TextView style="@style/SetupLabel" android:labelFor="@+id/input_host" android:text="@string/input_host_label" />
+                        <EditText android:id="@id/input_host" style="@style/SetupField"
+                            android:hint="@string/host_hint" android:inputType="textUri" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="108dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:orientation="vertical">
+                        <TextView style="@style/SetupLabel" android:labelFor="@+id/input_port" android:text="@string/input_port_label" />
+                        <EditText android:id="@id/input_port" style="@style/SetupField" android:inputType="number" />
+                    </LinearLayout>
+                </LinearLayout>
+
                     <Button android:id="@+id/setup_use_host" style="@style/SetupLink" android:text="@string/setup_use_host" />
-                    <TextView style="@style/SetupLabel" android:labelFor="@+id/input_port" android:text="@string/input_port_label" />
-                    <EditText android:id="@id/input_port" style="@style/SetupField" android:inputType="number" />
                     <TextView style="@style/SetupLabel" android:labelFor="@+id/input_token" android:text="@string/input_token_label" />
                     <EditText android:id="@id/input_token" style="@style/SetupField" android:hint="@string/input_token_hint"
                         android:imeOptions="actionDone|flagNoPersonalizedLearning"
@@ -108,12 +134,7 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <LinearLayout style="@style/SetupPanel">
-                <TextView style="@style/SetupLabel" android:layout_marginTop="0dp" android:text="@string/tmux_prefix_label" />
-                <Button android:id="@+id/setup_prefix" style="@style/SetupLink" />
-                <TextView style="@style/SetupLabel" android:text="@string/edit_keys_label" />
-                <Button android:id="@+id/setup_edit_keys" style="@style/SetupLink" android:text="@string/menu_edit_keys" />
-            </LinearLayout>
+
         </LinearLayout>
     </ScrollView>
 

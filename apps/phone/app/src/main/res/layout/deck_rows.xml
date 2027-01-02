@@ -74,7 +74,7 @@
     </LinearLayout>
 
     <!-- Menu + inline speed; landscape stacks the label so the slider keeps its width. -->
-    <include layout="@layout/speed_row" />
+
 
     <LinearLayout
         android:id="@+id/modifiers"
@@ -110,4 +110,5 @@
             android:contentDescription="Sticky Super for the next key"
             android:text="Super" />
     </LinearLayout>
+    <include layout="@layout/speed_row" />
 </merge>

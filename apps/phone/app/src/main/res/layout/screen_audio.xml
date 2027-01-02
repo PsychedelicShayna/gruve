@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- AUDIO, reached from the menu: start/stop, status, health, source, spectrogram. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/screen_audio"
+    android:id="@+id/screen_audio" android:fillViewport="true"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg"
@@ -38,80 +38,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/gap"
-            android:background="@drawable/border_section"
+            android:layout_weight="1" android:background="@drawable/border_section"
             android:orientation="vertical"
             android:padding="8dp">
-
-            <Button
-                android:id="@+id/toggle"
-                android:layout_width="match_parent"
-                android:layout_height="54dp"
-                android:background="@drawable/border_button_accent"
-                android:text="@string/start"
-                android:textAllCaps="false"
-                android:textColor="@color/accent"
-                android:textSize="17sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/status"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:fontFamily="monospace"
-                android:text="@string/idle"
-                android:textColor="@color/text"
-                android:textSize="12sp" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/health"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/border_button"
-                    android:text="@string/check_pc"
-                    android:textAllCaps="false"
-                    android:textColor="@color/text"
-                    android:textSize="12sp" />
-
-                <Button
-                    android:id="@+id/details"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/border_button"
-                    android:text="@string/health_details"
-                    android:textAllCaps="false"
-                    android:textColor="@color/text"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="@string/source_label"
-                android:textColor="@color/text_dim"
-                android:textSize="12sp" />
-
-            <Spinner
-                android:id="@+id/source"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-
-            <!-- One status line per capture source, filled in by MainActivity. -->
-            <LinearLayout
-                android:id="@+id/source_table"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical" />
 
             <TextView
                 android:layout_width="match_parent"
@@ -124,7 +53,7 @@
             <dev.shayna.voiceportal.SpectrogramView
                 android:id="@+id/spectrogram"
                 android:layout_width="match_parent"
-                android:layout_height="160dp"
+                android:layout_height="180dp" android:layout_weight="1"
                 android:layout_marginTop="4dp" />
 
             <LinearLayout
@@ -165,6 +94,77 @@
                     android:textColor="@color/text"
                     android:textSize="12sp" />
             </LinearLayout>
+            <TextView
+                android:id="@+id/status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:fontFamily="monospace"
+                android:text="@string/idle"
+                android:textColor="@color/text"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/health"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/border_button"
+                    android:text="@string/check_pc"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/details"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/border_button"
+                    android:text="@string/health_details"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/toggle"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:background="@drawable/border_button_accent"
+                android:text="@string/start"
+                android:textAllCaps="false"
+                android:textColor="@color/accent"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/source_label"
+                android:textColor="@color/text_dim"
+                android:textSize="12sp" />
+
+            <LinearLayout android:id="@+id/sources" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" />
+            <Button android:id="@+id/mute" android:layout_width="match_parent"
+                android:layout_height="54dp" android:textAllCaps="false" />
+
+            <!-- One status line per capture source, filled in by MainActivity. -->
+            <LinearLayout
+                android:id="@+id/source_table"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

@@ -186,7 +186,7 @@ class PairActivity : Activity(), TextureView.SurfaceTextureListener {
             result == PairResult.EXPIRED -> message("Code expired", getString(R.string.pair_expired_detail, getString(R.string.pair_command)))
             result == PairResult.USED -> message("Code already used", "Another device may have used this code. Check access on your PC before creating a new one.")
             result == PairResult.INVALID_CODE -> message("Code not recognized", getString(R.string.pair_invalid_detail, getString(R.string.pair_command)))
-            result == PairResult.INVALID_REPLY -> message("Unexpected reply", "Check your Voice Portal version and create a new code.")
+            result == PairResult.INVALID_REPLY -> message("Unexpected reply", "Check your GRUVE version and create a new code.")
             result == PairResult.SAVE_FAILED -> message("Couldn’t save the connection", "Stop streaming and check available storage. Then create a new code.")
             result == PairResult.CANCELLED -> message("Pairing cancelled", "No code sent.")
             result != null -> message("Pairing interrupted", "Check your saved connection. You may need a new code.")

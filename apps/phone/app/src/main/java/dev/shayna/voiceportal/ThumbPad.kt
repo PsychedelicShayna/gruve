@@ -173,7 +173,17 @@ class ThumbPad @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
         }
     }
 
+    private val editZone = Runnable {
+        if (mode == Mode.ZONE && zone >= 0) {
+            val index = zone
+            clearZone()
+            mode = Mode.BLOCKED
+            listener?.onZoneLongPress(index)
+        }
+    }
+
     private fun clearZone() {
+        removeCallbacks(editZone)
         if (zone >= 0) listener?.onZonePress(zone, false)
     }
 
@@ -216,7 +226,9 @@ class ThumbPad @JvmOverloads constructor(context: Context, attrs: AttributeSet? 
                 tapX[id] = event.x; tapY[id] = event.y
                 zone = zones.indexOfLast { it.contains(event.x, event.y) }
                 inStrip = strip.contains(event.x, event.y)
+                if (inStrip) zone = -1
                 if (zone >= 0) {
+                    postDelayed(editZone, android.view.ViewConfiguration.getLongPressTimeout().toLong())
                     flushTap(); mode = Mode.ZONE; l.onZonePress(zone, true)
                     return true
                 }
